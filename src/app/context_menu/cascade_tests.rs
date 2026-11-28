@@ -465,6 +465,57 @@ async fn submenu_clicks_recheck_disabled_commands_and_preserve_selection_and_und
 
 #[tokio::test]
 #[ignore = "Opt-in real renderer/menu input regression"]
+async fn presses_beside_the_canvas_dismiss_the_cascade() {
+    let viewport = Rectangle::with_size(Size::new(800., 600.));
+    let ui = Ui::new(viewport.size()).await;
+    let point = Point::new(650., 240.);
+    for (event, cursor) in [
+        (
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            mouse::Cursor::Available(point),
+        ),
+        (
+            Event::Touch(iced::touch::Event::FingerPressed {
+                id: iced::touch::Finger(0),
+                position: point,
+            }),
+            mouse::Cursor::Unavailable,
+        ),
+    ] {
+        let app = selected_ring(Point::new(15., 15.));
+        let base = container(iced::widget::Space::new())
+            .width(450.)
+            .height(400.);
+        let mut menu = app.with_context_menu(base.into());
+        let mut tree = Tree::new(&menu);
+        let node = menu.as_widget_mut().layout(
+            &mut tree,
+            &ui.renderer,
+            &layout::Limits::new(Size::ZERO, viewport.size()),
+        );
+        assert!(!node.bounds().contains(point));
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        menu.as_widget_mut().update(
+            &mut tree,
+            &event,
+            Layout::new(&node),
+            cursor,
+            &ui.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &viewport,
+        );
+        assert!(shell.is_event_captured());
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::ContextMenu(Action::Close)]
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer/menu input regression"]
 async fn keyboard_navigation_reveals_rows_and_escape_closes_the_whole_cascade() {
     let mut ui = Ui::new(Size::new(600., 430.)).await;
     let mut app = selected_ring(Point::new(15., 15.));

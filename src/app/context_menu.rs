@@ -1854,12 +1854,6 @@ impl App {
                 })
             })
             .collect();
-        let closes_outside_canvas = menu.is_some_and(|menu| self.context_has_model_menu(menu.page));
-        Element::new(cascade::Cascade::new(
-            base,
-            panels,
-            menu,
-            closes_outside_canvas,
-        ))
+        Element::new(cascade::Cascade::new(base, panels, menu))
     }
 }

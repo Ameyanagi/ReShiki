@@ -37,10 +37,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..d0d39da
+index 0000000..6b27c91
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,29 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/3997291f318a8bc06fa522f5579836fb3feb94df/wgpu",
 +  "version": "0.14.0",
@@ -49,6 +49,7 @@ index 0000000..d0d39da
 +  "source": "crates.io iced_wgpu 0.14.0",
 +  "upstream_file_sha256": {
 +    "Cargo.toml": "25b9c6ee060874ed93645f49d1ec0e8056378a187ebb5660c97b8cef71380675",
++    "src/triangle.rs": "67004c67e4f401c1e3ab0687fad2fe16805bb944b906af95de1b6545cb77de57",
 +    "src/triangle/msaa.rs": "86c6319d50274fafcf775a759eedb0ae6fd8fc7e3f351c31688c690fd2fde3d8",
 +    "src/image/atlas.rs": "847adb21d9942b45fbc8af9705a0ebf4b7cd461af16d6ba8ca661ebeecf3bac2",
 +    "src/image/cache.rs": "825aa022d61bbd679bc6ea63b9f010b569a016f2cbd8c703f9059c49770a3b03",
@@ -56,9 +57,12 @@ index 0000000..d0d39da
 +    "src/image/raster.rs": "5a477223977f8b2769d9d49c52dfee08697c39dc4bca13899cad6225220db7ea",
 +    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019"
 +  },
-+  "purpose": "Release oversized MSAA targets when the window shrinks, and reclaim cold image entries and empty atlas pages.",
++  "purpose": "Clip MSAA compositing to the drawn layer, preserve visible meshes when neighbors are clipped, and reclaim unused graphics resources.",
 +  "local_changes": [
++    "src/triangle.rs: reuse cached vertex and index buffers when only the drawing transform changes",
 +    "src/triangle/msaa.rs: recreate MSAA targets whenever the region size differs, including when it shrinks; leave the ratio calculation unchanged",
++    "src/triangle.rs and src/triangle/msaa.rs: scissor the resolved blend to the layer and discard the multisample attachment after resolving",
++    "src/triangle.rs: advance the index-buffer offset for clipped meshes as well as drawn meshes",
 +    "src/image/{cache,mod,raster,vector}.rs: expire cold raster and SVG entries independently of insertion, preserving live allocations and bind groups",
 +    "src/image/{raster,vector}.rs: skip retention scans when every cached entry was used; exclude raster misses from hit counts and test idle eviction after missing/stale lookups",
 +    "src/image/atlas.rs: recreate an unreferenced empty atlas at its backend baseline",
@@ -777,9 +781,15 @@ index 0704a96..5a6302f 100644
 +    }
 +}
 diff --git a/src/triangle/msaa.rs b/src/triangle/msaa.rs
-index 8ca4946..71e4679 100644
+index 8ca4946..2caa4d6 100644
 --- a/src/triangle/msaa.rs
 +++ b/src/triangle/msaa.rs
+@@ -1,4 +1,4 @@
+-use crate::core::{Size, Transformation};
++use crate::core::{Rectangle, Size, Transformation};
+ use crate::graphics;
+ 
+ use std::num::NonZeroU64;
 @@ -139,9 +139,7 @@ impl Pipeline {
          let mut targets = self.targets.write().expect("Write MSAA targets");
  
@@ -791,3 +801,255 @@ index 8ca4946..71e4679 100644
              _ => {
                  *targets = Some(Targets::new(
                      device,
+@@ -171,7 +169,8 @@ impl Pipeline {
+                 resolve_target: Some(&targets.resolve),
+                 ops: wgpu::Operations {
+                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+-                    store: wgpu::StoreOp::Store,
++                    // Only the single-sample resolve target is read afterward.
++                    store: wgpu::StoreOp::Discard,
+                 },
+             })],
+             depth_stencil_attachment: None,
+@@ -335,6 +334,7 @@ impl State {
+         pipeline: &Pipeline,
+         encoder: &mut wgpu::CommandEncoder,
+         target: &wgpu::TextureView,
++        scissor: Rectangle<u32>,
+     ) {
+         let mut render_pass =
+             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+@@ -353,6 +353,9 @@ impl State {
+                 occlusion_query_set: None,
+             });
+ 
++        // The resolve is transparent outside the layer. Skip blending it into
++        // the rest of the window, especially for small layers on HiDPI screens.
++        render_pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+         render_pass.set_pipeline(&pipeline.raw);
+         render_pass.set_bind_group(0, &self.constants, &[]);
+         render_pass.set_bind_group(
+diff --git a/src/triangle.rs b/src/triangle.rs
+index fa5ecb9..bc40400 100644
+--- a/src/triangle.rs
++++ b/src/triangle.rs
+@@ -31,7 +31,6 @@ pub enum Item {
+ struct Upload {
+     layer: Layer,
+     transformation: Transformation,
+-    version: usize,
+     batch: Weak<[Mesh]>,
+ }
+ 
+@@ -63,14 +62,16 @@ impl Storage {
+         cache: &mesh::Cache,
+         new_transformation: Transformation,
+     ) {
++        if cache.is_empty() {
++            return;
++        }
++
+         match self.uploads.entry(cache.id()) {
+             hash_map::Entry::Occupied(entry) => {
+                 let upload = entry.into_mut();
+ 
+-                if !cache.is_empty()
+-                    && (upload.version != cache.version()
+-                        || upload.transformation != new_transformation)
+-                {
++                // The weak reference identifies the immutable mesh allocation.
++                if !std::ptr::eq(upload.batch.as_ptr(), cache.batch()) {
+                     upload.layer.prepare(
+                         device,
+                         encoder,
+@@ -82,9 +83,16 @@ impl Storage {
+                     );
+ 
+                     upload.batch = cache.downgrade();
+-                    upload.version = cache.version();
+-                    upload.transformation = new_transformation;
++                } else if upload.transformation != new_transformation {
++                    upload.layer.update_uniforms(
++                        device,
++                        encoder,
++                        belt,
++                        cache.batch(),
++                        new_transformation,
++                    );
+                 }
++                upload.transformation = new_transformation;
+             }
+             hash_map::Entry::Vacant(entry) => {
+                 let mut layer = Layer::new(device, solid, gradient);
+@@ -102,7 +110,6 @@ impl Storage {
+                 let _ = entry.insert(Upload {
+                     layer,
+                     transformation: new_transformation,
+-                    version: 0,
+                     batch: cache.downgrade(),
+                 });
+ 
+@@ -328,8 +335,10 @@ fn render<'a>(
+         }
+     }
+ 
+-    if let Some((state, pipeline)) = msaa {
+-        state.render(pipeline, encoder, target);
++    if let Some((state, pipeline)) = msaa
++        && let Some(scissor) = bounds.snap()
++    {
++        state.render(pipeline, encoder, target, scissor);
+     }
+ }
+ 
+@@ -371,10 +380,6 @@ impl Layer {
+         // Count the total amount of vertices & indices we need to handle
+         let count = mesh::attribute_count_of(meshes);
+ 
+-        // Then we ensure the current attribute buffers are big enough, resizing if necessary.
+-        // We are not currently using the return value of these functions as we have no system in
+-        // place to calculate mesh diff, or to know whether or not that would be more performant for
+-        // the majority of use cases. Therefore we will write GPU data every frame (for now).
+         let _ = self.index_buffer.resize(device, count.indices);
+         let _ = self.solid.vertices.resize(device, count.solid_vertices);
+         let _ = self
+@@ -399,38 +404,16 @@ impl Layer {
+         }
+ 
+         let mut solid_vertex_offset = 0;
+-        let mut solid_uniform_offset = 0;
+         let mut gradient_vertex_offset = 0;
+-        let mut gradient_uniform_offset = 0;
+         let mut index_offset = 0;
+ 
+         for mesh in meshes {
+-            let clip_bounds = mesh.clip_bounds() * transformation;
+-            let snap_distance = clip_bounds
+-                .snap()
+-                .map(|snapped_bounds| {
+-                    Point::new(snapped_bounds.x as f32, snapped_bounds.y as f32)
+-                        - clip_bounds.position()
+-                })
+-                .unwrap_or(Vector::ZERO);
+-
+-            let uniforms = Uniforms::new(
+-                transformation
+-                    * mesh.transformation()
+-                    * Transformation::translate(
+-                        snap_distance.x,
+-                        snap_distance.y,
+-                    ),
+-            );
+-
+-            let indices = mesh.indices();
+-
+             index_offset += self.index_buffer.write(
+                 device,
+                 encoder,
+                 belt,
+                 index_offset,
+-                indices,
++                mesh.indices(),
+             );
+ 
+             match mesh {
+@@ -442,14 +425,6 @@ impl Layer {
+                         solid_vertex_offset,
+                         &buffers.vertices,
+                     );
+-
+-                    solid_uniform_offset += self.solid.uniforms.write(
+-                        device,
+-                        encoder,
+-                        belt,
+-                        solid_uniform_offset,
+-                        &[uniforms],
+-                    );
+                 }
+                 Mesh::Gradient { buffers, .. } => {
+                     gradient_vertex_offset += self.gradient.vertices.write(
+@@ -459,17 +434,50 @@ impl Layer {
+                         gradient_vertex_offset,
+                         &buffers.vertices,
+                     );
+-
+-                    gradient_uniform_offset += self.gradient.uniforms.write(
+-                        device,
+-                        encoder,
+-                        belt,
+-                        gradient_uniform_offset,
+-                        &[uniforms],
+-                    );
+                 }
+             }
+         }
++        self.update_uniforms(device, encoder, belt, meshes, transformation);
++    }
++
++    fn update_uniforms(
++        &mut self,
++        device: &wgpu::Device,
++        encoder: &mut wgpu::CommandEncoder,
++        belt: &mut wgpu::util::StagingBelt,
++        meshes: &[Mesh],
++        transformation: Transformation,
++    ) {
++        let mut solid_offset = 0;
++        let mut gradient_offset = 0;
++        for mesh in meshes {
++            let clip_bounds = mesh.clip_bounds() * transformation;
++            let snap_distance = clip_bounds
++                .snap()
++                .map(|snapped_bounds| {
++                    Point::new(snapped_bounds.x as f32, snapped_bounds.y as f32)
++                        - clip_bounds.position()
++                })
++                .unwrap_or(Vector::ZERO);
++
++            let uniforms = Uniforms::new(
++                transformation
++                    * mesh.transformation()
++                    * Transformation::translate(
++                        snap_distance.x,
++                        snap_distance.y,
++                    ),
++            );
++            let (buffer, offset) = match mesh {
++                Mesh::Solid { .. } => {
++                    (&mut self.solid.uniforms, &mut solid_offset)
++                }
++                Mesh::Gradient { .. } => {
++                    (&mut self.gradient.uniforms, &mut gradient_offset)
++                }
++            };
++            *offset += buffer.write(device, encoder, belt, *offset, &[uniforms]);
++        }
+     }
+ 
+     fn render<'a>(
+@@ -489,6 +497,9 @@ impl Layer {
+         let mut last_is_solid = None;
+ 
+         for mesh in meshes {
++            // The upload contains every mesh, including ones clipped this frame.
++            let index_start = index_offset;
++            index_offset += mesh.indices().len();
+             let Some(clip_bounds) = bounds
+                 .intersection(&(mesh.clip_bounds() * transformation))
+                 .and_then(Rectangle::snap)
+@@ -567,14 +578,11 @@ impl Layer {
+             };
+ 
+             render_pass.set_index_buffer(
+-                self.index_buffer
+-                    .range(index_offset, index_offset + mesh.indices().len()),
++                self.index_buffer.range(index_start, index_offset),
+                 wgpu::IndexFormat::Uint32,
+             );
+ 
+             render_pass.draw_indexed(0..mesh.indices().len() as u32, 0, 0..1);
+-
+-            index_offset += mesh.indices().len();
+         }
+     }
+ }
