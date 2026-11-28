@@ -1,6 +1,7 @@
 //! Detached molecular geometry, stable drawing identities and isolated solving.
 //! The editor's graph is never reconstructed from the native force field.
 mod client;
+mod metal_cluster;
 mod view;
 mod wire;
 pub mod worker;
@@ -10,6 +11,7 @@ use crate::{
     document::{AtomStereo, Document},
 };
 pub use client::{Client, Limits};
+pub use metal_cluster::starting_model as metal_cluster_start;
 pub use reshiki_geometry::Ensemble;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -523,7 +525,7 @@ impl Prepared {
             ));
         }
         let ids = molecule.ids.clone();
-        let units = f64::from(source.drawing_style.bond_length_world) / 1.5;
+        let units = f64::from(source.drawing_style.molecular_units_per_angstrom());
         if !units.is_finite() || units <= 0. {
             return Err(Error::Coordinates("Invalid drawing scale"));
         }
@@ -1190,44 +1192,17 @@ fn component(source: &Document, selection: &[u64]) -> Result<HashSet<u64>, Error
     if !expanded.is_empty() && expanded.iter().any(|id| !atom_ids.contains(id)) {
         return Err(Error::Selection("Select an atom or bond in one molecule"));
     }
-    let mut adjacent = HashMap::<u64, Vec<u64>>::new();
-    for bond in &source.bonds {
-        adjacent.entry(bond.a).or_default().push(bond.b);
-        adjacent.entry(bond.b).or_default().push(bond.a);
-    }
-    let mut remaining = atom_ids;
-    let mut components = Vec::new();
-    for atom in &source.atoms {
-        if !remaining.remove(&atom.id) {
-            continue;
-        }
-        let mut component = HashSet::from([atom.id]);
-        let mut pending = vec![atom.id];
-        while let Some(id) = pending.pop() {
-            for &id in adjacent.get(&id).into_iter().flatten() {
-                if remaining.remove(&id) {
-                    component.insert(id);
-                    pending.push(id);
-                }
-            }
-        }
-        components.push(component);
-    }
-    if expanded.is_empty() {
-        if components.len() != 1 {
-            return Err(Error::Selection("Select the molecule to convert to 3D"));
-        }
-        return components
-            .pop()
-            .ok_or(Error::Selection("Draw a molecule first"));
-    }
-    let first = *expanded
+    let first = expanded
         .first()
-        .ok_or(Error::Selection("Select a molecule"))?;
-    let component = components
+        .copied()
+        .or_else(|| source.atoms.first().map(|a| a.id))
+        .ok_or(Error::Selection("Draw a molecule first"))?;
+    let component: HashSet<_> = crate::molecule_names::component(source, first)
         .into_iter()
-        .find(|c| c.contains(&first))
-        .ok_or(Error::Selection("Selected molecule is absent"))?;
+        .collect();
+    if expanded.is_empty() && component.len() != atom_ids.len() {
+        return Err(Error::Selection("Select the molecule to convert to 3D"));
+    }
     if expanded.iter().any(|id| !component.contains(id)) {
         return Err(Error::Selection("Select atoms or a bond in one molecule"));
     }

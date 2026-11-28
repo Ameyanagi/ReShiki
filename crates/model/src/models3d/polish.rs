@@ -75,8 +75,16 @@ impl Model3d {
         let sources = self.geometry_sources();
         sources.iter().any(Option::is_none)
             || sources.iter().copied().flatten().collect::<HashSet<_>>()
-                != ids.iter().copied().collect()
-            || baseline != &fingerprint(doc, &ids)
+                != ids
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        doc.atom(*id).is_none_or(|atom| {
+                            atom.attachment != Some(crate::attachments::Kind::MultiCenter)
+                        })
+                    })
+                    .collect()
+            || baseline != &generated_fingerprint(doc, &ids)
     }
 
     /// Every current component touched by a surviving source link, including
@@ -134,7 +142,8 @@ impl Model3d {
             .collect();
         doc.bonds
             .iter()
-            .filter_map(|b| Some([*index.get(&b.a)?, *index.get(&b.b)?]))
+            .flat_map(|b| crate::attachments::bond_pairs(doc, b))
+            .filter_map(|(a, b)| Some([*index.get(&a)?, *index.get(&b)?]))
             .collect()
     }
 
@@ -143,7 +152,7 @@ impl Model3d {
             return;
         }
         if self.generated.is_some() {
-            self.fingerprint = Some(fingerprint(doc, &self.chemistry_ids(doc)));
+            self.fingerprint = Some(generated_fingerprint(doc, &self.chemistry_ids(doc)));
             return;
         }
         let elements = self
@@ -159,7 +168,7 @@ impl Model3d {
                 elements,
                 bonds,
             });
-            self.fingerprint = Some(fingerprint(doc, &self.chemistry_ids(doc)));
+            self.fingerprint = Some(generated_fingerprint(doc, &self.chemistry_ids(doc)));
             self.index_geometry();
         }
     }
@@ -207,6 +216,8 @@ struct ChemicalAtom<'a> {
     explicit_hydrogens: u32,
     no_implicit: bool,
     aromatic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_targets: Option<Vec<usize>>,
 }
 
 #[derive(Serialize)]
@@ -223,9 +234,19 @@ struct PerceivedChemistry {
     bonds: Vec<(u8, Vec<usize>, bool)>,
 }
 
+/// Legacy chemistry digest used by calculation baselines, which serialize
+/// fixed attachment topology separately. Keep its bytes stable for saved results.
+pub(crate) fn fingerprint(doc: &Document, ids: &[u64]) -> String {
+    chemical_fingerprint(doc, ids, false)
+}
+
+fn generated_fingerprint(doc: &Document, ids: &[u64]) -> String {
+    chemical_fingerprint(doc, ids, true)
+}
+
 /// FNV-1a over dedicated chemistry records in persistent geometry/source order.
 /// Presentation fields and nondirectional endpoint order never enter the digest.
-pub(crate) fn fingerprint(doc: &Document, ids: &[u64]) -> String {
+fn chemical_fingerprint(doc: &Document, ids: &[u64], fixed_targets: bool) -> String {
     let mapping: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let index = |id| mapping.get(&id).copied().unwrap_or_default();
     let mut ordered = crate::editing::analysis_document(doc, ids);
@@ -262,6 +283,13 @@ pub(crate) fn fingerprint(doc: &Document, ids: &[u64]) -> String {
             explicit_hydrogens: a.explicit_h,
             no_implicit: a.no_implicit,
             aromatic: a.aromatic,
+            fixed_targets: (fixed_targets
+                && a.attachment == Some(crate::attachments::Kind::MultiCenter))
+            .then(|| {
+                let mut targets: Vec<_> = a.centroid.iter().map(|&id| index(id)).collect();
+                targets.sort_unstable();
+                targets
+            }),
         })
         .collect();
     let bonds: Vec<_> = ordered

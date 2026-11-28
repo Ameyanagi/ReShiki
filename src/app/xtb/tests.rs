@@ -49,6 +49,119 @@ pub(super) fn water(task: CalcTask) -> (App, u64) {
     (app, o)
 }
 
+fn metal_cluster_drawing() -> App {
+    let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.xtb.settings.task = CalcTask::Optimize;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    let _ = app.update(Message::Models3d(super::super::models3d::Action::Show(
+        Display::TwoD,
+    )));
+    assert!(!app.error, "{}", app.status);
+    app.tab.doc.models.clear();
+    assert_eq!(app.tab.doc.atoms.len(), 28);
+    app
+}
+
+#[test]
+fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start() {
+    let mut app = metal_cluster_drawing();
+    let target = app.xtb_target().unwrap();
+    let other = app.tab.doc.add_atom("O", Point::new(600., 0.));
+    let before = app.tab.doc.clone();
+    assert_eq!(app.xtb_target(), Some(target.clone()));
+    app.tab.selected = vec![other, target[0]];
+    assert_eq!(app.xtb_target(), None, "separate molecules stay separate");
+    app.tab.selected = vec![target[0]];
+
+    send(&mut app, Action::Run);
+    assert!(!app.error, "{}", app.status);
+    assert!(app.tab.model_job.is_none(), "the metal start bypasses MMFF");
+    assert_eq!(app.tab.doc, before, "the seed is staged until completion");
+    let run = app.tab.xtb.run.as_ref().expect("cluster calculation");
+    assert_eq!(run.atoms, target);
+    assert!(run.generated.is_some());
+    let launch = run.launch.as_ref().expect("xTB input from the 2D drawing");
+    assert_eq!(launch.frame.numbers.len(), 56);
+    for (number, expected) in [(44, 2), (6, 20), (1, 34)] {
+        assert_eq!(
+            launch
+                .frame
+                .numbers
+                .iter()
+                .filter(|&&z| z == number)
+                .count(),
+            expected
+        );
+    }
+    assert_eq!((launch.frame.charge, launch.frame.multiplicity), (0, 1));
+    assert_eq!(launch.atoms.iter().flatten().count(), 26);
+    assert!(!launch.atoms.contains(&Some(other)));
+    let start = launch.frame.positions_angstrom.clone();
+    let moved: Vec<_> = start.iter().map(|[x, y, z]| [x + 0.1, *y, *z]).collect();
+    event(&mut app, optimized(&start, &moved));
+    assert!(!app.error, "{}", app.status);
+    assert!(
+        matches!(app.tab.xtb.outcome, Some(Outcome::Done { .. })),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.doc.atoms, before.atoms);
+    assert_eq!(app.tab.doc.bonds, before.bonds);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.models[0].display, Display::Both);
+    assert_ne!(app.tab.doc.models[0].offset, Point::default());
+    assert!(!app.tab.doc.models[0].is_stale(&app.tab.doc));
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+    assert!(
+        app.xtb_geometry_sources(&target)
+            .iter()
+            .any(|source| source.label == "Start geometry before xTB")
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "result and model are one Undo step");
+}
+
+#[test]
+fn canceled_metal_cluster_start_keeps_the_original_drawing() {
+    let mut app = metal_cluster_drawing();
+    let before = app.tab.doc.clone();
+    send(&mut app, Action::Run);
+    assert!(
+        app.tab
+            .xtb
+            .run
+            .as_ref()
+            .is_some_and(|run| run.launch.is_some())
+    );
+    send(&mut app, Action::Cancel);
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn metal_cluster_start_refuses_a_changed_source_without_rebuilding_it() {
+    let mut app = metal_cluster_drawing();
+    send(&mut app, Action::Run);
+    assert!(
+        app.tab
+            .xtb
+            .run
+            .as_ref()
+            .is_some_and(|run| run.generated.is_some())
+    );
+    let metal = app.tab.doc.atoms[0].id;
+    app.tab.doc.atom_mut(metal).unwrap().charge = 1;
+    let edited = app.tab.doc.clone();
+    let _ = app.xtb_launch();
+    assert!(matches!(app.tab.xtb.outcome, Some(Outcome::Failed(_))));
+    assert!(app.tab.model_job.is_none());
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, edited);
+}
+
 /// Duplicate the test molecule with its own attachment to the shared result.
 pub(super) fn duplicate_molecule(app: &mut App) -> Vec<u64> {
     let before = app.tab.doc.clone();

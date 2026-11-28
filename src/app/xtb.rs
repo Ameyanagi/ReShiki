@@ -1,6 +1,6 @@
 //! Predict → xTB: the Calculate card, one running job per document and its finish.
 //!
-//! A run takes the molecule's 3D model (made first with MMFF when missing or
+//! A run takes the molecule's 3D model (made first when missing or
 //! out of date), streams optimizer steps from a worker thread and moves a
 //! preview of the model, never the document. At the end the result is
 //! stored with the molecule and an optimized geometry is applied as one
@@ -385,7 +385,8 @@ struct Pending {
     attempt: Option<Attempt>,
     generated: Option<super::models3d::CalculationModel>,
     energy_serial: Option<u64>,
-    reaction_epoch: Option<u64>,
+    /// The source file for a staged model or reaction calculation.
+    source_epoch: Option<u64>,
 }
 
 struct Attempt {
@@ -898,8 +899,31 @@ impl App {
         match launch {
             Ok(launch) => self.xtb_start(launch),
             Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)
-                if run.model.is_none() =>
+                if run.model.is_none() && run.generated.is_none() =>
             {
+                match reshiki::geometry::metal_cluster_start(&self.tab.doc, &run.atoms) {
+                    Ok(Some(mut model)) => {
+                        model.display = reshiki::models3d::Display::Both;
+                        let target = reshiki::geometry::ModelGeneration::for_calculation(
+                            &self.tab.doc,
+                            &run.atoms,
+                        )
+                        .and_then(|generation| generation.target);
+                        let model =
+                            super::models3d::CalculationModel::new(&self.tab.doc, model, target);
+                        if let Some(run) = &mut self.tab.xtb.run {
+                            run.generated = Some(model);
+                        }
+                        return self.xtb_launch();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.xtb_fail(state::Failure::Other(format!(
+                            "Can't build a starting 3D structure: {error}"
+                        )));
+                        return Task::none();
+                    }
+                }
                 let serial = self.tab.model_serial;
                 let task = self.model_for_calculation(run.atoms.clone(), run.reaction);
                 // Only a generation this call started: a refused start, such
@@ -1309,7 +1333,7 @@ impl App {
             qcdata::Task::Optimize | qcdata::Task::Conformers
         );
         let mut notes = pending.notes.clone();
-        let same_file = pending.reaction_epoch == Some(self.tab.file_epoch);
+        let same_file = pending.source_epoch == Some(self.tab.file_epoch);
         let moved = pending.generated.as_ref().is_some_and(|model| {
             !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
         }) || pending.accepted.as_ref().map_or_else(
@@ -1745,6 +1769,8 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
         optimized.then_some((report.converged, report.steps)),
         result.vibrations.as_ref(),
     );
+    let source_epoch =
+        (run.reaction.is_some() || run.generated.is_some()).then_some(run.revision.0);
     Ok(Pending {
         pushed: run.start.is_some(),
         accepted: run.start.as_ref().map(|start| start.from.clone()),
@@ -1757,7 +1783,7 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
         attempt: None,
         generated: run.generated.take(),
         energy_serial: run.reaction.map(|_| run.serial),
-        reaction_epoch: run.reaction.map(|_| run.revision.0),
+        source_epoch,
     })
 }
 

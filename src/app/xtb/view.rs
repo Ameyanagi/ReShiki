@@ -251,7 +251,7 @@ impl App {
                 .into()
         };
 
-        // Starting geometry: the current model, or MMFF first.
+        // A run uses the current model or prepares coordinates from the drawing.
         let stale = first.is_some_and(|atom| {
             self.tab
                 .doc
@@ -263,12 +263,12 @@ impl App {
             line("Current 3D model", Tone::Muted)
         } else if stale {
             line(
-                "The 3D model is out of date. Run updates it with MMFF first; the 2D drawing never moves.",
+                "Run prepares a new starting geometry from the edited drawing.",
                 Tone::Warning,
             )
         } else {
             line(
-                "No 3D model yet. Run makes one with MMFF first; the 2D drawing never moves.",
+                "Run builds the starting geometry from the 2D drawing.",
                 Tone::Warning,
             )
         };

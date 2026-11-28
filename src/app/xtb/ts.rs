@@ -1037,7 +1037,7 @@ impl App {
                     attempt: Some(attempt),
                     generated: run.generated.take(),
                     energy_serial: None,
-                    reaction_epoch: Some(run.revision.0),
+                    source_epoch: Some(run.revision.0),
                 };
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));

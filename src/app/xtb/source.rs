@@ -7,6 +7,7 @@ use crate::app::App;
 use reshiki::models3d::{ForceField, Model3d};
 use reshiki::qcdata::{CalcResult, Frame, Settings, Task};
 use reshiki::science::{Attachment, Freshness, Science};
+use std::collections::HashSet;
 
 /// One geometry the input-file dialog can write.
 pub(in crate::app) struct Source {
@@ -58,10 +59,16 @@ impl App {
                 |model| self.xtb_model_source(model),
             );
         let mut sources = vec![model];
+        let mut physical_atoms: HashSet<_> = atoms.iter().copied().collect();
+        for atom in &doc.atoms {
+            if atom.attachment == Some(reshiki::attachments::Kind::MultiCenter) {
+                physical_atoms.remove(&atom.id);
+            }
+        }
         let current = |link: &Attachment| {
             let mut ids = link.atoms.iter().flatten();
-            ids.clone().count() == atoms.len()
-                && ids.all(|id| atoms.contains(id))
+            ids.clone().count() == physical_atoms.len()
+                && ids.all(|id| physical_atoms.contains(id))
                 && link.freshness(doc) == Freshness::Current
         };
         if let Some((result, link, method)) = geometries
@@ -184,6 +191,11 @@ impl App {
         source.unwrap_or_else(|| {
             let (label, short) = if model.is_file_derived() {
                 ("From the file".into(), "geometry from the file".into())
+            } else if model.coordination_guess {
+                (
+                    "From the drawn metal coordination".into(),
+                    "drawn metal coordination".into(),
+                )
             } else {
                 let ff = match model.force_field {
                     ForceField::Mmff94 => "MMFF94",

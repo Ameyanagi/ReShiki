@@ -179,20 +179,16 @@ impl App {
         if state.epoch != self.tab.file_epoch {
             return false;
         }
+        let mut selected_arrows = self
+            .tab
+            .doc
+            .arrows
+            .iter()
+            .filter(|arrow| self.tab.selected.contains(&arrow.id));
         state.busy()
             || state.sheet
-            || (state
-                .plan
-                .arrows
-                .iter()
-                .all(|arrow| self.tab.selected.contains(arrow))
-                && self
-                    .tab
-                    .doc
-                    .arrows
-                    .iter()
-                    .filter(|arrow| self.tab.selected.contains(&arrow.id))
-                    .all(|arrow| state.plan.arrows.contains(&arrow.id)))
+            || (selected_arrows.clone().count() == state.plan.arrows.len()
+                && selected_arrows.all(|arrow| state.plan.arrows.contains(&arrow.id)))
             || self
                 .selected_energy_profile()
                 .and_then(|graphic| graphic.energy_profile.as_deref())
