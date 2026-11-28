@@ -46,6 +46,7 @@ fn metal_cluster_drawing() -> App {
     let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    app.xtb.settings.task = CalcTask::Optimize;
     app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
     app.tab.selected = vec![app.tab.doc.atoms[0].id];
     let _ = app.update(Message::Models3d(super::super::models3d::Action::Show(
@@ -68,7 +69,7 @@ fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start()
     assert_eq!(app.xtb_target(), None, "separate molecules stay separate");
     app.tab.selected = vec![target[0]];
 
-    send(&mut app, Action::Entry(Entry::OptimizeGfn2));
+    send(&mut app, Action::Run);
     assert!(!app.error, "{}", app.status);
     assert!(app.tab.model_job.is_none(), "the metal start bypasses MMFF");
     assert_eq!(app.tab.doc, before, "the seed is staged until completion");
@@ -120,7 +121,7 @@ fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start()
 fn canceled_metal_cluster_start_keeps_the_original_drawing() {
     let mut app = metal_cluster_drawing();
     let before = app.tab.doc.clone();
-    send(&mut app, Action::Entry(Entry::OptimizeGfn2));
+    send(&mut app, Action::Run);
     assert!(
         app.tab
             .xtb
@@ -136,7 +137,7 @@ fn canceled_metal_cluster_start_keeps_the_original_drawing() {
 #[test]
 fn metal_cluster_start_refuses_a_changed_source_without_rebuilding_it() {
     let mut app = metal_cluster_drawing();
-    send(&mut app, Action::Entry(Entry::OptimizeGfn2));
+    send(&mut app, Action::Run);
     assert!(
         app.tab
             .xtb
