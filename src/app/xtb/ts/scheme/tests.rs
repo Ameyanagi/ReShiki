@@ -69,6 +69,28 @@ fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
 }
 
 #[test]
+fn selecting_atoms_with_former_arrow_ids_shows_the_molecule() {
+    let (doc, plan) = Plan::example();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = plan.arrows.clone();
+    let _ = app.update(send(Action::Open));
+    let _ = app.update(send(Action::Close));
+    assert!(app.xtb_scheme_selected());
+
+    let mut molecule = reshiki::document::Document::default();
+    for (index, &id) in plan.arrows.iter().enumerate() {
+        molecule.add_atom("C", Point::new(index as f32 * 36., 0.));
+        molecule.atoms[index].id = id;
+    }
+    molecule.add_bond(plan.arrows[0], plan.arrows[1], 1, "plain");
+    app.tab.doc = molecule;
+    assert!(!app.xtb_scheme_selected());
+    assert_eq!(app.xtb_target(), Some(plan.arrows));
+}
+
+#[test]
 fn command_palette_opens_the_scheme_with_its_balance_notes() {
     use crate::app::command_palette::Action as Commands;
     let (doc, plan) = Plan::example();

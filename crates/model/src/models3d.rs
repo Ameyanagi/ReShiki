@@ -20,7 +20,10 @@ pub mod crystal;
 mod ellipsoids;
 mod polish;
 pub use bridges::lay_out_bridges;
-pub use coordination::{can_draw_coordination_diagram, lay_out_coordination_diagram};
+pub use coordination::{
+    CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_topology,
+    lay_out_coordination_diagram,
+};
 pub mod surface;
 use crate::scene::Contact;
 use crate::{
@@ -187,6 +190,9 @@ pub struct Model3d {
     /// Explicit import provenance for files without a cell or site metadata.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub file_geometry: bool,
+    /// Starting geometry fitted to the drawn metal and ligand coordination.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coordination_guess: bool,
     #[serde(default, skip_serializing_if = "polish::is_zero")]
     pub seed: i32,
     /// The unit cell of a crystal or periodic structure.
@@ -646,6 +652,7 @@ impl Model3d {
             generated: None,
             linked_atoms,
             file_geometry: false,
+            coordination_guess: false,
             seed: 0,
             cell: None,
             sites: vec![],

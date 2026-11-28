@@ -576,6 +576,64 @@ fn chemical_edits_and_joined_components_preserve_stale_geometry() {
 }
 
 #[test]
+fn generated_haptic_models_keep_drawing_anchors_out_of_geometry_sources() {
+    let mut doc = Document::default();
+    let metal = doc.add_atom("Ru", Point::default());
+    let ring: Vec<_> = (0..5)
+        .map(|i| doc.add_atom("C", Point::new(i as f32 * 20., 40.)))
+        .collect();
+    for i in 0..5 {
+        doc.add_bond(ring[i], ring[(i + 1) % 5], 1, "plain");
+    }
+    let anchor =
+        crate::attachments::add(&mut doc, &ring, crate::attachments::Kind::MultiCenter).unwrap();
+    doc.add_bond(anchor, metal, 1, "plain");
+    let physical: Vec<_> = std::iter::once(metal)
+        .chain(ring)
+        .enumerate()
+        .map(|(i, id)| Placed {
+            id,
+            xyz: [i as f32, (i % 2) as f32, 0.],
+        })
+        .collect();
+    let mut model = Model3d::new(&doc, physical, vec![], ForceField::default());
+    model.linked_atoms.push(anchor);
+    doc.models.push(model);
+    require_version(&mut doc);
+    assert!(!doc.models[0].is_stale(&doc));
+    assert_eq!(doc.models[0].geometry_sources().len(), 6);
+    assert_eq!(doc.models[0].chemistry_ids(&doc).len(), 7);
+    let launch = crate::science::launch(&doc, metal, 0, 1).unwrap();
+    let frame_ids: Vec<_> = launch.atoms.iter().copied().flatten().collect();
+
+    let mut reordered = doc.clone();
+    reordered.atom_mut(anchor).unwrap().centroid.reverse();
+    assert!(!reordered.models[0].is_stale(&reordered));
+
+    let mut hapticity = doc.clone();
+    hapticity.atom_mut(anchor).unwrap().centroid.pop();
+    assert!(hapticity.models[0].is_stale(&hapticity));
+    assert_ne!(
+        crate::science::baseline(&hapticity, &frame_ids),
+        launch.baseline,
+        "η5 to η4 changes the calculation's chemistry"
+    );
+
+    let mut changed = doc.clone();
+    changed.atom_mut(metal).unwrap().charge = 1;
+    assert!(changed.models[0].is_stale(&changed));
+
+    let mut added = doc.clone();
+    let outside = added.add_atom("C", Point::new(100., 100.));
+    added.atom_mut(anchor).unwrap().centroid.push(outside);
+    assert!(added.models[0].is_stale(&added));
+
+    let mut missing = doc.clone();
+    missing.models[0].generated.as_mut().unwrap().sources[0] = None;
+    assert!(missing.models[0].is_stale(&missing));
+}
+
+#[test]
 fn copy_and_paste_remap_the_model_with_its_molecule() {
     let (doc, atoms, methane) = shown(Display::ThreeD);
     let part = editing::selection(&doc, &atoms);

@@ -1538,6 +1538,36 @@ pub fn stereo_changes(
         return Err(ScienceError::ModelMismatch);
     }
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+    let mut fixed = doc
+        .atoms
+        .iter()
+        .filter(|atom| {
+            atom.attachment == Some(crate::attachments::Kind::MultiCenter)
+                && atom.centroid.iter().all(|id| ids.contains(id))
+        })
+        .map(|atom| atom.id)
+        .peekable();
+    if fixed.peek().is_some() {
+        let members: HashSet<_> = ids.iter().copied().chain(fixed).collect();
+        let captured_stereo = doc.bonds.iter().any(|bond| {
+            members.contains(&bond.a)
+                && members.contains(&bond.b)
+                && (bond.stereo_authoritative
+                    || !bond.stereo_atoms.is_empty()
+                    || !bond.projection
+                        && bond
+                            .secondary_display
+                            .as_deref()
+                            .is_some_and(crate::bonds::is_stereo_marker))
+        });
+        // This bounded Cp/Cp* and hydride topology has no conventional tetrahedral
+        // or E/Z centres. Its ring wedges describe depth; semantic haptic anchors
+        // cannot enter the ordinary molecular stereo preparation below. Recognition
+        // refuses assigned atom/bond stereo, enhanced groups and signed bond marks.
+        if !captured_stereo && crate::models3d::coordination_topology(doc, members).is_some() {
+            return Ok(vec![]);
+        }
+    }
     let mut part = crate::editing::analysis_document(doc, &ids);
     part.models.clear();
     let molecule = crate::chemistry::document::prepare(&part)

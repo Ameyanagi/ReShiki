@@ -733,6 +733,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
+- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 Cp/Cp\* diruthenium hydride drawings.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
 - `crates/io/src/geometry/worker.rs`: Framed self-executable worker.

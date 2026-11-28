@@ -134,7 +134,7 @@ impl CalculationModel {
         &self.model.notes
     }
 
-    fn new(doc: &Document, mut model: models3d::Model3d, target: Option<usize>) -> Self {
+    pub(super) fn new(doc: &Document, mut model: models3d::Model3d, target: Option<usize>) -> Self {
         let mut previous = Vec::new();
         let mut position = None;
         for (index, old) in doc.models.iter().enumerate() {
@@ -170,6 +170,9 @@ impl CalculationModel {
         doc.models.retain(|old| !models_overlap(&self.model, old));
         let index = index.unwrap_or(doc.models.len());
         doc.models.insert(index, self.model.clone());
+        if self.previous.is_empty() && self.model.display == Display::Both {
+            models3d::set_display(doc, index, Display::Both);
+        }
         models3d::require_version(doc);
         true
     }

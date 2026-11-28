@@ -10,18 +10,21 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod tests;
 
-struct Ligand {
-    anchor: u64,
-    ring: Vec<u64>,
-    methyls: Vec<u64>,
-    hydrogens: Vec<(u64, u64)>,
+/// One fixed η5 Cp/Cp* face, in stable ring bond order.
+pub struct CoordinationLigand {
+    pub anchor: u64,
+    pub ring: Vec<u64>,
+    pub methyls: Vec<u64>,
+    /// Explicit hydrogen and its ring or methyl carbon parent.
+    pub hydrogens: Vec<(u64, u64)>,
 }
 
-struct Diagram {
-    metals: [u64; 2],
-    ligands: [Ligand; 2],
-    bridges: Vec<u64>,
-    terminals: [Vec<u64>; 2],
+/// A bounded two-metal Cp/Cp* hydride topology, without geometric assumptions.
+pub struct CoordinationTopology {
+    pub metals: [u64; 2],
+    pub ligands: [CoordinationLigand; 2],
+    pub bridges: Vec<u64>,
+    pub terminals: [Vec<u64>; 2],
     ids: HashSet<u64>,
 }
 
@@ -30,7 +33,7 @@ fn ligand(
     anchor: u64,
     metal: u64,
     adjacent: &HashMap<u64, Vec<u64>>,
-) -> Option<Ligand> {
+) -> Option<CoordinationLigand> {
     let point = doc.atom(anchor)?;
     if point.attachment != Some(Kind::MultiCenter) || point.centroid.len() != 5 {
         return None;
@@ -109,7 +112,7 @@ fn ligand(
     if !matches!(methyls.len(), 0 | 5) {
         return None;
     }
-    Some(Ligand {
+    Some(CoordinationLigand {
         anchor,
         ring,
         methyls,
@@ -117,14 +120,21 @@ fn ligand(
     })
 }
 
-fn recognize(doc: &Document, model: &Model3d) -> Option<Diagram> {
+fn recognize(doc: &Document, model: &Model3d) -> Option<CoordinationTopology> {
     if model.cell.is_some()
         || model.is_stale(doc)
         || model.geometry_sources().iter().any(Option::is_none)
     {
         return None;
     }
-    let ids: HashSet<_> = model.linked_ids(doc).into_iter().collect();
+    coordination_topology(doc, model.linked_ids(doc).into_iter().collect())
+}
+
+/// Recognize fixed η5 Cp/Cp* faces and their explicit metal hydrides in one
+/// selected component. Variable attachment target lists are never resolved.
+/// This is topology recognition; folded hydrogen counts and element-specific
+/// metric or electronic chemistry belong to the geometry caller.
+pub fn coordination_topology(doc: &Document, ids: HashSet<u64>) -> Option<CoordinationTopology> {
     let mut metals: Vec<_> = doc
         .atoms
         .iter()
@@ -226,7 +236,7 @@ fn recognize(doc: &Document, model: &Model3d) -> Option<Diagram> {
         }
     }
     bridges.sort_unstable();
-    Some(Diagram {
+    Some(CoordinationTopology {
         metals,
         ligands: ligands.try_into().ok()?,
         bridges,
@@ -275,7 +285,11 @@ fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
     side(a, b, c) * side(a, b, d) < 0. && side(c, d, a) * side(c, d, b) < 0.
 }
 
-fn projection(doc: &Document, model: &Model3d, diagram: &Diagram) -> Option<Projection> {
+fn projection(
+    doc: &Document,
+    model: &Model3d,
+    diagram: &CoordinationTopology,
+) -> Option<Projection> {
     // Work in the current physical view. This makes the screen direction a
     // property of XYZ/view, never of file atom order or a fixture identifier.
     let viewed: HashMap<_, _> = super::viewed(doc, model).into_iter().collect();

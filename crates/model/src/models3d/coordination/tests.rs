@@ -89,6 +89,94 @@ fn system(bridging: bool) -> (Document, Model3d) {
     system_with_ligands(bridging, ["Cp*"; 2])
 }
 
+#[test]
+fn haptic_stereo_check_accepts_projection_marks_and_retains_annotation_guards() {
+    for bridging in [true, false] {
+        let (mut doc, model) = system(bridging);
+        assert!(lay_out_coordination_diagram(&mut doc, &model));
+        let metal = doc
+            .atoms
+            .iter()
+            .find(|atom| atom.element == "Ru")
+            .unwrap()
+            .id;
+        let launch = crate::science::launch(&doc, metal, 0, 1).unwrap();
+        assert_eq!(
+            crate::science::stereo_changes(&doc, &launch.atoms, &launch.frame).unwrap(),
+            vec![]
+        );
+        let topology = recognize(&doc, &model).unwrap();
+        let ring = &topology.ligands[0].ring;
+        let edge = doc
+            .bonds
+            .iter()
+            .position(|bond| ring.contains(&bond.a) && ring.contains(&bond.b))
+            .unwrap();
+        for annotation in 0..6 {
+            let mut annotated = doc.clone();
+            match annotation {
+                0 => {
+                    annotated.bonds[edge].projection = false;
+                    annotated.bonds[edge].display = "wedge".into();
+                }
+                1 => {
+                    annotated.atom_mut(ring[0]).unwrap().stereo =
+                        Some(crate::document::AtomStereo {
+                            winding: "CW".into(),
+                            neighbors: ring[1..].to_vec(),
+                        });
+                }
+                2 => {
+                    annotated.atom_mut(ring[0]).unwrap().stereo_group =
+                        Some(crate::stereo_groups::StereoGroup {
+                            kind: crate::stereo_groups::Kind::And,
+                            number: 1,
+                        });
+                }
+                3 => {
+                    annotated.bonds[edge].stereo = Some("atrop_cw".into());
+                    annotated.bonds[edge].stereo_atoms = ring[2..4].to_vec();
+                }
+                4 => {
+                    annotated.bonds[edge].order = 2;
+                    annotated.bonds[edge].stereo_authoritative = true;
+                }
+                5 => {
+                    annotated.bonds[edge].projection = false;
+                    annotated.bonds[edge].display = "plain".into();
+                    annotated.bonds[edge].secondary_display = Some("wedge".into());
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                crate::science::stereo_changes(&annotated, &launch.atoms, &launch.frame).is_err(),
+                "stereo annotation {annotation} must keep the conservative review path"
+            );
+        }
+    }
+}
+
+#[test]
+fn swapping_fixed_haptic_ring_members_marks_generated_geometry_stale() {
+    let (mut doc, model) = system(true);
+    let mut generated = Model3d::new(
+        &doc,
+        model.atoms.clone(),
+        model.hydrogens.clone(),
+        ForceField::default(),
+    );
+    generated.linked_atoms = generated.chemistry_ids(&doc);
+    doc.models[0] = generated;
+    assert!(!doc.models[0].is_stale(&doc));
+    let topology = recognize(&doc, &model).unwrap();
+    let [first, second] = topology.ligands.map(|ligand| ligand.anchor);
+    let first_targets = doc.atom(first).unwrap().centroid.clone();
+    let second_targets = doc.atom(second).unwrap().centroid.clone();
+    doc.atom_mut(first).unwrap().centroid = second_targets;
+    doc.atom_mut(second).unwrap().centroid = first_targets;
+    assert!(doc.models[0].is_stale(&doc));
+}
+
 fn check_uniform_projection(doc: &Document, model: &Model3d) {
     let scale = doc.drawing_style.bond_length_world / 1.54;
     let physical: HashMap<_, _> = super::super::viewed(doc, model).into_iter().collect();

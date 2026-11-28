@@ -10,3 +10,5 @@ issues: []
   Native `.rsk` and figure exports retain the examples' appearance. Direct CDXML
   export currently rejects their non-stereochemical front-bond emphasis; the
   topology-only CDXML regression does not cover that appearance.
+
+- xTB can optimize a drawn Cp/Cp* diruthenium tetrahydride directly. Selecting either metal or a ligand selects one calculation target. ReShiki builds the 3D starting geometry from its ring attachments and bridging hydrogens.

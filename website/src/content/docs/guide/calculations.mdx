@@ -50,9 +50,9 @@ To start from the drawing, right-click the molecule and choose **Calculate (xTB)
   alt="Acetic acid and the lower part of the xTB calculation card: Method GFN2-xTB, Charge 0 and Unpaired electrons 0 from the drawing, Solvent None (gas phase), the note that no 3D model exists yet, Hold selected atoms fixed, and the open Advanced settings: Accuracy 1.0, Electronic temp. 300 K, Max SCF iterations 250, xtb 6.8 compatible, Threads Auto (8), Optimizer convergence Normal, and the Run (⌘R) button."
 />
 
-If the molecule has no 3D model yet, **Run** first makes one with MMFF94s (for structures MMFF94s cannot handle, such as many metal complexes, make or open a 3D model first); if the drawing changed since the model was made, it updates the model first. Either is its own Undo step. The 2D drawing never moves.
+**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki generates one with MMFF94s and keeps the 2D drawing in place. For supported diruthenium hydride drawings, it builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
 
-While it runs, the card shows the step, the energy change and the time, for example `Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s`, and the 3D model follows the optimization. **Cancel** stops at once and applies no xTB result (a [conformer search](/guide/calculation-conformers/) keeps the conformers already finished). A 3D model made or updated for this run stays; Undo reverses it.
+While it runs, the card shows the step, the energy change and the time, for example `Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s`, and the 3D model follows the optimization. **Cancel** stops the run. A [conformer search](/guide/calculation-conformers/) keeps the conformers already finished. A model generated with MMFF94s has its own Undo step. A starting model built from drawn metal coordination is saved with the completed calculation.
 
 ### Advanced settings
 
@@ -99,9 +99,13 @@ If you later change the molecule's atoms or bonds, its results stay readable but
 
 ## Metal complexes and bridging hydrides
 
-For a metal cluster, open a 3D structure with all its hydrides and check the
-charge and number of unpaired electrons before optimizing. **Opt + freq**
-also checks the local curvature of the optimized structure.
+For a diruthenium tetrahydride drawn with two Cp or Cp\* ligands, attach each
+Ru to all five ring carbons with a fixed ring-center attachment and draw each
+bridging H bonded to both Ru atoms. Select the cluster and press **Optimize**
+or **Opt + freq**. ReShiki uses the ring centers to position the ligands and
+sends the physical atoms, including the ligand hydrogens, to xTB. Check the
+charge and number of unpaired electrons before running. **Opt + freq** also
+checks the local curvature of the optimized structure.
 
 Suzuki’s diruthenium tetrahydride, (Cp\*Ru)₂(μ-H)₄, has four hydrogens
 bridging the same two Ru atoms. Each pentamethylcyclopentadienyl ring binds
