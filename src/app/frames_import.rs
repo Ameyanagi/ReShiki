@@ -1256,6 +1256,20 @@ pub(super) fn fold_model_hydrogens(
             },
         )
         .collect();
+    // Folding is optional. Keep the model's explicit atom mapping if the
+    // projected graph overlooked a centroid member or a bond to another object.
+    if doc
+        .atoms
+        .iter()
+        .flat_map(|atom| &atom.centroid)
+        .any(|id| parents.contains_key(id))
+        || doc.bonds.iter().any(|bond| {
+            (parents.contains_key(&bond.a) && !linked.contains(&bond.b))
+                || (parents.contains_key(&bond.b) && !linked.contains(&bond.a))
+        })
+    {
+        return;
+    }
     let current_attachments: HashSet<_> = doc
         .science
         .attachments

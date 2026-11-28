@@ -453,6 +453,32 @@ fn selected_model_hydrogen_folding_preserves_boundary_bonds_and_other_objects() 
 }
 
 #[test]
+fn hydrogen_folding_keeps_the_model_mapping_when_a_drawing_references_a_hydrogen() {
+    let (frame, _) =
+        qcread::read_xyz_geometry("3\nwater\nO 0 0 0\nH 0.97 0 0\nH -0.24 0.93 0\n").unwrap();
+    let (original, _) = drawing(&frame).unwrap();
+    let oxygen = original.atoms[0].id;
+    let hydrogen = original.atoms[1].id;
+    let mut with_centroid = original.clone();
+    reshiki::attachments::add(
+        &mut with_centroid,
+        &[oxygen, hydrogen],
+        reshiki::attachments::Kind::MultiCenter,
+    )
+    .unwrap();
+    let mut with_bond = original;
+    let outside = with_bond.add_atom("Ru", reshiki::document::Point::new(100., 0.));
+    with_bond.add_bond(outside, hydrogen, 1, "plain");
+
+    for mut doc in [with_centroid, with_bond] {
+        let before = doc.clone();
+        fold_calculation_hydrogens(&mut doc, &frame);
+        assert_eq!(doc, before);
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
 fn ensemble_uses_file_order_with_folded_hydrogens() {
     let text = "3\n -5.100000\nH 0.97 0 0\nO 0 0 0\nH -0.30 0.90 0\n\
                 3\n -5.000000\nH 0.96 0 0\nO 0 0 0\nH -0.24 0.93 0\n";
