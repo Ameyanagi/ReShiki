@@ -372,9 +372,9 @@ impl Ui {
     ) -> Vec<u8> {
         self.renderer.reset(self.bounds);
         // Independent reference: the fixture's real shifts use the approved
-        // 200→0 ppm axis, 16px margins and equal-height teal sticks. Rendering
-        // known ink with this backend includes subpixel coverage and its
-        // linear-light compositing instead of assuming an opaque center pixel.
+        // 200→0 ppm axis, 16px margins and equal-height teal sticks.
+        // Render known ink with this backend to include its subpixel coverage
+        // and color blending at the center pixel.
         let color = match theme {
             Theme::Light => Color::from_rgb8(19, 135, 116),
             Theme::Dark => Color::from_rgb8(120, 236, 217),
