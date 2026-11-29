@@ -42,7 +42,12 @@ function repositoryPath(file, href) {
   const target = decode(href.split(/[?#]/, 1)[0]);
   if (target.startsWith(mainBlob)) return path.posix.normalize(target.slice(mainBlob.length));
   if (!target || /^(?:[a-z][a-z\d+.-]*:|\/)/i.test(target)) return null;
-  return path.posix.join(path.posix.dirname(file), target);
+  // Release fragments are rendered in docs/changes-unreleased.md.
+  const directory = path.posix.dirname(file);
+  if (directory === "docs/changes/unreleased" && path.posix.basename(file) !== "README.md") {
+    return path.posix.join("docs", target);
+  }
+  return path.posix.join(directory, target);
 }
 
 function linkTargets(body) {
