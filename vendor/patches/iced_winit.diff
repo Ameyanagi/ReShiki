@@ -54,10 +54,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..77998d0
+index 0000000..0d03dbd
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/0.14/winit",
 +  "version": "0.14.1",
@@ -76,8 +76,9 @@ index 0000000..77998d0
 +    "src/window.rs": "ce13c18da33760b65fb3402300de8d31e24f4cb0fe4cc0beec5d0b195d8ffc28",
 +    "src/window/state.rs": "95482e880de39ce7ea0a7c9a200df2dd1c9ce8789e334736902061db23fb93c2"
 +  },
-+  "purpose": "Input methods in the browser build: winit 0.30's web backend implements none, so the page's composition events reach Iced's text widgets through this crate instead.",
++  "purpose": "Support browser input methods and canvas sizing, and display a high-contrast native drawing cursor on Windows.",
 +  "local_changes": [
++    "src/window/crosshair.rs, src/window.rs and src/lib.rs: use a native, DPI-scaled dark crosshair with a white outline for Windows precision drawing",
 +    "src/web_ime.rs (new, wasm32 only): on_input_method tells the page where a text widget's cursor is, or that none wants text; send queues winit Ime events from the page and wakes the window",
 +    "src/lib.rs: declare web_ime on wasm32; deliver the queued Ime events before each window event; register the window that send wakes",
 +    "src/lib.rs: on wasm32, size the canvas through CSSOM instead of a style attribute, which a strict Content-Security-Policy (style-src without 'unsafe-inline') blocks, leaving a 300x150 canvas",
@@ -87,7 +88,7 @@ index 0000000..77998d0
 +  ]
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index fe3269c..262cd1b 100644
+index fe3269c..17c3da8 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -29,6 +29,9 @@ pub use winit;
@@ -100,10 +101,25 @@ index fe3269c..262cd1b 100644
  mod error;
  mod proxy;
  mod window;
-@@ -203,6 +206,19 @@ where
+@@ -203,6 +206,34 @@ where
              window_id: winit::window::WindowId,
              event: winit::event::WindowEvent,
          ) {
++            #[cfg(windows)]
++            if let winit::event::WindowEvent::ScaleFactorChanged {
++                scale_factor, ..
++            } = &event
++            {
++                self.process_event(
++                    event_loop,
++                    Event::CrosshairChanged {
++                        window_id,
++                        cursor: window::drawing_crosshair(
++                            event_loop, *scale_factor,
++                        ),
++                    },
++                );
++            }
 +            // ReShiki patch: the page's input method events, before the
 +            // event that `web_ime::send` requested to deliver them.
 +            #[cfg(target_arch = "wasm32")]
@@ -120,7 +136,7 @@ index fe3269c..262cd1b 100644
              #[cfg(target_os = "windows")]
              let is_move_or_resize = matches!(
                  event,
-@@ -364,8 +380,10 @@ where
+@@ -364,8 +395,10 @@ where
                                          .canvas()
                                          .expect("Get window canvas");
  
@@ -133,7 +149,7 @@ index fe3269c..262cd1b 100644
                                          "display: block; width: 100%; height: 100%",
                                      );
  
-@@ -402,11 +420,17 @@ where
+@@ -402,11 +435,21 @@ where
                                      };
                                  }
  
@@ -148,10 +164,60 @@ index fe3269c..262cd1b 100644
                                      Event::WindowCreated {
                                          id,
 -                                        window: Arc::new(window),
++                                        #[cfg(windows)]
++                                        crosshair: window::drawing_crosshair(
++                                            event_loop, window.scale_factor(),
++                                        ),
 +                                        window,
                                          exit_on_close_request,
                                          make_visible: visible,
                                          on_open,
+@@ -467,11 +510,18 @@ where
+ enum Event<Message: 'static> {
+     WindowCreated {
+         id: window::Id,
++        #[cfg(windows)]
++        crosshair: winit::window::CustomCursor,
+         window: Arc<winit::window::Window>,
+         exit_on_close_request: bool,
+         make_visible: bool,
+         on_open: oneshot::Sender<window::Id>,
+     },
++    #[cfg(windows)]
++    CrosshairChanged {
++        window_id: winit::window::WindowId,
++        cursor: winit::window::CustomCursor,
++    },
+     EventLoopAwakened(winit::event::Event<Message>),
+     Exit,
+ }
+@@ -570,8 +620,17 @@ async fn run_instance<P>(
+         };
+ 
+         match event {
++            #[cfg(windows)]
++            Event::CrosshairChanged { window_id, cursor } => {
++                if let Some((_, window)) = window_manager.get_mut_alias(window_id)
++                {
++                    window.set_crosshair(cursor);
++                }
++            }
+             Event::WindowCreated {
+                 id,
++                #[cfg(windows)]
++                crosshair,
+                 window,
+                 exit_on_close_request,
+                 make_visible,
+@@ -668,6 +727,8 @@ async fn run_instance<P>(
+                     system_theme,
+                 );
+ 
++                #[cfg(windows)]
++                window.set_crosshair(crosshair);
+                 window.raw.set_theme(conversion::window_theme(
+                     window.state.theme_mode(),
+                 ));
 diff --git b/src/web_ime.rs b/src/web_ime.rs
 new file mode 100644
 index 0000000..16432b5
@@ -220,11 +286,108 @@ index 0000000..16432b5
 +        }
 +    });
 +}
+diff --git b/src/window/crosshair.rs b/src/window/crosshair.rs
+new file mode 100644
+index 0000000..d221822
+--- /dev/null
++++ b/src/window/crosshair.rs
+@@ -0,0 +1,39 @@
++use winit::event_loop::ActiveEventLoop;
++use winit::window::CustomCursor;
++
++// A native cursor follows the mouse independently of canvas redraws. Dark
++// arms with a light outline remain visible across paper, bonds and labels.
++pub(crate) fn drawing_crosshair(
++    event_loop: &ActiveEventLoop,
++    scale_factor: f64,
++) -> CustomCursor {
++    let scale = scale_factor.clamp(1.0, 8.0);
++    let arm = (8.0 * scale).round() as u16;
++    let gap = (2.5 * scale).round() as u16;
++    let half_stroke = (scale / 1.5).floor() as u16;
++    let outline = (0.75 * scale).round() as u16;
++    let center = arm + outline;
++    let size = center * 2 + 1;
++    let mut rgba = Vec::with_capacity(usize::from(size).pow(2) * 4);
++    for y in 0..size {
++        for x in 0..size {
++            let dx = x.abs_diff(center);
++            let dy = y.abs_diff(center);
++            let along = dx.max(dy);
++            let across = dx.min(dy);
++            let color = if (gap..=arm).contains(&along) && across <= half_stroke
++            {
++                [16, 16, 16, 255]
++            } else if along >= gap - outline && across <= half_stroke + outline
++            {
++                [255, 255, 255, 255]
++            } else {
++                [0, 0, 0, 0]
++            };
++            rgba.extend_from_slice(&color);
++        }
++    }
++    let source = CustomCursor::from_rgba(rgba, size, size, center, center)
++        .expect("square crosshair with a centered hotspot");
++    event_loop.create_custom_cursor(source)
++}
 diff --git a/src/window.rs b/src/window.rs
-index 24d6356..f552dec 100644
+index 24d6356..ef0c846 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -284,6 +284,10 @@ where
+@@ -1,4 +1,8 @@
+ mod state;
++#[cfg(windows)]
++mod crosshair;
++#[cfg(windows)]
++pub(crate) use crosshair::drawing_crosshair;
+ 
+ use state::State;
+ 
+@@ -79,6 +83,8 @@ where
+                 surface_version,
+                 renderer,
+                 mouse_interaction: mouse::Interaction::None,
++                #[cfg(windows)]
++                crosshair: None,
+                 redraw_at: None,
+                 preedit: None,
+                 ime_state: None,
+@@ -167,6 +173,8 @@ where
+     pub state: State<P>,
+     pub exit_on_close_request: bool,
+     pub mouse_interaction: mouse::Interaction,
++    #[cfg(windows)]
++    crosshair: Option<winit::window::CustomCursor>,
+     pub surface: C::Surface,
+     pub surface_version: u64,
+     pub renderer: P::Renderer,
+@@ -244,9 +252,24 @@ where
+         }
+     }
+ 
++    #[cfg(windows)]
++    pub fn set_crosshair(&mut self, cursor: winit::window::CustomCursor) {
++        if self.mouse_interaction == mouse::Interaction::Crosshair {
++            self.raw.set_cursor(cursor.clone());
++        }
++        self.crosshair = Some(cursor);
++    }
++
+     pub fn update_mouse(&mut self, interaction: mouse::Interaction) {
+         if interaction != self.mouse_interaction {
+             if let Some(icon) = conversion::mouse_interaction(interaction) {
++                #[cfg(windows)]
++                let icon = match (interaction, &self.crosshair) {
++                    (mouse::Interaction::Crosshair, Some(cursor)) => {
++                        winit::window::Cursor::Custom(cursor.clone())
++                    }
++                    _ => winit::window::Cursor::Icon(icon),
++                };
+                 self.raw.set_cursor(icon);
+ 
+                 if self.mouse_interaction == mouse::Interaction::Hidden {
+@@ -284,6 +307,10 @@ where
          }
  
          if self.ime_state != Some((cursor, purpose)) {
@@ -235,7 +398,7 @@ index 24d6356..f552dec 100644
              self.raw.set_ime_cursor_area(
                  LogicalPosition::new(cursor.x, cursor.y),
                  LogicalSize::new(cursor.width, cursor.height),
-@@ -296,6 +300,9 @@ where
+@@ -296,6 +323,9 @@ where
  
      fn disable_ime(&mut self) {
          if self.ime_state.is_some() {

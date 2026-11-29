@@ -12,14 +12,6 @@ use crate::canvas::{Edit, Gesture, Handle, MoleculeCanvas, Navigation, State, To
 use iced::widget::canvas::Action;
 use iced::{Event, Point, Rectangle, mouse};
 
-// The Windows precision-select crosshair can be almost white on white paper.
-// The normal Windows pointer keeps its system-configured contrast and size.
-const DRAWING_CURSOR: mouse::Interaction = if cfg!(windows) {
-    mouse::Interaction::Idle
-} else {
-    mouse::Interaction::Crosshair
-};
-
 impl MoleculeCanvas<'_> {
     pub(super) fn handle_event(
         &self,
@@ -259,7 +251,7 @@ impl MoleculeCanvas<'_> {
             }
         }
         if self.equipment_authoring.is_some() {
-            return DRAWING_CURSOR;
+            return mouse::Interaction::Crosshair;
         }
         if let Some(Gesture::Transform(drag)) = &state.gesture {
             return if matches!(drag.handle, Handle::Rotate) {
@@ -324,7 +316,7 @@ impl MoleculeCanvas<'_> {
                     return mouse::Interaction::Grab;
                 }
             }
-            return DRAWING_CURSOR;
+            return mouse::Interaction::Crosshair;
         }
         if self.tool == Tool::Tilt && cursor.is_over(bounds) {
             return if matches!(state.gesture, Some(Gesture::Tilt(_))) {
@@ -334,7 +326,7 @@ impl MoleculeCanvas<'_> {
             };
         }
         if self.tool == Tool::Erase && cursor.is_over(bounds) {
-            return DRAWING_CURSOR;
+            return mouse::Interaction::Crosshair;
         }
         if self.selected.len() == 1
             && let Some(p) = cursor.position_in(bounds)
@@ -360,7 +352,7 @@ impl MoleculeCanvas<'_> {
                         && a.nearest_shaft_point(p).2 < self.camera.world_len(PICK_RADIUS_PX)
                 })
             {
-                return DRAWING_CURSOR;
+                return mouse::Interaction::Crosshair;
             }
         }
         if cursor.is_over(bounds) {
@@ -392,7 +384,7 @@ impl MoleculeCanvas<'_> {
                 }
                 mouse::Interaction::default()
             } else {
-                DRAWING_CURSOR
+                mouse::Interaction::Crosshair
             }
         } else {
             mouse::Interaction::default()

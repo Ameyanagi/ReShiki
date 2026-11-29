@@ -2,6 +2,23 @@ use super::*;
 use iced::widget::canvas::Program;
 
 #[test]
+fn bond_tool_uses_a_precision_cursor_on_the_drawing() {
+    let doc = Document::default();
+    let mut canvas = chain_canvas(&doc, ChainMode::Straight);
+    canvas.tool = Tool::Bond(1);
+    let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
+    let state = State::default();
+    assert_eq!(
+        canvas.mouse_interaction(&state, bounds, mouse::Cursor::Available(bounds.center())),
+        mouse::Interaction::Crosshair
+    );
+    assert_eq!(
+        canvas.mouse_interaction(&state, bounds, mouse::Cursor::Unavailable),
+        mouse::Interaction::None
+    );
+}
+
+#[test]
 fn bracket_superscript_hit_uses_the_documents_text_size() {
     let mut doc = Document::default();
     doc.drawing_style.font_size_pt = 60.;
