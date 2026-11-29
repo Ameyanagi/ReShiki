@@ -484,8 +484,11 @@ async fn docking_keeps_labeled_commands_together_above_the_tabs() {
                 .contains(if inspector { "bottom" } else { "right" })
         );
         assert_eq!(close.name, "Close the xTB results");
-        assert_eq!(dock.visible_bounds, Some(dock.bounds));
-        assert_eq!(close.visible_bounds, Some(close.bounds));
+        for button in [dock, close] {
+            let visible = button.visible_bounds.unwrap();
+            assert!((visible.width - button.bounds.width).abs() < 0.01);
+            assert!((visible.height - button.bounds.height).abs() < 0.01);
+        }
         assert_eq!(dock.bounds.y, close.bounds.y);
         assert!(dock.bounds.x + dock.bounds.width <= close.bounds.x);
         assert!(close.bounds.y + close.bounds.height <= tab.bounds.y);

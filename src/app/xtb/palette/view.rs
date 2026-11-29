@@ -9,7 +9,8 @@ use crate::app::inspector::card;
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
-    Column, Space, button, canvas, checkbox, column, container, row, scrollable, text, tooltip,
+    Column, Space, button, canvas, checkbox, column, container, responsive, row, scrollable, text,
+    tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -316,11 +317,14 @@ impl App {
                 .height(Length::Fill)
                 .into()
         };
-        Some(
-            dock.push(middle)
-                .push(self.xtb_footer(&shown, view, inspector))
-                .into(),
-        )
+        let footer = if inspector {
+            self.xtb_footer(&shown, view, None)
+        } else {
+            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width)))
+                .height(Length::Shrink)
+                .into()
+        };
+        Some(dock.push(middle).push(footer).into())
     }
 
     /// The result title, tabs with `view` chosen, and dock commands.
@@ -721,8 +725,9 @@ impl App {
         &'a self,
         shown: &Shown<'a>,
         view: View,
-        inspector: bool,
+        bottom_width: Option<f32>,
     ) -> Element<'a, Message> {
+        let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
         let command = |id, name, label| {
             reshiki::accessibility::button(
@@ -819,25 +824,27 @@ impl App {
             // adds the source file and the reopen action here.
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
-        if inspector {
+        let Some(width) = bottom_width else {
             return column![actions.wrap(), sizes.wrap()]
                 .spacing(6)
                 .extend(note)
                 .into();
-        }
-        // Reserve both action lines on every tab so switching tabs cannot move the dock.
+        };
+        // The Summary commands need two lines in a narrow dock. Reserve the
+        // same space on its other tabs without taking a row from a wide table.
+        let action_height = if width < 760. && view != View::Path {
+            2. * FOOTER_LINE_HEIGHT + 4.
+        } else {
+            FOOTER_LINE_HEIGHT
+        };
         let main = column![
             container(actions.wrap().vertical_spacing(4))
                 .width(Length::Fill)
-                .center_y(if view == View::Path {
-                    FOOTER_LINE_HEIGHT
-                } else {
-                    2. * FOOTER_LINE_HEIGHT + 4.
-                })
+                .center_y(action_height)
                 .clip(true),
             container(sizes)
                 .width(Length::Fill)
-                .center_y(FOOTER_LINE_HEIGHT)
+                .padding([2, 0])
                 .clip(true),
         ]
         .spacing(4);
