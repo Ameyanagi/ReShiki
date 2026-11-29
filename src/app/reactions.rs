@@ -366,7 +366,7 @@ impl App {
         Task::none()
     }
     pub(super) fn reactions_inspector(&self) -> Element<'_, Message> {
-        use super::workspace::{command, muted_text, panel};
+        use super::workspace::{command, muted_text};
         let ready = self
             .reaction_arrow()
             .and_then(|arrow| self.tab.doc.reactions.iter().find(|r| r.arrow == arrow))
@@ -382,7 +382,7 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        container(column![
+        column![
             container(
                 column![
                     command("‹ Properties", Message::Inspector(InspectorTab::Properties)),
@@ -413,10 +413,7 @@ impl App {
                 .spacing(7)
             )
             .padding(16),
-        ])
-        .width(320)
-        .height(Length::Fill)
-        .style(panel)
+        ]
         .into()
     }
     pub(super) fn reactions_panel(&self) -> Element<'_, Message> {

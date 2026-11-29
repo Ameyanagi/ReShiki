@@ -6,7 +6,7 @@ use super::*;
 fn every_inspector_tab_has_the_same_width() {
     use InspectorTab as T;
     let (mut app, _) = App::new();
-    let widths: Vec<_> = [
+    let tabs = [
         T::Reactions,
         T::DrawingStyle,
         T::ThemeGenerator,
@@ -17,17 +17,26 @@ fn every_inspector_tab_has_the_same_width() {
         T::Predict,
         T::Labels,
         T::Templates,
+        T::Equipment,
+        T::Icons,
         T::Import,
         T::Names,
         T::Export,
-    ]
-    .into_iter()
-    .map(|tab| {
-        app.inspector_tab = tab;
-        app.inspector_width()
-    })
-    .collect();
-    assert!(widths.iter().all(|&width| width == 320.), "{widths:?}");
+        T::Versions,
+    ];
+    assert_eq!(app.inspector_width(), 320.);
+    for width in [260., 320., 480.] {
+        app.resize_inspector(width);
+        for tab in tabs {
+            app.inspector_tab = tab;
+            assert_eq!(app.inspector_width(), width, "{tab:?}");
+            assert_eq!(
+                app.inspector().as_widget().size().width,
+                Length::Fixed(width),
+                "{tab:?}"
+            );
+        }
+    }
 }
 
 /// The atom buttons the window shows without scrolling at the default size.

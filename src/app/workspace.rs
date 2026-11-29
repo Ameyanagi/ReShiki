@@ -2112,7 +2112,7 @@ impl App {
 
     fn inspector(&self) -> Element<'_, Message> {
         if self.inspector_tab == InspectorTab::Reactions {
-            return self.reactions_inspector();
+            return self.inspector_frame(self.reactions_inspector());
         }
         if self.inspector_tab == InspectorTab::DrawingStyle {
             return self.inspector_frame(self.drawing_style_panel());
