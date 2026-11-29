@@ -533,6 +533,86 @@ mod app {
         (doc, ids, frame, result)
     }
 
+    #[tokio::test]
+    #[ignore = "Opt-in renderer bounds for the resizable inspector"]
+    async fn stereo_assignment_is_visible_at_minimum_and_wide_inspector_widths() {
+        use iced::advanced::{
+            renderer::Headless,
+            widget::{Id, Operation, operation::black_box},
+        };
+        use iced::{Rectangle, Size};
+
+        #[derive(Default)]
+        struct Cells(Vec<(String, Rectangle)>);
+        impl Operation for Cells {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, value: &str) {
+                if matches!(value, "1" | "S/R") {
+                    self.0.push((value.to_owned(), bounds));
+                }
+            }
+        }
+
+        let (doc, ids, frame, mut result) = chiral_ensemble(false);
+        let mut app = App::new().0;
+        app.tab.doc = doc;
+        let launch = reshiki::science::launch(&app.tab.doc, ids[0], 0, 1).unwrap();
+        result.input_frame = Some(launch.frame.hash());
+        reshiki::science::attach(&mut app.tab.doc, &launch, vec![frame], result).unwrap();
+        app.xtb_show_result(&app.tab.doc.science.results[0].result.clone());
+        let size = Size::new(1440., 1100.);
+        let _ = app.update(Message::WindowSize(size));
+        let mut renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            None,
+        )
+        .await
+        .unwrap();
+        for width in [260., 480.] {
+            app.resize_inspector(width);
+            let mut ui = iced_runtime::UserInterface::build(
+                app.view(),
+                size,
+                Default::default(),
+                &mut renderer,
+            );
+            let mut controls = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+            ui.operate(&renderer, &mut black_box(&mut controls));
+            let row = controls
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|n| n.id == "xtb-conformer-0")
+                .unwrap()
+                .visible_bounds
+                .expect("first conformer should be on screen");
+            let mut cells = Cells::default();
+            ui.operate(&renderer, &mut cells);
+            let cell = |label| {
+                cells
+                    .0
+                    .iter()
+                    .find(|(s, r)| s == label && row.contains(r.center()))
+                    .unwrap()
+                    .1
+            };
+            let rank = cell("1");
+            let stereo = cell("S/R");
+            assert!(
+                stereo.width >= 35. && stereo.is_within(&row),
+                "{width}: {stereo:?} in {row:?}"
+            );
+            if width == 260. {
+                assert!(stereo.y >= rank.y + rank.height);
+            } else {
+                assert!(stereo.y < rank.y + rank.height && stereo.x > rank.x);
+            }
+        }
+    }
+
     #[test]
     fn mirror_pairs_keep_their_steps_for_preview_overlay_and_use() {
         use super::super::view::stereo_text;

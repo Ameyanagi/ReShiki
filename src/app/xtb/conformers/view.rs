@@ -352,7 +352,13 @@ impl App {
         let result = &shown.stored.result;
         let unit = self.appearance.energy_unit;
         let field = super::start_field(result).filter(|_| !inspector);
-        let headers = headers(result, inspector, unit);
+        // Below this width, the three numeric columns leave too little space
+        // for a stereo assignment. Give it the full width of its own row.
+        let stacked_stereo = inspector && self.inspector_width() < 360.;
+        let mut headers = headers(result, inspector, unit);
+        if stacked_stereo {
+            headers.pop();
+        }
         let cell = |content: String, width: Length| {
             text(content)
                 .size(12)
@@ -396,8 +402,14 @@ impl App {
                 .into_iter()
                 .zip(&headers)
                 .map(|(value, (_, width))| cell(value, *width).into()))
-            .push(stereo_cell)
             .spacing(8);
+            let cells: Element<'_, Message> = if stacked_stereo {
+                let assignment =
+                    row![text("Stereo").size(11).style(muted_text), stereo_cell].spacing(6);
+                column![cells, assignment].spacing(2).into()
+            } else {
+                cells.push(stereo_cell).into()
+            };
             reshiki::accessibility::button(format!("xtb-conformer-{}", r.step), name, cells)
                 .padding([1, 8])
                 .width(Length::Fill)

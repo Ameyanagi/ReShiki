@@ -1206,13 +1206,12 @@ async fn manual_paper_layers_match_captured_baseline() {
 
 #[cfg(windows)]
 #[tokio::test]
-#[ignore = "Windows canvas antialiasing; requires a headless renderer"]
+#[ignore = "Windows GPU canvas antialiasing; requires a WGPU adapter"]
 async fn windows_half_pixel_bond_edges_keep_their_contrast() {
-    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
     let mut renderer =
-        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), backend.as_deref())
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
             .await
-            .expect("Headless renderer");
+            .expect("The Windows bond contrast test requires WGPU");
     let bounds = Rectangle::with_size(iced::Size::new(16., 16.));
     renderer.reset(bounds);
     let mut frame = layered::Frame::new(&renderer, bounds.size());
