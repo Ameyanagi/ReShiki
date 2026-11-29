@@ -5,6 +5,7 @@ use iced::advanced::widget::{Id, Operation, operation::Scrollable};
 
 #[derive(Default, Debug)]
 struct Bounds {
+    status: Option<Rectangle>,
     dock: Option<Rectangle>,
     body: Option<Rectangle>,
     failure_body: Option<(Rectangle, Rectangle)>,
@@ -19,6 +20,8 @@ impl Operation for Bounds {
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
         if id == Some(&Id::from("xtb-results-bottom")) {
             self.dock = Some(bounds);
+        } else if id == Some(&Id::from("status-bar")) {
+            self.status = Some(bounds);
         }
     }
 
@@ -68,6 +71,7 @@ fn act(app: &mut App, action: palette::Action) {
 }
 
 fn window(app: &mut App, size: Size) {
+    app.xtb.dock.inspector = false;
     let event = iced::window::Event::Opened {
         position: None,
         size,
@@ -158,7 +162,9 @@ async fn bottom_results_palette_stays_within_40_percent_of_the_window() {
                         dock.height <= size.height * 0.4 + 0.1,
                         "{name} {size:?} {view:?} stale {stale}: {bounds:?}"
                     );
-                    assert!(dock.y >= 0. && dock.y + dock.height <= size.height + 0.1);
+                    let status = bounds.status.expect("window status bar");
+                    assert!((dock.y + dock.height - status.y).abs() < 1.);
+                    assert!((status.y + status.height - size.height).abs() < 1.);
                     assert!(body.height >= 60.);
                     if size.height == 900. {
                         assert_eq!(dock.height, 360., "{view:?}: {bounds:?}");

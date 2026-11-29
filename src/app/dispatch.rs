@@ -30,6 +30,7 @@ impl App {
             | Message::ModifiersChanged(_)
             | Message::ReactionBondHover(..)
             | Message::WindowSize(_)
+            | Message::ResizeInspector(_)
             | Message::CopyFrame(_)
             | Message::Assistant(_)
             | Message::Updates(_)

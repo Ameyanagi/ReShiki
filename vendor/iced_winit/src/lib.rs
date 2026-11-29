@@ -206,6 +206,21 @@ where
             window_id: winit::window::WindowId,
             event: winit::event::WindowEvent,
         ) {
+            #[cfg(windows)]
+            if let winit::event::WindowEvent::ScaleFactorChanged {
+                scale_factor, ..
+            } = &event
+            {
+                self.process_event(
+                    event_loop,
+                    Event::CrosshairChanged {
+                        window_id,
+                        cursor: window::drawing_crosshair(
+                            event_loop, *scale_factor,
+                        ),
+                    },
+                );
+            }
             // ReShiki patch: the page's input method events, before the
             // event that `web_ime::send` requested to deliver them.
             #[cfg(target_arch = "wasm32")]
@@ -430,6 +445,10 @@ where
                                     event_loop,
                                     Event::WindowCreated {
                                         id,
+                                        #[cfg(windows)]
+                                        crosshair: window::drawing_crosshair(
+                                            event_loop, window.scale_factor(),
+                                        ),
                                         window,
                                         exit_on_close_request,
                                         make_visible: visible,
@@ -491,10 +510,17 @@ where
 enum Event<Message: 'static> {
     WindowCreated {
         id: window::Id,
+        #[cfg(windows)]
+        crosshair: winit::window::CustomCursor,
         window: Arc<winit::window::Window>,
         exit_on_close_request: bool,
         make_visible: bool,
         on_open: oneshot::Sender<window::Id>,
+    },
+    #[cfg(windows)]
+    CrosshairChanged {
+        window_id: winit::window::WindowId,
+        cursor: winit::window::CustomCursor,
     },
     EventLoopAwakened(winit::event::Event<Message>),
     Exit,
@@ -594,8 +620,17 @@ async fn run_instance<P>(
         };
 
         match event {
+            #[cfg(windows)]
+            Event::CrosshairChanged { window_id, cursor } => {
+                if let Some((_, window)) = window_manager.get_mut_alias(window_id)
+                {
+                    window.set_crosshair(cursor);
+                }
+            }
             Event::WindowCreated {
                 id,
+                #[cfg(windows)]
+                crosshair,
                 window,
                 exit_on_close_request,
                 make_visible,
@@ -692,6 +727,8 @@ async fn run_instance<P>(
                     system_theme,
                 );
 
+                #[cfg(windows)]
+                window.set_crosshair(crosshair);
                 window.raw.set_theme(conversion::window_theme(
                     window.state.theme_mode(),
                 ));

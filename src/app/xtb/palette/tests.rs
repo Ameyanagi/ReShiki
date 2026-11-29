@@ -114,7 +114,7 @@ fn a_finished_run_opens_the_palette_and_the_card_defers_to_it() {
         ["Total energy", "HOMO–LUMO gap", "Optimization"]
     );
     assert!(matches!(app.tab.xtb.outcome, Some(Outcome::Done { .. })));
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
 
     palette(&mut app, Action::CopyMethods);
     assert_eq!(
@@ -131,10 +131,10 @@ fn a_finished_run_opens_the_palette_and_the_card_defers_to_it() {
     palette(&mut app, Action::Show);
     assert!(app.xtb_palette_visible());
 
-    // Docked in the inspector, the bottom dock is empty.
+    // Move the results out of their default inspector card.
     palette(&mut app, Action::Dock);
-    assert!(app.xtb_bottom_palette().is_none());
-    assert!(app.xtb_inspector_palette().is_some());
+    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_none());
     assert_eq!(app.inspector_tab, crate::app::InspectorTab::Predict);
 }
 
@@ -442,6 +442,68 @@ fn hidden_abbreviation_members_wait_for_expansion_to_get_charges() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in renderer bounds for both result docks"]
+async fn docking_keeps_labeled_commands_together_above_the_tabs() {
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::{Rectangle, Size};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    for inspector in [true, false, true] {
+        assert_eq!(app.xtb.dock.inspector, inspector);
+        let (view, width) = if inspector {
+            (app.xtb_inspector_palette().unwrap(), 240.)
+        } else {
+            (app.xtb_bottom_palette().unwrap(), 1040.)
+        };
+        let size = Size::new(width, 900.);
+        let mut ui =
+            iced_runtime::UserInterface::build(view, size, Default::default(), &mut renderer);
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        let node = |id| {
+            collect
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+        };
+        let dock = node("xtb-results-dock");
+        let close = node("xtb-results-close");
+        let tab = node("xtb-results-summary");
+        assert!(
+            dock.name
+                .contains(if inspector { "bottom" } else { "right" })
+        );
+        assert_eq!(close.name, "Close the xTB results");
+        for button in [dock, close] {
+            let visible = button.visible_bounds.unwrap();
+            assert!((visible.width - button.bounds.width).abs() < 0.01);
+            assert!((visible.height - button.bounds.height).abs() < 0.01);
+        }
+        assert_eq!(dock.bounds.y, close.bounds.y);
+        assert!(dock.bounds.x + dock.bounds.width <= close.bounds.x);
+        assert!(close.bounds.y + close.bounds.height <= tab.bounds.y);
+        assert!((width - close.bounds.x - close.bounds.width) <= 17.);
+        if !inspector {
+            let collapse = node("xtb-results-collapse");
+            assert!(dock.bounds.x + dock.bounds.width <= collapse.bounds.x);
+            assert!(collapse.bounds.x + collapse.bounds.width <= close.bounds.x);
+        }
+        drop(ui);
+        palette(&mut app, Action::Dock);
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in layout check. Use --features iced/tiny-skia without a GPU"]
 async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
     use iced::advanced::{
@@ -506,6 +568,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
             View::available(&app.xtb_shown().unwrap().stored.result),
             expected
         );
+        app.xtb.dock.inspector = false;
         let mut roomy_actions = None;
         for size in [
             Size::new(1280., 820.),
@@ -632,6 +695,7 @@ fn palette_status_clears_on_tab_switch_and_preserves_other_feedback() {
 #[test]
 fn returning_to_a_document_keeps_its_expanded_palette_in_a_short_window() {
     let (mut app, _) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
     let _ = app.update(Message::WindowSize(iced::Size::new(1040., 712.)));
     event(&mut app, optimized(&START, &MOVED));
     assert!(app.tab.xtb.palette.collapsed);
@@ -674,7 +738,7 @@ fn a_reopened_light_optfreq_result_shows_the_vibrations_tab() {
         );
     }
     palette(&mut reopened, Action::View(View::Vibrations));
-    assert!(reopened.xtb_bottom_palette().is_some());
+    assert!(reopened.xtb_inspector_palette().is_some());
 }
 
 #[test]
@@ -751,7 +815,7 @@ fn selecting_a_molecule_without_results_hides_the_other_molecules_result() {
     assert!(app.xtb_outcome().is_none());
     assert!(app.xtb_shown().is_none());
     assert!(
-        app.xtb_bottom_palette().is_some(),
+        app.xtb_inspector_palette().is_some(),
         "the open palette stays visible"
     );
     assert!(app.xtb_step().is_none());
@@ -853,6 +917,7 @@ fn an_edit_greys_the_results_undo_restores_them_and_recalculate_reruns() {
 #[test]
 fn the_floating_notice_yields_to_the_visible_stale_result_banner() {
     let (mut app, o) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
     event(&mut app, optimized(&START, &MOVED));
     edit(&mut app, o);
     app.tab.selected = vec![o];

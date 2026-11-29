@@ -1,4 +1,8 @@
 mod state;
+#[cfg(windows)]
+mod crosshair;
+#[cfg(windows)]
+pub(crate) use crosshair::drawing_crosshair;
 
 use state::State;
 
@@ -79,6 +83,8 @@ where
                 surface_version,
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
+                #[cfg(windows)]
+                crosshair: None,
                 redraw_at: None,
                 preedit: None,
                 ime_state: None,
@@ -167,6 +173,8 @@ where
     pub state: State<P>,
     pub exit_on_close_request: bool,
     pub mouse_interaction: mouse::Interaction,
+    #[cfg(windows)]
+    crosshair: Option<winit::window::CustomCursor>,
     pub surface: C::Surface,
     pub surface_version: u64,
     pub renderer: P::Renderer,
@@ -244,9 +252,24 @@ where
         }
     }
 
+    #[cfg(windows)]
+    pub fn set_crosshair(&mut self, cursor: winit::window::CustomCursor) {
+        if self.mouse_interaction == mouse::Interaction::Crosshair {
+            self.raw.set_cursor(cursor.clone());
+        }
+        self.crosshair = Some(cursor);
+    }
+
     pub fn update_mouse(&mut self, interaction: mouse::Interaction) {
         if interaction != self.mouse_interaction {
             if let Some(icon) = conversion::mouse_interaction(interaction) {
+                #[cfg(windows)]
+                let icon = match (interaction, &self.crosshair) {
+                    (mouse::Interaction::Crosshair, Some(cursor)) => {
+                        winit::window::Cursor::Custom(cursor.clone())
+                    }
+                    _ => winit::window::Cursor::Icon(icon),
+                };
                 self.raw.set_cursor(icon);
 
                 if self.mouse_interaction == mouse::Interaction::Hidden {

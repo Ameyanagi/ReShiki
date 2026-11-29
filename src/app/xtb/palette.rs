@@ -1,5 +1,5 @@
-//! The xTB results palette: docked under the status bar like NMR (or in the
-//! inspector), with result tabs, the stale banner, energy labels,
+//! The xTB results palette: docked in the inspector or above the status
+//! bar, with result tabs, the stale banner, energy labels,
 //! "Saved in file" and the large-results question on Save.
 use super::results::{self, RunInfo, View};
 use super::{Request, is, state, ts};
@@ -52,9 +52,15 @@ pub(crate) enum Action {
 }
 
 /// The window's palette placement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Dock {
     pub inspector: bool,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self { inspector: true }
+    }
 }
 
 /// One document's palette.
@@ -349,6 +355,7 @@ impl App {
         palette.collapsed = false;
         palette.previous = false;
         palette.view = View::Path;
+        self.xtb_reveal_results_dock();
         true
     }
 
@@ -464,6 +471,17 @@ impl App {
     pub(in crate::app) fn xtb_show_result(&mut self, result: &Arc<CalcResult>) {
         self.xtb_follow_result(result);
         self.xtb_palette_opened();
+        self.xtb_reveal_results_dock();
+    }
+
+    pub(in crate::app) fn xtb_reveal_results_dock(&mut self) {
+        if self.xtb.dock.inspector && self.tabs.temporary_depth == 0 {
+            let old_width = self.inspector_width();
+            self.xtb.page = super::Page::Xtb;
+            self.inspector_open = true;
+            self.inspector_tab = crate::app::InspectorTab::Predict;
+            self.expect_inspector_width_change(old_width);
+        }
     }
 
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
@@ -553,7 +571,7 @@ impl App {
             })
     }
 
-    fn xtb_palette_has_failure(&self) -> bool {
+    pub(super) fn xtb_palette_has_failure(&self) -> bool {
         let shown = self.xtb_shown();
         self.xtb_palette_failure(self.xtb_palette_arrow(shown.as_ref()))
             .is_some()
@@ -865,6 +883,7 @@ impl App {
                 if self.xtb_palette_failure(reaction).is_some() {
                     self.tab.xtb.palette.open = true;
                     self.tab.xtb.palette.collapsed = false;
+                    self.xtb_reveal_results_dock();
                 }
                 let result = self
                     .xtb_newest()
@@ -886,16 +905,12 @@ impl App {
             }
             Action::Previous => self.tab.xtb.palette.previous = !self.tab.xtb.palette.previous,
             Action::Dock => {
-                let old_width = self.inspector_width();
                 self.xtb.dock.inspector = !self.xtb.dock.inspector;
                 if self.xtb.dock.inspector {
-                    self.inspector_open = true;
-                    self.inspector_tab = crate::app::InspectorTab::Predict;
-                    self.xtb.page = super::Page::Xtb;
+                    self.xtb_reveal_results_dock();
                 } else {
                     self.xtb_palette_opened();
                 }
-                self.expect_inspector_width_change(old_width);
             }
             Action::View(view) => {
                 if let Some((_, shown)) = self.xtb_shown_entry()

@@ -983,6 +983,7 @@ mod presentation_tests {
     async fn production_path_view_uses_the_refined_marker_and_activates_saved_images() {
         let ui = ViewHarness::new().await;
         let mut app = path_app(result());
+        app.xtb.dock.inspector = false;
         let snapshot = ui.inspect(app.xtb_bottom_palette().expect("open Path palette"));
         assert!(snapshot.semantics.duplicate_ids.is_empty());
         assert!(profile(&snapshot).name.contains("TS‡ 26.5 kcal/mol"));
@@ -1063,7 +1064,7 @@ mod presentation_tests {
         }
         for result in failures {
             let app = path_app(result);
-            let snapshot = ui.inspect(app.xtb_bottom_palette().expect("failed Path palette"));
+            let snapshot = ui.inspect(app.xtb_inspector_palette().expect("failed Path palette"));
             assert!(!profile(&snapshot).name.contains("TS‡"));
             assert!(
                 snapshot

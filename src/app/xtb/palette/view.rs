@@ -4,10 +4,13 @@ use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
 use super::super::{Action as XtbAction, Failed, state};
 use super::{Action, Shown};
-use crate::app::workspace::{accessible_command, control, muted_text, panel};
+use crate::app::icons::{Glyph, Icon};
+use crate::app::inspector::card;
+use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
-    Column, Space, button, canvas, checkbox, column, container, row, scrollable, text,
+    Column, Space, button, canvas, checkbox, column, container, responsive, row, scrollable, text,
+    tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -27,6 +30,28 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
 
 fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Palette(action))
+}
+
+fn header_command(
+    id: &'static str,
+    (icon, label, hint): (Icon, &'static str, &'static str),
+    action: Action,
+    expanded: Option<bool>,
+) -> Element<'static, Message> {
+    let content = row![
+        canvas(Glyph(icon, true)).width(24).height(24),
+        text(label).size(12),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    let mut button = reshiki::accessibility::button(id, hint, content)
+        .padding([2, 5])
+        .style(crate::appearance::secondary)
+        .on_press(send(action));
+    if let Some(expanded) = expanded {
+        button = button.expanded(expanded);
+    }
+    hover_hint(button, hint, tooltip::Position::Bottom).into()
 }
 
 /// A checkbox whose label can change, such as "Keep full results (+84 KB)".
@@ -88,7 +113,7 @@ fn greyed(stale: bool) -> impl Fn(&Theme) -> text::Style {
 }
 
 impl App {
-    /// The palette under the status bar, when it is docked there.
+    /// The bottom palette sits immediately above the window's status bar.
     pub(in crate::app) fn xtb_bottom_palette(&self) -> Option<Element<'_, Message>> {
         if self.xtb.dock.inspector {
             return None;
@@ -108,22 +133,29 @@ impl App {
             )
         };
         Some(
-            container(content)
-                .id("xtb-results-bottom")
-                .padding([10, 16])
-                .width(Length::Fill)
-                .height(height)
-                .style(panel)
-                .into(),
+            container(card(container(content).padding(10).height(
+                if self.tab.xtb.palette.collapsed {
+                    Length::Shrink
+                } else {
+                    Length::Fill
+                },
+            )))
+            .id("xtb-results-bottom")
+            .padding([4, 6])
+            .width(Length::Fill)
+            .height(height)
+            .style(panel)
+            .into(),
         )
     }
 
-    /// The palette docked in the inspector, below the Calculate card.
+    /// Results use the same surface and padding as the other inspector cards.
     pub(in crate::app) fn xtb_inspector_palette(&self) -> Option<Element<'_, Message>> {
         if !self.xtb.dock.inspector {
             return None;
         }
         self.xtb_palette_content(true)
+            .map(|content| card(container(content).padding(10)))
     }
 
     fn xtb_palette_content(&self, inspector: bool) -> Option<Element<'_, Message>> {
@@ -285,11 +317,14 @@ impl App {
                 .height(Length::Fill)
                 .into()
         };
-        Some(
-            dock.push(middle)
-                .push(self.xtb_footer(&shown, view, inspector))
-                .into(),
-        )
+        let footer = if inspector {
+            self.xtb_footer(&shown, view, None)
+        } else {
+            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width)))
+                .height(Length::Shrink)
+                .into()
+        };
+        Some(dock.push(middle).push(footer).into())
     }
 
     /// The result title, tabs with `view` chosen, and dock commands.
@@ -300,6 +335,7 @@ impl App {
         view: View,
         inspector: bool,
     ) -> Element<'_, Message> {
+        let has_tabs = !views.is_empty();
         let tabs = row(views.into_iter().map(|choice| {
             let active = choice == view;
             reshiki::accessibility::button(
@@ -314,50 +350,51 @@ impl App {
             .into()
         }))
         .spacing(4);
-        let collapsed = self.tab.xtb.palette.collapsed && !inspector;
-        let mut header = row![text(title).size(14), tabs]
-            .spacing(14)
-            .align_y(Alignment::Center);
-        if !inspector {
-            header = header.push(Space::new().width(Length::Fill));
-        }
-        header = header.push(
-            accessible_command(
-                "xtb-results-dock",
-                if inspector {
-                    "Dock the xTB results at the bottom"
-                } else {
-                    "Dock the xTB results in the inspector"
-                },
-                if inspector {
-                    "Dock bottom"
-                } else {
-                    "Dock right"
-                },
-            )
-            .on_press(send(Action::Dock)),
-        );
-        if !inspector {
-            header = header.push(
-                accessible_command(
-                    "xtb-results-collapse",
-                    "Show or hide the xTB results",
-                    if collapsed { "Expand" } else { "Collapse" },
+        let dock = header_command(
+            "xtb-results-dock",
+            if inspector {
+                (
+                    Icon::DockBottom,
+                    "Dock bottom",
+                    "Dock the xTB results at the bottom",
                 )
-                .expanded(!collapsed)
-                .on_press(send(Action::Collapse)),
-            );
-        }
-        header = header.push(
-            accessible_command("xtb-results-close", "Close the xTB results", "Close")
-                .on_press(send(Action::Close)),
+            } else {
+                (
+                    Icon::DockRight,
+                    "Dock right",
+                    "Dock the xTB results in the right inspector",
+                )
+            },
+            Action::Dock,
+            None,
         );
-        // The inspector is narrow: its commands wrap below the tabs.
-        if inspector {
-            header.wrap().vertical_spacing(6).into()
-        } else {
-            header.into()
+        let mut actions = row([dock]).spacing(4);
+        if !inspector {
+            let collapsed = self.tab.xtb.palette.collapsed;
+            actions = actions.push(header_command(
+                "xtb-results-collapse",
+                if collapsed {
+                    (Icon::ChevronUp, "Expand", "Expand the xTB results")
+                } else {
+                    (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
+                },
+                Action::Collapse,
+                Some(!collapsed),
+            ));
         }
+        actions = actions.push(header_command(
+            "xtb-results-close",
+            (Icon::Close, "Close", "Close the xTB results"),
+            Action::Close,
+            None,
+        ));
+        let heading = row![text(title).size(13).width(Length::Fill), actions]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        column![heading]
+            .extend(has_tabs.then(|| tabs.wrap().vertical_spacing(4).into()))
+            .spacing(6)
+            .into()
     }
 
     /// The last run's failure and the actions available for it.
@@ -688,8 +725,9 @@ impl App {
         &'a self,
         shown: &Shown<'a>,
         view: View,
-        inspector: bool,
+        bottom_width: Option<f32>,
     ) -> Element<'a, Message> {
+        let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
         let command = |id, name, label| {
             reshiki::accessibility::button(
@@ -786,25 +824,27 @@ impl App {
             // adds the source file and the reopen action here.
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
-        if inspector {
+        let Some(width) = bottom_width else {
             return column![actions.wrap(), sizes.wrap()]
                 .spacing(6)
                 .extend(note)
                 .into();
-        }
-        // Reserve both action lines on every tab so switching tabs cannot move the dock.
+        };
+        // The Summary commands need two lines in a narrow dock. Reserve the
+        // same space on its other tabs without taking a row from a wide table.
+        let action_height = if width < 760. && view != View::Path {
+            2. * FOOTER_LINE_HEIGHT + 4.
+        } else {
+            FOOTER_LINE_HEIGHT
+        };
         let main = column![
             container(actions.wrap().vertical_spacing(4))
                 .width(Length::Fill)
-                .center_y(if view == View::Path {
-                    FOOTER_LINE_HEIGHT
-                } else {
-                    2. * FOOTER_LINE_HEIGHT + 4.
-                })
+                .center_y(action_height)
                 .clip(true),
             container(sizes)
                 .width(Length::Fill)
-                .center_y(FOOTER_LINE_HEIGHT)
+                .padding([2, 0])
                 .clip(true),
         ]
         .spacing(4);
@@ -937,7 +977,7 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         .spacing(6)
         .width(Length::Fill)
     };
-    let tables = (!previous).then(|| tables(shown)).flatten();
+    let tables = (!previous).then(|| tables(shown, inspector)).flatten();
     if inspector {
         let mut body = column![column_of(&rows)].spacing(12);
         if let Some(tables) = tables {
@@ -954,7 +994,7 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
 }
 
 /// Bond orders and orbital levels as small two-column tables.
-fn tables<'a>(shown: &Shown<'a>) -> Option<Element<'a, Message>> {
+fn tables<'a>(shown: &Shown<'a>, inspector: bool) -> Option<Element<'a, Message>> {
     let result = &shown.stored.result;
     let table = |title: &'static str,
                  rows: Vec<(String, String)>,
@@ -993,7 +1033,11 @@ fn tables<'a>(shown: &Shown<'a>) -> Option<Element<'a, Message>> {
     if !levels.is_empty() {
         both = both.push(table("Orbital levels", levels, vec![]));
     }
-    Some(both.into())
+    Some(if inspector {
+        both.wrap().vertical_spacing(10).into()
+    } else {
+        both.into()
+    })
 }
 
 fn log<'a>(

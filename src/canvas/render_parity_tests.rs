@@ -1204,6 +1204,37 @@ async fn manual_paper_layers_match_captured_baseline() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Windows GPU canvas antialiasing; requires a WGPU adapter"]
+async fn windows_half_pixel_bond_edges_keep_their_contrast() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("The Windows bond contrast test requires WGPU");
+    let bounds = Rectangle::with_size(iced::Size::new(16., 16.));
+    renderer.reset(bounds);
+    let mut frame = layered::Frame::new(&renderer, bounds.size());
+    // A one-pixel bond centered on the boundary between columns 7 and 8.
+    let camera = Camera {
+        center: World::default(),
+        zoom: 0.55,
+    };
+    let bond = Primitive::Line(World::new(0., -10.), World::new(0., 10.), 1. / camera.zoom);
+    draw_primitives(&mut frame, &[bond], camera, bounds, 0.);
+    for geometry in frame.finish() {
+        renderer.draw_geometry(geometry);
+    }
+    let pixels = Headless::screenshot(&mut renderer, iced::Size::new(16, 16), 1., Color::WHITE);
+    for x in [7, 8] {
+        let red = pixels[(8 * 16 + x) * 4];
+        assert!(
+            (120..=136).contains(&red),
+            "half-covered bond at x={x}: {red}"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "Actual native renderer alpha pixels; requires a headless renderer"]
 async fn rear_opacity_canvas_matches_reference_alpha_and_keeps_cage_rim_and_marks_clean() {
@@ -1239,10 +1270,8 @@ async fn rear_opacity_canvas_matches_reference_alpha_and_keeps_cage_rim_and_mark
             renderer.reset(bounds);
             let mut frame = layered::Frame::new(&renderer, bounds.size()).with_canvas(theme);
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
-            // Independent existing-renderer alpha reference. Wgpu blends in
-            // linear light and encodes sRGB; CPU backends may blend directly.
-            // The chemical scene must use that backend's actual convention,
-            // with alpha applied once, rather than assuming an encoded 128.
+            // Use the current backend's blend space as the reference for
+            // applying the document opacity once.
             frame.fill_rectangle(
                 Point::new(16., 16.),
                 iced::Size::new(16., 16.),

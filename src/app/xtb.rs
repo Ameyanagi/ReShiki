@@ -1250,6 +1250,7 @@ impl App {
             self.tab.xtb.palette.previous = false;
             // The card's actions must show, so a collapsed dock opens.
             self.tab.xtb.palette.collapsed = false;
+            self.xtb_reveal_results_dock();
         }
         self.tab.xtb.outcome = Some(Outcome::Failed(Box::new(failed)));
     }
@@ -1456,10 +1457,6 @@ impl App {
                 self.tab.xtb.ts_sessions.remember(&result, ts);
                 if show_result && self.tabs.temporary_depth == 0 {
                     self.tab.xtb.palette.collapsed = false;
-                    if self.xtb.dock.inspector {
-                        self.xtb.page = Page::Xtb;
-                        let _ = self.show_inspector_tab(super::InspectorTab::Predict);
-                    }
                 }
             }
             if show_result {

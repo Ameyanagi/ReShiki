@@ -259,6 +259,7 @@ async fn first_visibility_selects_reveals_and_reports_the_mode_once() {
                 .ir_intensities_km_mol = Some(vec![1., 10., 100.]);
         });
         let collapsed = route != "view";
+        app.xtb.dock.inspector = false;
         app.tab.xtb.palette.collapsed = collapsed;
         app.tab.xtb.vibrations.playing = true;
         let opening = app.update(Message::Xtb(XtbAction::Palette(palette::Action::View(
@@ -579,6 +580,7 @@ fn placing_the_spectrum_fits_after_properties_opens() {
     let mut app = opened();
     app.inspector_open = false;
     app.inspector_tab = InspectorTab::Predict;
+    app.xtb.dock.inspector = false;
     assert!(app.xtb_bottom_palette().is_some());
     let initial_size = iced::Size::new(900., 600.);
     app.viewport = initial_size;
@@ -1713,7 +1715,7 @@ fn a_recompute_reply_from_a_previous_file_epoch_is_ignored() {
 #[cfg(feature = "xtb")]
 fn switching_away_from_docked_vibrations_cancels_recomputation() {
     let (mut app, light) = light_result(1590.13);
-    send(&mut app, XtbAction::Palette(palette::Action::Dock));
+    assert!(app.xtb.dock.inspector);
     send(&mut app, XtbAction::Page(crate::app::xtb::Page::Nmr));
     assert!(!app.tab.xtb.vibrations.recomputing(&light));
     send(&mut app, XtbAction::Page(crate::app::xtb::Page::Xtb));

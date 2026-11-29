@@ -1395,7 +1395,7 @@ async fn molden_atoms_only_reports_no_calculated_results() {
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].atoms.len(), 2);
     assert!(app.tab.doc.science.is_empty());
-    assert!(app.xtb_bottom_palette().is_none());
+    assert!(app.xtb_inspector_palette().is_none());
     assert!(
         app.status.contains("The file has no calculated results."),
         "{}",
@@ -1509,7 +1509,7 @@ async fn orca_molden_and_fchk_open_directly_with_their_results() {
             reshiki::science::Freshness::Current
         );
         assert_eq!(app.tab.name(), name);
-        assert!(app.xtb_bottom_palette().is_some());
+        assert!(app.xtb_inspector_palette().is_some());
         if name == "orca60_dvb_ir.out" {
             let _ = app.update(Message::Xtb(crate::app::xtb::Action::Palette(
                 crate::app::xtb::palette::Action::View(crate::app::xtb::View::Vibrations),
@@ -1578,7 +1578,7 @@ async fn orca_output_opens_its_result_in_the_palette() {
         panic!("{}", app.status);
     };
     assert_eq!(stored.result.provenance.program, "ORCA");
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
 }
 
 #[tokio::test]
@@ -1599,5 +1599,5 @@ async fn xyz_opens_without_calculation_results() {
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].atoms.len(), 2);
     assert!(app.tab.doc.science.is_empty());
-    assert!(app.xtb_bottom_palette().is_none());
+    assert!(app.xtb_inspector_palette().is_none());
 }

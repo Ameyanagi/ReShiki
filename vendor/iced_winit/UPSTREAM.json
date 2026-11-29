@@ -16,8 +16,9 @@
     "src/window.rs": "ce13c18da33760b65fb3402300de8d31e24f4cb0fe4cc0beec5d0b195d8ffc28",
     "src/window/state.rs": "95482e880de39ce7ea0a7c9a200df2dd1c9ce8789e334736902061db23fb93c2"
   },
-  "purpose": "Input methods in the browser build: winit 0.30's web backend implements none, so the page's composition events reach Iced's text widgets through this crate instead.",
+  "purpose": "Support browser input methods and canvas sizing, and display a high-contrast native drawing cursor on Windows.",
   "local_changes": [
+    "src/window/crosshair.rs, src/window.rs and src/lib.rs: use a native, DPI-scaled dark crosshair with a white outline for Windows precision drawing",
     "src/web_ime.rs (new, wasm32 only): on_input_method tells the page where a text widget's cursor is, or that none wants text; send queues winit Ime events from the page and wakes the window",
     "src/lib.rs: declare web_ime on wasm32; deliver the queued Ime events before each window event; register the window that send wakes",
     "src/lib.rs: on wasm32, size the canvas through CSSOM instead of a style attribute, which a strict Content-Security-Policy (style-src without 'unsafe-inline') blocks, leaving a 300x150 canvas",

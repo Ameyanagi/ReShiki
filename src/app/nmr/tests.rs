@@ -1486,6 +1486,8 @@ fn showing_xtb_clears_only_the_status_nmr_still_owns() {
                     let _ = app.update(Message::ToggleInspector);
                 }
                 "palette" => {
+                    // Docking a bottom palette in the inspector switches it from NMR to xTB.
+                    app.xtb.dock.inspector = false;
                     let _ = app.update(Message::Xtb(xtb::Action::Palette(
                         xtb::palette::Action::Dock,
                     )));

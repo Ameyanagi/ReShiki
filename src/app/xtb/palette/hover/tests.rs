@@ -171,7 +171,7 @@ fn summary_fallback_keeps_bond_hover_after_selecting_another_molecule() {
             super::super::view::effective_view(selected, &available),
             View::Summary
         );
-        assert!(app.xtb_bottom_palette().is_some());
+        assert!(app.xtb_inspector_palette().is_some());
         let bond = token(&app, pairs[1]);
         hover(&mut app, &bond, true);
         let preview = app.xtb_bond_hover_preview().expect("visible Summary row");

@@ -81,7 +81,13 @@ oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_
 
 [target.'cfg(windows)'.dependencies]
 reshiki-windows = { path = "native/windows" }
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia"] }
+# Blend antialiased edges in display sRGB, as in the browser editor. Linear-light
+# blending makes partially covered pixels on thin bonds and glyphs too pale.
+iced = { version = "0.14", default-features = false, features = [
+  "wgpu",
+  "tiny-skia",
+  "web-colors",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 reshiki-xtb-jobs = { path = "crates/xtb-jobs", features = ["test-fixtures"] }

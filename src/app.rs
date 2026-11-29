@@ -288,6 +288,7 @@ pub enum Message {
     Commands(command_palette::Action),
     OpenShortcutExamples,
     Viewport(iced::Size),
+    ResizeInspector(f32),
     Canvas(Edit),
     Tool(Tool),
     Element(String),
@@ -559,6 +560,7 @@ pub struct App {
     recovery_manager: recovery_manager::State,
     exit: autosave::Exit,
     inspector_open: bool,
+    inspector_preferred_width: f32,
     inspector_tab: InspectorTab,
     inspector_pages: inspector_pages::State,
     /// The Export tab's Include editable drawing choice; `None` follows the
@@ -718,6 +720,7 @@ impl App {
             recovery_manager: recovery_manager::State::default(),
             exit: autosave::Exit::default(),
             inspector_open: true,
+            inspector_preferred_width: workspace::INSPECTOR_WIDTH,
             inspector_tab: InspectorTab::Properties,
             inspector_pages: Default::default(),
             export_tab_editable: None,
@@ -1214,6 +1217,10 @@ impl App {
         self.update(message)
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::ResizeInspector(width) = message {
+            self.resize_inspector(width);
+            return Task::none();
+        }
         if let Message::ProfileAnimation(profile_animation::Action::Tick { deadline, now }) =
             message
         {
