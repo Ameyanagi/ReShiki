@@ -189,3 +189,107 @@ fn diagnostics_report_the_adapter_based_automatic_preference() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "requires a WGPU adapter"]
+async fn a_clipped_mesh_preserves_the_next_mesh_and_the_layer_clip() {
+    use iced::advanced::Renderer as _;
+    use iced::advanced::graphics::{color, mesh};
+    use iced::advanced::renderer::Headless;
+    use iced::{Color, Font, Pixels, Rectangle, Size, Transformation};
+    use mesh::Renderer as _;
+
+    let mut renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.), Some("wgpu"))
+        .await
+        .expect("WGPU renderer");
+    let iced::Renderer::Primary(gpu) = &mut renderer else {
+        panic!("expected the GPU renderer");
+    };
+    let size = Size::new(32, 32);
+    let canvas = Rectangle::with_size(Size::new(32., 32.));
+    let layer = Rectangle {
+        x: 8.,
+        y: 8.,
+        width: 16.,
+        height: 16.,
+    };
+    let square = |clip_bounds, indices| mesh::Mesh::Solid {
+        buffers: mesh::Indexed {
+            vertices: [[4., 4.], [28., 4.], [4., 28.], [28., 28.]]
+                .into_iter()
+                .map(|position| mesh::SolidVertex2D {
+                    position,
+                    color: color::pack(Color::BLACK),
+                })
+                .collect(),
+            indices,
+        },
+        transformation: Transformation::IDENTITY,
+        clip_bounds,
+    };
+    gpu.reset(canvas);
+    gpu.with_layer(layer, |gpu| {
+        gpu.draw_mesh(square(
+            Rectangle::with_size(Size::new(4., 4.)),
+            vec![0, 1, 2],
+        ));
+        gpu.draw_mesh(square(canvas, vec![0, 1, 2, 2, 1, 3]));
+    });
+    let pixels = Headless::screenshot(gpu, size, 1., Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let start = (y * size.width as usize + x) * 4;
+        &pixels[start..start + 4]
+    };
+    assert_eq!(pixel(10, 10), [0, 0, 0, 255]);
+    assert_eq!(pixel(21, 21), [0, 0, 0, 255]);
+    assert_eq!(pixel(6, 6), [255, 255, 255, 255]);
+    assert_eq!(pixel(26, 26), [255, 255, 255, 255]);
+}
+
+#[tokio::test]
+#[ignore = "requires a WGPU adapter"]
+async fn panning_and_replacing_a_cached_mesh_preserve_its_pixels() {
+    use iced::advanced::Renderer as _;
+    use iced::advanced::graphics::{color, mesh};
+    use iced::advanced::renderer::Headless;
+    use iced::{Color, Font, Pixels, Rectangle, Size, Transformation, Vector};
+    use mesh::Renderer as _;
+
+    let mut renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.), Some("wgpu"))
+        .await
+        .expect("WGPU renderer");
+    let iced::Renderer::Primary(gpu) = &mut renderer else {
+        panic!("expected the GPU renderer");
+    };
+    let bounds = Rectangle::with_size(Size::new(32., 16.));
+    let triangle = |color: Color| mesh::Mesh::Solid {
+        buffers: mesh::Indexed {
+            vertices: [[2., 2.], [12., 2.], [2., 12.]]
+                .map(|position| mesh::SolidVertex2D {
+                    position,
+                    color: color::pack(color),
+                })
+                .into(),
+            indices: vec![0, 1, 2],
+        },
+        transformation: Transformation::IDENTITY,
+        clip_bounds: bounds,
+    };
+    let mut cache = mesh::Cache::new([triangle(Color::BLACK)].into());
+    let mut draw = |cache: &mesh::Cache, dx| {
+        gpu.reset(bounds);
+        gpu.with_translation(Vector::new(dx, 0.), |gpu| {
+            gpu.draw_mesh_cache(cache.clone());
+        });
+        let pixels = Headless::screenshot(gpu, Size::new(32, 16), 1., Color::WHITE);
+        [4, 20].map(|x| pixels.as_chunks::<4>().0[4 * 32 + x])
+    };
+    let white = [255, 255, 255, 255];
+    let black = [0, 0, 0, 255];
+    let red = [255, 0, 0, 255];
+    assert_eq!(draw(&cache, 0.), [black, white]);
+    assert_eq!(draw(&cache, 16.), [white, black]);
+    cache.update([triangle(Color::from_rgb(1., 0., 0.))].into());
+    assert_eq!(draw(&cache, 16.), [white, red]);
+    assert_eq!(draw(&cache, 0.), [red, white]);
+}

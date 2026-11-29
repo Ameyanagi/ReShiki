@@ -37,10 +37,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..bb63088
+index 0000000..6b27c91
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,29 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/3997291f318a8bc06fa522f5579836fb3feb94df/wgpu",
 +  "version": "0.14.0",
@@ -49,18 +49,747 @@ index 0000000..bb63088
 +  "source": "crates.io iced_wgpu 0.14.0",
 +  "upstream_file_sha256": {
 +    "Cargo.toml": "25b9c6ee060874ed93645f49d1ec0e8056378a187ebb5660c97b8cef71380675",
-+    "src/triangle/msaa.rs": "86c6319d50274fafcf775a759eedb0ae6fd8fc7e3f351c31688c690fd2fde3d8"
++    "src/triangle.rs": "67004c67e4f401c1e3ab0687fad2fe16805bb944b906af95de1b6545cb77de57",
++    "src/triangle/msaa.rs": "86c6319d50274fafcf775a759eedb0ae6fd8fc7e3f351c31688c690fd2fde3d8",
++    "src/image/atlas.rs": "847adb21d9942b45fbc8af9705a0ebf4b7cd461af16d6ba8ca661ebeecf3bac2",
++    "src/image/cache.rs": "825aa022d61bbd679bc6ea63b9f010b569a016f2cbd8c703f9059c49770a3b03",
++    "src/image/mod.rs": "9d95459954e0e901f1755a8e8525d999fd1a33853287337ae17fb70434734b83",
++    "src/image/raster.rs": "5a477223977f8b2769d9d49c52dfee08697c39dc4bca13899cad6225220db7ea",
++    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019"
 +  },
-+  "purpose": "Release oversized MSAA targets when the window shrinks while preserving antialiasing.",
++  "purpose": "Clip MSAA compositing to the drawn layer, preserve visible meshes when neighbors are clipped, and reclaim unused graphics resources.",
 +  "local_changes": [
++    "src/triangle.rs: reuse cached vertex and index buffers when only the drawing transform changes",
 +    "src/triangle/msaa.rs: recreate MSAA targets whenever the region size differs, including when it shrinks; leave the ratio calculation unchanged",
++    "src/triangle.rs and src/triangle/msaa.rs: scissor the resolved blend to the layer and discard the multisample attachment after resolving",
++    "src/triangle.rs: advance the index-buffer offset for clipped meshes as well as drawn meshes",
++    "src/image/{cache,mod,raster,vector}.rs: expire cold raster and SVG entries independently of insertion, preserving live allocations and bind groups",
++    "src/image/{raster,vector}.rs: skip retention scans when every cached entry was used; exclude raster misses from hit counts and test idle eviction after missing/stale lookups",
++    "src/image/atlas.rs: recreate an unreferenced empty atlas at its backend baseline",
++    "src/image/{tests.rs,atlas/tests.rs} (added): regression checks for image cache aging, active resources, and GPU operations recorded before an idle reset",
 +    "LICENSE (added): Iced's MIT license, which the crate package does not include; the same text as licenses/iced/LICENSE"
 +  ]
 +}
+diff --git b/src/image/atlas/tests.rs b/src/image/atlas/tests.rs
+new file mode 100644
+index 0000000..3f82a28
+--- /dev/null
++++ b/src/image/atlas/tests.rs
+@@ -0,0 +1,129 @@
++use super::*;
++use crate::image::tests::Gpu;
++
++#[test]
++#[ignore = "requires a GPU adapter"]
++fn shrinks_only_idle_unreferenced_atlas_to_backend_baseline() {
++    let gpu = Gpu::new();
++
++    // GL's layer-count workaround is independent of the actual test device.
++    for backend in [gpu.backend, wgpu::Backend::Gl] {
++        let baseline = if backend == wgpu::Backend::Gl { 2 } else { 1 };
++        let mut atlas =
++            Atlas::with_size(&gpu.device, backend, gpu.layout.clone(), 8);
++        let entries: Vec<_> = (0..3).map(|_| gpu.upload(&mut atlas)).collect();
++        let grown_layers = atlas.texture.depth_or_array_layers();
++        assert!(grown_layers > baseline);
++
++        atlas.trim();
++        assert_eq!(atlas.texture.depth_or_array_layers(), grown_layers);
++        atlas.remove(&entries[0]);
++        atlas.remove(&entries[1]);
++        atlas.trim();
++        assert_eq!(atlas.texture.depth_or_array_layers(), grown_layers);
++
++        let retained_batch = atlas.bind_group().clone();
++        atlas.remove(&entries[2]);
++        atlas.trim();
++        assert_eq!(atlas.texture.depth_or_array_layers(), grown_layers);
++        drop(retained_batch);
++
++        atlas.trim();
++        assert_eq!(atlas.texture.depth_or_array_layers(), baseline);
++        assert_eq!(atlas.layers.len(), baseline as usize);
++        let group = Arc::downgrade(atlas.bind_group());
++        atlas.trim();
++        assert!(Arc::ptr_eq(&group.upgrade().unwrap(), atlas.bind_group()));
++
++        let _ = gpu.upload(&mut atlas);
++        atlas.trim();
++        assert_eq!(atlas.texture.depth_or_array_layers(), baseline);
++    }
++}
++
++#[test]
++#[ignore = "requires a GPU adapter"]
++fn recorded_upload_and_readback_survive_idle_reset_before_submission() {
++    let gpu = Gpu::new();
++    let mut atlas = gpu.atlas();
++    let mut encoder = gpu.device.create_command_encoder(&Default::default());
++    let mut belt = wgpu::util::StagingBelt::new(4096);
++    let red = [255, 0, 0, 255].repeat(64);
++    let blue = [0, 0, 255, 255].repeat(64);
++    let entries: Vec<_> = [&red, &blue, &red]
++        .into_iter()
++        .map(|pixels| {
++            atlas
++                .upload(&gpu.device, &mut encoder, &mut belt, 8, 8, pixels)
++                .unwrap()
++        })
++        .collect();
++    let output = gpu.device.create_buffer(&wgpu::BufferDescriptor {
++        label: Some("atlas pre-reset readback"),
++        size: 256 * 8 * 2,
++        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
++        mapped_at_creation: false,
++    });
++    encoder.copy_texture_to_buffer(
++        atlas.texture.as_image_copy(),
++        wgpu::TexelCopyBufferInfo {
++            buffer: &output,
++            layout: wgpu::TexelCopyBufferLayout {
++                offset: 0,
++                bytes_per_row: Some(256),
++                rows_per_image: Some(8),
++            },
++        },
++        wgpu::Extent3d {
++            width: 8,
++            height: 8,
++            depth_or_array_layers: 2,
++        },
++    );
++    for entry in &entries {
++        atlas.remove(entry);
++    }
++    let grown_layers = atlas.texture.depth_or_array_layers();
++    atlas.trim();
++    let baseline = if gpu.backend == wgpu::Backend::Gl {
++        2
++    } else {
++        1
++    };
++    assert_eq!(atlas.texture.depth_or_array_layers(), baseline);
++    assert!(grown_layers > baseline);
++
++    belt.finish();
++    let submission = gpu.queue.submit([encoder.finish()]);
++    let (sender, receiver) = std::sync::mpsc::channel();
++    output
++        .slice(..)
++        .map_async(wgpu::MapMode::Read, move |result| {
++            sender.send(result).unwrap();
++        });
++    let _ = gpu.device.poll(wgpu::PollType::Wait {
++        submission_index: Some(submission),
++        timeout: None,
++    });
++    receiver.recv().unwrap().unwrap();
++    let pixels = output.slice(..).get_mapped_range();
++    for layer in 0..2 {
++        let expected = if layer == 0 { &red } else { &blue };
++        for row in 0..8 {
++            let offset = (layer * 8 + row) * 256;
++            assert_eq!(
++                &pixels[offset..offset + 32],
++                &expected[row * 32..(row + 1) * 32]
++            );
++        }
++    }
++    drop(pixels);
++    output.unmap();
++
++    // Reusing the freshly shrunk atlas must not regrow or reset each frame.
++    let entry = gpu.upload(&mut atlas);
++    let group = Arc::downgrade(atlas.bind_group());
++    atlas.trim();
++    assert!(Arc::ptr_eq(&group.upgrade().unwrap(), atlas.bind_group()));
++    atlas.remove(&entry);
++}
+diff --git a/src/image/atlas.rs b/src/image/atlas.rs
+index bbd71d4..cf7c26e 100644
+--- a/src/image/atlas.rs
++++ b/src/image/atlas.rs
+@@ -4,6 +4,9 @@ mod allocation;
+ mod allocator;
+ mod layer;
+ 
++#[cfg(test)]
++mod tests;
++
+ pub use allocation::Allocation;
+ pub use entry::Entry;
+ pub use layer::Layer;
+@@ -20,6 +23,7 @@ use std::sync::Arc;
+ 
+ #[derive(Debug)]
+ pub struct Atlas {
++    device: wgpu::Device,
+     size: u32,
+     backend: wgpu::Backend,
+     texture: wgpu::Texture,
+@@ -93,6 +97,7 @@ impl Atlas {
+             });
+ 
+         Atlas {
++            device: device.clone(),
+             size,
+             backend,
+             texture,
+@@ -107,6 +112,33 @@ impl Atlas {
+         &self.texture_bind_group
+     }
+ 
++    pub fn is_in_use(&self) -> bool {
++        Arc::strong_count(&self.texture_bind_group) > 1
++    }
++
++    pub fn trim(&mut self) {
++        let initial_layers = match self.backend {
++            wgpu::Backend::Gl => 2,
++            _ => 1,
++        };
++
++        // Never compact live regions or invalidate retained image batches.
++        // WGPU owns references for already recorded/submitted commands, so
++        // dropping these handles (without Texture::destroy) also preserves
++        // work that has not finished on the GPU yet.
++        if self.texture.depth_or_array_layers() as usize > initial_layers
++            && self.layers.iter().all(Layer::is_empty)
++            && !self.is_in_use()
++        {
++            *self = Self::with_size(
++                &self.device,
++                self.backend,
++                self.texture_layout.clone(),
++                self.size,
++            );
++        }
++    }
++
+     pub fn upload(
+         &mut self,
+         device: &wgpu::Device,
+diff --git a/src/image/cache.rs b/src/image/cache.rs
+index 5e8059e..a601ed8 100644
+--- a/src/image/cache.rs
++++ b/src/image/cache.rs
+@@ -304,6 +304,8 @@ impl Cache {
+ 
+         #[cfg(feature = "svg")]
+         self.vector.trim(&mut self.atlas); // TODO: Concurrency
++
++        self.atlas.trim();
+     }
+ 
+     #[cfg(feature = "image")]
+diff --git a/src/image/mod.rs b/src/image/mod.rs
+index ba98f44..952483c 100644
+--- a/src/image/mod.rs
++++ b/src/image/mod.rs
+@@ -3,6 +3,9 @@ pub(crate) use cache::Cache;
+ 
+ mod atlas;
+ 
++#[cfg(test)]
++mod tests;
++
+ #[cfg(feature = "image")]
+ mod raster;
+ 
+diff --git a/src/image/raster.rs b/src/image/raster.rs
+index 881e75e..cda0e3a 100644
+--- a/src/image/raster.rs
++++ b/src/image/raster.rs
+@@ -54,21 +54,19 @@ impl Memory {
+ pub struct Cache {
+     map: FxHashMap<image::Id, Memory>,
+     hits: FxHashSet<image::Id>,
+-    should_trim: bool,
+ }
+ 
+ impl Cache {
+     pub fn get_mut(&mut self, handle: &image::Handle) -> Option<&mut Memory> {
++        let memory = self.map.get_mut(&handle.id())?;
+         let _ = self.hits.insert(handle.id());
+ 
+-        self.map.get_mut(&handle.id())
++        Some(memory)
+     }
+ 
+     pub fn insert(&mut self, handle: &image::Handle, memory: Memory) {
+         let _ = self.map.insert(handle.id(), memory);
+         let _ = self.hits.insert(handle.id());
+-
+-        self.should_trim = true;
+     }
+ 
+     pub fn contains(&self, handle: &image::Handle) -> bool {
+@@ -80,19 +78,31 @@ impl Cache {
+         atlas: &mut Atlas,
+         on_drop: impl Fn(Arc<wgpu::BindGroup>),
+     ) {
+-        // Only trim if new entries have landed in the `Cache`
+-        if !self.should_trim {
++        // Hits only contain cached entries. Equal counts mean every entry was
++        // used this frame, so no retention checks or map scan are necessary.
++        if self.hits.len() == self.map.len() {
++            self.hits.clear();
+             return;
+         }
+ 
++        // A retained image batch may still address the shared atlas. Do not
++        // recycle its regions until it releases the bind group.
++        let atlas_in_use = atlas.is_in_use();
+         let hits = &self.hits;
+ 
+         self.map.retain(|id, memory| {
+             // Retain active allocations
+-            if let Memory::Device { allocation, .. } = memory
+-                && allocation
++            if let Memory::Device {
++                allocation,
++                bind_group,
++                ..
++            } = memory
++                && (allocation
+                     .as_ref()
+                     .is_some_and(|allocation| allocation.strong_count() > 0)
++                    || bind_group.as_ref().map_or(atlas_in_use, |bind_group| {
++                        Arc::strong_count(bind_group) > 1
++                    }))
+             {
+                 return true;
+             }
+@@ -118,6 +128,142 @@ impl Cache {
+         });
+ 
+         self.hits.clear();
+-        self.should_trim = false;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::image::tests::Gpu;
++    use std::cell::Cell;
++
++    #[test]
++    #[ignore = "requires a GPU adapter"]
++    fn missing_and_stale_lookups_do_not_prevent_idle_eviction() {
++        let gpu = Gpu::new();
++        let mut atlas = gpu.atlas();
++        let mut cache = Cache::default();
++        let used = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
++        let idle = image::Handle::from_rgba(8, 8, vec![128; 8 * 8 * 4]);
++        let missing = image::Handle::from_path("missing-cache-entry.png");
++        for handle in [&used, &idle] {
++            cache.insert(
++                handle,
++                Memory::Device {
++                    entry: gpu.upload(&mut atlas),
++                    bind_group: None,
++                    allocation: None,
++                },
++            );
++        }
++        cache.trim(&mut atlas, |_| panic!("unexpected dedicated group"));
++        assert!(cache.contains(&used));
++        assert!(cache.contains(&idle));
++
++        // One current hit plus one miss must not look like two cached hits.
++        assert!(cache.get_mut(&used).is_some());
++        assert!(cache.get_mut(&missing).is_none());
++        cache.trim(&mut atlas, |_| panic!("unexpected dedicated group"));
++        assert!(cache.contains(&used));
++        assert!(!cache.contains(&idle));
++
++        // Querying the evicted handle must not count as use of the one entry
++        // left in the map. With no current use, that entry must also expire.
++        assert!(cache.get_mut(&idle).is_none());
++        cache.trim(&mut atlas, |_| panic!("unexpected dedicated group"));
++        assert!(!cache.contains(&used));
++    }
++
++    #[test]
++    #[ignore = "requires a GPU adapter"]
++    fn trims_idle_entries_without_insertions_but_keeps_each_frame_use() {
++        let gpu = Gpu::new();
++        let mut atlas = gpu.atlas();
++        let mut cache = Cache::default();
++        let handle = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
++        cache.insert(
++            &handle,
++            Memory::Device {
++                entry: gpu.upload(&mut atlas),
++                bind_group: None,
++                allocation: None,
++            },
++        );
++        cache.trim(&mut atlas, |_| {
++            panic!("shared atlas has no dedicated group")
++        });
++
++        for _ in 0..3 {
++            assert!(cache.get_mut(&handle).is_some());
++            cache.trim(&mut atlas, |_| panic!("unexpected dedicated group"));
++            assert!(cache.contains(&handle));
++        }
++
++        cache.trim(&mut atlas, |_| panic!("unexpected dedicated group"));
++        assert!(!cache.contains(&handle));
++    }
++
++    #[test]
++    #[ignore = "requires a GPU adapter"]
++    fn retains_live_allocation_and_shared_atlas_until_owners_release_them() {
++        let gpu = Gpu::new();
++        let mut atlas = gpu.atlas();
++        let mut cache = Cache::default();
++        let handle = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
++        let entry = gpu.upload(&mut atlas);
++        // SAFETY: this image has just been allocated in the atlas above.
++        #[allow(unsafe_code)]
++        let allocation = unsafe { image::allocate(&handle, entry.size()) };
++        cache.insert(
++            &handle,
++            Memory::Device {
++                entry,
++                bind_group: None,
++                allocation: Some(allocation.downgrade()),
++            },
++        );
++        cache.trim(&mut atlas, |_| {});
++        cache.trim(&mut atlas, |_| {});
++        assert!(cache.contains(&handle));
++
++        let retained_batch = atlas.bind_group().clone();
++        drop(allocation);
++        cache.trim(&mut atlas, |_| {});
++        assert!(cache.contains(&handle));
++        drop(retained_batch);
++        cache.trim(&mut atlas, |_| {});
++        assert!(!cache.contains(&handle));
++    }
++
++    #[test]
++    #[ignore = "requires a GPU adapter"]
++    fn retains_dedicated_bind_group_until_batch_releases_it() {
++        let gpu = Gpu::new();
++        let mut atlas = gpu.atlas();
++        let mut dedicated = gpu.atlas();
++        let entry = gpu.upload(&mut dedicated);
++        let retained_batch = dedicated.bind_group().clone();
++        drop(dedicated);
++        let mut cache = Cache::default();
++        let handle = image::Handle::from_rgba(8, 8, vec![255; 8 * 8 * 4]);
++        cache.insert(
++            &handle,
++            Memory::Device {
++                entry,
++                bind_group: Some(retained_batch.clone()),
++                allocation: None,
++            },
++        );
++        let dropped = Cell::new(0);
++        let on_drop = |_| dropped.set(dropped.get() + 1);
++        cache.trim(&mut atlas, on_drop);
++        cache.trim(&mut atlas, on_drop);
++        assert!(cache.contains(&handle));
++        assert_eq!(dropped.get(), 0);
++
++        drop(retained_batch);
++        cache.trim(&mut atlas, on_drop);
++        assert!(!cache.contains(&handle));
++        assert_eq!(dropped.get(), 1);
+     }
+ }
+diff --git b/src/image/tests.rs b/src/image/tests.rs
+new file mode 100644
+index 0000000..9f29bd5
+--- /dev/null
++++ b/src/image/tests.rs
+@@ -0,0 +1,106 @@
++//! GPU regression support. Run the ignored `image::` tests with `image,svg`.
++
++use std::future::Future;
++use std::sync::Arc;
++use std::task::{Context, Poll, Wake, Waker};
++use std::thread;
++
++pub(super) struct Gpu {
++    pub device: wgpu::Device,
++    pub queue: wgpu::Queue,
++    pub backend: wgpu::Backend,
++    pub layout: wgpu::BindGroupLayout,
++}
++
++impl Gpu {
++    pub fn new() -> Self {
++        let instance = wgpu::Instance::default();
++        let adapter = block_on(
++            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
++        )
++        .expect("image cache regressions require a GPU adapter");
++        let (device, queue) = block_on(
++            adapter.request_device(&wgpu::DeviceDescriptor::default()),
++        )
++        .expect("request image cache test device");
++        let layout =
++            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++                label: Some("image cache regression layout"),
++                entries: &[wgpu::BindGroupLayoutEntry {
++                    binding: 0,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Texture {
++                        sample_type: wgpu::TextureSampleType::Float {
++                            filterable: true,
++                        },
++                        view_dimension: wgpu::TextureViewDimension::D2Array,
++                        multisampled: false,
++                    },
++                    count: None,
++                }],
++            });
++
++        Self {
++            device,
++            queue,
++            backend: adapter.get_info().backend,
++            layout,
++        }
++    }
++
++    pub fn atlas(&self) -> super::atlas::Atlas {
++        super::atlas::Atlas::with_size(
++            &self.device,
++            self.backend,
++            self.layout.clone(),
++            8,
++        )
++    }
++
++    pub fn upload(
++        &self,
++        atlas: &mut super::atlas::Atlas,
++    ) -> super::atlas::Entry {
++        let mut encoder =
++            self.device.create_command_encoder(&Default::default());
++        let mut belt = wgpu::util::StagingBelt::new(256);
++        let entry = atlas
++            .upload(
++                &self.device,
++                &mut encoder,
++                &mut belt,
++                8,
++                8,
++                &[255; 8 * 8 * 4],
++            )
++            .expect("upload test image");
++        belt.finish();
++        let submission = self.queue.submit([encoder.finish()]);
++        let _ = self.device.poll(wgpu::PollType::Wait {
++            submission_index: Some(submission),
++            timeout: None,
++        });
++        entry
++    }
++}
++
++fn block_on<T>(future: impl Future<Output = T>) -> T {
++    struct Unpark(thread::Thread);
++
++    impl Wake for Unpark {
++        fn wake(self: Arc<Self>) {
++            self.0.unpark();
++        }
++    }
++
++    let waker = Waker::from(Arc::new(Unpark(thread::current())));
++    let mut context = Context::from_waker(&waker);
++    let mut future = std::pin::pin!(future);
++
++    loop {
++        match future.as_mut().poll(&mut context) {
++            Poll::Ready(value) => return value,
++            Poll::Pending => thread::park(),
++        }
++    }
++}
+diff --git a/src/image/vector.rs b/src/image/vector.rs
+index 0704a96..5a6302f 100644
+--- a/src/image/vector.rs
++++ b/src/image/vector.rs
+@@ -38,7 +38,6 @@ pub struct Cache {
+     rasterized: FxHashMap<(u64, u32, u32, ColorFilter), atlas::Entry>,
+     svg_hits: FxHashSet<u64>,
+     rasterized_hits: FxHashSet<(u64, u32, u32, ColorFilter)>,
+-    should_trim: bool,
+     fontdb: Option<Arc<usvg::fontdb::Database>>,
+ }
+ 
+@@ -48,6 +47,7 @@ impl Cache {
+     /// Load svg
+     pub fn load(&mut self, handle: &svg::Handle) -> &Svg {
+         if self.svgs.contains_key(&handle.id()) {
++            let _ = self.svg_hits.insert(handle.id());
+             return self.svgs.get(&handle.id()).unwrap();
+         }
+ 
+@@ -84,9 +84,8 @@ impl Cache {
+             }
+         };
+ 
+-        self.should_trim = true;
+-
+         let _ = self.svgs.insert(handle.id(), svg);
++        let _ = self.svg_hits.insert(handle.id());
+         self.svgs.get(&handle.id()).unwrap()
+     }
+ 
+@@ -188,7 +187,6 @@ impl Cache {
+                 let _ = self.svg_hits.insert(id);
+                 let _ = self.rasterized_hits.insert(key);
+                 let _ = self.rasterized.insert(key, allocation);
+-                self.should_trim = true;
+ 
+                 self.rasterized.get(&key)
+             }
+@@ -198,26 +196,29 @@ impl Cache {
+ 
+     /// Load svg and upload raster data
+     pub fn trim(&mut self, atlas: &mut Atlas) {
+-        if !self.should_trim {
+-            return;
+-        }
+-
++        let atlas_in_use = atlas.is_in_use();
+         let svg_hits = &self.svg_hits;
+         let rasterized_hits = &self.rasterized_hits;
+ 
+-        self.svgs.retain(|k, _| svg_hits.contains(k));
+-        self.rasterized.retain(|k, entry| {
+-            let retain = rasterized_hits.contains(k);
++        // Each hit set is a subset of its cache, so matching counts mean that
++        // every entry was used and a full map scan cannot evict anything.
++        if self.svgs.len() != svg_hits.len() {
++            self.svgs
++                .retain(|k, _| atlas_in_use || svg_hits.contains(k));
++        }
++        if self.rasterized.len() != rasterized_hits.len() {
++            self.rasterized.retain(|k, entry| {
++                let retain = atlas_in_use || rasterized_hits.contains(k);
+ 
+-            if !retain {
+-                atlas.remove(entry);
+-            }
++                if !retain {
++                    atlas.remove(entry);
++                }
+ 
+-            retain
+-        });
++                retain
++            });
++        }
+         self.svg_hits.clear();
+         self.rasterized_hits.clear();
+-        self.should_trim = false;
+     }
+ }
+ 
+@@ -229,3 +230,81 @@ impl std::fmt::Debug for Svg {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::image::tests::Gpu;
++
++    #[test]
++    #[ignore = "requires a GPU adapter"]
++    fn trims_idle_sizes_but_retains_measurements_and_batches() {
++        let gpu = Gpu::new();
++        let mut atlas = gpu.atlas();
++        let mut cache = Cache {
++            fontdb: Some(Arc::new(usvg::fontdb::Database::new())),
++            ..Cache::default()
++        };
++        let handle = svg::Handle::from_memory(
++            br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path d="M0 0h4v4H0z" fill="#fff"/></svg>"##.as_slice(),
++        );
++        let mut encoder =
++            gpu.device.create_command_encoder(&Default::default());
++        let mut belt = wgpu::util::StagingBelt::new(256);
++        for size in [4.0, 8.0] {
++            assert!(
++                cache
++                    .upload(
++                        &gpu.device,
++                        &mut encoder,
++                        &mut belt,
++                        &handle,
++                        None,
++                        Size::new(size, size),
++                        1.0,
++                        &mut atlas,
++                    )
++                    .is_some()
++            );
++        }
++        belt.finish();
++        let _ = gpu.queue.submit([encoder.finish()]);
++        cache.trim(&mut atlas);
++        assert_eq!(cache.rasterized.len(), 2);
++
++        let retained_batch = atlas.bind_group().clone();
++        cache.trim(&mut atlas);
++        assert_eq!(cache.rasterized.len(), 2);
++        drop(retained_batch);
++
++        for _ in 0..3 {
++            let mut encoder =
++                gpu.device.create_command_encoder(&Default::default());
++            assert!(
++                cache
++                    .upload(
++                        &gpu.device,
++                        &mut encoder,
++                        &mut belt,
++                        &handle,
++                        None,
++                        Size::new(4.0, 4.0),
++                        1.0,
++                        &mut atlas,
++                    )
++                    .is_some()
++            );
++            cache.trim(&mut atlas);
++            assert_eq!(cache.rasterized.len(), 1);
++            assert!(cache.svgs.contains_key(&handle.id()));
++        }
++
++        // Measurement alone also counts as use, independently of uploads.
++        let _ = cache.load(&handle);
++        cache.trim(&mut atlas);
++        assert!(cache.rasterized.is_empty());
++        assert!(cache.svgs.contains_key(&handle.id()));
++        cache.trim(&mut atlas);
++        assert!(cache.svgs.is_empty());
++    }
++}
 diff --git a/src/triangle/msaa.rs b/src/triangle/msaa.rs
-index 8ca4946..71e4679 100644
+index 8ca4946..2caa4d6 100644
 --- a/src/triangle/msaa.rs
 +++ b/src/triangle/msaa.rs
+@@ -1,4 +1,4 @@
+-use crate::core::{Size, Transformation};
++use crate::core::{Rectangle, Size, Transformation};
+ use crate::graphics;
+ 
+ use std::num::NonZeroU64;
 @@ -139,9 +139,7 @@ impl Pipeline {
          let mut targets = self.targets.write().expect("Write MSAA targets");
  
@@ -72,3 +801,255 @@ index 8ca4946..71e4679 100644
              _ => {
                  *targets = Some(Targets::new(
                      device,
+@@ -171,7 +169,8 @@ impl Pipeline {
+                 resolve_target: Some(&targets.resolve),
+                 ops: wgpu::Operations {
+                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+-                    store: wgpu::StoreOp::Store,
++                    // Only the single-sample resolve target is read afterward.
++                    store: wgpu::StoreOp::Discard,
+                 },
+             })],
+             depth_stencil_attachment: None,
+@@ -335,6 +334,7 @@ impl State {
+         pipeline: &Pipeline,
+         encoder: &mut wgpu::CommandEncoder,
+         target: &wgpu::TextureView,
++        scissor: Rectangle<u32>,
+     ) {
+         let mut render_pass =
+             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+@@ -353,6 +353,9 @@ impl State {
+                 occlusion_query_set: None,
+             });
+ 
++        // The resolve is transparent outside the layer. Skip blending it into
++        // the rest of the window, especially for small layers on HiDPI screens.
++        render_pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+         render_pass.set_pipeline(&pipeline.raw);
+         render_pass.set_bind_group(0, &self.constants, &[]);
+         render_pass.set_bind_group(
+diff --git a/src/triangle.rs b/src/triangle.rs
+index fa5ecb9..bc40400 100644
+--- a/src/triangle.rs
++++ b/src/triangle.rs
+@@ -31,7 +31,6 @@ pub enum Item {
+ struct Upload {
+     layer: Layer,
+     transformation: Transformation,
+-    version: usize,
+     batch: Weak<[Mesh]>,
+ }
+ 
+@@ -63,14 +62,16 @@ impl Storage {
+         cache: &mesh::Cache,
+         new_transformation: Transformation,
+     ) {
++        if cache.is_empty() {
++            return;
++        }
++
+         match self.uploads.entry(cache.id()) {
+             hash_map::Entry::Occupied(entry) => {
+                 let upload = entry.into_mut();
+ 
+-                if !cache.is_empty()
+-                    && (upload.version != cache.version()
+-                        || upload.transformation != new_transformation)
+-                {
++                // The weak reference identifies the immutable mesh allocation.
++                if !std::ptr::eq(upload.batch.as_ptr(), cache.batch()) {
+                     upload.layer.prepare(
+                         device,
+                         encoder,
+@@ -82,9 +83,16 @@ impl Storage {
+                     );
+ 
+                     upload.batch = cache.downgrade();
+-                    upload.version = cache.version();
+-                    upload.transformation = new_transformation;
++                } else if upload.transformation != new_transformation {
++                    upload.layer.update_uniforms(
++                        device,
++                        encoder,
++                        belt,
++                        cache.batch(),
++                        new_transformation,
++                    );
+                 }
++                upload.transformation = new_transformation;
+             }
+             hash_map::Entry::Vacant(entry) => {
+                 let mut layer = Layer::new(device, solid, gradient);
+@@ -102,7 +110,6 @@ impl Storage {
+                 let _ = entry.insert(Upload {
+                     layer,
+                     transformation: new_transformation,
+-                    version: 0,
+                     batch: cache.downgrade(),
+                 });
+ 
+@@ -328,8 +335,10 @@ fn render<'a>(
+         }
+     }
+ 
+-    if let Some((state, pipeline)) = msaa {
+-        state.render(pipeline, encoder, target);
++    if let Some((state, pipeline)) = msaa
++        && let Some(scissor) = bounds.snap()
++    {
++        state.render(pipeline, encoder, target, scissor);
+     }
+ }
+ 
+@@ -371,10 +380,6 @@ impl Layer {
+         // Count the total amount of vertices & indices we need to handle
+         let count = mesh::attribute_count_of(meshes);
+ 
+-        // Then we ensure the current attribute buffers are big enough, resizing if necessary.
+-        // We are not currently using the return value of these functions as we have no system in
+-        // place to calculate mesh diff, or to know whether or not that would be more performant for
+-        // the majority of use cases. Therefore we will write GPU data every frame (for now).
+         let _ = self.index_buffer.resize(device, count.indices);
+         let _ = self.solid.vertices.resize(device, count.solid_vertices);
+         let _ = self
+@@ -399,38 +404,16 @@ impl Layer {
+         }
+ 
+         let mut solid_vertex_offset = 0;
+-        let mut solid_uniform_offset = 0;
+         let mut gradient_vertex_offset = 0;
+-        let mut gradient_uniform_offset = 0;
+         let mut index_offset = 0;
+ 
+         for mesh in meshes {
+-            let clip_bounds = mesh.clip_bounds() * transformation;
+-            let snap_distance = clip_bounds
+-                .snap()
+-                .map(|snapped_bounds| {
+-                    Point::new(snapped_bounds.x as f32, snapped_bounds.y as f32)
+-                        - clip_bounds.position()
+-                })
+-                .unwrap_or(Vector::ZERO);
+-
+-            let uniforms = Uniforms::new(
+-                transformation
+-                    * mesh.transformation()
+-                    * Transformation::translate(
+-                        snap_distance.x,
+-                        snap_distance.y,
+-                    ),
+-            );
+-
+-            let indices = mesh.indices();
+-
+             index_offset += self.index_buffer.write(
+                 device,
+                 encoder,
+                 belt,
+                 index_offset,
+-                indices,
++                mesh.indices(),
+             );
+ 
+             match mesh {
+@@ -442,14 +425,6 @@ impl Layer {
+                         solid_vertex_offset,
+                         &buffers.vertices,
+                     );
+-
+-                    solid_uniform_offset += self.solid.uniforms.write(
+-                        device,
+-                        encoder,
+-                        belt,
+-                        solid_uniform_offset,
+-                        &[uniforms],
+-                    );
+                 }
+                 Mesh::Gradient { buffers, .. } => {
+                     gradient_vertex_offset += self.gradient.vertices.write(
+@@ -459,17 +434,50 @@ impl Layer {
+                         gradient_vertex_offset,
+                         &buffers.vertices,
+                     );
+-
+-                    gradient_uniform_offset += self.gradient.uniforms.write(
+-                        device,
+-                        encoder,
+-                        belt,
+-                        gradient_uniform_offset,
+-                        &[uniforms],
+-                    );
+                 }
+             }
+         }
++        self.update_uniforms(device, encoder, belt, meshes, transformation);
++    }
++
++    fn update_uniforms(
++        &mut self,
++        device: &wgpu::Device,
++        encoder: &mut wgpu::CommandEncoder,
++        belt: &mut wgpu::util::StagingBelt,
++        meshes: &[Mesh],
++        transformation: Transformation,
++    ) {
++        let mut solid_offset = 0;
++        let mut gradient_offset = 0;
++        for mesh in meshes {
++            let clip_bounds = mesh.clip_bounds() * transformation;
++            let snap_distance = clip_bounds
++                .snap()
++                .map(|snapped_bounds| {
++                    Point::new(snapped_bounds.x as f32, snapped_bounds.y as f32)
++                        - clip_bounds.position()
++                })
++                .unwrap_or(Vector::ZERO);
++
++            let uniforms = Uniforms::new(
++                transformation
++                    * mesh.transformation()
++                    * Transformation::translate(
++                        snap_distance.x,
++                        snap_distance.y,
++                    ),
++            );
++            let (buffer, offset) = match mesh {
++                Mesh::Solid { .. } => {
++                    (&mut self.solid.uniforms, &mut solid_offset)
++                }
++                Mesh::Gradient { .. } => {
++                    (&mut self.gradient.uniforms, &mut gradient_offset)
++                }
++            };
++            *offset += buffer.write(device, encoder, belt, *offset, &[uniforms]);
++        }
+     }
+ 
+     fn render<'a>(
+@@ -489,6 +497,9 @@ impl Layer {
+         let mut last_is_solid = None;
+ 
+         for mesh in meshes {
++            // The upload contains every mesh, including ones clipped this frame.
++            let index_start = index_offset;
++            index_offset += mesh.indices().len();
+             let Some(clip_bounds) = bounds
+                 .intersection(&(mesh.clip_bounds() * transformation))
+                 .and_then(Rectangle::snap)
+@@ -567,14 +578,11 @@ impl Layer {
+             };
+ 
+             render_pass.set_index_buffer(
+-                self.index_buffer
+-                    .range(index_offset, index_offset + mesh.indices().len()),
++                self.index_buffer.range(index_start, index_offset),
+                 wgpu::IndexFormat::Uint32,
+             );
+ 
+             render_pass.draw_indexed(0..mesh.indices().len() as u32, 0, 0..1);
+-
+-            index_offset += mesh.indices().len();
+         }
+     }
+ }
