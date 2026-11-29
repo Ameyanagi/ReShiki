@@ -4,10 +4,12 @@ use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
 use super::super::{Action as XtbAction, Failed, state};
 use super::{Action, Shown};
-use crate::app::workspace::{accessible_command, control, muted_text, panel};
+use crate::app::icons::{Glyph, Icon};
+use crate::app::inspector::card;
+use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
-    Column, Space, button, canvas, checkbox, column, container, row, scrollable, text,
+    Column, Space, button, canvas, checkbox, column, container, row, scrollable, text, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -27,6 +29,28 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
 
 fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Palette(action))
+}
+
+fn header_command(
+    id: &'static str,
+    (icon, label, hint): (Icon, &'static str, &'static str),
+    action: Action,
+    expanded: Option<bool>,
+) -> Element<'static, Message> {
+    let content = row![
+        canvas(Glyph(icon, true)).width(24).height(24),
+        text(label).size(12),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    let mut button = reshiki::accessibility::button(id, hint, content)
+        .padding([2, 5])
+        .style(crate::appearance::secondary)
+        .on_press(send(action));
+    if let Some(expanded) = expanded {
+        button = button.expanded(expanded);
+    }
+    hover_hint(button, hint, tooltip::Position::Bottom).into()
 }
 
 /// A checkbox whose label can change, such as "Keep full results (+84 KB)".
@@ -108,13 +132,19 @@ impl App {
             )
         };
         Some(
-            container(content)
-                .id("xtb-results-bottom")
-                .padding([10, 16])
-                .width(Length::Fill)
-                .height(height)
-                .style(panel)
-                .into(),
+            container(card(container(content).padding(10).height(
+                if self.tab.xtb.palette.collapsed {
+                    Length::Shrink
+                } else {
+                    Length::Fill
+                },
+            )))
+            .id("xtb-results-bottom")
+            .padding([4, 6])
+            .width(Length::Fill)
+            .height(height)
+            .style(panel)
+            .into(),
         )
     }
 
@@ -124,7 +154,7 @@ impl App {
             return None;
         }
         self.xtb_palette_content(true)
-            .map(|content| crate::app::inspector::card(container(content).padding(10)))
+            .map(|content| card(container(content).padding(10)))
     }
 
     fn xtb_palette_content(&self, inspector: bool) -> Option<Element<'_, Message>> {
@@ -301,6 +331,7 @@ impl App {
         view: View,
         inspector: bool,
     ) -> Element<'_, Message> {
+        let has_tabs = !views.is_empty();
         let tabs = row(views.into_iter().map(|choice| {
             let active = choice == view;
             reshiki::accessibility::button(
@@ -315,49 +346,51 @@ impl App {
             .into()
         }))
         .spacing(4);
-        let collapsed = self.tab.xtb.palette.collapsed && !inspector;
-        let dock = accessible_command(
+        let dock = header_command(
             "xtb-results-dock",
             if inspector {
-                "Dock the xTB results at the bottom"
+                (
+                    Icon::DockBottom,
+                    "Dock bottom",
+                    "Dock the xTB results at the bottom",
+                )
             } else {
-                "Dock the xTB results in the inspector"
+                (
+                    Icon::DockRight,
+                    "Dock right",
+                    "Dock the xTB results in the right inspector",
+                )
             },
-            if inspector {
-                "Dock bottom"
-            } else {
-                "Dock right"
-            },
-        )
-        .on_press(send(Action::Dock));
-        let close = accessible_command("xtb-results-close", "Close the xTB results", "Close")
-            .on_press(send(Action::Close));
-        if inspector {
-            return column![
-                text(title).size(13),
-                tabs.wrap().vertical_spacing(4),
-                row![dock, close].spacing(4).wrap(),
-            ]
-            .spacing(6)
-            .into();
-        }
-        row![
-            text(title).size(14),
-            tabs,
-            Space::new().width(Length::Fill),
-            dock,
-            accessible_command(
+            Action::Dock,
+            None,
+        );
+        let mut actions = row([dock]).spacing(4);
+        if !inspector {
+            let collapsed = self.tab.xtb.palette.collapsed;
+            actions = actions.push(header_command(
                 "xtb-results-collapse",
-                "Show or hide the xTB results",
-                if collapsed { "Expand" } else { "Collapse" },
-            )
-            .expanded(!collapsed)
-            .on_press(send(Action::Collapse)),
-            close
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .into()
+                if collapsed {
+                    (Icon::ChevronUp, "Expand", "Expand the xTB results")
+                } else {
+                    (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
+                },
+                Action::Collapse,
+                Some(!collapsed),
+            ));
+        }
+        actions = actions.push(header_command(
+            "xtb-results-close",
+            (Icon::Close, "Close", "Close the xTB results"),
+            Action::Close,
+            None,
+        ));
+        let heading = row![text(title).size(13).width(Length::Fill), actions]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        column![heading]
+            .extend(has_tabs.then(|| tabs.wrap().vertical_spacing(4).into()))
+            .spacing(6)
+            .into()
     }
 
     /// The last run's failure and the actions available for it.

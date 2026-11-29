@@ -35,6 +35,11 @@ fn family(icon: Icon) -> &'static str {
         Icon::Import => "import",
         Icon::Export => "export",
         Icon::Inspector => "inspector",
+        Icon::DockBottom => "dock-bottom",
+        Icon::DockRight => "dock-right",
+        Icon::ChevronUp => "chevron-up",
+        Icon::ChevronDown => "chevron-down",
+        Icon::Close => "close",
         Icon::Keyboard => "keyboard",
         Icon::Settings => "settings",
         Icon::More => "more",
@@ -98,6 +103,11 @@ fn all_icons() -> Vec<(String, Icon)> {
         Icon::Import,
         Icon::Export,
         Icon::Inspector,
+        Icon::DockBottom,
+        Icon::DockRight,
+        Icon::ChevronUp,
+        Icon::ChevronDown,
+        Icon::Close,
         Icon::Keyboard,
         Icon::Settings,
         Icon::More,
@@ -225,6 +235,11 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "import",
         "export",
         "inspector",
+        "dock-bottom",
+        "dock-right",
+        "chevron-up",
+        "chevron-down",
+        "close",
         "keyboard",
         "more",
         "cloud",
@@ -291,7 +306,7 @@ fn icon_fixtures_cover_every_variant() {
         *counts.entry(family(*icon)).or_insert(0) += 1;
     }
     assert_eq!(counts, expected_counts());
-    assert_eq!(icons.len(), 159);
+    assert_eq!(icons.len(), 164);
 }
 
 fn render(

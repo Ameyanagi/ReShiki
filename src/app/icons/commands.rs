@@ -191,13 +191,27 @@ pub(super) fn import_export(f: &mut Frame<'_>, ink: Color, icon: Icon) {
     line(f, ink, &[(12., 3.), (12., 15.)]);
 }
 
-pub(super) fn inspector(f: &mut Frame<'_>, ink: Color) {
+fn panel_outline(f: &mut Frame<'_>, ink: Color) {
     line(
         f,
         ink,
         &[(3., 4.), (21., 4.), (21., 20.), (3., 20.), (3., 4.)],
     );
+}
+
+pub(super) fn inspector(f: &mut Frame<'_>, ink: Color) {
+    panel_outline(f, ink);
     line(f, ink, &[(15., 4.), (15., 20.)]);
+}
+
+pub(super) fn dock(f: &mut Frame<'_>, ink: Color, icon: Icon) {
+    panel_outline(f, ink);
+    let (x, y) = if matches!(icon, Icon::DockBottom) {
+        (3., 15.)
+    } else {
+        (15., 4.)
+    };
+    super::polygon(f, ink, &[(x, y), (21., y), (21., 20.), (x, 20.)]);
 }
 
 pub(super) fn cloud(f: &mut Frame<'_>, ink: Color) {

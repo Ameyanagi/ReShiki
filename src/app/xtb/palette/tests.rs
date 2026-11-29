@@ -442,6 +442,65 @@ fn hidden_abbreviation_members_wait_for_expansion_to_get_charges() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in renderer bounds for both result docks"]
+async fn docking_keeps_labeled_commands_together_above_the_tabs() {
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::{Rectangle, Size};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    for inspector in [true, false, true] {
+        assert_eq!(app.xtb.dock.inspector, inspector);
+        let (view, width) = if inspector {
+            (app.xtb_inspector_palette().unwrap(), 240.)
+        } else {
+            (app.xtb_bottom_palette().unwrap(), 1040.)
+        };
+        let size = Size::new(width, 900.);
+        let mut ui =
+            iced_runtime::UserInterface::build(view, size, Default::default(), &mut renderer);
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        let node = |id| {
+            collect
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+        };
+        let dock = node("xtb-results-dock");
+        let close = node("xtb-results-close");
+        let tab = node("xtb-results-summary");
+        assert!(
+            dock.name
+                .contains(if inspector { "bottom" } else { "right" })
+        );
+        assert_eq!(close.name, "Close the xTB results");
+        assert_eq!(dock.visible_bounds, Some(dock.bounds));
+        assert_eq!(close.visible_bounds, Some(close.bounds));
+        assert_eq!(dock.bounds.y, close.bounds.y);
+        assert!(dock.bounds.x + dock.bounds.width <= close.bounds.x);
+        assert!(close.bounds.y + close.bounds.height <= tab.bounds.y);
+        assert!((width - close.bounds.x - close.bounds.width) <= 17.);
+        if !inspector {
+            let collapse = node("xtb-results-collapse");
+            assert!(dock.bounds.x + dock.bounds.width <= collapse.bounds.x);
+            assert!(collapse.bounds.x + collapse.bounds.width <= close.bounds.x);
+        }
+        drop(ui);
+        palette(&mut app, Action::Dock);
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in layout check. Use --features iced/tiny-skia without a GPU"]
 async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
     use iced::advanced::{

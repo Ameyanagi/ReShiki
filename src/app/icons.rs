@@ -38,6 +38,11 @@ pub(super) enum Icon {
     Import,
     Export,
     Inspector,
+    DockBottom,
+    DockRight,
+    ChevronUp,
+    ChevronDown,
+    Close,
     Keyboard,
     Settings,
     More,
@@ -164,6 +169,13 @@ impl Glyph {
             Icon::Undo | Icon::Redo => commands::undo_redo(f, ink, self.0),
             Icon::Import | Icon::Export => commands::import_export(f, ink, self.0),
             Icon::Inspector => commands::inspector(f, ink),
+            Icon::DockBottom | Icon::DockRight => commands::dock(f, ink, self.0),
+            Icon::ChevronUp => line(f, ink, &[(6., 15.), (12., 9.), (18., 15.)]),
+            Icon::ChevronDown => line(f, ink, &[(6., 9.), (12., 15.), (18., 9.)]),
+            Icon::Close => {
+                line(f, ink, &[(6., 6.), (18., 18.)]);
+                line(f, ink, &[(18., 6.), (6., 18.)]);
+            }
             Icon::More => chrome::more(f, ink),
             Icon::Lock(locked) => chrome::lock(f, ink, locked),
             Icon::Cloud => commands::cloud(f, ink),
