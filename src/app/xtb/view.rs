@@ -59,19 +59,25 @@ impl App {
         match page {
             Page::Nmr => content = content.push(self.nmr_inspector()),
             Page::Xtb => {
-                if let Some(palette) = self.xtb_inspector_palette() {
-                    content = content.push(palette);
-                }
-                content = content.push(
-                    if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
-                        self.xtb_scheme_card()
-                    } else {
-                        match self.xtb_selected_reaction() {
-                            Some(arrow) => self.xtb_reaction_card(arrow),
-                            None => self.xtb_card(),
-                        }
-                    },
-                );
+                let calculation = if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
+                    self.xtb_scheme_card()
+                } else {
+                    match self.xtb_selected_reaction() {
+                        Some(arrow) => self.xtb_reaction_card(arrow),
+                        None => self.xtb_card(),
+                    }
+                };
+                content = match self.xtb_inspector_palette() {
+                    // Keep the failed calculation's diagnosis above an older result.
+                    Some(palette)
+                        if matches!(self.tab.xtb.outcome, Some(super::Outcome::Failed(_)))
+                            && self.xtb_palette_has_failure() =>
+                    {
+                        content.push(calculation).push(palette)
+                    }
+                    Some(palette) => content.push(palette).push(calculation),
+                    None => content.push(calculation),
+                };
             }
         }
         content.into()

@@ -571,7 +571,7 @@ impl App {
             })
     }
 
-    fn xtb_palette_has_failure(&self) -> bool {
+    pub(super) fn xtb_palette_has_failure(&self) -> bool {
         let shown = self.xtb_shown();
         self.xtb_palette_failure(self.xtb_palette_arrow(shown.as_ref()))
             .is_some()

@@ -633,6 +633,7 @@ fn palette_status_clears_on_tab_switch_and_preserves_other_feedback() {
 #[test]
 fn returning_to_a_document_keeps_its_expanded_palette_in_a_short_window() {
     let (mut app, _) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
     let _ = app.update(Message::WindowSize(iced::Size::new(1040., 712.)));
     event(&mut app, optimized(&START, &MOVED));
     assert!(app.tab.xtb.palette.collapsed);
@@ -854,6 +855,7 @@ fn an_edit_greys_the_results_undo_restores_them_and_recalculate_reruns() {
 #[test]
 fn the_floating_notice_yields_to_the_visible_stale_result_banner() {
     let (mut app, o) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
     event(&mut app, optimized(&START, &MOVED));
     edit(&mut app, o);
     app.tab.selected = vec![o];
