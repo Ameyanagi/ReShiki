@@ -2,20 +2,30 @@ use super::*;
 use iced::widget::canvas::Program;
 
 #[test]
-fn bond_tool_uses_a_precision_cursor_on_the_drawing() {
+fn drawing_cursor_follows_the_crosshair_option() {
     let doc = Document::default();
     let mut canvas = chain_canvas(&doc, ChainMode::Straight);
-    canvas.tool = Tool::Bond(1);
     let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
     let state = State::default();
-    assert_eq!(
-        canvas.mouse_interaction(&state, bounds, mouse::Cursor::Available(bounds.center())),
-        mouse::Interaction::Crosshair
-    );
-    assert_eq!(
-        canvas.mouse_interaction(&state, bounds, mouse::Cursor::Unavailable),
-        mouse::Interaction::None
-    );
+    assert!(!canvas.guides.crosshair);
+    for (enabled, expected) in [
+        (false, mouse::Interaction::Idle),
+        (true, mouse::Interaction::Crosshair),
+        (false, mouse::Interaction::Idle),
+    ] {
+        canvas.guides.crosshair = enabled;
+        for tool in [Tool::Bond(1), Tool::Atom, Tool::Erase] {
+            canvas.tool = tool;
+            assert_eq!(
+                canvas.mouse_interaction(&state, bounds, mouse::Cursor::Available(bounds.center())),
+                expected
+            );
+            assert_eq!(
+                canvas.mouse_interaction(&state, bounds, mouse::Cursor::Unavailable),
+                mouse::Interaction::None
+            );
+        }
+    }
 }
 
 #[test]

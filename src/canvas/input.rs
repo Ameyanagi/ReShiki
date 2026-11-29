@@ -234,6 +234,11 @@ impl MoleculeCanvas<'_> {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         let bounds = self.guides.paper(bounds);
+        let drawing_cursor = if self.guides.crosshair {
+            mouse::Interaction::Crosshair
+        } else {
+            mouse::Interaction::Idle
+        };
         if let Some(bend) = self.tube_bend {
             if matches!(state.gesture, Some(Gesture::Pan { .. }))
                 || bend.can_rotate
@@ -250,8 +255,8 @@ impl MoleculeCanvas<'_> {
                 return mouse::Interaction::Grab;
             }
         }
-        if self.equipment_authoring.is_some() {
-            return mouse::Interaction::Crosshair;
+        if self.equipment_authoring.is_some() && cursor.is_over(bounds) {
+            return drawing_cursor;
         }
         if let Some(Gesture::Transform(drag)) = &state.gesture {
             return if matches!(drag.handle, Handle::Rotate) {
@@ -316,7 +321,7 @@ impl MoleculeCanvas<'_> {
                     return mouse::Interaction::Grab;
                 }
             }
-            return mouse::Interaction::Crosshair;
+            return drawing_cursor;
         }
         if self.tool == Tool::Tilt && cursor.is_over(bounds) {
             return if matches!(state.gesture, Some(Gesture::Tilt(_))) {
@@ -326,7 +331,7 @@ impl MoleculeCanvas<'_> {
             };
         }
         if self.tool == Tool::Erase && cursor.is_over(bounds) {
-            return mouse::Interaction::Crosshair;
+            return drawing_cursor;
         }
         if self.selected.len() == 1
             && let Some(p) = cursor.position_in(bounds)
@@ -352,7 +357,7 @@ impl MoleculeCanvas<'_> {
                         && a.nearest_shaft_point(p).2 < self.camera.world_len(PICK_RADIUS_PX)
                 })
             {
-                return mouse::Interaction::Crosshair;
+                return drawing_cursor;
             }
         }
         if cursor.is_over(bounds) {
@@ -384,7 +389,7 @@ impl MoleculeCanvas<'_> {
                 }
                 mouse::Interaction::default()
             } else {
-                mouse::Interaction::Crosshair
+                drawing_cursor
             }
         } else {
             mouse::Interaction::default()
