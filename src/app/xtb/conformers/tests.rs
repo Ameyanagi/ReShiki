@@ -1327,6 +1327,7 @@ mod app {
         use iced_runtime::{UserInterface, user_interface::Cache};
 
         let (mut app, _) = water(CalcTask::Conformers);
+        app.xtb.dock.inspector = false;
         let Event::Done(Ok(mut found)) = found(false) else {
             unreachable!()
         };

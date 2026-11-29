@@ -216,6 +216,7 @@ explains how the crates and modules fit together.
 - `src/app/wayland_qa.rs`: Observation only
 - `src/app/windows_libreoffice_save.rs`: A LibreOffice watcher briefly opens the edit file while checking for saves.
 - `src/app/workspace.rs`
+- `src/app/workspace/inspector_divider.rs`: The inspector's leading edge captures a drag across both sides of the divider.
 - `src/app/workspace/inspector_motion_qa.rs`: Matched captures from the actual widget tree and renderer; opt-in only.
 - `src/app/workspace/layout_snapshots.rs`: Opt-in headless snapshots of key UI states at the default and minimum window sizes.
 - `src/app/workspace/layout_snapshots/context_status.rs`: Snapshots of the context row in keyboard drawing, the Check drawing findings and the status bar at the minimum and default window sizes.

@@ -139,7 +139,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         results_title(Some(&stored.result), None),
         "Results · CH2O_CO2.log"
     );
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
             .starts_with("Job 1 of 3 opened · CH₂O · Frequencies · results in the palette"),
@@ -153,7 +153,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     assert_eq!(app.tab.doc.models[0].display, Display::ThreeD);
     assert_eq!(app.tab.doc.atoms.len(), 3);
     assert!(app.tab.doc.science.results[0].result.vibrations.is_some());
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
             .starts_with("Job 3 of 3 opened · CO₂ · Frequencies · results in the palette"),
@@ -189,7 +189,7 @@ async fn gaussian_optimization_opens_at_the_chosen_step() {
     assert_eq!(stored.result.frame, final_frame);
     assert_eq!(stored.result.energy_hartree, Some(-382.3082666));
     assert!(stored.result.orbitals.is_some());
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
 
     open_calculation(&mut app, "cclib/g16_dvb_gopt.out").await;
     send(&mut app, Action::Choose(Choice::First));
@@ -222,7 +222,7 @@ async fn geometry_only_molden_steps_open_without_calculation_results() {
         import_calculation(&mut app).await;
         assert_eq!(model(&app), [[0., 0., 0.], [0., 0., distance]]);
         assert!(app.tab.doc.science.is_empty());
-        assert!(app.xtb_bottom_palette().is_none());
+        assert!(app.xtb_inspector_palette().is_none());
         assert!(
             app.status.contains("The file has no calculated results."),
             "{}",

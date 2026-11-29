@@ -579,6 +579,7 @@ fn placing_the_spectrum_fits_after_properties_opens() {
     let mut app = opened();
     app.inspector_open = false;
     app.inspector_tab = InspectorTab::Predict;
+    app.xtb.dock.inspector = false;
     assert!(app.xtb_bottom_palette().is_some());
     let initial_size = iced::Size::new(900., 600.);
     app.viewport = initial_size;

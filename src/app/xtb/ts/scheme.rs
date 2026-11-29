@@ -654,6 +654,7 @@ impl App {
             palette.open = true;
             palette.collapsed = false;
             palette.view = xtb::results::View::Path;
+            self.xtb_reveal_results_dock();
             self.status = "Calculating reaction scheme…".into();
             self.error = false;
             return Task::run(events, |event| send(Action::Event(Box::new(event))));

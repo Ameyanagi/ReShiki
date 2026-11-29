@@ -87,6 +87,21 @@ fn direct_page_handlers_and_nested_context_commands_compensate_once() {
 }
 
 #[test]
+fn dragging_the_inspector_preserves_drawing_position_and_limits_its_width() {
+    let mut app = ready(InspectorTab::Predict, 2.);
+    let point = app.tab.doc.atoms[0].position;
+    let original = screen(&app, point);
+    for (requested, expected) in [(440., 440.), (180., 260.), (360., 360.)] {
+        let _ = app.update(Message::ResizeInspector(requested));
+        assert_eq!(app.inspector_width(), expected);
+        let _ = app.update(Message::Viewport(app.viewport));
+        assert!(screen(&app, point).distance(original) <= 1.);
+    }
+    let _ = app.update(Message::ResizeInspector(10000.));
+    assert!(app.inspector_width() <= app.window_size.width - PALETTE_WIDTH - 160.);
+}
+
+#[test]
 fn page_compensation_preserves_a_handlers_intentional_camera_change() {
     let mut app = ready(InspectorTab::Templates, 2.);
     let before = app.viewport;

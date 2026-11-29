@@ -114,7 +114,7 @@ fn a_finished_run_opens_the_palette_and_the_card_defers_to_it() {
         ["Total energy", "HOMO–LUMO gap", "Optimization"]
     );
     assert!(matches!(app.tab.xtb.outcome, Some(Outcome::Done { .. })));
-    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_some());
 
     palette(&mut app, Action::CopyMethods);
     assert_eq!(
@@ -131,10 +131,10 @@ fn a_finished_run_opens_the_palette_and_the_card_defers_to_it() {
     palette(&mut app, Action::Show);
     assert!(app.xtb_palette_visible());
 
-    // Docked in the inspector, the bottom dock is empty.
+    // Move the results out of their default inspector card.
     palette(&mut app, Action::Dock);
-    assert!(app.xtb_bottom_palette().is_none());
-    assert!(app.xtb_inspector_palette().is_some());
+    assert!(app.xtb_bottom_palette().is_some());
+    assert!(app.xtb_inspector_palette().is_none());
     assert_eq!(app.inspector_tab, crate::app::InspectorTab::Predict);
 }
 
@@ -506,6 +506,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
             View::available(&app.xtb_shown().unwrap().stored.result),
             expected
         );
+        app.xtb.dock.inspector = false;
         let mut roomy_actions = None;
         for size in [
             Size::new(1280., 820.),
@@ -674,7 +675,7 @@ fn a_reopened_light_optfreq_result_shows_the_vibrations_tab() {
         );
     }
     palette(&mut reopened, Action::View(View::Vibrations));
-    assert!(reopened.xtb_bottom_palette().is_some());
+    assert!(reopened.xtb_inspector_palette().is_some());
 }
 
 #[test]
@@ -751,7 +752,7 @@ fn selecting_a_molecule_without_results_hides_the_other_molecules_result() {
     assert!(app.xtb_outcome().is_none());
     assert!(app.xtb_shown().is_none());
     assert!(
-        app.xtb_bottom_palette().is_some(),
+        app.xtb_inspector_palette().is_some(),
         "the open palette stays visible"
     );
     assert!(app.xtb_step().is_none());

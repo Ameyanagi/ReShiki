@@ -101,6 +101,7 @@ mod tests {
     fn opening_a_bottom_palette_below_800_starts_collapsed() {
         for height in [712., 799., 800., 900.] {
             let (mut app, _) = water(CalcTask::Optimize);
+            app.xtb.dock.inspector = false;
             window(&mut app, height);
             event(&mut app, optimized(&START, &MOVED));
             assert!(app.tab.xtb.palette.open);
@@ -124,6 +125,7 @@ mod tests {
     #[test]
     fn only_crossing_below_800_collapses_a_manually_expanded_palette() {
         let (mut app, _) = water(CalcTask::Optimize);
+        app.xtb.dock.inspector = false;
         window(&mut app, 900.);
         event(&mut app, optimized(&START, &MOVED));
         assert!(!app.tab.xtb.palette.collapsed);
@@ -152,7 +154,7 @@ mod tests {
     fn short_windows_leave_the_inspector_expanded_until_docked_at_bottom() {
         let (mut app, _) = water(CalcTask::Optimize);
         window(&mut app, 900.);
-        app.xtb.dock.inspector = true;
+        assert!(app.xtb.dock.inspector);
         event(&mut app, optimized(&START, &MOVED));
         resize(&mut app, 712.);
         assert!(!app.tab.xtb.palette.collapsed);
@@ -167,6 +169,7 @@ mod tests {
     #[test]
     fn background_results_initialize_their_own_collapsed_state() {
         let (mut app, _) = water(CalcTask::Optimize);
+        app.xtb.dock.inspector = false;
         window(&mut app, 712.);
         let background = app.tab.id;
         let serial = app.tab.xtb.run.as_ref().expect("a run in flight").serial;

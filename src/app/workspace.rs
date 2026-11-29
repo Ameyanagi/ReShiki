@@ -12,6 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
+mod inspector_divider;
 
 #[cfg(test)]
 mod cleanup_tests;
@@ -286,11 +287,15 @@ impl App {
         if self.inspector_open {
             body = body.push(background(self.inspector()));
         }
+        let mut body = iced::widget::stack![body];
+        if self.inspector_open && self.context_menu.is_none() && !self.label_click_through() {
+            body = body.push(inspector_divider::handle(self.inspector_width()));
+        }
         content = content.push(body);
-        content = content.push(background(self.status_bar()));
         if let Some(results) = self.xtb_bottom_palette() {
             content = content.push(background(results));
         }
+        content = content.push(background(self.status_bar()));
         content.height(Length::Fill).into()
     }
 
@@ -2042,9 +2047,23 @@ impl App {
     /// One width for every tab, so the tab strip never moves under the pointer.
     pub(super) fn inspector_width(&self) -> f32 {
         if self.inspector_open {
-            INSPECTOR_WIDTH
+            self.inspector_preferred_width
+                .min(self.max_inspector_width())
         } else {
             0.
+        }
+    }
+
+    fn max_inspector_width(&self) -> f32 {
+        // Leave room for the tools and a usable strip of drawing canvas.
+        (self.window_size.width - PALETTE_WIDTH - 160.).max(260.)
+    }
+
+    pub(super) fn resize_inspector(&mut self, width: f32) {
+        if self.inspector_open && width.is_finite() {
+            let old_width = self.inspector_width();
+            self.inspector_preferred_width = width.round().clamp(260., self.max_inspector_width());
+            self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
 
@@ -3341,7 +3360,7 @@ fn template_tile<'a>(
 }
 
 const PALETTE_WIDTH: f32 = 104.;
-const INSPECTOR_WIDTH: f32 = 320.;
+pub(super) const INSPECTOR_WIDTH: f32 = 320.;
 /// The inspector's tab strip: a segmented control. Equal segments cannot fit
 /// "Properties" at 12 px, so each grows with its label.
 const INSPECTOR_TABS: [(&str, InspectorTab); 4] = [

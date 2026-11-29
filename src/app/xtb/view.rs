@@ -59,6 +59,9 @@ impl App {
         match page {
             Page::Nmr => content = content.push(self.nmr_inspector()),
             Page::Xtb => {
+                if let Some(palette) = self.xtb_inspector_palette() {
+                    content = content.push(palette);
+                }
                 content = content.push(
                     if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
                         self.xtb_scheme_card()
@@ -69,9 +72,6 @@ impl App {
                         }
                     },
                 );
-                if let Some(palette) = self.xtb_inspector_palette() {
-                    content = content.push(palette);
-                }
             }
         }
         content.into()

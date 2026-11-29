@@ -88,7 +88,7 @@ fn greyed(stale: bool) -> impl Fn(&Theme) -> text::Style {
 }
 
 impl App {
-    /// The palette under the status bar, when it is docked there.
+    /// The bottom palette sits immediately above the window's status bar.
     pub(in crate::app) fn xtb_bottom_palette(&self) -> Option<Element<'_, Message>> {
         if self.xtb.dock.inspector {
             return None;
@@ -118,12 +118,13 @@ impl App {
         )
     }
 
-    /// The palette docked in the inspector, below the Calculate card.
+    /// Results use the same surface and padding as the other inspector cards.
     pub(in crate::app) fn xtb_inspector_palette(&self) -> Option<Element<'_, Message>> {
         if !self.xtb.dock.inspector {
             return None;
         }
         self.xtb_palette_content(true)
+            .map(|content| crate::app::inspector::card(container(content).padding(10)))
     }
 
     fn xtb_palette_content(&self, inspector: bool) -> Option<Element<'_, Message>> {
@@ -315,49 +316,48 @@ impl App {
         }))
         .spacing(4);
         let collapsed = self.tab.xtb.palette.collapsed && !inspector;
-        let mut header = row![text(title).size(14), tabs]
-            .spacing(14)
-            .align_y(Alignment::Center);
-        if !inspector {
-            header = header.push(Space::new().width(Length::Fill));
-        }
-        header = header.push(
-            accessible_command(
-                "xtb-results-dock",
-                if inspector {
-                    "Dock the xTB results at the bottom"
-                } else {
-                    "Dock the xTB results in the inspector"
-                },
-                if inspector {
-                    "Dock bottom"
-                } else {
-                    "Dock right"
-                },
-            )
-            .on_press(send(Action::Dock)),
-        );
-        if !inspector {
-            header = header.push(
-                accessible_command(
-                    "xtb-results-collapse",
-                    "Show or hide the xTB results",
-                    if collapsed { "Expand" } else { "Collapse" },
-                )
-                .expanded(!collapsed)
-                .on_press(send(Action::Collapse)),
-            );
-        }
-        header = header.push(
-            accessible_command("xtb-results-close", "Close the xTB results", "Close")
-                .on_press(send(Action::Close)),
-        );
-        // The inspector is narrow: its commands wrap below the tabs.
+        let dock = accessible_command(
+            "xtb-results-dock",
+            if inspector {
+                "Dock the xTB results at the bottom"
+            } else {
+                "Dock the xTB results in the inspector"
+            },
+            if inspector {
+                "Dock bottom"
+            } else {
+                "Dock right"
+            },
+        )
+        .on_press(send(Action::Dock));
+        let close = accessible_command("xtb-results-close", "Close the xTB results", "Close")
+            .on_press(send(Action::Close));
         if inspector {
-            header.wrap().vertical_spacing(6).into()
-        } else {
-            header.into()
+            return column![
+                text(title).size(13),
+                tabs.wrap().vertical_spacing(4),
+                row![dock, close].spacing(4).wrap(),
+            ]
+            .spacing(6)
+            .into();
         }
+        row![
+            text(title).size(14),
+            tabs,
+            Space::new().width(Length::Fill),
+            dock,
+            accessible_command(
+                "xtb-results-collapse",
+                "Show or hide the xTB results",
+                if collapsed { "Expand" } else { "Collapse" },
+            )
+            .expanded(!collapsed)
+            .on_press(send(Action::Collapse)),
+            close
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     /// The last run's failure and the actions available for it.
@@ -937,7 +937,7 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         .spacing(6)
         .width(Length::Fill)
     };
-    let tables = (!previous).then(|| tables(shown)).flatten();
+    let tables = (!previous).then(|| tables(shown, inspector)).flatten();
     if inspector {
         let mut body = column![column_of(&rows)].spacing(12);
         if let Some(tables) = tables {
@@ -954,7 +954,7 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
 }
 
 /// Bond orders and orbital levels as small two-column tables.
-fn tables<'a>(shown: &Shown<'a>) -> Option<Element<'a, Message>> {
+fn tables<'a>(shown: &Shown<'a>, inspector: bool) -> Option<Element<'a, Message>> {
     let result = &shown.stored.result;
     let table = |title: &'static str,
                  rows: Vec<(String, String)>,
@@ -993,7 +993,11 @@ fn tables<'a>(shown: &Shown<'a>) -> Option<Element<'a, Message>> {
     if !levels.is_empty() {
         both = both.push(table("Orbital levels", levels, vec![]));
     }
-    Some(both.into())
+    Some(if inspector {
+        both.wrap().vertical_spacing(10).into()
+    } else {
+        both.into()
+    })
 }
 
 fn log<'a>(

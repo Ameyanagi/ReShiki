@@ -367,7 +367,7 @@ fn selecting_reactions_switches_the_palette_and_restores_its_path_preview() {
     app.try_replace_document(candidate, vec![a]).unwrap();
 
     select(&mut app, b);
-    assert!(app.xtb_bottom_palette().is_none());
+    assert!(app.xtb_inspector_palette().is_none());
     send(&mut app, XtbAction::Ts(Action::Calculate(b)));
     finish_model(&mut app);
     complete(&mut app);
@@ -393,7 +393,7 @@ fn selecting_reactions_switches_the_palette_and_restores_its_path_preview() {
     assert_eq!(app.tab.xtb.palette.view, results::View::Log);
     assert!(app.xtb_step_preview().is_none());
     select(&mut app, c);
-    assert!(app.xtb_bottom_palette().is_none());
+    assert!(app.xtb_inspector_palette().is_none());
     select(&mut app, a);
     assert_eq!(app.tab.xtb.palette.view, results::View::Path);
     assert_eq!(app.xtb_step(), Some(1));
@@ -516,7 +516,7 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
             &previous
         ));
         let title = format!("xTB results · {}", app.xtb_reaction_label(arrow).title());
-        let palette = ui.inspect(app.xtb_bottom_palette().unwrap()).texts;
+        let palette = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
         let position = |text: &str| palette.iter().position(|item| item == text).unwrap();
         let earlier = palette
             .iter()
@@ -537,7 +537,7 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
                     .unwrap()
         );
         select(&mut app, other);
-        assert!(app.xtb_bottom_palette().is_none());
+        assert!(app.xtb_inspector_palette().is_none());
         assert!(!ui.inspect(app.predict_inspector()).texts.contains(&failure));
         select(&mut app, arrow);
         assert!(Arc::ptr_eq(
@@ -571,7 +571,7 @@ async fn deselecting_keeps_the_failed_rerun_on_the_shown_reaction() {
     assert_eq!(app.xtb_shown().unwrap().arrow, Some(arrow));
 
     let ui = card::tests::ViewHarness::new().await;
-    let palette = ui.inspect(app.xtb_bottom_palette().unwrap()).texts;
+    let palette = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
     assert!(
         palette
             .iter()
@@ -640,7 +640,7 @@ async fn reopened_legacy_result_is_labelled_not_verified() {
     assert!(reopened.xtb_shown().unwrap().stale);
     let ui = card::tests::ViewHarness::new().await;
     assert!(
-        ui.inspect(reopened.xtb_bottom_palette().unwrap())
+        ui.inspect(reopened.xtb_inspector_palette().unwrap())
             .texts
             .iter()
             .any(|text| text.starts_with("Reaction freshness not verified"))
@@ -1006,7 +1006,7 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         &result
     ));
     assert!(
-        ui.inspect(app.xtb_bottom_palette().unwrap())
+        ui.inspect(app.xtb_inspector_palette().unwrap())
             .semantics
             .nodes
             .iter()
@@ -1017,7 +1017,7 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         .expect("the stepper offers the live path");
     let _ = app.update(show_live);
     let inspect = |app: &App| {
-        let snapshot = ui.inspect(app.xtb_bottom_palette().unwrap());
+        let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
         assert!(
             snapshot
                 .texts
@@ -1478,7 +1478,7 @@ async fn unavailable_endpoint_disables_show_where_on_the_card_and_path() {
                     .is_none()
             );
             assert!(current.xtb_show_reaction_path(arrow));
-            let path = || current.xtb_bottom_palette().expect("open Path palette");
+            let path = || current.xtb_inspector_palette().expect("open Path palette");
             let snapshot = ui.inspect(path());
             let command = snapshot
                 .semantics

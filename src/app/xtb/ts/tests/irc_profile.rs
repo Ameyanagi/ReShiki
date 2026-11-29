@@ -351,7 +351,7 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
             arrow,
         );
         send(&mut reopened, XtbAction::Palette(palette::Action::Show));
-        let snapshot = ui.inspect(reopened.xtb_bottom_palette().unwrap());
+        let snapshot = ui.inspect(reopened.xtb_inspector_palette().unwrap());
         let nodes = &snapshot.semantics.nodes;
         assert!(
             nodes
@@ -389,7 +389,7 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
             );
         }
         let action = ui
-            .activate(reopened.xtb_bottom_palette().unwrap(), "xtb-path-neb")
+            .activate(reopened.xtb_inspector_palette().unwrap(), "xtb-path-neb")
             .unwrap();
         let _ = reopened.update(action);
         assert_eq!(
