@@ -94,12 +94,37 @@ Placing, every change and removing are each one Undo step. The diagram is saved 
 
 ## Orbitals from other programs
 
-Opening a Molden or Gaussian fchk file attaches its results to the molecule and opens the palette, titled **Calculation results** with the file's program and method. The Orbitals tab then works as above. Orbitals from these files cannot be recomputed, so the file's coefficients are used directly. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. Gaussian logs and ORCA outputs bring orbital energies but no shapes.
+Opening a Molden or Gaussian fchk file attaches its results to the molecule and opens the results palette. The palette identifies the file and the program. The **Orbitals** tab uses the file's coefficients to draw surfaces. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. Gaussian logs and ORCA outputs bring orbital energies but no shapes.
 
 <Screenshot
   src="/manual/qc-open-molden.webp"
   alt="A PySCF formaldehyde Molden file opened in ReShiki. The Calculation results palette shows PySCF · imported · charge 0 · multiplicity 1, the Orbitals tab with the HOMO at −12.00 eV and the LUMO at 3.08 eV, and the HOMO drawn on the model. The note reads Orbitals from the opened file; a placed orbital is saved with the file."
 />
+
+### ORCA HOMO and LUMO as a transparent PNG
+
+1. From the directory containing the completed ORCA job's `job.gbw`, run ORCA's conversion utility. Use the basename without the `.gbw` extension. [ORCA manual](https://www.faccts.de/docs/orca/6.1/manual/contents/utilitiesvisualization/utilities.html#orca-2mkl-old-molekel-as-well-as-molden-inputs)
+
+   ```sh
+   orca_2mkl job -molden
+   ```
+
+2. In desktop ReShiki Nightly, **Open** the generated `job.molden.input`. Keep its original ORCA header. The file supplies the geometry, basis, and coefficients for the surfaces.
+3. In the results palette, open **Orbitals** and click **HOMO** or **LUMO** to preview it. Use **Appearance** to adjust isovalue, mesh lines, and opacity.
+4. Click **Place HOMO + LUMO figure** to save a pair in the drawing, or **Place this orbital** to place the current level. Export uses the figures placed in the drawing.
+5. In the **Export** tab, set **Picture file** to **PNG**. Under **Background**, select the checkerboard swatch labeled **Transparent**. Choose a **Resolution**, then click **Export…**. The file contains the whole drawing. Save an `.rsk` copy to keep the orbitals editable. [Picture export controls](/guide/sharing/#choose-an-export)
+
+<Screenshot
+  src="/doc-images/orca-exports/orca-homo-preview.webp"
+  alt="Before placement, the ReShiki Orbitals tab previews the formaldehyde HOMO and shows a 6.06 eV gap."
+/>
+
+<Screenshot
+  src="/doc-images/orca-exports/orca-homo-lumo.png"
+  alt="Transparent ReShiki PNG of formaldehyde with an ORCA HOMO at −7.27 eV and LUMO at −1.20 eV."
+/>
+
+The pictured formaldehyde pair comes from an ORCA 6.1.1 Molden export. [Example Molden file](https://github.com/Ameyanagi/ReShiki/blob/main/tests/fixtures/qc/orca/orca611_h2co_tddft.molden)
 
 ## File size
 

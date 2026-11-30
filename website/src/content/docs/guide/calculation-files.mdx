@@ -46,22 +46,68 @@ GAMESS runs one task per job and uses its built-in basis sets: `6-31G(d)` (or `6
 
 **Open** reads these files:
 
-| File                                           | What ReShiki reads                                                           |
-| ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| Gaussian `.log`, `.out`                        | Every job: geometries, energies, frequencies, orbital energies, how it ended |
-| ORCA `.out`                                    | The same                                                                     |
-| Gaussian `.fchk`, Molden `.molden`             | Geometry, orbitals, frequencies                                              |
-| XYZ, extended XYZ                              | One frame, or up to 32 lowest-energy frames as an ensemble (below)           |
-| SDF                                            | Conformers of one molecule as frames (below); other records side by side     |
-| Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp` | The geometry in the input                                                    |
+| File                                                  | What ReShiki reads                                                           |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Gaussian `.log`, `.out`                               | Every job: geometries, energies, frequencies, orbital energies, how it ended |
+| ORCA `.out`                                           | Geometries, energies, frequencies, orbital energies, and job status          |
+| Gaussian `.fchk`, Molden `.molden` or `.molden.input` | Geometry, orbitals, frequencies                                              |
+| XYZ, extended XYZ                                     | One frame, or up to 32 lowest-energy frames as an ensemble (below)           |
+| SDF                                                   | Conformers of one molecule as frames (below); other records side by side     |
+| Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp`        | The geometry in the input                                                    |
 
 For a Gaussian or ORCA output, ReShiki opens the final geometry of the last job that has a geometry and ended normally, as a 3D model in a new, unsaved drawing named after the file. If there is none, it opens the last job that has a geometry, even a failed or cut-off one. The status bar names the job, its method and how it ended, for example `Final geometry of job 3 of 3: Frequencies · RB3LYP/6-31G, Normal termination`, so you can tell which one you got.
 
-Opening a Gaussian, ORCA, Molden or fchk file attaches its results to the molecule and opens the results palette, titled **Calculation results** with the file's program and method, with whatever the file supplies: energies, frequencies, orbitals. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar says `Results can't be shown yet`. Orbital shapes need a Molden or fchk file; see [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs).
+Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The results palette identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes need a Molden or fchk file. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
 
 <Screenshot
   src="/manual/qc-open-molden.webp"
   alt="A PySCF formaldehyde Molden file opened in ReShiki: the 3D model with its HOMO drawn, and the Calculation results palette showing PySCF · imported · charge 0 · multiplicity 1 with the Orbitals tab open."
+/>
+
+For orbital images from an ORCA `.gbw` file, follow [ORCA HOMO and LUMO as a transparent PNG](/guide/calculation-orbitals/#orca-homo-and-lumo-as-a-transparent-png).
+
+## ORCA TD-DFT UV–Vis as a transparent PNG
+
+ReShiki opens the geometry and available ground-state results from an ORCA
+`.out`. Use a plotting tool for the TD-DFT absorption table.
+
+1. In the completed ORCA `.out`, find **Absorption spectrum via transition electric dipole moments** for the job you want.
+2. Copy the energy column in **cm⁻¹** and the oscillator strength column (`fosc` or `fosc(D2)`) into `transitions.csv`. Use the header `wavenumber_cm1,oscillator_strength` and one transition per row. [ORCA TD-DFT output reference](https://www.faccts.de/docs/orca/6.1/manual/contents/spectroscopyproperties/tddft.html)
+3. Run the following code with NumPy and Matplotlib in the directory containing the CSV. It broadens the transitions on a wavenumber grid, converts the horizontal axis to wavelength, and saves `orca-uv-vis.png` with a transparent background.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+centers, strengths = np.loadtxt(
+    "transitions.csv", delimiter=",", skiprows=1, ndmin=2
+).T
+width = 1500.0  # Gaussian FWHM in cm⁻¹
+padding = 2 * width
+grid = np.linspace(max(1, centers.min() - padding), centers.max() + padding, 2000)
+spectrum = np.zeros_like(grid)
+for center, strength in zip(centers, strengths):
+    spectrum += strength * np.exp(-4 * np.log(2) * ((grid - center) / width) ** 2)
+if spectrum.max() <= 0:
+    raise ValueError("The transition table contains no absorption intensity")
+
+wavelength = 1e7 / grid
+fig, ax = plt.subplots(figsize=(6.4, 3.5), layout="constrained")
+ax.plot(wavelength[::-1], (spectrum / spectrum.max())[::-1], color="#286a7f", linewidth=1.8)
+ax.set(xlabel="Wavelength (nm)", ylabel="Relative intensity", ylim=(0, 1.08))
+ax.spines[["top", "right"]].set_visible(False)
+fig.savefig("orca-uv-vis.png", dpi=300, transparent=True)
+```
+
+The linewidth is a plotting choice. This example uses the first 23 transitions
+from the ORCA manual's simplified TD-DFT calculation. To include the resulting
+PNG in a ReShiki drawing, choose **Import → Choose file…**.
+[ORCA example](https://www.faccts.de/docs/orca/6.1/manual/contents/spectroscopyproperties/tddft.html#simplified-tda-and-td-dft)
+[Matplotlib transparent export](https://matplotlib.org/stable/api/_as_gen/matplotlib.figure.Figure.savefig.html)
+
+<Screenshot
+  src="/doc-images/orca-exports/orca-uv-vis.png"
+  alt="Transparent calculated UV–Vis spectrum from ORCA transitions, plotted as relative intensity versus wavelength in nanometers."
 />
 
 ## Open a file with several frames
