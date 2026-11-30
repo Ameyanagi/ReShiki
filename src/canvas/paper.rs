@@ -241,7 +241,13 @@ impl MoleculeCanvas<'_> {
             cycle_drop,
             seat_hint,
         } = draft;
-        let selected = ring_selection.as_deref().unwrap_or(self.selected);
+        let selected = if self.active_model_view(state).is_some() {
+            &[]
+        } else {
+            ring_selection
+                .as_deref()
+                .unwrap_or_else(|| self.drawing_selected())
+        };
         let nmr_ids = self
             .nmr
             .map(|context| context.marker_ids())

@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) mod refine;
+mod selection;
 pub(in crate::app) mod thumbnail;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +509,16 @@ impl App {
 
     /// The selected molecule and the index of its model, if it has one.
     pub(super) fn selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if let Some(atom) = self.selected_model_view() {
+            let (index, model) = self
+                .tab
+                .doc
+                .models
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.contains(atom))?;
+            return Some((model.linked_ids(&self.tab.doc), Some(index)));
+        }
         let atoms = models3d::selected_molecule(&self.tab.doc, &self.tab.selected)?;
         let members: std::collections::HashSet<_> = atoms.iter().copied().collect();
         let index = self
@@ -567,14 +578,26 @@ impl App {
     pub(super) fn model_edit(&mut self, edit: Edit) {
         let before = self.tab.doc.clone();
         match edit {
+            Edit::MoveModelView(atom, delta) => {
+                if self.model_view_atoms(atom).is_none() {
+                    return;
+                }
+                models3d::translate(&mut self.tab.doc, &[atom], delta);
+                if self.tab.doc != before {
+                    self.select_model_view(atom);
+                }
+            }
             Edit::ModelView { atoms, rotation } => {
                 if let Some(id) = atoms.first() {
                     models3d::set_rotation(&mut self.tab.doc, *id, rotation);
                 }
             }
             Edit::ResizeModels { ids, pivot, scale } => {
+                let selected_view = self.selected_model_view();
                 models3d::resize(&mut self.tab.doc, &ids, pivot, scale);
-                self.tab.selected = ids;
+                if selected_view.is_none() {
+                    self.tab.selected = ids;
+                }
             }
             _ => return,
         }
@@ -1858,6 +1881,7 @@ fn prepare_replacement(doc: &Document, index: usize, model: &mut models3d::Model
     model.display = old.display;
     model.rotation = old.rotation;
     model.offset = old.offset;
+    model.manual_frame = old.manual_frame;
     model.size = old.size;
     model.style = old.style;
     model.look = old.look;

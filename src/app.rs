@@ -1550,7 +1550,9 @@ impl App {
                     .filter(|(_, epoch)| *epoch == self.tab.file_epoch)
                     .map(|(point, _)| point),
             ),
-            Message::Canvas(Edit::Click(point) | Edit::SelectAt(_, point)) => Some(Some(*point)),
+            Message::Canvas(
+                Edit::Click(point) | Edit::SelectAt(_, point) | Edit::SelectBond(_, _, point),
+            ) => Some(Some(*point)),
             _ => None,
         };
         let message = match message {
@@ -1590,6 +1592,10 @@ impl App {
         if let Some(point) = pointer_selection {
             self.keyboard_pointer_selection(point);
         }
+        self.tab.selected_bond = self.selected_bond().map(|bond| (bond, self.tab.file_epoch));
+        self.tab.selected_model_view = self
+            .selected_model_view()
+            .map(|atom| (atom, self.tab.file_epoch));
         if let Some(point) = release_point {
             self.keyboard_pointer_target(Some(point), true);
         }

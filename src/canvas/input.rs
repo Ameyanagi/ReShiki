@@ -271,6 +271,9 @@ impl MoleculeCanvas<'_> {
         ) {
             return mouse::Interaction::Grabbing;
         }
+        if matches!(state.gesture, Some(Gesture::MoveModelView { .. })) {
+            return mouse::Interaction::Move;
+        }
         if let Some(Gesture::PieceHandle { handle, .. }) = &state.gesture {
             return if handle.toggle {
                 mouse::Interaction::Pointer
@@ -363,12 +366,7 @@ impl MoleculeCanvas<'_> {
         if cursor.is_over(bounds) {
             if self.tool.selects() {
                 if !self.reviewing_pair
-                    && let Some(selection) = state.scene.borrow_mut().selection(
-                        self.doc,
-                        self.selected,
-                        self.camera,
-                        bounds,
-                    )
+                    && let Some(selection) = self.selection_box(state, bounds)
                     && let Some(p) = cursor.position()
                     && let Some(handle) = selection.hit(Point::new(p.x - bounds.x, p.y - bounds.y))
                 {
@@ -376,6 +374,9 @@ impl MoleculeCanvas<'_> {
                 }
                 if let Some(p) = cursor.position_in(bounds) {
                     let p = self.camera.world(p, bounds);
+                    if self.model_view_move_target(state, p, bounds).is_some() {
+                        return mouse::Interaction::Move;
+                    }
                     if self.model_frame_hit(state, p, bounds).is_some() {
                         return if self.copies(state.modifiers) {
                             mouse::Interaction::Copy

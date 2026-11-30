@@ -258,6 +258,34 @@ impl App {
         let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         let multiple = self.alignment_count() >= 2;
         match page {
+            Page::Main if self.selected_model_view().is_some() => {
+                let mut entries = vec![
+                    Hint("3D view"),
+                    command(
+                        "Rotate 180°",
+                        Message::Transform(Transform::Rotate(180.)),
+                        true,
+                    ),
+                    submenu("Tilt", Page::Tilt),
+                    submenu("Show as", Page::Model),
+                ];
+                if super::xtb::available() {
+                    entries.push(submenu("Calculate", Page::Calculate));
+                }
+                entries.extend([
+                    Separator,
+                    command("Copy", Message::Copy(false), true),
+                    submenu("Copy as", Page::CopyAs),
+                    Entry::Item {
+                        label: "Properties…",
+                        action: Action::Properties(false),
+                        enabled: true,
+                        swatch: None,
+                    },
+                    command("Hide 3D view", Message::Delete, true),
+                ]);
+                entries
+            }
             Page::Main if self.tab.selected.is_empty() => vec![
                 command("Undo", Message::Undo, self.tab.history.can_undo()),
                 command("Redo", Message::Redo, self.tab.history.can_redo()),
@@ -292,7 +320,7 @@ impl App {
                 command(
                     "Emphasize front bonds",
                     Message::InspectorAction(inspector::Action::DepthBonds),
-                    bonds,
+                    bonds && self.selected_model_view().is_none(),
                 ),
                 Hint("Labels stay upright"),
             ],

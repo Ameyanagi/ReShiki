@@ -233,6 +233,12 @@ pub fn place_reaction_row(doc: &mut Document, arrow: u64, path_model: Option<usi
         let Some(mut model) = doc.models.get(index).cloned() else {
             continue;
         };
+        // A presentation frame keeps the placement the user chose. It is an
+        // obstacle for the automatic row rather than a member to reposition.
+        if model.display == Display::Both && model.manual_frame {
+            used.remove(&index);
+            continue;
+        }
         let left = i
             .checked_sub(1)
             .and_then(|j| slots.get(j))

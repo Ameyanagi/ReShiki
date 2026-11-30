@@ -443,6 +443,9 @@ impl App {
                 Task::none()
             } else if self.cancel_model_generation() {
                 Task::none()
+            } else if self.selected_model_view().is_some() {
+                self.set_selection(Vec::new());
+                Task::none()
             } else if self.inspector_open
                 && matches!(
                     self.inspector_tab,

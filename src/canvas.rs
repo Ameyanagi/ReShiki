@@ -78,7 +78,9 @@ pub(crate) mod pen_tests;
 mod transform_shortcut_tests;
 
 use grid::GridCache;
-pub(crate) use hit::{atom_label_at, nearest_atom, nearest_bond};
+pub(crate) use hit::{
+    atom_label_at, nearest_atom, nearest_bond, selected_bond_at, selected_model_at,
+};
 pub use hit::{bond_text_at, hit_object};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
@@ -243,6 +245,12 @@ pub enum Edit {
     Select(Vec<u64>),
     /// Preserve the exact mouse position for a keyboard hotspot handoff.
     SelectAt(Vec<u64>, World),
+    /// A direct bond pick keeps its identity distinct from two selected atoms.
+    SelectBond(u64, u64, World),
+    /// Select the shown model independently of its linked 2D drawing.
+    SelectModelView(u64),
+    /// Move the shown model in drawing units, leaving its atoms in place.
+    MoveModelView(u64, World),
     /// Retarget the keyboard hotspot after committing a pointer drag.
     Release(Box<Edit>, World),
     RelaxDragStart {
@@ -584,6 +592,10 @@ enum Gesture {
     Transform(Box<TransformDrag>),
     Tilt(tilt::TiltDrag),
     Turn(models3d::Turn),
+    MoveModelView {
+        id: u64,
+        start: World,
+    },
     Draw {
         start: World,
         pressed: World,
@@ -788,6 +800,7 @@ pub struct MoleculeCanvas<'a> {
     /// The label the Atom tool gives each new atom: `R` on an R group's `*`.
     pub atom_label: Option<&'a str>,
     pub selected: &'a [u64],
+    pub(crate) selected_model_view: Option<u64>,
     pub(crate) reviewing_pair: bool,
     pub tool: Tool,
     pub camera: Camera,
@@ -854,6 +867,7 @@ impl<'a> MoleculeCanvas<'a> {
             element: "C",
             atom_label: None,
             selected,
+            selected_model_view: None,
             reviewing_pair: false,
             tool: Tool::Select,
             camera,

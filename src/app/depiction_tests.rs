@@ -208,6 +208,43 @@ fn normalize_depiction_limits_selected_centers_and_normalizes_the_whole_drawing_
 }
 
 #[test]
+fn normalize_depiction_keeps_a_selected_3d_views_linked_nitro_drawing_unchanged() {
+    use reshiki::models3d::{self, Display, Model3d, Placed};
+    let mut document = Document::default();
+    let nitro = add_nitro(&mut document, 0.);
+    let placements = document
+        .atoms
+        .iter()
+        .map(|atom| Placed {
+            id: atom.id,
+            xyz: [atom.position.x / 30., atom.position.y / 30., 0.],
+        })
+        .collect();
+    let model = Model3d::new(&document, placements, vec![], Default::default());
+    document.models.push(model);
+    models3d::set_display(&mut document, 0, Display::Both);
+    let mut app = ready(document, vec![]);
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::SelectModelView(
+        nitro.nitrogen,
+    )));
+    assert_eq!(app.selected_model_view(), Some(nitro.nitrogen));
+    assert!(!reshiki::depiction::eligible_atoms(&app.tab.doc, &app.tab.selected).is_empty());
+    let before = app.tab.doc.clone();
+    for message in [
+        Message::NormalizeDepiction,
+        Message::DrawChargeSeparated(vec![nitro.nitrogen]),
+    ] {
+        let _ = app.update(message);
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+        assert_nitro(&app.tab.doc, nitro, false);
+    }
+    app.set_selection(vec![nitro.nitrogen]);
+    let _ = app.update(Message::NormalizeDepiction);
+    assert_nitro(&app.tab.doc, nitro, true);
+}
+
+#[test]
 fn normalize_depiction_no_ops_preserve_redo_and_do_not_add_history() {
     let mut document = Document::default();
     let center = add_nitro(&mut document, 0.);

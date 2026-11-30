@@ -20,6 +20,9 @@ With a stored 3D model, open **Export** and find **3D model**. Select the model
 if the drawing contains more than one. Update it first if its linked structure
 has changed.
 
+See the [original Export panel](images/3d-model-export/export-before.png) and
+the [updated panel with 3D controls](images/3d-model-export/export-after.png).
+
 - **GLB…** saves a color model. In PowerPoint, choose **Insert → 3D Models**
   and select the file from your device. The inserted object can be rotated and
   resized on the slide.
@@ -35,6 +38,9 @@ and Ellipsoids (ORTEP). Ellipsoids use the current thermal probability. GLB
 also carries the ORTEP section markings. Flat GLB models use matte colors and
 fine contours on solid atom and bond shapes to retain definition under the
 viewer's lighting.
+
+See the [Flat GLB appearance comparison](images/3d-model-export/flat-glb-before-after.png)
+and [GLB and STL imported in PowerPoint](images/3d-model-export/powerpoint-glb-and-stl.png).
 
 STL joins overlapping atom and bond shapes into a solid mesh. Molecules with
 disconnected parts may require separate positioning in the slicer. Thin

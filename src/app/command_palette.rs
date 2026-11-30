@@ -304,6 +304,9 @@ impl App {
         #[cfg(test)]
         TARGET_QUERIES.with(|count| count.set(count.get() + 1));
 
+        if self.selected_model_view().is_some() {
+            return Target::default();
+        }
         let doc = &self.tab.doc;
         let selected = &self.tab.selected;
         if !selected.is_empty() {
@@ -351,6 +354,9 @@ impl App {
     }
 
     fn command_target_hint(&self, target: &Target) -> String {
+        if self.selected_model_view().is_some() {
+            return "Acts on the selected 3D view".into();
+        }
         if !self.tab.selected.is_empty() {
             let count = self.tab.selected.len();
             return format!(
@@ -369,6 +375,17 @@ impl App {
 
     /// Why a command cannot run now; the palette shows it greyed with this.
     pub(super) fn command_unavailable(&self, command: &Command) -> Option<&'static str> {
+        if self.selected_model_view().is_some()
+            && command.need == Need::Selection
+            && !matches!(&command.run, Run::Send(messages) if messages.iter().all(|message| matches!(message,
+                Message::Delete
+                    | Message::Models3d(_)
+                    | Message::Optimization(_)
+                    | Message::Transform(reshiki::editing::Transform::Rotate(_) | reshiki::editing::Transform::TiltX(_) | reshiki::editing::Transform::TiltY(_))
+            )))
+        {
+            return Some("Select the 2D drawing to use this command");
+        }
         self.need_unavailable(command.need, &self.command_target())
     }
 
@@ -396,6 +413,19 @@ impl App {
                 .is_empty()
                 .then_some("Select something first")
         };
+        if self.selected_model_view().is_some()
+            && matches!(
+                need,
+                Need::IonicBond
+                    | Need::ChargedRing
+                    | Need::RingFill
+                    | Need::Purpose
+                    | Need::MakeCycle
+                    | Need::DefineEquipment
+            )
+        {
+            return Some("Select the 2D drawing to use this command");
+        }
         match need {
             Need::Nothing => None,
             Need::Blocked(reason) => Some(reason),
@@ -525,6 +555,12 @@ impl App {
                 .then_some("Select an arrow with body styles"),
             Need::MakeArc => (!self.can_make_arc()).then_some("Select a free arrow without a bend"),
             Need::TextBoxes => (!self.selected_text_boxes()).then_some("Select a text box first"),
+            Need::Resizable if self.selected_model_view().is_some() => {
+                Some("Drag a corner of the 3D view to resize it")
+            }
+            Need::Flippable if self.selected_model_view().is_some() => {
+                Some("Select the 2D drawing to flip it")
+            }
             Need::Resizable => selection_unavailable().or_else(|| {
                 let ids = self
                     .tab

@@ -56,6 +56,10 @@ impl App {
             self.path_click = None;
         }
         match edit {
+            Edit::SelectModelView(atom) => {
+                self.select_model_view(atom);
+                return;
+            }
             Edit::TubeBendDrag { token, at } => {
                 let _ = self.tube_bend_action(super::equipment::bend::Action::Drag(token, at));
                 return;
@@ -131,9 +135,39 @@ impl App {
                 self.tab.arrows.cancel_source();
                 let closed_inspector = (!self.inspector_open).then_some(self.inspector_tab);
                 self.tool = Tool::Select;
+                let model_view =
+                    crate::canvas::selected_model_at(&self.tab.doc, at, 10. / self.tab.camera.zoom)
+                        .or_else(|| {
+                            (hit.is_empty() && selected == self.tab.selected)
+                                .then(|| self.selected_model_view())
+                                .flatten()
+                        })
+                        .and_then(|atom| self.model_view_atoms(atom).map(|atoms| (atom, atoms)));
+                let bond = match selected.as_slice() {
+                    [a, b] => crate::canvas::selected_bond_at(
+                        &self.tab.doc,
+                        at,
+                        10. / self.tab.camera.zoom,
+                    )
+                    .filter(|(x, y)| (*x == *a && *y == *b) || (*x == *b && *y == *a))
+                    .or_else(|| {
+                        (hit.is_empty() && selected == self.tab.selected)
+                            .then(|| self.selected_bond())
+                            .flatten()
+                    }),
+                    _ => None,
+                };
                 // Every Properties field follows the new selection, so Enter
                 // never applies a value typed for the previous one.
-                self.set_selection(selected);
+                if let Some((atom, atoms)) = model_view {
+                    self.set_selection(atoms);
+                    self.tab.selected_model_view = Some((atom, self.tab.file_epoch));
+                    self.tab.keyboard_drawing.suspend();
+                    self.tab.hover = None;
+                } else {
+                    self.set_selection(selected);
+                    self.tab.selected_bond = bond.map(|bond| (bond, self.tab.file_epoch));
+                }
                 // A cycle's step commands act on the step right-clicked.
                 self.choose_step_at(at, &hit);
                 if let Some(tab) = closed_inspector {
@@ -188,6 +222,24 @@ impl App {
         // they skip the document snapshot and edit pipeline on every wheel tick.
         if self.move_camera(&edit) {
             return;
+        }
+        // These gestures explicitly target the visible source drawing. Model
+        // gestures have their own edits and retain separate frame selection.
+        if matches!(
+            edit,
+            Edit::Move(..)
+                | Edit::Transform { .. }
+                | Edit::Tilt { .. }
+                | Edit::ScaleAxes { .. }
+                | Edit::Duplicate(..)
+                | Edit::Click(_)
+                | Edit::RepeatLabel(_)
+                | Edit::Bond(..)
+                | Edit::TextBond { .. }
+                | Edit::Chain { .. }
+                | Edit::PlaneBond(..)
+        ) {
+            self.tab.selected_model_view = None;
         }
         let before = self.tab.doc.clone();
         // A role a drop gave a part, said after the edit's own status.
@@ -375,7 +427,9 @@ impl App {
                 editing::scale_axes_about(&mut self.tab.doc, &drawn, pivot, x, y);
                 self.tab.selected = ids;
             }
-            edit @ (Edit::ModelView { .. } | Edit::ResizeModels { .. }) => {
+            edit @ (Edit::ModelView { .. }
+            | Edit::ResizeModels { .. }
+            | Edit::MoveModelView(..)) => {
                 return self.model_edit(edit);
             }
             Edit::RingPreset(preset, anchor, direction, connect, alternate) => {
@@ -395,15 +449,11 @@ impl App {
                 return self.place_ring(anchor, direction, size, true, before);
             }
             Edit::Select(ids) | Edit::SelectAt(ids, _) => {
-                let inspector_width = self.inspector_width();
-                self.set_selection(ids);
-                // Auto-revealing object properties must not move the clicked
-                // target. The inspector occupies the right edge, so compensate
-                // for the centered camera's horizontal shift. Record the new
-                // size now so its sensor event does not also trigger Fit.
-                let width_change = inspector_width - self.inspector_width();
-                self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
-                self.viewport.width += width_change;
+                self.select_from_canvas(ids);
+            }
+            Edit::SelectBond(a, b, _) => {
+                self.select_from_canvas(vec![a, b]);
+                self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
             }
             Edit::Move(mut ids, dx, dy) => {
                 if let Some(snapped) = editing::snap_ring(
@@ -476,6 +526,7 @@ impl App {
             Edit::PlaneBond(start, end) => return self.place_plane_bond(start, end, before),
             Edit::Bond(start, end, a, b) => return self.place_bond(start, end, a, b, before),
             Edit::EquipmentAuthoringPoint(_)
+            | Edit::SelectModelView(_)
             | Edit::PauseProfileAnimation
             | Edit::TubeBendDrag { .. }
             | Edit::TubeBendFinish { .. }
@@ -524,6 +575,14 @@ impl App {
         }
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
+    }
+    pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>) {
+        let inspector_width = self.inspector_width();
+        self.set_selection(ids);
+        // Auto-revealing object properties must not move the clicked target.
+        let width_change = inspector_width - self.inspector_width();
+        self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
+        self.viewport.width += width_change;
     }
     fn erase_segment(&mut self, from: Point, to: Point) {
         let before = self.tab.doc.clone();

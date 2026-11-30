@@ -963,6 +963,7 @@ impl App {
         };
         match edit {
             Edit::Select(ids) | Edit::SelectAt(ids, _) => preview.selected = ids,
+            Edit::SelectBond(a, b, _) => preview.selected = vec![a, b],
             Edit::Move(ids, dx, dy) => preview.document.translate(&ids, dx, dy),
             Edit::Transform {
                 ids,

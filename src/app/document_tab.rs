@@ -54,6 +54,11 @@ pub(super) struct DocumentTab {
     pub(super) untitled_name: Option<String>,
     // Selection and view.
     pub(super) selected: Vec<u64>,
+    /// A pointer-picked bond and file epoch; endpoints still move and style.
+    pub(super) selected_bond: Option<((u64, u64), u64)>,
+    /// A separately selected Both-mode frame, identified by a linked atom and
+    /// this file epoch. `selected` keeps its source scope for model/results UI.
+    pub(super) selected_model_view: Option<(u64, u64)>,
     pub(super) hover: Option<(Point, u64)>,
     pub(super) keyboard_drawing: reshiki::keyboard_drawing::State,
     /// Keyboard Connect for equipment, in progress in this drawing.
@@ -211,6 +216,8 @@ impl DocumentTab {
             office: None,
             untitled_name: None,
             selected: vec![],
+            selected_bond: None,
+            selected_model_view: None,
             hover: None,
             keyboard_drawing: Default::default(),
             connect: None,
