@@ -4,6 +4,7 @@ issues: []
 ---
 
 - Export molecular 3D models as rotatable color GLB files for presentations
-  or as STL meshes sized in millimeters for 3D printing.
+  or as STL meshes sized in millimeters for 3D printing, using the current
+  style, including Wireframe and thermal ellipsoids.
   [Export instructions](figure-export.md#export-a-3d-model) and
-  [a PowerPoint example](images/3d-model-export/powerpoint-glb-and-stl.png).
+  [style comparison](images/3d-model-export/style-comparison.png).

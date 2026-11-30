@@ -2,11 +2,17 @@
 
 use reshiki_model::models3d::{
     export_geometry::Geometry,
-    surface::mesh::{Grid, MAX_FIXED_SAMPLES, isosurface_grid},
+    surface::mesh::{Grid, MAX_FIXED_SAMPLES, isosurface_grid, isosurface_sparse},
 };
+use std::collections::HashMap;
 
 const MAX_SAMPLE_VISITS: usize = 100_000_000;
 const RESOLUTION_ERROR: &str = "STL mesh is too large to preserve its thinnest bonds. Try a smaller molecule or a style with thicker bonds.";
+
+enum Samples {
+    Dense(Vec<f32>),
+    Sparse(HashMap<usize, f32>),
+}
 
 pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, String> {
     if !longest_mm.is_finite() || longest_mm <= 0. {
@@ -37,6 +43,21 @@ pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, St
             }
         }
     }
+    for ellipsoid in &geometry.ellipsoids {
+        let axes = ellipsoid.axes.map(|a| a.map(f64::from));
+        smallest = axes
+            .into_iter()
+            .map(|axis| dot(axis, axis).sqrt())
+            .fold(smallest, f64::min);
+        for ((lo, hi), (value, radius)) in lo
+            .iter_mut()
+            .zip(&mut hi)
+            .zip(ellipsoid.center.into_iter().zip(ellipsoid_reach(axes)))
+        {
+            *lo = lo.min(f64::from(value) - radius);
+            *hi = hi.max(f64::from(value) + radius);
+        }
+    }
     if !smallest.is_finite() {
         return Err("There is no molecular geometry to export as STL.".into());
     }
@@ -58,7 +79,10 @@ pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, St
     let padded_count = size
         .into_iter()
         .try_fold(1usize, |n, side| n.checked_mul(side + 2));
-    if padded_count.is_none_or(|n| n > MAX_FIXED_SAMPLES) {
+    let Some(padded_count) = padded_count else {
+        return Err(RESOLUTION_ERROR.into());
+    };
+    if padded_count > (1usize << 31) {
         return Err(RESOLUTION_ERROR.into());
     }
     let center = sub(hi, lo).map(|d| d * 0.5);
@@ -74,8 +98,11 @@ pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, St
         size,
     };
     let [nx, ny, nz] = size;
-    let [ox, oy, oz] = origin.map(f64::from);
-    let mut values = vec![0f32; nx * ny * nz];
+    let mut values = if padded_count <= MAX_FIXED_SAMPLES {
+        Samples::Dense(vec![0f32; nx * ny * nz])
+    } else {
+        Samples::Sparse(HashMap::new())
+    };
     let mut sample_visits = 0usize;
     for (start, end, radius) in primitives() {
         let start = sub(start.map(f64::from), center).map(|x| x / smallest);
@@ -83,59 +110,61 @@ pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, St
         let radius = f64::from(radius) / smallest;
         let [sx, sy, sz] = start;
         let [ex, ey, ez] = end;
-        let ranges = [(sx, ex, ox, nx), (sy, ey, oy, ny), (sz, ez, oz, nz)].map(
-            |(start, end, origin, size)| {
-                let lower = ((start.min(end) - radius - step - origin) / step)
-                    .floor()
-                    .max(0.) as usize;
-                let upper = (((start.max(end) + radius + step - origin) / step).ceil() as usize)
-                    .min(size - 1);
-                (lower, upper)
-            },
-        );
-        let visits = ranges
-            .map(|(lo, hi)| hi - lo + 1)
-            .into_iter()
-            .product::<usize>();
-        sample_visits += visits;
-        if sample_visits > MAX_SAMPLE_VISITS {
-            return Err(RESOLUTION_ERROR.into());
-        }
-        let [(xl, xh), (yl, yh), (zl, zh)] = ranges;
+        let bounds = [
+            [
+                sx.min(ex) - radius,
+                sy.min(ey) - radius,
+                sz.min(ez) - radius,
+            ],
+            [
+                sx.max(ex) + radius,
+                sy.max(ey) + radius,
+                sz.max(ez) + radius,
+            ],
+        ];
         let direction = sub(end, start);
         let length2 = dot(direction, direction);
-        for (z, plane) in values
-            .chunks_exact_mut(nx * ny)
-            .enumerate()
-            .take(zh + 1)
-            .skip(zl)
-        {
-            for (y, row) in plane.chunks_exact_mut(nx).enumerate().take(yh + 1).skip(yl) {
-                for (x, value) in row.iter_mut().enumerate().take(xh + 1).skip(xl) {
-                    let offset = sub(
-                        [
-                            ox + x as f64 * step,
-                            oy + y as f64 * step,
-                            oz + z as f64 * step,
-                        ],
-                        start,
-                    );
-                    let along = if length2 > 0. {
-                        (dot(offset, direction) / length2).clamp(0., 1.)
-                    } else {
-                        0.
-                    };
-                    let offset = sub(offset, direction.map(|d| d * along));
-                    // Compact support bounds the work to each primitive's box.
-                    // The level 1 boundary is the exact sphere/capsule union.
-                    let sample = (1. + (radius - dot(offset, offset).sqrt()) / step).max(0.);
-                    *value = value.max(sample as f32);
-                }
-            }
-        }
+        sample_box(grid, &mut values, bounds, &mut sample_visits, |point| {
+            let offset = sub(point, start);
+            let along = if length2 > 0. {
+                (dot(offset, direction) / length2).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let offset = sub(offset, direction.map(|d| d * along));
+            (1. + (radius - dot(offset, offset).sqrt()) / step).max(0.)
+        })?;
     }
-    let mesh = isosurface_grid(grid, 1., &values).ok_or_else(|| RESOLUTION_ERROR.to_owned())?;
-    drop(values);
+    for ellipsoid in &geometry.ellipsoids {
+        let position = sub(ellipsoid.center.map(f64::from), center).map(|x| x / smallest);
+        let axes = ellipsoid.axes.map(|a| a.map(|v| f64::from(v) / smallest));
+        let radius = axes
+            .into_iter()
+            .map(|axis| dot(axis, axis).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        let inverse_axes = axes.map(|axis| {
+            let length2 = dot(axis, axis);
+            axis.map(|x| x / length2)
+        });
+        let [cx, cy, cz] = position;
+        let [rx, ry, rz] = ellipsoid_reach(axes);
+        let bounds = [[cx - rx, cy - ry, cz - rz], [cx + rx, cy + ry, cz + rz]];
+        sample_box(grid, &mut values, bounds, &mut sample_visits, |point| {
+            let offset = sub(point, position);
+            let rho = inverse_axes
+                .map(|axis| dot(offset, axis).powi(2))
+                .into_iter()
+                .sum::<f64>()
+                .sqrt();
+            // rho = 1 is the true oriented ellipsoid, including anisotropy.
+            (1. + (1. - rho) * radius / step).max(0.)
+        })?;
+    }
+    let mesh = match values {
+        Samples::Dense(values) => isosurface_grid(grid, 1., &values),
+        Samples::Sparse(values) => isosurface_sparse(grid, 1., values),
+    }
+    .ok_or_else(|| RESOLUTION_ERROR.to_owned())?;
 
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -186,6 +215,89 @@ pub(super) fn encode(geometry: &Geometry, longest_mm: f32) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
+fn sample_box(
+    grid: Grid,
+    values: &mut Samples,
+    [lo, hi]: [[f64; 3]; 2],
+    visits: &mut usize,
+    field: impl Fn([f64; 3]) -> f64,
+) -> Result<(), String> {
+    let [nx, ny, nz] = grid.size;
+    let [ox, oy, oz] = grid.origin.map(f64::from);
+    let step = f64::from(grid.step);
+    let [lx, ly, lz] = lo;
+    let [hx, hy, hz] = hi;
+    let ranges = [(lx, hx, ox, nx), (ly, hy, oy, ny), (lz, hz, oz, nz)].map(
+        |(lower, upper, origin, size)| {
+            let lower = ((lower - step - origin) / step).floor().max(0.) as usize;
+            let upper = (((upper + step - origin) / step).ceil() as usize).min(size - 1);
+            (lower, upper)
+        },
+    );
+    *visits += ranges
+        .map(|(lo, hi)| hi - lo + 1)
+        .into_iter()
+        .product::<usize>();
+    if *visits > MAX_SAMPLE_VISITS {
+        return Err(RESOLUTION_ERROR.into());
+    }
+    let [(xl, xh), (yl, yh), (zl, zh)] = ranges;
+    match values {
+        Samples::Dense(values) => {
+            for (z, plane) in values
+                .chunks_exact_mut(nx * ny)
+                .enumerate()
+                .take(zh + 1)
+                .skip(zl)
+            {
+                for (y, row) in plane.chunks_exact_mut(nx).enumerate().take(yh + 1).skip(yl) {
+                    for (x, value) in row.iter_mut().enumerate().take(xh + 1).skip(xl) {
+                        let point = [
+                            ox + x as f64 * step,
+                            oy + y as f64 * step,
+                            oz + z as f64 * step,
+                        ];
+                        *value = value.max(field(point) as f32);
+                    }
+                }
+            }
+        }
+        Samples::Sparse(values) => {
+            for z in zl..=zh {
+                for y in yl..=yh {
+                    for x in xl..=xh {
+                        let point = [
+                            ox + x as f64 * step,
+                            oy + y as f64 * step,
+                            oz + z as f64 * step,
+                        ];
+                        let sample = field(point) as f32;
+                        if sample > 0. {
+                            let key = (x + 1) + (nx + 2) * ((y + 1) + (ny + 2) * (z + 1));
+                            let value = values.entry(key).or_default();
+                            *value = value.max(sample);
+                            if values.len() > MAX_FIXED_SAMPLES {
+                                return Err(RESOLUTION_ERROR.into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The support of an oriented ellipsoid along an axis is the norm of that row
+// of its principal-axis matrix, rather than the longest principal radius.
+fn ellipsoid_reach([[ax, ay, az], [bx, by, bz], [cx, cy, cz]]: [[f64; 3]; 3]) -> [f64; 3] {
+    [
+        (ax * ax + bx * bx + cx * cx).sqrt(),
+        (ay * ay + by * by + cy * cy).sqrt(),
+        (az * az + bz * bz + cz * cz).sqrt(),
+    ]
+}
+
 fn sub([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
     [ax - bx, ay - by, az - bz]
 }
@@ -197,7 +309,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reshiki_model::models3d::export_geometry::{Ball, Stick};
+    use reshiki_model::models3d::export_geometry::{Ball, Ellipsoid, Stick};
     use std::collections::{HashMap, HashSet};
 
     // Inspect the binary STL itself, including quantized positions, so rounding
@@ -316,6 +428,8 @@ mod tests {
         let a = [-1.5, -0.3, -0.7];
         let b = [1.5, 0.3, 0.7];
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![
                 Ball {
                     center: a,
@@ -331,6 +445,7 @@ mod tests {
             bonds: vec![Stick {
                 start: a,
                 end: b,
+                middle: [0.; 3],
                 radius: 0.085,
                 start_color: [0; 3],
                 end_color: [0; 3],
@@ -343,6 +458,8 @@ mod tests {
     #[test]
     fn high_symmetry_grid_ties_survive_stl_quantization_at_print_sizes() {
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![Ball {
                 center: [0.; 3],
                 radius: 1.,
@@ -361,6 +478,8 @@ mod tests {
     #[test]
     fn overlapping_balls_have_no_internal_shells() {
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![
                 Ball {
                     center: [-0.3, 0., 0.],
@@ -379,8 +498,152 @@ mod tests {
     }
 
     #[test]
+    fn oriented_anisotropic_ellipsoid_preserves_its_true_shape_and_print_scale() {
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let axes = [
+            [1.2 * q, 1.2 * q, 0.],
+            [-0.6 * q, 0.6 * q, 0.],
+            [0., 0., 0.25],
+        ];
+        let geometry = Geometry {
+            balls: vec![],
+            bonds: vec![],
+            glossy: false,
+            ellipsoids: vec![Ellipsoid {
+                center: [0.; 3],
+                axes,
+                color: [0; 3],
+                anisotropic: true,
+            }],
+        };
+        let bytes = encode(&geometry, 70.).unwrap();
+        let volume = inspect(&bytes, 1, 70.);
+        let longest = 2. * (0.72f64 + 0.18).sqrt();
+        let scale = 70. / longest;
+        let expected_volume = 4. / 3. * std::f64::consts::PI * 1.2 * 0.6 * 0.25 * scale.powi(3);
+        assert!((volume / expected_volume - 1.).abs() < 0.01);
+        let points = bytes[84..]
+            .chunks_exact(50)
+            .flat_map(|face| face[12..48].chunks_exact(12))
+            .map(|p| {
+                [
+                    f32::from_le_bytes(p[0..4].try_into().unwrap()),
+                    f32::from_le_bytes(p[4..8].try_into().unwrap()),
+                    f32::from_le_bytes(p[8..12].try_into().unwrap()),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let height = points.iter().map(|p| p[2]).fold(0f32, f32::max);
+        assert!((f64::from(height) / (0.5 * scale) - 1.).abs() < 0.01);
+        let axes = axes.map(|a| a.map(f64::from));
+        for point in points {
+            let offset =
+                sub(point.map(f64::from), [0., 0., f64::from(height) * 0.5]).map(|v| v / scale);
+            let rho2 = axes
+                .map(|axis| (dot(offset, axis) / dot(axis, axis)).powi(2))
+                .into_iter()
+                .sum::<f64>();
+            assert!(
+                (rho2 - 1.).abs() < 0.02,
+                "ellipsoid lost its principal axes"
+            );
+        }
+    }
+
+    #[test]
+    fn oriented_ellipsoids_and_thin_connectors_form_one_closed_union() {
+        let a = [-1.4, -0.2, 0.3];
+        let b = [1.4, 0.2, -0.3];
+        let geometry = Geometry {
+            balls: vec![],
+            glossy: false,
+            ellipsoids: vec![
+                Ellipsoid {
+                    center: a,
+                    axes: [[0.5, 0.5, 0.], [-0.15, 0.15, 0.], [0., 0., 0.1]],
+                    color: [0; 3],
+                    anisotropic: true,
+                },
+                Ellipsoid {
+                    center: b,
+                    axes: [[0.5, 0., 0.], [0., 0.25, 0.25], [0., -0.12, 0.12]],
+                    color: [0; 3],
+                    anisotropic: true,
+                },
+            ],
+            bonds: vec![Stick {
+                start: a,
+                end: b,
+                middle: [0.; 3],
+                radius: 0.075,
+                start_color: [0; 3],
+                end_color: [0; 3],
+            }],
+        };
+        inspect(&encode(&geometry, 85.5).unwrap(), 1, 85.5);
+    }
+
+    #[test]
+    fn actual_all_hydrogen_caffeine_wireframe_exports_within_the_mesh_budget() {
+        use reshiki_model::{
+            document::Document,
+            models3d::{Hydrogens, Style},
+        };
+        let doc = Document::from_json(include_bytes!(
+            "../../../../tests/fixtures/models3d/controls/caffeine.rsk"
+        ))
+        .unwrap();
+        let mut model = doc.models[0].clone();
+        assert_eq!(model.atoms.len() + model.hydrogens.len(), 24);
+        model.style = Style::Wireframe;
+        model.show_hydrogens = Hydrogens::All;
+        for longest_mm in [0.1, 85.5, 1000.] {
+            let bytes = crate::model_export::encode(
+                &doc,
+                &model,
+                crate::model_export::Format::Stl { longest_mm },
+            )
+            .unwrap();
+            inspect(&bytes, 1, longest_mm);
+        }
+    }
+
+    #[test]
+    fn actual_aspirin_cell_and_anisotropic_adps_export_as_one_closed_ortep_molecule() {
+        use reshiki_model::models3d::{Hydrogens, Style};
+        let (doc, _) = crate::crystal::read(
+            "cif",
+            include_str!("../../../../tests/fixtures/crystal/cod-1516479.cif"),
+        )
+        .unwrap();
+        let mut model = doc.models[0].clone();
+        model.style = Style::Ellipsoids;
+        model.molecule_only = true;
+        model.include_solvent = false;
+        model.show_hydrogens = Hydrogens::None;
+        assert!(model.cell.is_some());
+        let geometry = reshiki_model::models3d::export_geometry::geometry(&doc, &model).unwrap();
+        assert!(
+            geometry
+                .ellipsoids
+                .iter()
+                .any(|ellipsoid| ellipsoid.anisotropic)
+        );
+        assert!(!geometry.bonds.is_empty());
+        let bytes = crate::model_export::encode(
+            &doc,
+            &model,
+            crate::model_export::Format::Stl { longest_mm: 85.5 },
+        )
+        .unwrap();
+        inspect(&bytes, 1, 85.5);
+    }
+
+    #[test]
     fn disconnected_molecular_fragments_remain_closed() {
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![
                 Ball {
                     center: [-2., 0., 0.],
@@ -471,6 +734,8 @@ mod tests {
     #[test]
     fn refuses_sizes_and_resolution_budgets_that_cannot_be_represented() {
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![Ball {
                 center: [0.; 3],
                 radius: 1.,
@@ -484,6 +749,8 @@ mod tests {
         assert!(
             encode(
                 &Geometry {
+                    ellipsoids: vec![],
+                    glossy: false,
                     balls: vec![],
                     bonds: vec![]
                 },
@@ -492,6 +759,8 @@ mod tests {
             .is_err()
         );
         let geometry = Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![Ball {
                 center: [0.; 3],
                 radius: 1.,
@@ -500,6 +769,7 @@ mod tests {
             bonds: vec![Stick {
                 start: [0.; 3],
                 end: [10., 0., 0.],
+                middle: [5., 0., 0.],
                 radius: 0.001,
                 start_color: [0; 3],
                 end_color: [0; 3],

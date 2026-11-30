@@ -1,6 +1,6 @@
 //! 3D models of structures (#386): a stored conformer of one molecule, drawn as
-//! vector ball & stick, stick, wireframe or space-filling in place of its 2D
-//! drawing or beside it.
+//! vector ball & stick, stick, wireframe, space-filling or thermal ellipsoids
+//! in place of its 2D drawing or beside it.
 //!
 //! A model links to its molecule by atom IDs and never changes chemistry,
 //! identities or the 2D layout, which stays for switching back. Its frame is
@@ -751,8 +751,13 @@ impl Model3d {
     /// Face the opening view and size the frame at the drawing's scale.
     fn fit(&mut self, doc: &Document) {
         self.rotation = self.initial_view(doc);
+        self.size = self.fitted_size(doc);
+    }
+
+    /// The opening frame size, independent of later resizing on the page.
+    fn fitted_size(&self, doc: &Document) -> f32 {
         let units = flat_scale(doc, self);
-        self.size = (self.reach(doc) * units / 0.44).max(1.);
+        (self.reach(doc) * units / 0.44).max(1.)
     }
 
     /// The ball-and-stick and cell reach used to size the model's frame.
@@ -938,6 +943,23 @@ impl Model3d {
             .collect::<Option<Vec<_>>>()?;
         points.extend(self.hydrogens.iter().map(|h| ("H", h.xyz)));
         Some(points)
+    }
+
+    /// ORTEP solids before view rotation. Hydrogens and unusable or absent
+    /// displacement parameters retain the style's small fixed atom balls.
+    fn thermal_ellipsoids(&self, points: &[(&str, [f32; 3])]) -> Vec<Option<Ellipsoid>> {
+        let sites: HashMap<_, _> = self.sites.iter().map(|s| (s.id, s.adp)).collect();
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, (symbol, _))| {
+                if self.style != Style::Ellipsoids || *symbol == "H" {
+                    return None;
+                }
+                let id = self.atoms.get(i)?.id;
+                Ellipsoid::of((*sites.get(&id)?)?, self.cell.as_ref(), self.probability)
+            })
+            .collect()
     }
 
     /// Read values indexed by model atoms and hydrogens in calculation frame order.
@@ -1178,6 +1200,11 @@ struct View<'a> {
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
     orbital_snapshot_reach: Option<f32>,
 }
+
+fn wire_width(size: f32) -> f32 {
+    (size / 190.).max(1.6)
+}
+
 impl View<'_> {
     fn new<'a>(doc: &'a Document, model: &'a Model3d) -> Option<View<'a>> {
         Self::with_meshes(doc, model, surface::draw::meshes(doc, model))
@@ -1206,18 +1233,7 @@ impl View<'_> {
                 *show &= selected.contains(&id);
             }
         }
-        let sites: HashMap<_, _> = model.sites.iter().map(|s| (s.id, s.adp)).collect();
-        let mut ellipsoids: Vec<_> = points
-            .iter()
-            .enumerate()
-            .map(|(i, (symbol, _))| {
-                if model.style != Style::Ellipsoids || *symbol == "H" {
-                    return None;
-                }
-                let id = model.atoms.get(i)?.id;
-                Ellipsoid::of((*sites.get(&id)?)?, model.cell.as_ref(), model.probability)
-            })
-            .collect();
+        let mut ellipsoids = model.thermal_ellipsoids(&points);
         let mut bonds = sticks(doc, model, &shown)?;
         let mut copies = HashMap::new();
         if let Some(cell) = model.cell.as_ref().filter(|_| !molecule_only) {
@@ -1326,7 +1342,7 @@ impl View<'_> {
             scale: 0.44 * model.size / reach,
             camera: reach * (1.2 + 9. * (1. - model.perspective)),
             perspective: model.perspective,
-            wire: (model.size / 190.).max(1.6),
+            wire: wire_width(model.size),
             orbital_meshes,
             orbital_snapshot_reach,
         })

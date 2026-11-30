@@ -8,12 +8,12 @@
 // corresponding bounded arrays. A collapse retains these indices until compaction.
 #![allow(clippy::indexing_slicing)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_SIDE: usize = 97;
 pub const MAX_SAMPLES: usize = 1_500_000;
 pub const MAX_RAW: usize = 3_000_000;
-/// Including the empty border added by [`isosurface_grid`].
+/// Dense lattice nodes (including padding), or sparse stored nodes/candidate cells.
 pub const MAX_FIXED_SAMPLES: usize = 4_000_000;
 const MAX_FIXED_TRIANGLES: usize = 1_000_000;
 
@@ -151,6 +151,119 @@ pub fn isosurface_grid(grid: Grid, iso: f32, values: &[f32]) -> Option<Mesh> {
     (!mesh.truncated && !mesh.triangles.is_empty()).then_some(mesh)
 }
 
+/// Extract a sparse sampled field, treating absent samples as zero.
+///
+/// Keys address the x-fast lattice of size `grid.size + 2`, whose empty border
+/// surrounds the supplied grid. An interior point `[x, y, z]` has the key
+/// `(x + 1) + (nx + 2) * ((y + 1) + (ny + 2) * (z + 1))`.
+/// Stored samples and candidate cells each have a [`MAX_FIXED_SAMPLES`] budget;
+/// the enclosing lattice is separately limited to 2³¹ addressable nodes so the
+/// packed weld keys remain collision-free. Clipping or insufficient coordinate
+/// precision returns `None`, without changing the requested resolution.
+pub fn isosurface_sparse(grid: Grid, iso: f32, values: HashMap<usize, f32>) -> Option<Mesh> {
+    let padded = grid.size.map(|n| n.checked_add(2));
+    let [Some(nx), Some(ny), Some(nz)] = padded else {
+        return None;
+    };
+    let samples = nx.checked_mul(ny)?.checked_mul(nz)?;
+    if !iso.is_finite()
+        || iso <= 0.
+        || !grid.step.is_finite()
+        || grid.step <= 0.
+        || grid.size.iter().any(|&n| n < 2)
+        || samples > (1usize << 31)
+        || values.len() > MAX_FIXED_SAMPLES
+    {
+        return None;
+    }
+    for (origin, size) in grid.origin.into_iter().zip(grid.size) {
+        let end = origin + grid.step * size as f32;
+        let reach = (origin - grid.step).abs().max(end.abs());
+        let fraction = f64::from(reach.next_up() - reach) / f64::from(grid.step);
+        if !origin.is_finite() || !reach.is_finite() || fraction >= 0.5 {
+            return None;
+        }
+    }
+    let mut values = SparseSamples(values);
+    let mut peak = 0f32;
+    for (&index, value) in &mut values.0 {
+        if index >= samples || !value.is_finite() {
+            return None;
+        }
+        let point = [index % nx, index / nx % ny, index / (nx * ny)];
+        if point
+            .into_iter()
+            .zip([nx, ny, nz])
+            .any(|(i, n)| i == 0 || i + 1 == n || (value.abs() >= iso && (i == 1 || i + 2 == n)))
+        {
+            return None;
+        }
+        peak = peak.max(value.abs());
+        if (value.abs() - iso).abs() < 1e-6 * iso || value.abs() == iso {
+            *value = (iso * (1. - 1e-6)).min(iso.next_down()).copysign(*value);
+        }
+    }
+    let offsets = lattice_offsets([nx, ny, nz]);
+    let mut candidates = HashSet::new();
+    for (&index, &value) in &values.0 {
+        if value.abs() > iso {
+            for offset in offsets {
+                candidates.insert(index - offset);
+            }
+            if candidates.len() > MAX_FIXED_SAMPLES {
+                return None;
+            }
+        }
+    }
+    let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+    candidates.sort_unstable();
+    let cases = &*CUBE_CASES;
+    let mut active = Vec::new();
+    let mut count = 0usize;
+    for base in candidates {
+        let mut masks = [0u8; 2];
+        for (i, offset) in offsets.into_iter().enumerate() {
+            let value = values[base + offset];
+            masks[0] |= u8::from(value > iso) << i;
+            masks[1] |= u8::from(value < -iso) << i;
+        }
+        for (phase, mask) in masks.into_iter().enumerate() {
+            if mask != 0 && mask != 255 {
+                count += cases[mask as usize].len();
+                if count > MAX_FIXED_TRIANGLES {
+                    return None;
+                }
+                active.push((base as u32, mask, phase == 0));
+            }
+        }
+    }
+    if active.is_empty() {
+        return None;
+    }
+    let mut indices = values.0.keys().copied().collect::<Vec<_>>();
+    indices.sort_unstable();
+    // Zero samples are fixed points of the clearance adjustment: if their
+    // margin exceeds iso, its outside magnitude is clamped back to zero.
+    clear_level_ties(&mut values, grid, iso, peak, indices.into_iter());
+    Some(mesh_from_cells(&|_| 0., grid, iso, &values, active, false))
+}
+
+struct SparseSamples(HashMap<usize, f32>);
+
+impl std::ops::Index<usize> for SparseSamples {
+    type Output = f32;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.0.get(&index).unwrap_or(&0.)
+    }
+}
+
+impl std::ops::IndexMut<usize> for SparseSamples {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.0.entry(index).or_default()
+    }
+}
+
 /// Also return the spacing used after box growth or a coarser retry.
 pub(super) fn isosurface_with_step(
     field: impl Fn([f32; 3]) -> f32,
@@ -207,7 +320,6 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     let mut growths = 0;
     loop {
         let [nx, ny, nz] = grid.size.map(|n| n + 2);
-        let strides = [1, nx, nx * ny];
         let mut values = vec![0f32; nx * ny * nz];
         let mut peak = 0f32;
         let mut grow_lo = [false; 3];
@@ -259,8 +371,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         }
 
         // Count crossings before allocating a potentially very large welded mesh.
-        let offsets: [usize; 8] =
-            std::array::from_fn(|i| corner(i).iter().zip(strides).map(|(u, s)| u * s).sum());
+        let offsets = lattice_offsets([nx, ny, nz]);
         let mut active = Vec::new();
         let mut count = 0;
         let limit = if fixed { MAX_FIXED_TRIANGLES } else { MAX_RAW };
@@ -301,122 +412,221 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
             continue;
         }
 
-        // A crossing extremely close to a grid node can round back onto it.
-        // Move that sample away from its level, keeping its classification and
-        // one shared linear field for every tetrahedron meeting at the node.
-        // If the two level residuals have magnitudes a and b, their crossing
-        // fraction is a/(a+b). For at least one coordinate ULP of clearance
-        // (fraction u), enforce a >= b*u/(1-u) at either end of a cut edge.
-        let axis_ulp: [f64; 3] = std::array::from_fn(|i| {
-            let end = grid.origin[i] + grid.step * grid.size[i] as f32;
-            let reach = (grid.origin[i] - grid.step).abs().max(end.abs());
-            f64::from(reach.next_up() - reach)
+        let indices = (1..nz - 1).flat_map(|z| {
+            (1..ny - 1).flat_map(move |y| (1..nx - 1).map(move |x| x + nx * (y + ny * z)))
         });
-        let ratios: [f64; 8] = std::array::from_fn(|j| {
-            let ulp = (0..3)
-                .filter(|&d| corner(j)[d] != 0)
-                .map(|d| axis_ulp[d])
-                .fold(0., f64::max);
-            let fraction = ulp / f64::from(grid.step);
-            fraction / (1. - fraction)
-        });
-        let near_level =
-            ratios.iter().copied().fold(0., f64::max) * (f64::from(peak) + f64::from(iso));
-        let mut near = Vec::new();
-        for z in 1..nz - 1 {
-            for y in 1..ny - 1 {
-                for x in 1..nx - 1 {
-                    let i = x + nx * (y + ny * z);
-                    if f64::from((values[i].abs() - iso).abs()) < near_level {
-                        near.push(i);
-                    }
-                }
-            }
-        }
-        loop {
-            let mut changed = false;
-            for &i in &near {
-                let v = values[i];
-                let inside = v.abs() > iso;
-                let mut margin = 0.;
-                // The seven increasing grid directions and their reverses are
-                // exactly the edges used by the tetrahedra at an interior node.
-                for (&d, &ratio) in offsets[1..].iter().zip(&ratios[1..]) {
-                    for w in [values[i - d], values[i + d]] {
-                        let residual =
-                            f64::from(if v.is_sign_negative() { -w } else { w }) - f64::from(iso);
-                        if (residual > 0.) != inside {
-                            margin = f64::max(margin, ratio * residual.abs());
-                        }
-                    }
-                }
-                if (f64::from(v.abs()) - f64::from(iso)).abs() < margin {
-                    let exact = if inside {
-                        f64::from(iso) + margin
-                    } else {
-                        (f64::from(iso) - margin).max(0.)
-                    };
-                    let mut magnitude = exact as f32;
-                    if inside && f64::from(magnitude) < exact {
-                        magnitude = magnitude.next_up();
-                    }
-                    if !inside && f64::from(magnitude) > exact {
-                        magnitude = magnitude.next_down();
-                    }
-                    let adjusted = magnitude.copysign(v);
-                    changed |= adjusted != v;
-                    values[i] = adjusted;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        let mut mesh = Mesh {
-            triangles: Vec::with_capacity(count),
-            positive: Vec::with_capacity(count),
-            truncated,
-            ..Mesh::default()
-        };
-        let mut welded = HashMap::new();
-        let h = grid.step * 0.5;
-        let mut needs_face_normals = false;
-        for (base, mask, positive) in active {
-            let base = base as usize;
-            let cell = [base % nx, base / nx % ny, base / (nx * ny)];
-            let level = if positive { iso } else { -iso } as f64;
-            for edges in &cases[mask as usize] {
-                let triangle = edges.map(|[a, b]| {
-                    let [u, v] = [base + offsets[a], base + offsets[b]];
-                    let key =
-                        ((u.min(v) as u64) << 32) | ((u.max(v) as u64) << 1) | positive as u64;
-                    *welded.entry(key).or_insert_with(|| {
-                        let t = (level - values[u] as f64) / (values[v] as f64 - values[u] as f64);
-                        let p = std::array::from_fn(|i| {
-                            let local = corner(a)[i] as f64
-                                + t * (corner(b)[i] as f64 - corner(a)[i] as f64);
-                            (grid.origin[i] as f64
-                                + (cell[i] as f64 - 1. + local) * grid.step as f64)
-                                as f32
-                        });
-                        let id = mesh.positions.len() as u32;
-                        mesh.positions.push(p);
-                        let n = field_normal(field, p, h, positive);
-                        needs_face_normals |= n == [0.; 3];
-                        mesh.normals.push(n);
-                        id
-                    })
-                });
-                mesh.triangles.push(triangle);
-                mesh.positive.push(positive);
-            }
-        }
-        if needs_face_normals {
-            fill_face_normals(&mut mesh);
-        }
-        return (mesh, grid.step);
+        clear_level_ties(&mut values, grid, iso, peak, indices);
+        return (
+            mesh_from_cells(field, grid, iso, &values, active, truncated),
+            grid.step,
+        );
     }
+}
+
+fn lattice_offsets([nx, ny, _]: [usize; 3]) -> [usize; 8] {
+    let strides = [1, nx, nx * ny];
+    std::array::from_fn(|i| corner(i).iter().zip(strides).map(|(u, s)| u * s).sum())
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_and_dense_fields_have_identical_welded_topology_at_both_levels_and_ties() {
+        let grid = Grid {
+            origin: [-2.; 3],
+            step: 0.25,
+            size: [17; 3],
+        };
+        let [nx, ny, nz] = grid.size;
+        let mut dense = Vec::new();
+        let mut sparse = HashMap::new();
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let p = [x, y, z].map(|i| -2. + i as f32 * 0.25);
+                    let lobe = |center: f32| {
+                        let d = (p[0] - center).powi(2) + p[1].powi(2) + p[2].powi(2);
+                        (1. + (0.5 - d.sqrt()) / 0.25).max(0.)
+                    };
+                    let (a, b) = (lobe(0.75), lobe(-0.75));
+                    let value = if a >= b { a } else { -b };
+                    dense.push(value);
+                    if value != 0. {
+                        sparse.insert((x + 1) + (nx + 2) * ((y + 1) + (ny + 2) * (z + 1)), value);
+                    }
+                }
+            }
+        }
+        assert!(dense.contains(&1.) && dense.contains(&-1.));
+        let dense = isosurface_grid(grid, 1., &dense).unwrap();
+        let sparse = isosurface_sparse(grid, 1., sparse).unwrap();
+        assert_eq!(dense.positions, sparse.positions);
+        assert_eq!(dense.triangles, sparse.triangles);
+        assert_eq!(dense.positive, sparse.positive);
+        assert_eq!(dense.normals, sparse.normals);
+        assert_eq!(
+            super::super::tests::topology(&sparse),
+            [(false, 2), (true, 2)]
+        );
+    }
+
+    #[test]
+    fn sparse_fields_reject_padding_clipping_address_overflow_and_precision_loss() {
+        let grid = Grid {
+            origin: [-2.; 3],
+            step: 0.25,
+            size: [17; 3],
+        };
+        assert!(isosurface_sparse(grid, 1., HashMap::from([(0, 0.5)])).is_none());
+        let boundary = 1 + 19 * (9 + 19 * 9);
+        assert!(isosurface_sparse(grid, 1., HashMap::from([(boundary, 1.)])).is_none());
+        for size in [[usize::MAX, 2, 2], [1300; 3]] {
+            assert!(isosurface_sparse(Grid { size, ..grid }, 1., HashMap::new()).is_none());
+        }
+        assert!(
+            isosurface_sparse(
+                Grid {
+                    origin: [1e20; 3],
+                    ..grid
+                },
+                1.,
+                HashMap::new(),
+            )
+            .is_none()
+        );
+    }
+}
+
+fn clear_level_ties(
+    values: &mut impl std::ops::IndexMut<usize, Output = f32>,
+    grid: Grid,
+    iso: f32,
+    peak: f32,
+    indices: impl Iterator<Item = usize>,
+) {
+    let offsets = lattice_offsets(grid.size.map(|n| n + 2));
+    // A crossing extremely close to a grid node can round back onto it.
+    // Move that sample away from its level, keeping its classification and
+    // one shared linear field for every tetrahedron meeting at the node.
+    // If the two level residuals have magnitudes a and b, their crossing
+    // fraction is a/(a+b). For at least one coordinate ULP of clearance
+    // (fraction u), enforce a >= b*u/(1-u) at either end of a cut edge.
+    let axis_ulp: [f64; 3] = std::array::from_fn(|i| {
+        let end = grid.origin[i] + grid.step * grid.size[i] as f32;
+        let reach = (grid.origin[i] - grid.step).abs().max(end.abs());
+        f64::from(reach.next_up() - reach)
+    });
+    let ratios: [f64; 8] = std::array::from_fn(|j| {
+        let ulp = (0..3)
+            .filter(|&d| corner(j)[d] != 0)
+            .map(|d| axis_ulp[d])
+            .fold(0., f64::max);
+        let fraction = ulp / f64::from(grid.step);
+        fraction / (1. - fraction)
+    });
+    let near_level = ratios.iter().copied().fold(0., f64::max) * (f64::from(peak) + f64::from(iso));
+    let near = indices
+        .filter(|&i| f64::from((values[i].abs() - iso).abs()) < near_level)
+        .collect::<Vec<_>>();
+    loop {
+        let mut changed = false;
+        for &i in &near {
+            let v = values[i];
+            let inside = v.abs() > iso;
+            let mut margin = 0.;
+            // The seven increasing grid directions and their reverses are
+            // exactly the edges used by the tetrahedra at an interior node.
+            for (&d, &ratio) in offsets[1..].iter().zip(&ratios[1..]) {
+                for w in [values[i - d], values[i + d]] {
+                    let residual =
+                        f64::from(if v.is_sign_negative() { -w } else { w }) - f64::from(iso);
+                    if (residual > 0.) != inside {
+                        margin = f64::max(margin, ratio * residual.abs());
+                    }
+                }
+            }
+            if (f64::from(v.abs()) - f64::from(iso)).abs() < margin {
+                let exact = if inside {
+                    f64::from(iso) + margin
+                } else {
+                    (f64::from(iso) - margin).max(0.)
+                };
+                let mut magnitude = exact as f32;
+                if inside && f64::from(magnitude) < exact {
+                    magnitude = magnitude.next_up();
+                }
+                if !inside && f64::from(magnitude) > exact {
+                    magnitude = magnitude.next_down();
+                }
+                let adjusted = magnitude.copysign(v);
+                changed |= adjusted != v;
+                values[i] = adjusted;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn mesh_from_cells(
+    field: &impl Fn([f32; 3]) -> f32,
+    grid: Grid,
+    iso: f32,
+    values: &impl std::ops::Index<usize, Output = f32>,
+    active: Vec<(u32, u8, bool)>,
+    truncated: bool,
+) -> Mesh {
+    let [nx, ny, _] = grid.size.map(|n| n + 2);
+    let offsets = lattice_offsets(grid.size.map(|n| n + 2));
+    let cases = &*CUBE_CASES;
+    let count = active
+        .iter()
+        .map(|(_, mask, _)| cases[*mask as usize].len())
+        .sum();
+    let mut mesh = Mesh {
+        triangles: Vec::with_capacity(count),
+        positive: Vec::with_capacity(count),
+        truncated,
+        ..Mesh::default()
+    };
+    let mut welded = HashMap::new();
+    let h = grid.step * 0.5;
+    let mut needs_face_normals = false;
+    for (base, mask, positive) in active {
+        let base = base as usize;
+        let cell = [base % nx, base / nx % ny, base / (nx * ny)];
+        let level = if positive { iso } else { -iso } as f64;
+        for edges in &cases[mask as usize] {
+            let triangle = edges.map(|[a, b]| {
+                let [u, v] = [base + offsets[a], base + offsets[b]];
+                let key = ((u.min(v) as u64) << 32) | ((u.max(v) as u64) << 1) | positive as u64;
+                *welded.entry(key).or_insert_with(|| {
+                    let t = (level - values[u] as f64) / (values[v] as f64 - values[u] as f64);
+                    let p = std::array::from_fn(|i| {
+                        let local =
+                            corner(a)[i] as f64 + t * (corner(b)[i] as f64 - corner(a)[i] as f64);
+                        (grid.origin[i] as f64 + (cell[i] as f64 - 1. + local) * grid.step as f64)
+                            as f32
+                    });
+                    let id = mesh.positions.len() as u32;
+                    mesh.positions.push(p);
+                    let n = field_normal(field, p, h, positive);
+                    needs_face_normals |= n == [0.; 3];
+                    mesh.normals.push(n);
+                    id
+                })
+            });
+            mesh.triangles.push(triangle);
+            mesh.positive.push(positive);
+        }
+    }
+    if needs_face_normals {
+        fill_face_normals(&mut mesh);
+    }
+    mesh
 }
 
 fn field_gradient(field: &impl Fn([f32; 3]) -> f32, p: [f32; 3], h: f32) -> Option<[f64; 3]> {

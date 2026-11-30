@@ -28,14 +28,19 @@ has changed.
   in millimeters. The mesh rests at Z = 0. Check bond thickness, supports and
   bed placement in the slicer.
 
-Both formats use the model's current orientation and hydrogen visibility.
-They support Ball & Stick, Stick, Wireframe and Space Filling. STL joins
-overlapping atom and bond shapes into a solid mesh. Molecules with disconnected
-parts may require separate positioning in the slicer. Thin wireframe bonds can
-exceed the export resolution, in which case use Ball & Stick or Stick.
+Choose a style under **Properties → 3D model controls**. The Export panel
+shows the current style and uses the model's orientation and hydrogen
+visibility. Both formats support Ball & Stick, Stick, Wireframe, Space Filling
+and Ellipsoids (ORTEP). Ellipsoids use the current thermal probability. GLB
+also carries the ORTEP section markings. Its lighting comes from the viewer.
+
+STL joins overlapping atom and bond shapes into a solid mesh. Molecules with
+disconnected parts may require separate positioning in the slicer. Thin
+wireframe bonds can exceed the export resolution, in which case use Ball &
+Stick or Stick.
 
 The files contain static molecular geometry. Labels, orbital surfaces, crystal
-repeats, thermal ellipsoids and reaction animations stay in ReShiki.
+repeats and reaction animations stay in ReShiki.
 
 ## Export again
 

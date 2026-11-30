@@ -17,6 +17,8 @@ const VERTEX_BYTES: usize = 24;
 const SPHERE_SEGMENTS: u16 = 24;
 const SPHERE_RINGS: u16 = 16;
 const CYLINDER_SEGMENTS: u16 = 24;
+// Angular half-width of ORTEP principal-section bands on the unit sphere.
+const SECTION_HALF_WIDTH: f32 = 0.025;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -54,6 +56,45 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
             },
         )?;
     }
+    for ellipsoid in &geometry.ellipsoids {
+        let center = ellipsoid.center.map(f64::from);
+        let axes = ellipsoid.axes.map(|axis| axis.map(f64::from));
+        let [a, b, c] = axes;
+        let determinant = zip(a, cross(b, c), |a, b| a * b).into_iter().sum::<f64>();
+        // The extractor supplies proper-handed principal semiaxes. Applying
+        // their inverse transpose keeps lighting perpendicular to the curved
+        // surface, including strongly anisotropic displacement ellipsoids.
+        let inverse_transpose = [cross(b, c), cross(c, a), cross(a, b)]
+            .map(|axis| axis.map(|component| component / determinant));
+        let transform = |vertex: &Vertex| Vertex {
+            position: zip(
+                center,
+                transformed(axes, vertex.position.map(f64::from)),
+                |center, offset| ((center + offset) * METRES_PER_ANGSTROM) as f32,
+            ),
+            normal: normalized(transformed(inverse_transpose, vertex.normal.map(f64::from)))
+                .map(|component| component as f32),
+        };
+        if ellipsoid.anisotropic {
+            let facing = axes.map(|[_, _, z]| if z < 0. { -1. } else { 1. });
+            let [base, octant, sections] = sectioned_sphere(facing);
+            for (mesh, color) in [
+                (base, ellipsoid.color),
+                (octant, darkened(ellipsoid.color, 0.26)),
+                (sections, darkened(ellipsoid.color, 0.65)),
+            ] {
+                append(&mut materials, color, &mesh, &mut binary_bytes, transform)?;
+            }
+        } else {
+            append(
+                &mut materials,
+                ellipsoid.color,
+                &sphere,
+                &mut binary_bytes,
+                transform,
+            )?;
+        }
+    }
     for bond in &geometry.bonds {
         let start = bond.start.map(f64::from);
         let end = bond.end.map(f64::from);
@@ -70,7 +111,7 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
         } else {
             // Separate closed halves preserve the renderer's sharp element
             // color boundary without textures or interpolated vertex colors.
-            let middle = zip(start, end, |a, b| (a + b) / 2.);
+            let middle = bond.middle.map(f64::from);
             for (a, b, color) in [
                 (start, middle, bond.start_color),
                 (middle, end, bond.end_color),
@@ -105,7 +146,7 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
             "pbrMetallicRoughness": {
                 "baseColorFactor": [r, g, b, 1.0],
                 "metallicFactor": 0.0,
-                "roughnessFactor": 0.5
+                "roughnessFactor": if geometry.glossy { 0.3 } else { 0.8 }
             }
         }));
         for batch in batches {
@@ -279,16 +320,24 @@ fn append_cylinder(
 }
 
 fn sphere() -> Mesh {
+    let rings: Vec<_> = (1..SPHERE_RINGS)
+        .map(|ring| std::f32::consts::PI * f32::from(ring) / f32::from(SPHERE_RINGS))
+        .collect();
+    let segments: Vec<_> = (0..SPHERE_SEGMENTS)
+        .map(|segment| std::f32::consts::TAU * f32::from(segment) / f32::from(SPHERE_SEGMENTS))
+        .collect();
+    sphere_grid(&rings, &segments)
+}
+
+fn sphere_grid(rings: &[f32], segments: &[f32]) -> Mesh {
     let mut mesh = Mesh::default();
     mesh.vertices.push(Vertex {
         position: [0., 0., 1.],
         normal: [0., 0., 1.],
     });
-    for ring in 1..SPHERE_RINGS {
-        let theta = std::f32::consts::PI * f32::from(ring) / f32::from(SPHERE_RINGS);
+    for &theta in rings {
         let (sin, cos) = theta.sin_cos();
-        for segment in 0..SPHERE_SEGMENTS {
-            let phi = std::f32::consts::TAU * f32::from(segment) / f32::from(SPHERE_SEGMENTS);
+        for &phi in segments {
             let (s, c) = phi.sin_cos();
             let normal = [sin * c, sin * s, cos];
             mesh.vertices.push(Vertex {
@@ -297,25 +346,90 @@ fn sphere() -> Mesh {
             });
         }
     }
-    let south = 1 + (SPHERE_RINGS - 1) * SPHERE_SEGMENTS;
+    // Both callers use fixed grids with at most 546 vertices.
+    let count = segments.len() as u16;
+    let south = 1 + rings.len() as u16 * count;
     mesh.vertices.push(Vertex {
         position: [0., 0., -1.],
         normal: [0., 0., -1.],
     });
-    for segment in 0..SPHERE_SEGMENTS {
-        let next = (segment + 1) % SPHERE_SEGMENTS;
+    for segment in 0..count {
+        let next = (segment + 1) % count;
         mesh.indices.extend([0, 1 + segment, 1 + next]);
-        for ring in 0..SPHERE_RINGS - 2 {
-            let a = 1 + ring * SPHERE_SEGMENTS + segment;
-            let b = 1 + ring * SPHERE_SEGMENTS + next;
-            let c = a + SPHERE_SEGMENTS;
-            let d = b + SPHERE_SEGMENTS;
+        for ring in 0..rings.len() as u16 - 1 {
+            let a = 1 + ring * count + segment;
+            let b = 1 + ring * count + next;
+            let c = a + count;
+            let d = b + count;
             mesh.indices.extend([a, c, b, b, c, d]);
         }
-        let last = 1 + (SPHERE_RINGS - 2) * SPHERE_SEGMENTS;
+        let last = 1 + (rings.len() as u16 - 1) * count;
         mesh.indices.extend([south, last + next, last + segment]);
     }
     mesh
+}
+
+fn sectioned_sphere(facing: [f64; 3]) -> [Mesh; 3] {
+    let mut rings: Vec<_> = (1..SPHERE_RINGS)
+        .map(|ring| std::f32::consts::PI * f32::from(ring) / f32::from(SPHERE_RINGS))
+        .collect();
+    rings.extend([
+        std::f32::consts::FRAC_PI_2 - SECTION_HALF_WIDTH,
+        std::f32::consts::FRAC_PI_2 + SECTION_HALF_WIDTH,
+    ]);
+    rings.sort_by(f32::total_cmp);
+    let mut segments: Vec<_> = (0..SPHERE_SEGMENTS)
+        .map(|segment| std::f32::consts::TAU * f32::from(segment) / f32::from(SPHERE_SEGMENTS))
+        .collect();
+    for quarter in 0..4 {
+        let angle = quarter as f32 * std::f32::consts::FRAC_PI_2;
+        segments.extend([
+            (angle - SECTION_HALF_WIDTH).rem_euclid(std::f32::consts::TAU),
+            angle + SECTION_HALF_WIDTH,
+        ]);
+    }
+    segments.sort_by(f32::total_cmp);
+    let template = sphere_grid(&rings, &segments);
+    let mut base = Mesh {
+        vertices: template.vertices.clone(),
+        indices: vec![],
+    };
+    let mut octant = Mesh {
+        vertices: template.vertices.clone(),
+        indices: vec![],
+    };
+    let mut sections = Mesh {
+        vertices: template.vertices.clone(),
+        indices: vec![],
+    };
+    for triangle in template.indices.as_chunks::<3>().0 {
+        let center = triangle
+            .iter()
+            .filter_map(|&index| template.vertices.get(usize::from(index)))
+            .fold([0.; 3], |sum, vertex| {
+                zip(sum, vertex.position, |sum, component| {
+                    sum + f64::from(component)
+                })
+            });
+        let [x, y, z] = normalized(center);
+        let latitude = z.asin().abs();
+        let quarter_angle = y.atan2(x).rem_euclid(std::f64::consts::FRAC_PI_2);
+        let longitude = quarter_angle.min(std::f64::consts::FRAC_PI_2 - quarter_angle);
+        let mesh = if latitude < f64::from(SECTION_HALF_WIDTH)
+            || longitude < f64::from(SECTION_HALF_WIDTH)
+        {
+            &mut sections
+        } else if zip(center, facing, |component, sign| component * sign)
+            .into_iter()
+            .all(|component| component >= 0.)
+        {
+            &mut octant
+        } else {
+            &mut base
+        };
+        mesh.indices.extend_from_slice(triangle);
+    }
+    [base, octant, sections]
 }
 
 fn cylinder() -> Mesh {
@@ -370,6 +484,10 @@ fn zip<A: Copy, B: Copy, C>(a: [A; 3], b: [B; 3], f: impl Fn(A, B) -> C) -> [C; 
     [f(ax, bx), f(ay, by), f(az, bz)]
 }
 
+fn transformed([a, b, c]: [[f64; 3]; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    zip(zip(a, b, |a, b| a * x + b * y), c, |ab, c| ab + c * z)
+}
+
 fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
     [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
 }
@@ -386,6 +504,13 @@ fn linear(channel: u8) -> f64 {
     } else {
         ((srgb + 0.055) / 1.055).powf(2.4)
     }
+}
+
+fn darkened(color: [u8; 3], amount: f32) -> [u8; 3] {
+    color.map(|channel| {
+        let channel = f32::from(channel);
+        (channel + (0. - channel) * amount).round() as u8
+    })
 }
 
 fn package(document: Value, binary: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -419,7 +544,7 @@ fn package(document: Value, binary: Vec<u8>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reshiki_model::models3d::export_geometry::{Ball, Stick};
+    use reshiki_model::models3d::export_geometry::{Ball, Ellipsoid, Stick};
 
     fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
         let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
@@ -457,10 +582,23 @@ mod tests {
             .collect()
     }
 
+    fn indices(document: &Value, binary: &[u8], primitive: &Value) -> Vec<usize> {
+        let accessor = &document["accessors"][primitive["indices"].as_u64().unwrap() as usize];
+        assert_eq!(accessor["componentType"], 5123);
+        let view = &document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        binary[offset..offset + accessor["count"].as_u64().unwrap() as usize * 2]
+            .chunks_exact(2)
+            .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()) as usize)
+            .collect()
+    }
+
     #[test]
     fn glb_is_self_contained_with_valid_buffers_indices_bounds_and_colors() {
         let color = [128, 64, 255];
         let bytes = encode(&Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![Ball {
                 center: [1., 2., 3.],
                 radius: 0.5,
@@ -469,6 +607,7 @@ mod tests {
             bonds: vec![Stick {
                 start: [-1., -2., -3.],
                 end: [1., 2., 3.],
+                middle: [0.; 3],
                 radius: 0.085,
                 start_color: color,
                 end_color: [255, 0, 0],
@@ -486,6 +625,10 @@ mod tests {
         assert!((base[1].as_f64().unwrap() - 0.0512694584).abs() < 1e-9);
         assert_eq!(base[2], 1.);
         assert_eq!(base[3], 1.);
+        assert_eq!(
+            document["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"],
+            0.8
+        );
         for view in document["bufferViews"].as_array().unwrap() {
             let offset = view["byteOffset"].as_u64().unwrap() as usize;
             let length = view["byteLength"].as_u64().unwrap() as usize;
@@ -509,16 +652,7 @@ mod tests {
             for normal in &normals {
                 assert!((normal.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5);
             }
-            let index = &document["accessors"][primitive["indices"].as_u64().unwrap() as usize];
-            assert_eq!(index["componentType"], 5123);
-            let view = &document["bufferViews"][index["bufferView"].as_u64().unwrap() as usize];
-            let offset = view["byteOffset"].as_u64().unwrap() as usize;
-            let indices: Vec<_> = binary
-                [offset..offset + index["count"].as_u64().unwrap() as usize * 2]
-                .chunks_exact(2)
-                .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()) as usize)
-                .collect();
-            for triangle in indices.chunks_exact(3) {
+            for triangle in indices(&document, binary, primitive).chunks_exact(3) {
                 assert!(triangle.iter().all(|&i| i < positions.len()));
                 let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
                 let edge = |a: usize, b: usize| {
@@ -540,6 +674,8 @@ mod tests {
     #[test]
     fn sphere_preserves_view_axes_and_uses_centimetres_per_angstrom() {
         let bytes = encode(&Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![Ball {
                 center: [1., 2., 3.],
                 radius: 0.5,
@@ -570,7 +706,10 @@ mod tests {
 
     #[test]
     fn templates_are_closed_non_degenerate_solids() {
-        for mesh in [sphere(), cylinder()] {
+        let [mut ellipsoid, octant, sections] = sectioned_sphere([-1., 1., -1.]);
+        ellipsoid.indices.extend(octant.indices);
+        ellipsoid.indices.extend(sections.indices);
+        for mesh in [sphere(), cylinder(), ellipsoid] {
             let mut edges: BTreeMap<_, (usize, i32)> = BTreeMap::new();
             for triangle in mesh.indices.chunks_exact(3) {
                 let points = [triangle[0], triangle[1], triangle[2]]
@@ -600,8 +739,162 @@ mod tests {
     }
 
     #[test]
+    fn anisotropic_ellipsoids_have_true_axes_surface_normals_and_ortep_sections() {
+        let center = [1., -2., 3.];
+        let axes = [[1., 1., 0.4], [-0.25, 0.25, 0.], [-0.2, -0.2, 1.]];
+        let color = [200, 100, 50];
+        let bytes = encode(&Geometry {
+            balls: vec![],
+            bonds: vec![],
+            ellipsoids: vec![Ellipsoid {
+                center,
+                axes,
+                color,
+                anisotropic: true,
+            }],
+            glossy: true,
+        })
+        .unwrap();
+        let (document, binary) = unpack(&bytes);
+        let materials = document["materials"].as_array().unwrap();
+        assert_eq!(materials.len(), 3);
+        for (material, color) in
+            materials
+                .iter()
+                .zip([darkened(color, 0.65), darkened(color, 0.26), color])
+        {
+            assert_eq!(material["pbrMetallicRoughness"]["roughnessFactor"], 0.3);
+            for (value, channel) in material["pbrMetallicRoughness"]["baseColorFactor"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(color)
+            {
+                assert!((value.as_f64().unwrap() - linear(channel)).abs() < 1e-12);
+            }
+        }
+        let axes = axes.map(|axis| axis.map(f64::from));
+        let mut triangles = std::collections::BTreeSet::new();
+        let mut greatest_radial_normal_difference = 0f64;
+        for primitive in document["meshes"][0]["primitives"].as_array().unwrap() {
+            let positions = vectors(
+                &document,
+                binary,
+                primitive["attributes"]["POSITION"].as_u64().unwrap() as usize,
+            );
+            let normals = vectors(
+                &document,
+                binary,
+                primitive["attributes"]["NORMAL"].as_u64().unwrap() as usize,
+            );
+            for (&position, &normal) in positions.iter().zip(&normals) {
+                let offset = zip(position, center, |p, c| {
+                    f64::from(p) / METRES_PER_ANGSTROM - f64::from(c)
+                });
+                let mut equation = 0.;
+                let mut gradient = [0.; 3];
+                for axis in axes {
+                    let squared = axis.into_iter().map(|x| x * x).sum::<f64>();
+                    let coordinate =
+                        zip(offset, axis, |p, a| p * a).into_iter().sum::<f64>() / squared;
+                    equation += coordinate * coordinate;
+                    gradient = zip(gradient, axis, |g, a| g + a * coordinate / squared);
+                }
+                assert!((equation - 1.).abs() < 1e-5, "surface equation {equation}");
+                let normal = normal.map(f64::from);
+                let expected = normalized(gradient);
+                assert!(
+                    zip(normal, expected, |a, b| (a - b).abs())
+                        .into_iter()
+                        .all(|d| d < 1e-5)
+                );
+                let difference = zip(normal, normalized(offset), |a, b| (a - b).powi(2))
+                    .into_iter()
+                    .sum::<f64>()
+                    .sqrt();
+                greatest_radial_normal_difference =
+                    greatest_radial_normal_difference.max(difference);
+            }
+            for triangle in indices(&document, binary, primitive).chunks_exact(3) {
+                assert!(
+                    triangles.insert([triangle[0], triangle[1], triangle[2]]),
+                    "a triangle must have one material"
+                );
+                let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+                let edge = |a: usize, b: usize| {
+                    zip(positions[a], positions[b], |a, b| {
+                        f64::from(a) - f64::from(b)
+                    })
+                };
+                let face = cross(edge(b, a), edge(c, a));
+                assert!(
+                    zip(face, normals[a], |a, b| a * f64::from(b))
+                        .into_iter()
+                        .sum::<f64>()
+                        > 0.
+                );
+            }
+        }
+        assert!(greatest_radial_normal_difference > 0.2);
+        assert_eq!(triangles.len(), 1088);
+    }
+
+    #[test]
+    fn isotropic_ellipsoids_have_no_section_marks() {
+        let bytes = encode(&Geometry {
+            balls: vec![],
+            bonds: vec![],
+            glossy: false,
+            ellipsoids: vec![Ellipsoid {
+                center: [0.; 3],
+                axes: [[0.3, 0., 0.], [0., 0.3, 0.], [0., 0., 0.3]],
+                color: [200; 3],
+                anisotropic: false,
+            }],
+        })
+        .unwrap();
+        let (document, _) = unpack(&bytes);
+        assert_eq!(document["materials"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            document["meshes"][0]["primitives"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(document["accessors"][0]["count"], 362);
+    }
+
+    #[test]
+    fn bond_color_seam_uses_the_thermal_surface_middle() {
+        let bytes = encode(&Geometry {
+            balls: vec![],
+            ellipsoids: vec![],
+            glossy: false,
+            bonds: vec![Stick {
+                start: [-1., 0., 0.],
+                end: [1., 0., 0.],
+                middle: [0.4, 0., 0.],
+                radius: 0.1,
+                start_color: [128, 0, 0],
+                end_color: [255, 0, 0],
+            }],
+        })
+        .unwrap();
+        let (document, _) = unpack(&bytes);
+        let start = &document["accessors"][0];
+        let end = &document["accessors"][3];
+        assert!((start["min"][0].as_f64().unwrap() + 0.01).abs() < 1e-8);
+        assert!((start["max"][0].as_f64().unwrap() - 0.004).abs() < 1e-8);
+        assert!((end["min"][0].as_f64().unwrap() - 0.004).abs() < 1e-8);
+        assert!((end["max"][0].as_f64().unwrap() - 0.01).abs() < 1e-8);
+    }
+
+    #[test]
     fn material_batches_split_before_u16_index_limit() {
         let bytes = encode(&Geometry {
+            ellipsoids: vec![],
+            glossy: false,
             balls: vec![
                 Ball {
                     center: [0.; 3],
@@ -630,6 +923,8 @@ mod tests {
     fn malformed_generated_floats_and_excessive_expansion_return_errors() {
         assert!(
             encode(&Geometry {
+                ellipsoids: vec![],
+                glossy: false,
                 balls: vec![Ball {
                     center: [f32::NAN, 0., 0.],
                     radius: 1.,
@@ -641,10 +936,13 @@ mod tests {
         );
         assert!(
             encode(&Geometry {
+                ellipsoids: vec![],
+                glossy: false,
                 balls: vec![],
                 bonds: vec![Stick {
                     start: [0.; 3],
                     end: [0.; 3],
+                    middle: [0.; 3],
                     radius: 1.,
                     start_color: [0; 3],
                     end_color: [0; 3]

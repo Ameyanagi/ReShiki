@@ -71,6 +71,10 @@ impl App {
             return None;
         }
         let index = self.model_export_index();
+        let label = index.and_then(|i| self.tab.doc.models.get(i)).map_or_else(
+            || "3D model".to_owned(),
+            |model| format!("3D model · {}", super::models3d::name(model.style)),
+        );
         let stale = index.is_some_and(|index| self.model_stale(index));
         let enabled = index.is_some() && !stale && !self.tab.busy && !self.figure_exporting;
         let size = self
@@ -107,7 +111,7 @@ impl App {
         Some(
             column![
                 row![
-                    text("3D model").size(12).width(Length::Fill),
+                    text(label).size(12).width(Length::Fill),
                     button(
                         "export-model-glb",
                         "GLB…",

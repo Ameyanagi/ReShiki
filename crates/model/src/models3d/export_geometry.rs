@@ -2,12 +2,12 @@
 //!
 //! Coordinates and radii are in ångström, in the current view's right-handed
 //! frame: x right, y up and z toward the viewer. Page placement, zoom,
-//! perspective, shading, labels, overlays, orbital surfaces and crystal
+//! perspective, depth shading, labels, overlays, orbital surfaces and crystal
 //! repetitions are not part of the exported molecular geometry.
 
 use super::{
-    BLACK, Document, MAX_ATOMS, MAX_COORDINATE, Model3d, Style, WIRE_RADIUS, crystal, dot,
-    element_color, float, heavy_center, mix, rgb, rotate, sticks, sub,
+    BLACK, Document, Look, MAX_ATOMS, MAX_COORDINATE, Model3d, Style, crystal, element_color,
+    float, heavy_center, length, mix, reach, rgb, rotate, sticks, sub, wire_width,
 };
 use std::collections::HashSet;
 
@@ -15,6 +15,9 @@ use std::collections::HashSet;
 pub struct Geometry {
     pub balls: Vec<Ball>,
     pub bonds: Vec<Stick>,
+    pub ellipsoids: Vec<Ellipsoid>,
+    /// The model's material finish; lighting is supplied by the 3D viewer.
+    pub glossy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,9 +31,22 @@ pub struct Ball {
 pub struct Stick {
     pub start: [f32; 3],
     pub end: [f32; 3],
+    /// The element-color seam, midway between the endpoint surfaces in ORTEP.
+    pub middle: [f32; 3],
     pub radius: f32,
     pub start_color: [u8; 3],
     pub end_color: [u8; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ellipsoid {
+    pub center: [f32; 3],
+    /// Orthogonal radius vectors, including probability and current view
+    /// rotation. These are columns of a right-handed unit-sphere transform.
+    pub axes: [[f32; 3]; 3],
+    pub color: [u8; 3],
+    /// Anisotropic ADPs carry the renderer's principal-section decorations.
+    pub anisotropic: bool,
 }
 
 /// Extract the stored conformer's visible atoms and bonds without recalculating
@@ -38,16 +54,12 @@ pub struct Stick {
 /// drawing edits; legacy models use their linked drawing chemistry.
 ///
 /// Stick uses spheres at joints to make continuous rounded 3D sticks. Wireframe
-/// uses 0.02 Å cylinders, with twice that radius for isolated atom dots. These
-/// radii stay fixed when the model's frame is resized on the page. Thermal
-/// ellipsoids require a different solid representation and return an error.
+/// uses the renderer's line width at the opening fitted frame size, with twice
+/// the cylinder radius for isolated atom dots. Resizing the frame on the page
+/// does not change these radii. ORTEP uses the same displacement tensors and
+/// probability as the renderer, with fixed 0.18 Å balls wherever no thermal
+/// ellipsoid is drawn.
 pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
-    if model.style == Style::Ellipsoids {
-        return Err(
-            "Thermal ellipsoid export is not supported. Choose Ball & Stick, Stick, Wireframe or Space Filling."
-                .into(),
-        );
-    }
     let ids: HashSet<_> = model.atoms.iter().map(|atom| atom.id).collect();
     if model.atoms.is_empty()
         || model.atoms.len() > MAX_ATOMS
@@ -120,6 +132,11 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
         .iter()
         .map(|(_, point)| rotate(rotation, sub(*point, center)))
         .collect();
+    let thermal: Vec<_> = model
+        .thermal_ellipsoids(&points)
+        .into_iter()
+        .map(|ellipsoid| ellipsoid.map(|e| e.rotated(rotation)))
+        .collect();
     let colors: Vec<_> = points
         .iter()
         .map(|(symbol, _)| {
@@ -135,18 +152,50 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
             }
         })
         .collect();
+    let radius = if model.style == Style::Wireframe {
+        let fitted = model.fitted_size(doc);
+        let reach = reach(&drawn, center, model.style).max(if molecule_only {
+            0.
+        } else {
+            model.cell_reach(doc, center)
+        });
+        wire_width(fitted) / (2. * 0.44 * fitted / reach)
+    } else {
+        model.style.bond_radius()
+    };
+    if model.style == Style::Wireframe && (!radius.is_finite() || radius <= 0.) {
+        return Err("Invalid 3D model wire width".into());
+    }
     let bonds: Vec<_> = sticks(doc, model, &shown)
         .ok_or("Invalid 3D model hydrogen parent")?
         .into_iter()
         // A coincident pair has no cylinder axis; its atom balls still export.
-        .filter(|&(a, b)| {
-            rotated.get(a).zip(rotated.get(b)).is_some_and(|(a, b)| {
-                let d = sub(*a, *b);
-                dot(d, d) > 1e-12
-            })
+        .filter_map(|(a, b)| {
+            let (start, end) = (*rotated.get(a)?, *rotated.get(b)?);
+            let d = sub(end, start);
+            let distance = length(d);
+            if distance <= 1e-6 {
+                return None;
+            }
+            let mut middle = super::zip3(start, end, |a, b| (a + b) / 2.);
+            if model.style == Style::Ellipsoids {
+                let direction = d.map(|v| v / distance);
+                let surface_radius = |i: usize| {
+                    thermal
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .map_or(0.18, |e| e.radius_along(direction))
+                };
+                let (rs, re) = (surface_radius(a), surface_radius(b));
+                if rs + re >= distance {
+                    return None;
+                }
+                middle = super::zip3(start, direction, |p, v| p + v * (distance + rs - re) / 2.);
+            }
+            Some((a, b, middle))
         })
         .collect();
-    let bonded: HashSet<_> = bonds.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let bonded: HashSet<_> = bonds.iter().flat_map(|&(a, b, _)| [a, b]).collect();
     let balls = points
         .iter()
         .zip(&rotated)
@@ -154,13 +203,16 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
         .zip(&shown)
         .enumerate()
         .filter_map(|(i, ((((symbol, _), &center), &color), &shown))| {
-            if !shown || model.style == Style::Wireframe && bonded.contains(&i) {
+            if !shown
+                || model.style == Style::Wireframe && bonded.contains(&i)
+                || thermal.get(i).is_some_and(Option::is_some)
+            {
                 return None;
             }
             Some(Ball {
                 center,
                 radius: if model.style == Style::Wireframe {
-                    2. * WIRE_RADIUS
+                    2. * radius
                 } else {
                     model.style.atom_radius(symbol)
                 },
@@ -168,24 +220,52 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
             })
         })
         .collect();
-    let radius = if model.style == Style::Wireframe {
-        WIRE_RADIUS
-    } else {
-        model.style.bond_radius()
-    };
+    let ellipsoids = thermal
+        .iter()
+        .zip(&rotated)
+        .zip(&colors)
+        .zip(&shown)
+        .filter_map(|(((ellipsoid, &center), &color), &shown)| {
+            let ellipsoid = ellipsoid.as_ref().filter(|_| shown)?;
+            let [a, b, mut c] = ellipsoid.axes;
+            let [bx, by, bz] = b.map(f64::from);
+            let [cx, cy, cz] = c.map(f64::from);
+            let cross = [by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx];
+            if a.into_iter()
+                .zip(cross)
+                .map(|(a, b)| f64::from(a) * b)
+                .sum::<f64>()
+                < 0.
+            {
+                c = c.map(|v| -v);
+            }
+            Some(Ellipsoid {
+                center,
+                axes: [a, b, c],
+                color,
+                anisotropic: ellipsoid.anisotropic,
+            })
+        })
+        .collect();
     let bonds = bonds
         .into_iter()
-        .filter_map(|(a, b)| {
+        .filter_map(|(a, b, middle)| {
             Some(Stick {
                 start: *rotated.get(a)?,
                 end: *rotated.get(b)?,
+                middle,
                 radius,
                 start_color: *colors.get(a)?,
                 end_color: *colors.get(b)?,
             })
         })
         .collect();
-    Ok(Geometry { balls, bonds })
+    Ok(Geometry {
+        balls,
+        bonds,
+        ellipsoids,
+        glossy: model.look == Look::Glossy,
+    })
 }
 
 #[cfg(test)]
@@ -194,7 +274,7 @@ mod tests {
     use crate::{
         canvas_theme::ColorTheme,
         document::Point,
-        models3d::{Cell, ForceField, Hydrogen, Hydrogens, Placed, Site},
+        models3d::{Adp, Cell, ForceField, Hydrogen, Hydrogens, Placed, Probability, Site, View},
     };
 
     fn molecule() -> (Document, Model3d) {
@@ -289,8 +369,11 @@ mod tests {
         assert_eq!(space.balls[0].radius, super::super::van_der_waals("C"));
         model.style = Style::Wireframe;
         let wire = geometry(&doc, &model).unwrap();
+        let mut canonical = model.clone();
+        canonical.size = canonical.fitted_size(&doc);
+        let view = View::new(&doc, &canonical).unwrap();
         assert!(wire.balls.is_empty());
-        assert_eq!(wire.bonds[0].radius, WIRE_RADIUS);
+        assert!((wire.bonds[0].radius - view.wire / 2. / view.scale).abs() < 1e-6);
         assert_eq!(
             wire.bonds[0].start_color,
             rgb(mix(float(element_color(&doc, "C")), BLACK, 0.35))
@@ -299,7 +382,10 @@ mod tests {
         let coincident = geometry(&doc, &model).unwrap();
         assert!(coincident.bonds.is_empty());
         assert_eq!(coincident.balls.len(), 2);
-        assert_eq!(coincident.balls[0].radius, 2. * WIRE_RADIUS);
+        canonical = model.clone();
+        canonical.size = canonical.fitted_size(&doc);
+        let view = View::new(&doc, &canonical).unwrap();
+        assert!((coincident.balls[0].radius - view.wire / view.scale).abs() < 1e-6);
     }
 
     #[test]
@@ -359,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_geometry_and_unsupported_ellipsoids_return_errors() {
+    fn malformed_geometry_returns_errors() {
         let (doc, model) = molecule();
         let mut bad = model.clone();
         bad.atoms[0].xyz[0] = f32::NAN;
@@ -373,12 +459,114 @@ mod tests {
         bad = model.clone();
         bad.generated.as_mut().unwrap().bonds.push([0, 100]);
         assert!(geometry(&doc, &bad).is_err());
-        bad = model;
-        bad.style = Style::Ellipsoids;
-        assert!(
-            geometry(&doc, &bad)
-                .unwrap_err()
-                .contains("Choose Ball & Stick")
+    }
+
+    #[test]
+    fn wireframe_matches_the_opening_renderer_width_and_ignores_page_resize() {
+        let (doc, mut model) = molecule();
+        model.style = Style::Wireframe;
+        let view = View::new(&doc, &model).unwrap();
+        let opening = geometry(&doc, &model).unwrap();
+        assert!((opening.bonds[0].radius - view.wire / 2. / view.scale).abs() < 1e-6);
+        assert!(opening.bonds[0].radius > super::super::WIRE_RADIUS);
+        model.size *= 10.;
+        model.offset = Point::new(700., -500.);
+        model.perspective = 0.;
+        assert_eq!(opening, geometry(&doc, &model).unwrap());
+        model.look = Look::Glossy;
+        assert!(geometry(&doc, &model).unwrap().glossy);
+    }
+
+    fn thermal_model() -> (Document, Model3d) {
+        let (doc, model) = molecule();
+        let sites = vec![
+            Site {
+                id: doc.atoms[0].id,
+                label: "C1".into(),
+                adp: Some(Adp::Aniso([0.04, 0.09, 0.16, 0., 0., 0.])),
+                asymmetric: true,
+            },
+            Site {
+                id: doc.atoms[1].id,
+                label: "O1".into(),
+                adp: Some(Adp::Iso(0.09)),
+                asymmetric: true,
+            },
+        ];
+        let mut model = model.with_cell(
+            &doc,
+            Some(Cell {
+                vectors: [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
+                crossing: vec![],
+            }),
+            sites,
         );
+        model.style = Style::Ellipsoids;
+        model.molecule_only = true;
+        model.rotation = [1., 0., 0., 0.];
+        model.perspective = 0.;
+        (doc, model)
+    }
+
+    #[test]
+    fn ortep_preserves_thermal_anisotropy_rotation_probability_and_color_seam() {
+        let (doc, mut model) = thermal_model();
+        model.show_hydrogens = Hydrogens::None;
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        model.rotation = [q, 0., 0., q];
+        let exported = geometry(&doc, &model).unwrap();
+        assert!(exported.balls.is_empty());
+        assert_eq!(exported.ellipsoids.len(), 2);
+        let carbon = exported.ellipsoids[0];
+        let k = Probability::Fifty.scale();
+        let expected = [[0., 0.2 * k, 0.], [-0.3 * k, 0., 0.], [0., 0., 0.4 * k]];
+        for (axis, expected) in carbon.axes.iter().zip(expected) {
+            for (&value, expected) in axis.iter().zip(expected) {
+                assert!((value - expected).abs() < 1e-5);
+            }
+        }
+        assert!(carbon.anisotropic);
+        assert!(!exported.ellipsoids[1].anisotropic);
+        assert_eq!(carbon.color, element_color(&doc, "C"));
+        let view = View::new(&doc, &model).unwrap();
+        assert_eq!(carbon.center, view.rotated[0]);
+        let bond = exported.bonds[0];
+        assert_eq!(bond.start, view.rotated[0]);
+        assert_eq!(bond.end, view.rotated[1]);
+        assert_eq!(bond.radius, super::super::BOND_RADIUS);
+        assert!(
+            view.project(bond.middle)
+                .0
+                .distance(view.half_bond(0, 1).unwrap().1)
+                < 1e-5
+        );
+        model.probability = Probability::Ninety;
+        model.size *= 4.;
+        let larger = geometry(&doc, &model).unwrap();
+        for (before, after) in carbon.axes.iter().zip(larger.ellipsoids[0].axes) {
+            assert!(
+                (length(after) / length(*before) - Probability::Ninety.scale() / k).abs() < 1e-5
+            );
+        }
+        assert_eq!(carbon.center, larger.ellipsoids[0].center);
+        model.atoms[1].xyz = model.atoms[0].xyz.map(|v| v + 0.05);
+        assert!(geometry(&doc, &model).unwrap().bonds.is_empty());
+    }
+
+    #[test]
+    fn ortep_uses_fixed_balls_for_hydrogens_and_missing_or_invalid_adps() {
+        let (doc, mut model) = thermal_model();
+        let with_hydrogens = geometry(&doc, &model).unwrap();
+        assert_eq!(with_hydrogens.ellipsoids.len(), 2);
+        assert_eq!(with_hydrogens.balls.len(), 2);
+        assert!(with_hydrogens.balls.iter().all(|ball| ball.radius == 0.18));
+        model.sites[0].adp = Some(Adp::Aniso([-0.1, 0.1, 0.1, 0., 0., 0.]));
+        model.sites[1].adp = None;
+        let fixed = geometry(&doc, &model).unwrap();
+        assert!(fixed.ellipsoids.is_empty());
+        assert_eq!(fixed.balls.len(), 4);
+        assert!(fixed.balls.iter().all(|ball| ball.radius == 0.18));
+        model.probability = Probability::Ninety;
+        assert_eq!(fixed, geometry(&doc, &model).unwrap());
     }
 }
