@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use reshiki_model::models3d::export_geometry::Geometry;
+use reshiki_model::models3d::{Style, export_geometry::Geometry};
 use serde_json::{Value, json};
 
 // A centimetre per ångström gives Office a useful physical insertion size while
@@ -19,6 +19,15 @@ const SPHERE_RINGS: u16 = 16;
 const CYLINDER_SEGMENTS: u16 = 24;
 // Angular half-width of ORTEP principal-section bands on the unit sphere.
 const SECTION_HALF_WIDTH: f32 = 0.025;
+const OUTLINE_ANGSTROM: f64 = 0.026;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Material {
+    Fill([u8; 3]),
+    Outline,
+}
+
+type Materials = BTreeMap<Material, Vec<Mesh>>;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -34,32 +43,49 @@ struct Mesh {
 
 /// The extractor has already validated the molecular geometry. Check generated
 /// floats and encoded lengths here so malformed binary data cannot be emitted.
-pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
+pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, String> {
     let sphere = sphere();
     let cylinder = cylinder();
-    let mut materials: BTreeMap<[u8; 3], Vec<Mesh>> = BTreeMap::new();
+    let mut materials = Materials::new();
     let mut binary_bytes = 0usize;
+    let matte = !geometry.glossy;
+    let outlined = matte && style != Style::Wireframe;
 
     for ball in &geometry.balls {
         let center = ball.center.map(f64::from);
         let radius = f64::from(ball.radius);
+        let transform = |vertex: &Vertex| Vertex {
+            position: zip(center, vertex.position, |a, b| {
+                ((a + f64::from(b) * radius) * METRES_PER_ANGSTROM) as f32
+            }),
+            normal: vertex.normal,
+        };
         append(
             &mut materials,
-            ball.color,
+            Material::Fill(ball.color),
             &sphere,
             &mut binary_bytes,
-            |vertex| Vertex {
-                position: zip(center, vertex.position, |a, b| {
-                    ((a + f64::from(b) * radius) * METRES_PER_ANGSTROM) as f32
-                }),
-                normal: vertex.normal,
-            },
+            transform,
         )?;
+        if outlined {
+            append_shell(
+                &mut materials,
+                &sphere,
+                &mut binary_bytes,
+                outline_offset(radius),
+                transform,
+            )?;
+        }
     }
     for ellipsoid in &geometry.ellipsoids {
         let center = ellipsoid.center.map(f64::from);
         let axes = ellipsoid.axes.map(|axis| axis.map(f64::from));
         let [a, b, c] = axes;
+        let contour_offset = outline_offset(
+            axes.map(|axis| axis.into_iter().map(|v| v * v).sum::<f64>().sqrt())
+                .into_iter()
+                .fold(f64::INFINITY, f64::min),
+        );
         let determinant = zip(a, cross(b, c), |a, b| a * b).into_iter().sum::<f64>();
         // The extractor supplies proper-handed principal semiaxes. Applying
         // their inverse transpose keeps lighting perpendicular to the curved
@@ -79,20 +105,49 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
             let facing = axes.map(|[_, _, z]| if z < 0. { -1. } else { 1. });
             let [base, octant, sections] = sectioned_sphere(facing);
             for (mesh, color) in [
-                (base, ellipsoid.color),
-                (octant, darkened(ellipsoid.color, 0.26)),
-                (sections, darkened(ellipsoid.color, 0.65)),
+                (&base, ellipsoid.color),
+                (&octant, darkened(ellipsoid.color, 0.26)),
+                (&sections, darkened(ellipsoid.color, 0.65)),
             ] {
-                append(&mut materials, color, &mesh, &mut binary_bytes, transform)?;
+                append(
+                    &mut materials,
+                    Material::Fill(color),
+                    mesh,
+                    &mut binary_bytes,
+                    transform,
+                )?;
+            }
+            if outlined {
+                // One closed hull covers the whole ellipsoid; section material
+                // boundaries never receive their own overlapping shells.
+                let mut hull = base;
+                hull.indices.extend(octant.indices);
+                hull.indices.extend(sections.indices);
+                append_shell(
+                    &mut materials,
+                    &hull,
+                    &mut binary_bytes,
+                    contour_offset,
+                    transform,
+                )?;
             }
         } else {
             append(
                 &mut materials,
-                ellipsoid.color,
+                Material::Fill(ellipsoid.color),
                 &sphere,
                 &mut binary_bytes,
                 transform,
             )?;
+            if outlined {
+                append_shell(
+                    &mut materials,
+                    &sphere,
+                    &mut binary_bytes,
+                    contour_offset,
+                    transform,
+                )?;
+            }
         }
     }
     for bond in &geometry.bonds {
@@ -103,10 +158,10 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
                 &mut materials,
                 &cylinder,
                 &mut binary_bytes,
-                start,
-                end,
+                [start, end],
                 bond.radius,
-                bond.start_color,
+                Some(bond.start_color),
+                outlined,
             )?;
         } else {
             // Separate closed halves preserve the renderer's sharp element
@@ -120,10 +175,23 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
                     &mut materials,
                     &cylinder,
                     &mut binary_bytes,
-                    a,
-                    b,
+                    [a, b],
                     bond.radius,
-                    color,
+                    Some(color),
+                    false,
+                )?;
+            }
+            if outlined {
+                // Color seams divide the fill, never the contour: a single
+                // full-length hull avoids visible internal cap rings.
+                append_cylinder(
+                    &mut materials,
+                    &cylinder,
+                    &mut binary_bytes,
+                    [start, end],
+                    bond.radius,
+                    None,
+                    true,
                 )?;
             }
         }
@@ -137,18 +205,48 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
     let mut accessors = Vec::new();
     let mut gltf_materials = Vec::new();
     let mut primitives = Vec::new();
-    for (color, batches) in materials {
+    for (kind, batches) in materials {
         let material = gltf_materials.len();
-        let [red, green, blue] = color;
-        let [r, g, b] = color.map(linear);
-        gltf_materials.push(json!({
-            "name": format!("#{red:02X}{green:02X}{blue:02X}"),
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [r, g, b, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": if geometry.glossy { 0.3 } else { 0.8 }
+        gltf_materials.push(match kind {
+            Material::Fill(color) => {
+                let [red, green, blue] = color;
+                let rgb = color.map(linear);
+                let [r, g, b] = rgb;
+                let [dr, dg, db] = if matte { rgb.map(|c| c * 0.35) } else { rgb };
+                let mut material = serde_json::Map::new();
+                material.insert(
+                    "name".into(),
+                    json!(format!("#{red:02X}{green:02X}{blue:02X}")),
+                );
+                material.insert(
+                    "pbrMetallicRoughness".into(),
+                    json!({
+                        "baseColorFactor": [dr, dg, db, 1.0],
+                        "metallicFactor": 0.0,
+                        "roughnessFactor": if matte { 1.0 } else { 0.3 }
+                    }),
+                );
+                if matte {
+                    material.insert("emissiveFactor".into(), json!(rgb.map(|c| c * 0.45)));
+                    material.insert(
+                        "extras".into(),
+                        json!({ "sourceBaseColorFactor": [r, g, b, 1.0] }),
+                    );
+                }
+                Value::Object(material)
             }
-        }));
+            Material::Outline => json!({
+                "name": "ReShiki flat outline",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 1.0
+                },
+                "emissiveFactor": ([64, 67, 71].map(linear)),
+                "doubleSided": false,
+                "extras": { "maximumThicknessAngstrom": OUTLINE_ANGSTROM }
+            }),
+        });
         for batch in batches {
             let vertex_view = views.len();
             let vertex_offset = binary.len();
@@ -238,8 +336,8 @@ pub(super) fn encode(geometry: &Geometry) -> Result<Vec<u8>, String> {
 }
 
 fn append(
-    materials: &mut BTreeMap<[u8; 3], Vec<Mesh>>,
-    color: [u8; 3],
+    materials: &mut Materials,
+    material: Material,
     template: &Mesh,
     binary_bytes: &mut usize,
     transform: impl Fn(&Vertex) -> Vertex,
@@ -251,7 +349,7 @@ fn append(
         .ok_or_else(|| {
             "The 3D model is too large to export as GLB (256 MiB mesh limit).".to_string()
         })?;
-    let batches = materials.entry(color).or_default();
+    let batches = materials.entry(material).or_default();
     if batches
         .last()
         .is_none_or(|batch| batch.vertices.len() + template.vertices.len() > MAX_BATCH_VERTICES)
@@ -284,14 +382,53 @@ fn append(
     Ok(())
 }
 
-fn append_cylinder(
-    materials: &mut BTreeMap<[u8; 3], Vec<Mesh>>,
+fn outline_offset(radius: f64) -> f64 {
+    OUTLINE_ANGSTROM.min(radius * 0.5) * METRES_PER_ANGSTROM
+}
+
+fn append_shell(
+    materials: &mut Materials,
     template: &Mesh,
     binary_bytes: &mut usize,
-    start: [f64; 3],
-    end: [f64; 3],
+    offset: f64,
+    transform: impl Fn(&Vertex) -> Vertex,
+) -> Result<(), String> {
+    let hull = Mesh {
+        vertices: template.vertices.clone(),
+        indices: template
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|triangle| triangle.iter().rev().copied())
+            .collect(),
+    };
+    append(
+        materials,
+        Material::Outline,
+        &hull,
+        binary_bytes,
+        |vertex| {
+            let vertex = transform(vertex);
+            let normal = normalized(vertex.normal.map(f64::from));
+            Vertex {
+                position: zip(vertex.position, normal, |p, n| {
+                    (f64::from(p) + offset * n) as f32
+                }),
+                normal: normal.map(|n| -n as f32),
+            }
+        },
+    )
+}
+
+fn append_cylinder(
+    materials: &mut Materials,
+    template: &Mesh,
+    binary_bytes: &mut usize,
+    [start, end]: [[f64; 3]; 2],
     radius: f32,
-    color: [u8; 3],
+    color: Option<[u8; 3]>,
+    outlined: bool,
 ) -> Result<(), String> {
     let delta = zip(end, start, |a, b| a - b);
     let axis = normalized(delta);
@@ -304,7 +441,7 @@ fn append_cylinder(
     let u = normalized(cross(reference, axis));
     let v = cross(axis, u);
     let radius = f64::from(radius);
-    append(materials, color, template, binary_bytes, |vertex| {
+    let transform = |start: [f64; 3], delta: [f64; 3], radius: f64, vertex: &Vertex| {
         let [x, y, t] = vertex.position.map(f64::from);
         let [nx, ny, nz] = vertex.normal.map(f64::from);
         let position = zip(
@@ -316,7 +453,27 @@ fn append_cylinder(
             (a + b * nz) as f32
         });
         Vertex { position, normal }
-    })
+    };
+    if let Some(color) = color {
+        append(
+            materials,
+            Material::Fill(color),
+            template,
+            binary_bytes,
+            |vertex| transform(start, delta, radius, vertex),
+        )?;
+    }
+    if outlined {
+        let offset = outline_offset(radius) / METRES_PER_ANGSTROM;
+        let start = zip(start, axis, |p, axis| p - axis * offset);
+        let delta = zip(delta, axis, |d, axis| d + axis * offset * 2.);
+        // Offset both copies of a sharp rim together, keeping caps joined to
+        // the cylinder sides instead of opening normal-offset cracks.
+        append_shell(materials, template, binary_bytes, 0., |vertex| {
+            transform(start, delta, radius + offset, vertex)
+        })?;
+    }
+    Ok(())
 }
 
 fn sphere() -> Mesh {
@@ -546,6 +703,10 @@ mod tests {
     use super::*;
     use reshiki_model::models3d::export_geometry::{Ball, Ellipsoid, Stick};
 
+    fn encode_unoutlined(geometry: &Geometry) -> Result<Vec<u8>, String> {
+        encode(geometry, Style::Wireframe)
+    }
+
     fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
         let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         assert_eq!(word(0), 0x4654_6c67);
@@ -588,15 +749,248 @@ mod tests {
         let view = &document["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
         let offset = view["byteOffset"].as_u64().unwrap() as usize;
         binary[offset..offset + accessor["count"].as_u64().unwrap() as usize * 2]
-            .chunks_exact(2)
-            .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()) as usize)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| u16::from_le_bytes(*bytes) as usize)
             .collect()
+    }
+
+    fn contour_geometry() -> Geometry {
+        let color = [120, 80, 200];
+        Geometry {
+            balls: vec![Ball {
+                center: [-3., 0., 0.],
+                radius: 0.33,
+                color,
+            }],
+            ellipsoids: vec![Ellipsoid {
+                center: [3., 0., 0.],
+                axes: [[0.4, 0.4, 0.], [-0.2, 0.2, 0.], [0., 0., 0.15]],
+                color,
+                anisotropic: true,
+            }],
+            bonds: vec![Stick {
+                start: [0., -3., 0.],
+                end: [0., -2., 1.],
+                middle: [0., -2.5, 0.5],
+                radius: 0.085,
+                start_color: color,
+                end_color: color,
+            }],
+            glossy: false,
+        }
+    }
+
+    #[test]
+    fn flat_matte_preserves_fill_geometry_and_adds_one_closed_inverted_contour() {
+        let geometry = contour_geometry();
+        let flat = encode(&geometry, Style::Ellipsoids).unwrap();
+        let mut glossy_geometry = geometry.clone();
+        glossy_geometry.glossy = true;
+        let glossy = encode(&glossy_geometry, Style::Ellipsoids).unwrap();
+        let (flat, flat_binary) = unpack(&flat);
+        let (glossy, glossy_binary) = unpack(&glossy);
+        let flat_materials = flat["materials"].as_array().unwrap();
+        let glossy_materials = glossy["materials"].as_array().unwrap();
+        assert_eq!(flat_materials.len(), glossy_materials.len() + 1);
+        for (flat, glossy) in flat_materials.iter().zip(glossy_materials) {
+            assert_eq!(flat["name"], glossy["name"]);
+            let palette = &glossy["pbrMetallicRoughness"]["baseColorFactor"];
+            assert_eq!(flat["extras"]["sourceBaseColorFactor"], *palette);
+            assert_eq!(flat["pbrMetallicRoughness"]["roughnessFactor"], 1.0);
+            assert!(glossy.get("emissiveFactor").is_none());
+            assert_eq!(glossy["pbrMetallicRoughness"]["roughnessFactor"], 0.3);
+            for axis in 0..3 {
+                let source = palette[axis].as_f64().unwrap();
+                assert_eq!(
+                    flat["pbrMetallicRoughness"]["baseColorFactor"][axis]
+                        .as_f64()
+                        .unwrap(),
+                    source * 0.35
+                );
+                assert_eq!(
+                    flat["emissiveFactor"][axis].as_f64().unwrap(),
+                    source * 0.45
+                );
+            }
+        }
+        let flat_primitives = flat["meshes"][0]["primitives"].as_array().unwrap();
+        let glossy_primitives = glossy["meshes"][0]["primitives"].as_array().unwrap();
+        for (flat_primitive, glossy_primitive) in flat_primitives.iter().zip(glossy_primitives) {
+            for attribute in ["POSITION", "NORMAL"] {
+                let flat_id = flat_primitive["attributes"][attribute].as_u64().unwrap() as usize;
+                let glossy_id =
+                    glossy_primitive["attributes"][attribute].as_u64().unwrap() as usize;
+                assert_eq!(
+                    vectors(&flat, flat_binary, flat_id),
+                    vectors(&glossy, glossy_binary, glossy_id)
+                );
+            }
+            assert_eq!(
+                indices(&flat, flat_binary, flat_primitive),
+                indices(&glossy, glossy_binary, glossy_primitive)
+            );
+        }
+        let shell = flat_primitives.last().unwrap();
+        let material = &flat_materials[shell["material"].as_u64().unwrap() as usize];
+        assert_eq!(material["name"], "ReShiki flat outline");
+        assert_eq!(material["doubleSided"], false);
+        assert!(material.get("alphaMode").is_none());
+        let positions = vectors(
+            &flat,
+            flat_binary,
+            shell["attributes"]["POSITION"].as_u64().unwrap() as usize,
+        );
+        let normals = vectors(
+            &flat,
+            flat_binary,
+            shell["attributes"]["NORMAL"].as_u64().unwrap() as usize,
+        );
+        // The three ORTEP fill regions share one complete contour surface.
+        assert_eq!(positions.len(), 362 + 546 + 98);
+        let triangles = indices(&flat, flat_binary, shell);
+        assert_eq!(triangles.len() / 3, 720 + 1088 + 96);
+        let mut edges: BTreeMap<_, (usize, i32)> = BTreeMap::new();
+        for triangle in triangles.as_chunks::<3>().0 {
+            let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+            let edge = |a: usize, b: usize| {
+                zip(positions[a], positions[b], |a, b| {
+                    f64::from(a) - f64::from(b)
+                })
+            };
+            let face = cross(edge(b, a), edge(c, a));
+            let normal = zip(
+                zip(normals[a], normals[b], |a, b| a + b),
+                normals[c],
+                |a, b| a + b,
+            );
+            assert!(
+                zip(face, normal, |a, b| a * f64::from(b))
+                    .into_iter()
+                    .sum::<f64>()
+                    > 0.
+            );
+            for (a, b) in [(a, b), (b, c), (c, a)] {
+                let a = positions[a].map(f32::to_bits);
+                let b = positions[b].map(f32::to_bits);
+                let (key, direction) = if a < b { ((a, b), 1) } else { ((b, a), -1) };
+                let edge = edges.entry(key).or_default();
+                edge.0 += 1;
+                edge.1 += direction;
+            }
+        }
+        assert!(
+            edges
+                .values()
+                .all(|&(count, direction)| count == 2 && direction == 0)
+        );
+        let original_primitive = glossy_primitives
+            .iter()
+            .find(|primitive| {
+                glossy_materials[primitive["material"].as_u64().unwrap() as usize]["name"]
+                    == "#7850C8"
+            })
+            .unwrap();
+        let original = vectors(
+            &glossy,
+            glossy_binary,
+            original_primitive["attributes"]["POSITION"]
+                .as_u64()
+                .unwrap() as usize,
+        );
+        // Filled atom glyphs retain their original radius; the hull alone expands.
+        let offset = (f64::from(positions[0][2]) - f64::from(original[0][2])).abs();
+        assert!((offset - OUTLINE_ANGSTROM * METRES_PER_ANGSTROM).abs() < 1e-8);
+        assert!(
+            normals
+                .iter()
+                .all(|n| (n.iter().map(|v| v * v).sum::<f32>() - 1.).abs() < 1e-5)
+        );
+    }
+
+    #[test]
+    fn wireframe_receives_matte_colors_without_changing_thin_geometry() {
+        let mut geometry = contour_geometry();
+        geometry.balls.clear();
+        geometry.ellipsoids.clear();
+        let flat = encode(&geometry, Style::Wireframe).unwrap();
+        geometry.glossy = true;
+        let glossy = encode(&geometry, Style::Wireframe).unwrap();
+        let (flat, flat_binary) = unpack(&flat);
+        let (glossy, glossy_binary) = unpack(&glossy);
+        assert_eq!(flat["materials"].as_array().unwrap().len(), 1);
+        assert_eq!(flat["meshes"][0]["primitives"].as_array().unwrap().len(), 1);
+        assert!(flat["materials"][0].get("emissiveFactor").is_some());
+        let flat_primitive = &flat["meshes"][0]["primitives"][0];
+        let glossy_primitive = &glossy["meshes"][0]["primitives"][0];
+        for attribute in ["POSITION", "NORMAL"] {
+            assert_eq!(
+                vectors(
+                    &flat,
+                    flat_binary,
+                    flat_primitive["attributes"][attribute].as_u64().unwrap() as usize
+                ),
+                vectors(
+                    &glossy,
+                    glossy_binary,
+                    glossy_primitive["attributes"][attribute].as_u64().unwrap() as usize
+                )
+            );
+        }
+        assert_eq!(
+            indices(&flat, flat_binary, flat_primitive),
+            indices(&glossy, glossy_binary, glossy_primitive)
+        );
+    }
+
+    #[test]
+    fn colored_bond_halves_share_one_contour_without_an_internal_cap_seam() {
+        let mut geometry = contour_geometry();
+        geometry.balls.clear();
+        geometry.ellipsoids.clear();
+        geometry.bonds[0].end_color = [200, 80, 120];
+        let bytes = encode(&geometry, Style::Stick).unwrap();
+        let (document, binary) = unpack(&bytes);
+        let primitives = document["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 3);
+        for primitive in &primitives[..2] {
+            assert_eq!(indices(&document, binary, primitive).len(), 96 * 3);
+        }
+        let shell = &primitives[2];
+        assert_eq!(
+            document["materials"][shell["material"].as_u64().unwrap() as usize]["name"],
+            "ReShiki flat outline"
+        );
+        assert_eq!(indices(&document, binary, shell).len(), 96 * 3);
+        assert_eq!(
+            document["accessors"][shell["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"],
+            98
+        );
+    }
+
+    #[test]
+    fn tiny_glyph_contours_are_bounded_and_count_toward_the_mesh_budget() {
+        assert_eq!(outline_offset(0.01), 0.005 * METRES_PER_ANGSTROM);
+        assert_eq!(outline_offset(1.), OUTLINE_ANGSTROM * METRES_PER_ANGSTROM);
+        let mut bytes = MAX_BINARY_BYTES;
+        let mut materials = Materials::new();
+        let error = append_shell(
+            &mut materials,
+            &sphere(),
+            &mut bytes,
+            outline_offset(1.),
+            |v| *v,
+        )
+        .unwrap_err();
+        assert!(error.contains("256 MiB"));
+        assert!(materials.is_empty());
     }
 
     #[test]
     fn glb_is_self_contained_with_valid_buffers_indices_bounds_and_colors() {
         let color = [128, 64, 255];
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
@@ -621,13 +1015,13 @@ mod tests {
         assert_eq!(document["materials"].as_array().unwrap().len(), 2);
         assert!(document.get("extensionsRequired").is_none());
         let base = &document["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"];
-        assert!((base[0].as_f64().unwrap() - 0.2158605001).abs() < 1e-9);
-        assert!((base[1].as_f64().unwrap() - 0.0512694584).abs() < 1e-9);
-        assert_eq!(base[2], 1.);
+        assert!((base[0].as_f64().unwrap() - 0.2158605001 * 0.35).abs() < 1e-9);
+        assert!((base[1].as_f64().unwrap() - 0.0512694584 * 0.35).abs() < 1e-9);
+        assert_eq!(base[2], 0.35);
         assert_eq!(base[3], 1.);
         assert_eq!(
             document["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"],
-            0.8
+            1.0
         );
         for view in document["bufferViews"].as_array().unwrap() {
             let offset = view["byteOffset"].as_u64().unwrap() as usize;
@@ -652,7 +1046,7 @@ mod tests {
             for normal in &normals {
                 assert!((normal.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5);
             }
-            for triangle in indices(&document, binary, primitive).chunks_exact(3) {
+            for triangle in indices(&document, binary, primitive).as_chunks::<3>().0 {
                 assert!(triangle.iter().all(|&i| i < positions.len()));
                 let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
                 let edge = |a: usize, b: usize| {
@@ -673,7 +1067,7 @@ mod tests {
 
     #[test]
     fn sphere_preserves_view_axes_and_uses_centimetres_per_angstrom() {
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
@@ -711,7 +1105,7 @@ mod tests {
         ellipsoid.indices.extend(sections.indices);
         for mesh in [sphere(), cylinder(), ellipsoid] {
             let mut edges: BTreeMap<_, (usize, i32)> = BTreeMap::new();
-            for triangle in mesh.indices.chunks_exact(3) {
+            for triangle in mesh.indices.as_chunks::<3>().0 {
                 let points = [triangle[0], triangle[1], triangle[2]]
                     .map(|index| mesh.vertices[usize::from(index)].position);
                 let [a, b, c] = points.map(|p| p.map(f64::from));
@@ -743,7 +1137,7 @@ mod tests {
         let center = [1., -2., 3.];
         let axes = [[1., 1., 0.4], [-0.25, 0.25, 0.], [-0.2, -0.2, 1.]];
         let color = [200, 100, 50];
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             balls: vec![],
             bonds: vec![],
             ellipsoids: vec![Ellipsoid {
@@ -815,7 +1209,7 @@ mod tests {
                 greatest_radial_normal_difference =
                     greatest_radial_normal_difference.max(difference);
             }
-            for triangle in indices(&document, binary, primitive).chunks_exact(3) {
+            for triangle in indices(&document, binary, primitive).as_chunks::<3>().0 {
                 assert!(
                     triangles.insert([triangle[0], triangle[1], triangle[2]]),
                     "a triangle must have one material"
@@ -841,7 +1235,7 @@ mod tests {
 
     #[test]
     fn isotropic_ellipsoids_have_no_section_marks() {
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             balls: vec![],
             bonds: vec![],
             glossy: false,
@@ -867,7 +1261,7 @@ mod tests {
 
     #[test]
     fn bond_color_seam_uses_the_thermal_surface_middle() {
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             balls: vec![],
             ellipsoids: vec![],
             glossy: false,
@@ -892,7 +1286,7 @@ mod tests {
 
     #[test]
     fn material_batches_split_before_u16_index_limit() {
-        let bytes = encode(&Geometry {
+        let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![
@@ -922,7 +1316,7 @@ mod tests {
     #[test]
     fn malformed_generated_floats_and_excessive_expansion_return_errors() {
         assert!(
-            encode(&Geometry {
+            encode_unoutlined(&Geometry {
                 ellipsoids: vec![],
                 glossy: false,
                 balls: vec![Ball {
@@ -935,7 +1329,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            encode(&Geometry {
+            encode_unoutlined(&Geometry {
                 ellipsoids: vec![],
                 glossy: false,
                 balls: vec![],
@@ -952,7 +1346,14 @@ mod tests {
         );
         let mut bytes = MAX_BINARY_BYTES;
         let mut materials = BTreeMap::new();
-        let error = append(&mut materials, [0; 3], &sphere(), &mut bytes, |v| *v).unwrap_err();
+        let error = append(
+            &mut materials,
+            Material::Fill([0; 3]),
+            &sphere(),
+            &mut bytes,
+            |v| *v,
+        )
+        .unwrap_err();
         assert!(error.contains("256 MiB"));
         assert!(materials.is_empty());
     }

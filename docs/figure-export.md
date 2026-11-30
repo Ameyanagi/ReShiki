@@ -32,7 +32,9 @@ Choose a style under **Properties → 3D model controls**. The Export panel
 shows the current style and uses the model's orientation and hydrogen
 visibility. Both formats support Ball & Stick, Stick, Wireframe, Space Filling
 and Ellipsoids (ORTEP). Ellipsoids use the current thermal probability. GLB
-also carries the ORTEP section markings. Its lighting comes from the viewer.
+also carries the ORTEP section markings. Flat GLB models use matte colors and
+fine contours on solid atom and bond shapes to retain definition under the
+viewer's lighting.
 
 STL joins overlapping atom and bond shapes into a solid mesh. Molecules with
 disconnected parts may require separate positioning in the slicer. Thin

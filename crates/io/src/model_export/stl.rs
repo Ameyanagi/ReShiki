@@ -322,10 +322,12 @@ mod tests {
         let mut positions = Vec::new();
         let mut triangles = Vec::new();
         let mut directed = HashMap::new();
-        for (face_index, record) in bytes[84..].chunks_exact(50).enumerate() {
+        for (face_index, record) in bytes[84..].as_chunks::<50>().0.iter().enumerate() {
             let floats = record[..48]
-                .chunks_exact(4)
-                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&v| f32::from_le_bytes(v))
                 .collect::<Vec<_>>();
             assert!(floats.iter().all(|v| v.is_finite()));
             assert_eq!(&record[48..], &[0, 0]);
@@ -523,8 +525,10 @@ mod tests {
         let expected_volume = 4. / 3. * std::f64::consts::PI * 1.2 * 0.6 * 0.25 * scale.powi(3);
         assert!((volume / expected_volume - 1.).abs() < 0.01);
         let points = bytes[84..]
-            .chunks_exact(50)
-            .flat_map(|face| face[12..48].chunks_exact(12))
+            .as_chunks::<50>()
+            .0
+            .iter()
+            .flat_map(|face| face[12..48].as_chunks::<12>().0)
             .map(|p| {
                 [
                     f32::from_le_bytes(p[0..4].try_into().unwrap()),

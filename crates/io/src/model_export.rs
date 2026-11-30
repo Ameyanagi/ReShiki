@@ -30,7 +30,7 @@ impl Format {
 pub fn encode(doc: &Document, model: &Model3d, format: Format) -> Result<Vec<u8>, String> {
     let geometry = export_geometry::geometry(doc, model)?;
     match format {
-        Format::Glb => glb::encode(&geometry),
+        Format::Glb => glb::encode(&geometry, model.style),
         Format::Stl { longest_mm } => stl::encode(&geometry, longest_mm),
     }
 }
