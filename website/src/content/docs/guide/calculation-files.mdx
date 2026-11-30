@@ -66,50 +66,6 @@ Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, f
 
 For orbital images from an ORCA `.gbw` file, follow [ORCA HOMO and LUMO as a transparent PNG](/guide/calculation-orbitals/#orca-homo-and-lumo-as-a-transparent-png).
 
-## ORCA TD-DFT UV–Vis as a transparent PNG
-
-ReShiki opens the geometry and available ground-state results from an ORCA
-`.out`. Use a plotting tool for the TD-DFT absorption table.
-
-1. In the completed ORCA `.out`, find **Absorption spectrum via transition electric dipole moments** for the job you want.
-2. Copy the energy column in **cm⁻¹** and the oscillator strength column (`fosc` or `fosc(D2)`) into `transitions.csv`. Use the header `wavenumber_cm1,oscillator_strength` and one transition per row. [ORCA TD-DFT output reference](https://www.faccts.de/docs/orca/6.1/manual/contents/spectroscopyproperties/tddft.html)
-3. Run the following code with NumPy and Matplotlib in the directory containing the CSV. It broadens the transitions on a wavenumber grid, converts the horizontal axis to wavelength, and saves `orca-uv-vis.png` with a transparent background.
-
-```python
-import matplotlib.pyplot as plt
-import numpy as np
-
-centers, strengths = np.loadtxt(
-    "transitions.csv", delimiter=",", skiprows=1, ndmin=2
-).T
-width = 1500.0  # Gaussian FWHM in cm⁻¹
-padding = 2 * width
-grid = np.linspace(max(1, centers.min() - padding), centers.max() + padding, 2000)
-spectrum = np.zeros_like(grid)
-for center, strength in zip(centers, strengths):
-    spectrum += strength * np.exp(-4 * np.log(2) * ((grid - center) / width) ** 2)
-if spectrum.max() <= 0:
-    raise ValueError("The transition table contains no absorption intensity")
-
-wavelength = 1e7 / grid
-fig, ax = plt.subplots(figsize=(6.4, 3.5), layout="constrained")
-ax.plot(wavelength[::-1], (spectrum / spectrum.max())[::-1], color="#286a7f", linewidth=1.8)
-ax.set(xlabel="Wavelength (nm)", ylabel="Relative intensity", ylim=(0, 1.08))
-ax.spines[["top", "right"]].set_visible(False)
-fig.savefig("orca-uv-vis.png", dpi=300, transparent=True)
-```
-
-The linewidth is a plotting choice. This example uses the first 23 transitions
-from the ORCA manual's simplified TD-DFT calculation. To include the resulting
-PNG in a ReShiki drawing, choose **Import → Choose file…**.
-[ORCA example](https://www.faccts.de/docs/orca/6.1/manual/contents/spectroscopyproperties/tddft.html#simplified-tda-and-td-dft)
-[Matplotlib transparent export](https://matplotlib.org/stable/api/_as_gen/matplotlib.figure.Figure.savefig.html)
-
-<Screenshot
-  src="/doc-images/orca-exports/orca-uv-vis.png"
-  alt="Transparent calculated UV–Vis spectrum from ORCA transitions, plotted as relative intensity versus wavelength in nanometers."
-/>
-
 ## Open a file with several frames
 
 When an XYZ file has more than one frame, or an SDF file holds several 3D records of the same molecule (conformers from CREST, xtb, ORCA, RDKit or ReShiki's own export), **Open** asks **Choose what to import**. Every frame must list the same atoms in the same order, with the same charge and multiplicity; SDF records must also share the molecule's title (a trailing "conformer N" is ignored).
