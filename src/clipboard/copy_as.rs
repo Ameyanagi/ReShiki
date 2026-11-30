@@ -4,7 +4,7 @@ use super::{CDX_TYPES, LIMIT, Representation};
 use crate::{document::Document, engine::LocalEngine, export, payload};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 mod chemdoodle;
 
 const TEXT: &str = "public.utf8-plain-text";
@@ -16,6 +16,8 @@ pub enum CopyFormat {
     Png,
     Svg,
     Pdf,
+    Glb,
+    Stl,
     Mol,
     Smiles,
     Inchi,
@@ -27,10 +29,12 @@ pub enum CopyFormat {
     ChemDoodleReaction,
 }
 impl CopyFormat {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Png,
         Self::Svg,
         Self::Pdf,
+        Self::Glb,
+        Self::Stl,
         Self::Mol,
         Self::Smiles,
         Self::Inchi,
@@ -48,6 +52,8 @@ impl CopyFormat {
             Self::Svg if !super::available() => "SVG text",
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
+            Self::Glb => "GLB",
+            Self::Stl => "STL",
             Self::Mol => "MOL",
             Self::Smiles => "SMILES",
             Self::Inchi => "InChI",
@@ -65,6 +71,8 @@ impl CopyFormat {
             Self::Png => "png",
             Self::Svg => "svg",
             Self::Pdf => "pdf",
+            Self::Glb => "glb",
+            Self::Stl => "stl",
             Self::Mol => "mol",
             Self::Smiles => "smiles",
             Self::Inchi => "inchi",
@@ -92,9 +100,16 @@ impl CopyFormat {
         self.is_molecular() || self.is_reaction()
     }
 
+    pub fn is_model_file(self) -> bool {
+        matches!(self, Self::Glb | Self::Stl)
+    }
+
     /// Availability of a clipboard transport, separate from conversion support.
     /// A browser can put no PDF or CDX on its clipboard.
     pub fn available(self) -> bool {
+        if self.is_model_file() {
+            return !cfg!(target_arch = "wasm32") && super::available();
+        }
         if cfg!(target_arch = "wasm32") {
             !matches!(self, Self::Pdf | Self::Cdx)
         } else {
@@ -107,6 +122,11 @@ impl CopyFormat {
     pub fn unavailable_reason(self, doc: &Document) -> Option<&'static str> {
         if doc.all_ids().is_empty() {
             return Some("There is nothing to copy.");
+        }
+        if self.is_model_file() {
+            return (!self.available()).then_some(
+                "GLB and STL file copy needs the desktop clipboard. Use Export to save a file.",
+            );
         }
         if !self.available() {
             return Some(if cfg!(target_arch = "wasm32") {
@@ -286,6 +306,10 @@ pub struct PreparedCopy {
     pub notices: Vec<String>,
     representations: Vec<Representation>,
     pub(super) text: Option<String>,
+    // Only the native application creates this payload. Worker picture and
+    // chemistry messages continue to serialize just their representations.
+    #[serde(skip)]
+    model_file: Option<Arc<Vec<u8>>>,
 }
 impl PreparedCopy {
     /// Also usable for an explicit text-only handoff on platforms without the
@@ -303,7 +327,22 @@ pub fn prepare_name(name: String) -> PreparedCopy {
         notices: Vec::new(),
         representations: super::name::representations(&name, &markup),
         text: Some(name),
+        model_file: None,
     }
+}
+
+/// Keep model bytes in memory until the editor confirms the copy is current.
+pub fn prepare_model_file(format: CopyFormat, bytes: Vec<u8>) -> Result<PreparedCopy, String> {
+    if !format.is_model_file() || bytes.is_empty() {
+        return Err("No 3D model file was prepared".into());
+    }
+    Ok(PreparedCopy {
+        format,
+        notices: Vec::new(),
+        representations: Vec::new(),
+        text: None,
+        model_file: Some(Arc::new(bytes)),
+    })
 }
 
 /// Prepare the complete chosen payload before touching the existing clipboard.
@@ -330,6 +369,9 @@ pub(super) async fn prepare_as_local(
     format: CopyFormat,
     pictures: super::Pictures,
 ) -> Result<PreparedCopy, String> {
+    if format.is_model_file() {
+        return Err("Choose a stored 3D model to copy".into());
+    }
     original.validate()?;
     // Conversion remains usable offline even without a native clipboard (e.g.
     // for an explicit manual handoff). Availability is enforced by the UI/write.
@@ -461,6 +503,8 @@ fn from_output(
         CopyFormat::Cdxml => &["chemical/x-cdxml"],
         CopyFormat::Cdx => &CDX_TYPES,
         CopyFormat::Inchi
+        | CopyFormat::Glb
+        | CopyFormat::Stl
         | CopyFormat::Name
         | CopyFormat::Rxn
         | CopyFormat::ReactionSmiles
@@ -483,12 +527,25 @@ fn from_output(
         notices,
         representations,
         text,
+        model_file: None,
     })
 }
 
 /// Publish a prepared payload using the same native clipboard transport as
 /// ordinary Copy. All conversion and representation checks have already passed.
 pub async fn write_prepared(copy: PreparedCopy) -> Result<Vec<String>, String> {
+    if let Some(bytes) = copy.model_file {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        {
+            super::model_files::write(copy.format.code(), bytes).await?;
+            return Ok(copy.notices);
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        {
+            drop(bytes);
+            return Err("GLB and STL file copy needs the desktop clipboard".into());
+        }
+    }
     super::invoke("write", &copy.representations).await?;
     Ok(copy.notices)
 }

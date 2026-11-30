@@ -40,6 +40,11 @@ representations use their explicit MIME types. Native/chemical formats precede
 pictures and text on ordinary Paste; Paste picture considers only raster formats.
 Advertising a picture does not claim it is editable chemistry.
 
+**Copy as GLB/STL** publishes a staged model file through the write-only
+`text/uri-list` and `x-special/gnome-copied-files` formats on both backends.
+Their UTF-8 payloads retain the encoded file URI and the standard line endings;
+ordinary Paste does not import file offers.
+
 Ordinary **Ctrl+C** publishes drawing data, CDX, PDF, PNG and SVG. When
 **Ctrl+Alt+C** would copy molecular SMILES, Copy adds that SMILES as the plain
 text aliases; a reaction or a selection without molecules gets none. Use

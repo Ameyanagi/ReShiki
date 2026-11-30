@@ -10,7 +10,11 @@ use iced::{
     Alignment, Element, Length, Task,
     widget::{column, row, text, tooltip},
 };
-use reshiki::model_export::{self, Format};
+use reshiki::{
+    clipboard::CopyFormat,
+    document::Document,
+    model_export::{self, Format},
+};
 
 const DEFAULT_STL_SIZE: &str = "100";
 
@@ -20,6 +24,56 @@ impl App {
             return Some(0);
         }
         self.selected_model()?.1
+    }
+
+    pub(super) fn model_copy_index(&self) -> Option<usize> {
+        self.selected_model()?.1
+    }
+
+    pub(super) fn model_copy_target(
+        &self,
+        format: CopyFormat,
+    ) -> Result<(usize, Format), &'static str> {
+        if !format.available() {
+            return Err(
+                "GLB and STL file copy needs the desktop clipboard. Use Export to save a file.",
+            );
+        }
+        let index = self
+            .model_copy_index()
+            .ok_or("Select one 3D model to copy.")?;
+        if self.model_stale(index) {
+            return Err("Update the 3D model before copying it.");
+        }
+        if self.tab.busy {
+            return Err("Wait for the current operation to finish.");
+        }
+        let output = match format {
+            CopyFormat::Glb => Format::Glb,
+            CopyFormat::Stl => Format::Stl {
+                longest_mm: self
+                    .stl_size_mm()
+                    .ok_or("Enter a positive STL size in Export.")?,
+            },
+            _ => return Err("Choose GLB or STL for the 3D model."),
+        };
+        Ok((index, output))
+    }
+
+    fn stl_size(&self) -> &str {
+        self.tab
+            .inspector_ui
+            .stl_size
+            .as_deref()
+            .unwrap_or(DEFAULT_STL_SIZE)
+    }
+
+    fn stl_size_mm(&self) -> Option<f32> {
+        self.stl_size()
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
     }
 
     pub(super) fn export_3d_model(&mut self, format: Format) -> Task<Message> {
@@ -45,25 +99,14 @@ impl App {
         );
         let doc = self.tab.doc.clone();
         let stem = self.export_stem();
-        Task::perform(
-            async move {
-                #[cfg(target_arch = "wasm32")]
-                crate::web::after_paint().await;
-                reshiki::task::spawn_blocking(move || {
-                    let model = doc.models.get(index).ok_or("The 3D model is missing.")?;
-                    model_export::encode(&doc, model, format)
-                })
-                .await
-                .map_err(|error| format!("Could not prepare the 3D model: {error}"))?
+        Task::perform(encode_model(doc, index, format), std::convert::identity).then(
+            move |result| match result {
+                Ok(bytes) => {
+                    Prepared::new(bytes, extension, stem.clone(), Vec::new(), Kind::Figure).start()
+                }
+                Err(error) => Task::done(Message::FigureExported(Err(error))),
             },
-            std::convert::identity,
         )
-        .then(move |result| match result {
-            Ok(bytes) => {
-                Prepared::new(bytes, extension, stem.clone(), Vec::new(), Kind::Figure).start()
-            }
-            Err(error) => Task::done(Message::FigureExported(Err(error))),
-        })
     }
 
     pub(super) fn model_export_controls(&self) -> Option<Element<'_, Message>> {
@@ -77,17 +120,8 @@ impl App {
         );
         let stale = index.is_some_and(|index| self.model_stale(index));
         let enabled = index.is_some() && !stale && !self.tab.busy && !self.figure_exporting;
-        let size = self
-            .tab
-            .inspector_ui
-            .stl_size
-            .as_deref()
-            .unwrap_or(DEFAULT_STL_SIZE);
-        let millimeters = size
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.);
+        let size = self.stl_size();
+        let millimeters = self.stl_size_mm();
         let export = |format| Message::InspectorAction(Action::ExportModel(format));
         let button = |id, label, name, hint, message| {
             hover_hint(
@@ -154,6 +188,22 @@ impl App {
             .into(),
         )
     }
+}
+
+/// File export and clipboard copy use the same stored model and encoder.
+pub(super) async fn encode_model(
+    doc: Document,
+    index: usize,
+    format: Format,
+) -> Result<Vec<u8>, String> {
+    #[cfg(target_arch = "wasm32")]
+    crate::web::after_paint().await;
+    reshiki::task::spawn_blocking(move || {
+        let model = doc.models.get(index).ok_or("The 3D model is missing.")?;
+        model_export::encode(&doc, model, format)
+    })
+    .await
+    .map_err(|error| format!("Could not prepare the 3D model: {error}"))?
 }
 
 #[cfg(test)]

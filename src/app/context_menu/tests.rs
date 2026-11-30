@@ -1177,6 +1177,51 @@ fn copy_as_name_menu_requires_a_complete_molecule() {
 }
 
 #[test]
+fn copy_as_menu_offers_both_model_files_for_one_current_model() {
+    use reshiki::{
+        clipboard::CopyFormat,
+        models3d::{ForceField, Model3d, Placed},
+    };
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.add_atom("O", World::default());
+    app.tab.doc.models.push(Model3d::new(
+        &app.tab.doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::default(),
+    ));
+    let offered = |app: &App, format| {
+        app.context_entries(Page::CopyAs).iter().find_map(|entry| {
+            let Entry::Item {
+                action: Action::Run(message),
+                enabled,
+                ..
+            } = entry
+            else {
+                return None;
+            };
+            matches!(message.as_ref(), Message::CopyAs(value) if *value == format)
+                .then_some(*enabled)
+        })
+    };
+    for format in [CopyFormat::Glb, CopyFormat::Stl] {
+        assert_eq!(offered(&app, format), Some(false));
+    }
+    app.tab.selected = vec![id];
+    for format in [CopyFormat::Glb, CopyFormat::Stl] {
+        assert_eq!(offered(&app, format), Some(format.available()));
+    }
+    app.tab.inspector_ui.stl_size = Some("invalid".into());
+    assert_eq!(offered(&app, CopyFormat::Stl), Some(false));
+    assert_eq!(
+        offered(&app, CopyFormat::Glb),
+        Some(CopyFormat::Glb.available())
+    );
+    app.copy_as_busy = true;
+    assert_eq!(offered(&app, CopyFormat::Glb), Some(false));
+}
+
+#[test]
 fn copy_as_menu_and_command_share_inference_and_explicit_selection_guards() {
     use reshiki::clipboard::CopyFormat;
     let (mut app, _) = App::new();

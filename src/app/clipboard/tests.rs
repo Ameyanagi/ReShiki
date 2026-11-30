@@ -8,6 +8,7 @@ fn copy_key(app: &App) -> CopyAsKey {
         revision: app.tab.revision,
         selected: app.tab.selected.clone(),
         format: CopyFormat::Smiles,
+        model: None,
         what: None,
     }
 }
@@ -34,6 +35,43 @@ fn drawing_points(document: &Document) -> Vec<Point> {
         ]);
     }
     points
+}
+
+#[tokio::test]
+async fn copy_model_file_prepares_selected_geometry_and_rejects_an_old_selection() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.add_atom("O", Point::default());
+    app.tab.doc.models.push(Model3d::new(
+        &app.tab.doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::default(),
+    ));
+    app.tab.inspector_ui.stl_size = Some("85.5".into());
+    for format in [CopyFormat::Glb, CopyFormat::Stl] {
+        if !format.available() {
+            continue;
+        }
+        app.tab.selected = vec![id];
+        let (index, output) = app.model_copy_target(format).unwrap();
+        if let reshiki::model_export::Format::Stl { longest_mm } = output {
+            assert_eq!(longest_mm, 85.5);
+        }
+        let expected =
+            reshiki::model_export::encode(&app.tab.doc, &app.tab.doc.models[index], output)
+                .unwrap();
+        let (key, copy) = prepared_text(app.copy_as(format)).await;
+        assert_eq!(key.model, Some(index));
+        assert_eq!(
+            copy,
+            reshiki::clipboard::prepare_model_file(format, expected).unwrap()
+        );
+        app.tab.selected.clear();
+        assert_eq!(app.copy_as_prepared(key, Ok(copy)).units(), 0);
+        assert!(!app.clipboard_working());
+        assert!(app.status.contains("Clipboard unchanged"));
+    }
 }
 
 fn energy_profile_scheme() -> Document {

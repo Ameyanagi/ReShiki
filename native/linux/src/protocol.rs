@@ -94,6 +94,8 @@ const CDXML: &[&str] = &[
 const TEXT: &[&str] = &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 const HTML: &[&str] = &["text/html"];
 const RTF: &[&str] = &["text/rtf"];
+const URI_LIST: &[&str] = &["text/uri-list"];
+const GNOME_FILES: &[&str] = &["x-special/gnome-copied-files"];
 
 // MIME aliases only. The app's shared portable list determines read priority.
 pub const READABLE: &[(&str, &[&str])] = &[
@@ -165,10 +167,12 @@ pub fn prepare_offer(representations: &[Representation]) -> Result<Offer, String
         if representation.read_error.is_some() {
             return Err("Clipboard writes cannot include read failures".into());
         }
-        // Rich text is write-only: paste never reads these types.
+        // Rich text and file offers are write-only: paste never reads these types.
         let types = match representation.kind.as_str() {
             "public.html" => Some(HTML),
             "public.rtf" => Some(RTF),
+            "text/uri-list" => Some(URI_LIST),
+            "x-special/gnome-copied-files" => Some(GNOME_FILES),
             kind => mime_types(kind),
         }
         .ok_or_else(|| {
@@ -186,7 +190,7 @@ pub fn prepare_offer(representations: &[Representation]) -> Result<Offer, String
         if bytes.is_empty() || bytes.len() > LIMIT {
             return Err("Clipboard data exceeds 64 MB or is empty".into());
         }
-        if types == TEXT {
+        if types == TEXT || types == URI_LIST || types == GNOME_FILES {
             std::str::from_utf8(&bytes).map_err(|_| "Invalid clipboard UTF-8 text")?;
         }
         let existing = types.iter().find_map(|kind| offer.get(*kind));
