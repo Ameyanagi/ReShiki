@@ -347,6 +347,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ResolutionMenu(..)
                 | Action::ExportEditable(..)
                 | Action::ExportBackground(..)
+                | Action::ExportModel(..)
+                | Action::StlSize(..)
                 | Action::Chemical(..)
                 | Action::ChemicalMenu(..)
                 | Action::RefreshProperties

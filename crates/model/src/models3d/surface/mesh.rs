@@ -13,6 +13,9 @@ use std::collections::HashMap;
 pub const MAX_SIDE: usize = 97;
 pub const MAX_SAMPLES: usize = 1_500_000;
 pub const MAX_RAW: usize = 3_000_000;
+/// Including the empty border added by [`isosurface_grid`].
+pub const MAX_FIXED_SAMPLES: usize = 4_000_000;
+const MAX_FIXED_TRIANGLES: usize = 1_000_000;
 
 /// A closed triangle mesh with outward normals and one phase sign per face.
 #[derive(Clone, Default)]
@@ -122,6 +125,32 @@ pub fn isosurface(field: impl Fn([f32; 3]) -> f32, grid: Grid, iso: f32) -> Mesh
     isosurface_with_step(field, grid, iso).0
 }
 
+/// Extract a sampled field at its supplied resolution, with normals from faces.
+///
+/// Values run x fastest. Unlike [`isosurface`], this never enlarges the box or
+/// coarsens the lattice: a clipped field, invalid lattice or exhausted budget
+/// returns `None`. This lets fabrication exports retain their smallest features.
+pub fn isosurface_grid(grid: Grid, iso: f32, values: &[f32]) -> Option<Mesh> {
+    let samples = grid
+        .size
+        .into_iter()
+        .try_fold(1usize, |n, side| n.checked_mul(side.checked_add(2)?))?;
+    if !iso.is_finite()
+        || iso <= 0.
+        || !grid.step.is_finite()
+        || grid.step <= 0.
+        || grid.origin.iter().any(|x| !x.is_finite())
+        || grid.size.iter().any(|&n| n < 2)
+        || samples > MAX_FIXED_SAMPLES
+        || values.len() != grid.size.into_iter().product::<usize>()
+        || values.iter().any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let (mesh, _) = isosurface_sampled_inner(&|_| 0., grid, iso, |_| values.iter().copied(), true);
+    (!mesh.truncated && !mesh.triangles.is_empty()).then_some(mesh)
+}
+
 /// Also return the spacing used after box growth or a coarser retry.
 pub(super) fn isosurface_with_step(
     field: impl Fn([f32; 3]) -> f32,
@@ -147,9 +176,19 @@ pub(super) fn isosurface_with_step(
 /// The sampler supplies interior values for each grid, x fastest.
 pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
     field: &impl Fn([f32; 3]) -> f32,
+    grid: Grid,
+    iso: f32,
+    sample: impl Fn(Grid) -> I,
+) -> (Mesh, f32) {
+    isosurface_sampled_inner(field, grid, iso, sample, false)
+}
+
+fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
+    field: &impl Fn([f32; 3]) -> f32,
     mut grid: Grid,
     iso: f32,
     sample: impl Fn(Grid) -> I,
+    fixed: bool,
 ) -> (Mesh, f32) {
     assert!(
         iso.is_finite() && iso > 0.,
@@ -158,7 +197,7 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
     if grid.size.contains(&0) {
         return (Mesh::default(), grid.step);
     }
-    if grid.size.iter().any(|&n| n > MAX_SIDE) {
+    if !fixed && grid.size.iter().any(|&n| n > MAX_SIDE) {
         grid = Grid::around(
             grid.origin,
             std::array::from_fn(|i| grid.origin[i] + (grid.size[i] - 1) as f32 * grid.step),
@@ -197,6 +236,15 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
         }
         drop(samples);
         let truncated = grow_lo.into_iter().chain(grow_hi).any(|b| b);
+        if fixed && truncated {
+            return (
+                Mesh {
+                    truncated: true,
+                    ..Mesh::default()
+                },
+                grid.step,
+            );
+        }
         if truncated && growths < 3 {
             let extent = grid.size.map(|n| (n - 1) as f32 * grid.step);
             let lo = std::array::from_fn(|i| {
@@ -215,6 +263,7 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
             std::array::from_fn(|i| corner(i).iter().zip(strides).map(|(u, s)| u * s).sum());
         let mut active = Vec::new();
         let mut count = 0;
+        let limit = if fixed { MAX_FIXED_TRIANGLES } else { MAX_RAW };
         'count: for z in 0..nz - 1 {
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
@@ -228,7 +277,7 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
                     for (phase, mask) in masks.into_iter().enumerate() {
                         if mask != 0 && mask != 255 {
                             count += cases[mask as usize].len();
-                            if count > MAX_RAW {
+                            if count > limit {
                                 break 'count;
                             }
                             active.push((base as u32, mask, phase == 0));
@@ -237,7 +286,16 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
                 }
             }
         }
-        if count > MAX_RAW {
+        if count > limit {
+            if fixed {
+                return (
+                    Mesh {
+                        truncated: true,
+                        ..Mesh::default()
+                    },
+                    grid.step,
+                );
+            }
             grid.step *= 2.;
             grid.size = grid.size.map(|n| (n - 1).div_ceil(2) + 1);
             continue;

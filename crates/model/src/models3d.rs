@@ -18,6 +18,7 @@ mod contact;
 mod coordination;
 pub mod crystal;
 mod ellipsoids;
+pub mod export_geometry;
 mod polish;
 pub use bridges::lay_out_bridges;
 pub use coordination::{

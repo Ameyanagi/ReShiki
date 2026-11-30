@@ -297,6 +297,8 @@ pub enum Action {
     ExportEditable(Option<bool>),
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
+    ExportModel(reshiki::model_export::Format),
+    StlSize(String),
     Chemical(ChemicalFormat),
     ChemicalMenu(bool),
     BackPage,
@@ -395,6 +397,7 @@ pub(super) struct State {
     figure_menu: bool,
     resolution_menu: bool,
     pub(super) chemical: ChemicalFormat,
+    pub(super) stl_size: Option<String>,
     chemical_menu: bool,
     pending: Option<PropertyKey>,
     pending_revision: u64,
@@ -492,9 +495,11 @@ impl State {
                 self.close_menu();
                 self.chemical_menu = open;
             }
+            Action::StlSize(value) => self.stl_size = Some(value),
             Action::BackPage
             | Action::DismissMolecule
             | Action::ExportBackground(_)
+            | Action::ExportModel(_)
             | Action::RefreshProperties
             | Action::RefreshPropertiesFor(..)
             | Action::PropertiesCalculated(..)
@@ -947,6 +952,7 @@ impl App {
                 self.export_tab_editable = editable;
                 Task::none()
             }
+            Action::ExportModel(format) => self.export_3d_model(format),
             other => {
                 if let Action::Section(Section::Molecule, expanded) = &other {
                     self.tabs.molecular_expanded = Some(*expanded);
@@ -2768,13 +2774,14 @@ impl App {
             .push(destinations)
             .push(
                 text(if self.tab.selected.is_empty() {
-                    "Copy and file exports use the full drawing."
+                    "Copy and the files above use the full drawing."
                 } else {
-                    "Copy uses the selection · Files use the full drawing."
+                    "Copy uses the selection · Files above use the full drawing."
                 })
                 .size(11)
                 .style(muted_text),
             )
+            .extend(self.model_export_controls())
             .push(
                 row![
                     panel_action(

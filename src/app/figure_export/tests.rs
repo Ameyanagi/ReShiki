@@ -11,6 +11,8 @@ fn browser_exports_ask_only_for_untitled_names_and_keep_the_chosen_name() {
         (Kind::Figure, "png", "png"),
         (Kind::Figure, "svg-office", "svg"),
         (Kind::Figure, "pdf", "pdf"),
+        (Kind::Figure, "glb", "glb"),
+        (Kind::Figure, "stl", "stl"),
         (Kind::Structure, "mol", "mol"),
         (Kind::Nmr, "tsv", "tsv"),
     ] {
