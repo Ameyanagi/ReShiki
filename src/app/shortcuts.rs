@@ -452,7 +452,23 @@ impl App {
                 let (target, bond) = match hotspot {
                     Some(Target::Atom(id)) => (Some(id), None),
                     Some(Target::Bond(a, b)) => (None, Some((a, b))),
-                    _ => self.hovered_target(),
+                    _ => {
+                        // A pointer hit on a model cannot reach its source drawing.
+                        let covered_by_model = self.tab.hover.is_some_and(|(point, epoch)| {
+                            epoch == self.tab.file_epoch
+                                && crate::canvas::selected_model_at(
+                                    &self.tab.doc,
+                                    point,
+                                    10. / self.tab.camera.zoom,
+                                )
+                                .is_some()
+                        });
+                        if covered_by_model {
+                            (None, None)
+                        } else {
+                            self.hovered_target()
+                        }
+                    }
                 };
                 let doc = &self.tab.doc;
                 // A crystal site keeps its charge as carbon, like the `c` key.

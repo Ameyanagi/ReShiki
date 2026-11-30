@@ -143,6 +143,61 @@ fn turning_requires_a_shown_model_and_reads_display_changes_without_cached_hits(
 }
 
 #[test]
+fn shift_clicking_a_drawing_atom_does_not_select_a_both_views_sources() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let other = doc.add_atom("C", World::new(120., 300.));
+    for tool in [Tool::Select, Tool::Lasso] {
+        for modifiers in [Modifiers::SHIFT, Modifiers::SHIFT | Modifiers::ALT] {
+            for clicked in [other, atoms[0]] {
+                let mut canvas = canvas(&doc, &atoms);
+                canvas.selected_model_view = Some(atoms[0]);
+                canvas.tool = tool;
+                let point = canvas
+                    .camera
+                    .screen(doc.atom(clicked).unwrap().position, BOUNDS);
+                let mut state = State {
+                    modifiers,
+                    ..Default::default()
+                };
+                send(&canvas, &mut state, moved(point));
+                send(&canvas, &mut state, PRESS);
+                assert!(matches!(
+                    &state.gesture,
+                    Some(Gesture::Move { ids, .. }) if ids == &[clicked]
+                ));
+                let edit = send(&canvas, &mut state, RELEASE);
+                assert!(matches!(edit, Some(Edit::Select(ids)) if ids == [clicked]));
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_clicking_drawing_atoms_still_adds_and_removes_them_with_a_both_view_present() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let other = doc.add_atom("C", World::new(120., 300.));
+    for (selected, clicked, expected) in [
+        (vec![other], atoms[0], vec![other, atoms[0]]),
+        (vec![other, atoms[0]], atoms[0], vec![other]),
+    ] {
+        let canvas = canvas(&doc, &selected);
+        let point = canvas
+            .camera
+            .screen(doc.atom(clicked).unwrap().position, BOUNDS);
+        let mut state = State {
+            modifiers: Modifiers::SHIFT,
+            ..Default::default()
+        };
+        send(&canvas, &mut state, moved(point));
+        send(&canvas, &mut state, PRESS);
+        let edit = send(&canvas, &mut state, RELEASE);
+        assert!(matches!(edit, Some(Edit::Select(ids)) if ids == expected));
+    }
+}
+
+#[test]
 fn a_both_model_has_its_own_pick_move_preview_and_context_outline() {
     let (mut doc, atoms) = drawing();
     assert!(models3d::set_display(&mut doc, 0, Display::Both));

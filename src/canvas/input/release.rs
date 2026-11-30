@@ -538,10 +538,11 @@ impl MoleculeCanvas<'_> {
         p: World,
         bounds: Rectangle,
     ) -> ControlFlow<Action<Edit>, Edit> {
+        let selected = self.drawing_selected();
         let click_slop = self.camera.world_len(CLICK_SLOP_PX);
         ControlFlow::Continue(if start.distance(p) < click_slop {
             if !state.modifiers.shift()
-                && let [id] = self.selected
+                && let [id] = selected
                 && clicked.as_slice() == [*id]
                 && let Some(g) = self.doc.graphics.iter().find(|g| g.id == *id)
                 && let Some(mo) = &g.mo
@@ -577,8 +578,8 @@ impl MoleculeCanvas<'_> {
                 .filter(|id| self.doc.atom(*id).is_some())
                 // A click into the selected object picks a piece of it.
                 .filter(|_| {
-                    !(clicked.len() < self.selected.len()
-                        && clicked.iter().all(|id| self.selected.contains(id)))
+                    !(clicked.len() < selected.len()
+                        && clicked.iter().all(|id| selected.contains(id)))
                 })
             {
                 let now = iced::time::Instant::now();
@@ -597,12 +598,9 @@ impl MoleculeCanvas<'_> {
                 state.last_click = Some((now, atom));
             }
             if state.modifiers.shift() {
-                let remove = clicked.iter().all(|id| self.selected.contains(id));
+                let remove = clicked.iter().all(|id| selected.contains(id));
                 Edit::Select(reshiki::selection_region::combine(
-                    self.selected,
-                    &clicked,
-                    true,
-                    remove,
+                    selected, &clicked, true, remove,
                 ))
             } else if let [a, b] = clicked.as_slice()
                 && selected_bond_at(self.doc, start, self.camera.world_len(PICK_RADIUS_PX))

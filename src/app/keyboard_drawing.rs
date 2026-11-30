@@ -55,6 +55,11 @@ impl App {
     }
 
     fn keyboard_target_at(&self, point: Point) -> Target {
+        if crate::canvas::selected_model_at(&self.tab.doc, point, 10. / self.tab.camera.zoom)
+            .is_some()
+        {
+            return Target::Blank(point);
+        }
         let atom = crate::canvas::atom_label_at(&self.tab.doc, point, 0.).or_else(|| {
             crate::canvas::nearest_atom(&self.tab.doc, point, 10. / self.tab.camera.zoom)
         });

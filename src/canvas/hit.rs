@@ -41,6 +41,9 @@ pub(crate) fn selected_bond_at(doc: &Document, p: World, r: f32) -> Option<(u64,
 }
 
 pub(crate) fn selected_model_at(doc: &Document, p: World, r: f32) -> Option<u64> {
+    if doc.models.is_empty() {
+        return None;
+    }
     selection_hit(doc, p, r).model()
 }
 

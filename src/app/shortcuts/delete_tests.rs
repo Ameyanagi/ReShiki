@@ -80,6 +80,130 @@ fn delete_keys_remove_only_the_hovered_bond_without_a_selection() {
     }
 }
 
+fn model_over_source(point: Point) -> (App, [u64; 2]) {
+    use reshiki::models3d::{self, Display};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, ids, _) = crate::canvas::tilt::shown(Display::Both);
+    app.tab.doc = doc;
+    let origin = models3d::frame_origin(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    let _ = app.update(Message::Canvas(Edit::MoveModelView(
+        ids[0],
+        Point::new(point.x - origin.x, point.y - origin.y),
+    )));
+    let _ = app.update(Message::Canvas(Edit::Select(vec![])));
+    let _ = app.update(Message::Canvas(Edit::Hover(Some(point))));
+    assert!(app.tab.selected.is_empty());
+    assert_eq!(
+        crate::canvas::selected_model_at(&app.tab.doc, point, 10.),
+        Some(ids[0])
+    );
+    (app, ids)
+}
+
+#[test]
+fn hover_delete_cannot_reach_source_atoms_or_bonds_behind_a_both_view() {
+    use reshiki::keyboard_drawing::Target;
+
+    for point in [
+        Point::new(-20., 0.),
+        Point::new(0., 7.5),
+        Point::new(20., 15.),
+    ] {
+        for named in [Named::Delete, Named::Backspace] {
+            for keyboard in [false, true] {
+                let (mut app, _) = model_over_source(point);
+                if !keyboard {
+                    app.tab.keyboard_drawing.leave();
+                }
+                let _ = app.update(Message::Canvas(Edit::Hover(Some(point))));
+                assert_ne!(
+                    app.hovered_target(),
+                    (None, None),
+                    "Source chemistry lies underneath"
+                );
+                if keyboard {
+                    assert!(app.keyboard_drawing_active());
+                    assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(point));
+                }
+                let before = app.tab.doc.clone();
+                let revision = app.tab.revision;
+                let undo = app.tab.history.undo_frames().count();
+
+                delete_key(&mut app, named);
+
+                assert_eq!(app.tab.doc, before);
+                assert_eq!(app.tab.revision, revision);
+                assert_eq!(app.tab.history.undo_frames().count(), undo);
+                assert!(!app.error, "{}", app.status);
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_keyboard_delete_targets_keep_precedence_over_a_covering_both_view() {
+    use reshiki::keyboard_drawing::Target;
+
+    for bond in [false, true] {
+        for named in [Named::Delete, Named::Backspace] {
+            let point = if bond {
+                Point::new(0., 7.5)
+            } else {
+                Point::new(-20., 0.)
+            };
+            let (mut app, ids) = model_over_source(point);
+            app.tab.keyboard_drawing.enter(
+                &app.tab.doc,
+                &[],
+                app.tab.camera.center,
+                app.tab.file_epoch,
+            );
+            app.tab.keyboard_drawing.set_target(
+                if bond {
+                    Target::Bond(ids[0], ids[1])
+                } else {
+                    Target::Atom(ids[0])
+                },
+                &app.tab.doc,
+            );
+
+            delete_key(&mut app, named);
+
+            assert_eq!(app.tab.doc.atom(ids[0]).is_some(), bond);
+            assert!(app.tab.doc.atom(ids[1]).is_some());
+            assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+            assert!(!app.error, "{}", app.status);
+        }
+    }
+}
+
+#[test]
+fn uncovered_hover_delete_still_removes_source_bonds_beside_a_both_view() {
+    for named in [Named::Delete, Named::Backspace] {
+        let point = Point::new(0., 7.5);
+        let (mut app, ids) = model_over_source(point);
+        let _ = app.update(Message::Canvas(Edit::MoveModelView(
+            ids[0],
+            Point::new(400., 0.),
+        )));
+        let _ = app.update(Message::Canvas(Edit::Select(vec![])));
+        let _ = app.update(Message::Canvas(Edit::Hover(Some(point))));
+        assert_eq!(
+            crate::canvas::selected_model_at(&app.tab.doc, point, 10.),
+            None
+        );
+
+        delete_key(&mut app, named);
+
+        assert!(app.tab.doc.atom(ids[0]).is_some());
+        assert!(app.tab.doc.atom(ids[1]).is_some());
+        assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+        assert!(!app.error, "{}", app.status);
+    }
+}
+
 #[test]
 fn empty_keyboard_hotspot_does_not_block_current_pointer_deletion() {
     use reshiki::keyboard_drawing::Target;
