@@ -23,9 +23,25 @@ pub(super) fn region_selection(
 
 /// Bonds are manipulated through their two endpoint atoms; they have no separate ID.
 pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
+    selection_hit(doc, p, r).ids
+}
+
+fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
     hit_selection_with_object(doc, p, r, |clips| {
         hit_object_in_cells(doc, p, r, foreground_orbital(doc), clips, None)
     })
+}
+
+/// A bond that owns the selection hit, before groups widen the picked IDs.
+pub(crate) fn selected_bond_at(doc: &Document, p: World, r: f32) -> Option<(u64, u64)> {
+    match selection_hit(doc, p, r).target {
+        Some(SelectionTarget::Bond(a, b)) => Some((a, b)),
+        _ => None,
+    }
+}
+
+pub(crate) fn selected_model_at(doc: &Document, p: World, r: f32) -> Option<u64> {
+    selection_hit(doc, p, r).model()
 }
 
 #[cfg(test)]
@@ -38,6 +54,7 @@ pub(super) fn hit_selection_with_orbital(
     hit_selection_with_object(doc, p, r, |clips| {
         hit_object_in_cells(doc, p, r, foreground_orbital, clips, None)
     })
+    .ids
 }
 
 /// Retained hover geometry uses the same drawing snapshot as the canvas scene.
@@ -47,6 +64,15 @@ pub(super) fn hit_selection_cached(
     r: f32,
     cache: &mut super::cache::SceneCache,
 ) -> Vec<u64> {
+    selection_hit_cached(doc, p, r, cache).ids
+}
+
+pub(super) fn selection_hit_cached(
+    doc: &Document,
+    p: World,
+    r: f32,
+    cache: &mut super::cache::SceneCache,
+) -> SelectionHit {
     let foreground_orbital = cache.foreground_orbital(doc);
     let captions = cache.caption_sizes(doc);
     hit_selection_with_object(doc, p, r, |clips| {
@@ -62,12 +88,32 @@ pub(super) fn hit_selection_cached(
     })
 }
 
+enum SelectionTarget {
+    Bond(u64, u64),
+    Model(u64),
+}
+
+#[derive(Default)]
+pub(super) struct SelectionHit {
+    pub(super) ids: Vec<u64>,
+    target: Option<SelectionTarget>,
+}
+
+impl SelectionHit {
+    pub(super) fn model(&self) -> Option<u64> {
+        match self.target {
+            Some(SelectionTarget::Model(id)) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 fn hit_selection_with_object(
     doc: &Document,
     p: World,
     r: f32,
     object: impl FnOnce(&CellClips<'_>) -> Option<u64>,
-) -> Vec<u64> {
+) -> SelectionHit {
     let clips = CellClips::new(doc);
     if let Some(i) = reshiki::atom_labels::indicators(doc).into_iter().find(|i| {
         i.owner.drawn(doc)
@@ -80,15 +126,16 @@ fn hit_selection_with_object(
                         .any(|(lo, hi)| clips.box_hit(id, lo, hi, p, r))
             })
     }) {
-        return match i.owner {
+        let (ids, target) = match i.owner {
             reshiki::atom_labels::Owner::Number(id)
             | reshiki::atom_labels::Owner::Mapping(id)
             | reshiki::atom_labels::Owner::AtomStereo(id)
-            | reshiki::atom_labels::Owner::StereoGroup(id) => {
-                vec![id]
+            | reshiki::atom_labels::Owner::StereoGroup(id) => (vec![id], None),
+            reshiki::atom_labels::Owner::BondStereo(a, b) => {
+                (vec![a, b], Some(SelectionTarget::Bond(a, b)))
             }
-            reshiki::atom_labels::Owner::BondStereo(a, b) => vec![a, b],
         };
+        return SelectionHit { ids, target };
     }
     let object = object(&clips);
     // A 3D model selects its whole molecule. It is painted above molecules and
@@ -96,14 +143,23 @@ fn hit_selection_with_object(
     if let Some(atoms) = model_frame_hit(doc, p, &clips)
         && !object.is_some_and(|id| above_models(doc, id))
     {
-        return atoms;
+        return SelectionHit {
+            target: atoms.first().copied().map(SelectionTarget::Model),
+            ids: atoms,
+        };
     }
     if let Some(id) = object {
-        return vec![id];
+        return SelectionHit {
+            ids: vec![id],
+            target: None,
+        };
     }
     nearest_bond_in_cells(doc, p, r * 0.7, &clips)
         .and_then(|i| doc.bonds.get(i))
-        .map(|b| vec![b.a, b.b])
+        .map(|b| SelectionHit {
+            ids: vec![b.a, b.b],
+            target: Some(SelectionTarget::Bond(b.a, b.b)),
+        })
         .unwrap_or_default()
 }
 pub(super) fn above_models(doc: &Document, id: u64) -> bool {

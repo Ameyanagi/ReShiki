@@ -57,6 +57,9 @@ impl App {
     }
 
     pub(super) fn selection_summary(&self) -> String {
+        if self.selected_model_view().is_some() {
+            return "3D view".into();
+        }
         let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
         let groups = self.tab.doc.outer_selected_groups(&self.tab.selected);
         let covered: std::collections::HashSet<_> = self
@@ -116,7 +119,7 @@ impl App {
     }
 
     pub(super) fn can_group(&self) -> bool {
-        if self.tab.selected.len() <= 1 {
+        if self.selected_model_view().is_some() || self.tab.selected.len() <= 1 {
             return false;
         }
         let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
@@ -327,6 +330,7 @@ impl App {
             result_label: self.xtb_label(),
             bond_changes: self.xtb_reaction_bond_marks(),
             outdated_models: self.outdated_models(),
+            selected_model_view: self.selected_model_view(),
             element: self.atom_tool_element(),
             atom_label: (self.element == super::palettes::R_GROUP)
                 .then_some(super::palettes::R_GROUP),
@@ -862,7 +866,8 @@ impl App {
         }
         // Tools and atoms scroll together, so either list can grow. The
         // area spans the panel's full width to keep its scrollbar right of
-        // the atoms; the bottom padding lets the last row clear the fade.
+        // the atoms. The first row needs 3 px inside the viewport for the
+        // accessible focus ring; bottom padding lets the last row clear the fade.
         let tools = scrollable(
             container(
                 column![grid, atoms.width(3. * ATOM_BUTTON + 2. * ATOM_GAP)]
@@ -870,7 +875,7 @@ impl App {
                     .align_x(Alignment::Center),
             )
             .center_x(Length::Fill)
-            .padding(iced::Padding::ZERO.bottom(PALETTE_FADE)),
+            .padding(iced::Padding::ZERO.top(3).bottom(PALETTE_FADE)),
         )
         .height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
@@ -1158,7 +1163,7 @@ impl App {
         if keyboard {
             commands.extend(self.keyboard_drawing_commands());
         }
-        if !self.tab.selected.is_empty() {
+        if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
             if self.can_define_equipment() {
                 commands.push(RowCommand {
                     label: super::equipment_authoring::DEFINE,
@@ -1198,7 +1203,9 @@ impl App {
                 enabled: !self.tab.busy,
             });
         }
-        commands.extend(self.depth_commands());
+        if self.selected_model_view().is_none() {
+            commands.extend(self.depth_commands());
+        }
         if xtb && self.xtb_scheme_selection() {
             commands.push(RowCommand {
                 label: "Calculate scheme…",

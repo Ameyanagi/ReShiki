@@ -33,7 +33,8 @@ impl<T: 'static> Operation<T> for ReleaseFocus {
 
 impl App {
     pub(super) fn keyboard_drawing_active(&self) -> bool {
-        self.tab.keyboard_drawing.active()
+        self.selected_model_view().is_none()
+            && self.tab.keyboard_drawing.active()
             && self.tool.selects()
             && !self.keyboard_drawing_blocked()
     }
@@ -41,7 +42,7 @@ impl App {
     /// All tool setters pass through update_front, including palette actions
     /// that assign a tool directly instead of publishing Message::Tool.
     pub(super) fn sync_keyboard_drawing(&mut self) {
-        if self.tool.selects() {
+        if self.tool.selects() && self.selected_model_view().is_none() {
             self.tab.keyboard_drawing.ensure_target(
                 &self.tab.doc,
                 &self.tab.selected,
@@ -169,6 +170,13 @@ impl App {
         }
         if self.keyboard_drawing_blocked() {
             return Task::none();
+        }
+        if self.selected_model_view().is_some() {
+            if matches!(action, Action::Toggle) {
+                self.set_selection(Vec::new());
+            } else {
+                return Task::none();
+            }
         }
         self.sync_keyboard_drawing();
         self.tab

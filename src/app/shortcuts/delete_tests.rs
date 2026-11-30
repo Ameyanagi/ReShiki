@@ -1,0 +1,300 @@
+use super::*;
+use crate::canvas::Edit;
+
+fn drawing() -> (App, [u64; 3]) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    let ids = [
+        app.tab.doc.add_atom("C", Point::new(0., 0.)),
+        app.tab.doc.add_atom("C", Point::new(42., 0.)),
+        app.tab.doc.add_atom("C", Point::new(84., 0.)),
+    ];
+    app.tab.doc.add_bond(ids[0], ids[1], 1, "plain");
+    app.tab.doc.add_bond(ids[1], ids[2], 1, "plain");
+    (app, ids)
+}
+
+fn delete_key(app: &mut App, named: Named) {
+    let key = Key::Named(named);
+    let _ = app.update(key_message(&key, &key, Modifiers::empty()).unwrap());
+}
+
+fn one_undo(app: &mut App, before: &Document) {
+    let after = app.tab.doc.clone();
+    assert_ne!(&after, before);
+    let _ = app.update(Message::Undo);
+    assert_eq!(&app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+}
+
+#[test]
+fn delete_keys_remove_hovered_atoms_without_a_selection() {
+    for enabled in [false, true] {
+        for named in [Named::Delete, Named::Backspace] {
+            let (mut app, ids) = drawing();
+            if !enabled {
+                app.tab.keyboard_drawing.leave();
+            }
+            let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(42., 0.)))));
+            let before = app.tab.doc.clone();
+            assert!(app.tab.selected.is_empty());
+
+            delete_key(&mut app, named);
+
+            assert!(app.tab.doc.atom(ids[1]).is_none());
+            assert_eq!(app.tab.doc.atoms.len(), 2);
+            assert!(app.tab.doc.bonds.is_empty());
+            assert!(!app.error, "{}", app.status);
+            one_undo(&mut app, &before);
+        }
+    }
+}
+
+#[test]
+fn delete_keys_remove_only_the_hovered_bond_without_a_selection() {
+    for enabled in [false, true] {
+        for named in [Named::Delete, Named::Backspace] {
+            let (mut app, ids) = drawing();
+            if !enabled {
+                app.tab.keyboard_drawing.leave();
+            }
+            let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(21., 0.)))));
+            let before = app.tab.doc.clone();
+            assert!(app.tab.selected.is_empty());
+
+            delete_key(&mut app, named);
+
+            assert_eq!(app.tab.doc.atoms.len(), before.atoms.len());
+            for atom in &before.atoms {
+                assert_eq!(app.tab.doc.atom(atom.id).unwrap().position, atom.position);
+            }
+            assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+            assert_eq!(app.tab.doc.bonds.len(), 1);
+            assert!(app.tab.doc.bond_between(ids[1], ids[2]).is_some());
+            assert!(!app.error, "{}", app.status);
+            one_undo(&mut app, &before);
+        }
+    }
+}
+
+#[test]
+fn empty_keyboard_hotspot_does_not_block_current_pointer_deletion() {
+    use reshiki::keyboard_drawing::Target;
+
+    let (mut app, ids) = drawing();
+    let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(21., 0.)))));
+    app.tab
+        .keyboard_drawing
+        .set_target(Target::Blank(Point::new(200., 200.)), &app.tab.doc);
+
+    delete_key(&mut app, Named::Delete);
+
+    assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+    assert_eq!(app.tab.doc.atoms.len(), 3);
+}
+
+#[test]
+fn stale_or_cleared_pointer_hover_does_not_delete_the_drawing() {
+    for stale in [false, true] {
+        let (mut app, _) = drawing();
+        app.tab.keyboard_drawing.leave();
+        let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(21., 0.)))));
+        if stale {
+            app.tab.file_epoch += 1;
+        } else {
+            let _ = app.update(Message::Canvas(Edit::Hover(None)));
+        }
+        let before = app.tab.doc.clone();
+        let revision = app.tab.revision;
+
+        delete_key(&mut app, Named::Delete);
+
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.tab.revision, revision);
+        assert!(!app.tab.history.can_undo());
+    }
+}
+
+#[test]
+fn hidden_automatic_keyboard_target_does_not_delete_without_pointer_interaction() {
+    let (mut app, _) = drawing();
+    app.sync_keyboard_drawing();
+    assert!(app.tab.keyboard_drawing.active());
+    assert!(!app.tab.keyboard_drawing.shown());
+    assert!(app.tab.hover.is_none());
+    let before = app.tab.doc.clone();
+
+    delete_key(&mut app, Named::Delete);
+
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn picked_bond_delete_commands_preserve_its_atoms_and_neighboring_bonds() {
+    for command in [None, Some(Named::Delete), Some(Named::Backspace)] {
+        let (mut app, ids) = drawing();
+        let _ = app.update(Message::Canvas(Edit::SelectBond(
+            ids[0],
+            ids[1],
+            Point::new(21., 0.),
+        )));
+        assert_eq!(app.selected_bond(), Some((ids[0], ids[1])));
+        // Moving from the bond to Properties must retain its identity.
+        let _ = app.update(Message::Canvas(Edit::Hover(None)));
+        let before = app.tab.doc.clone();
+
+        if let Some(named) = command {
+            delete_key(&mut app, named);
+        } else {
+            let _ = app.update(Message::Delete);
+        }
+
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+        assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+        assert!(app.tab.doc.bond_between(ids[1], ids[2]).is_some());
+        assert_eq!(app.tab.doc.bonds.len(), 1);
+        assert!(app.tab.selected.is_empty());
+        assert_eq!(app.selected_bond(), None);
+        one_undo(&mut app, &before);
+    }
+}
+
+#[test]
+fn explicit_two_atom_selection_is_not_a_picked_bond() {
+    for command in [None, Some(Named::Delete)] {
+        let (mut app, ids) = drawing();
+        let point = Point::new(21., 0.);
+        let _ = app.update(Message::Canvas(Edit::SelectBond(ids[0], ids[1], point)));
+        // A region, Shift-click, or double-click publishes an ordinary selection.
+        let _ = app.update(Message::Canvas(Edit::SelectAt(vec![ids[0], ids[1]], point)));
+        assert_eq!(app.selected_bond(), None);
+
+        if let Some(named) = command {
+            delete_key(&mut app, named);
+        } else {
+            let _ = app.update(Message::Delete);
+        }
+
+        assert!(app.tab.doc.atom(ids[0]).is_none());
+        assert!(app.tab.doc.atom(ids[1]).is_none());
+        assert!(app.tab.doc.atom(ids[2]).is_some());
+    }
+}
+
+#[test]
+fn selected_bond_wins_over_an_unrelated_hovered_heteroatom() {
+    let (mut app, ids) = drawing();
+    app.tab.doc.atom_mut(ids[2]).unwrap().element = "N".into();
+    let _ = app.update(Message::Canvas(Edit::SelectBond(
+        ids[0],
+        ids[1],
+        Point::new(21., 0.),
+    )));
+    let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(84., 0.)))));
+
+    delete_key(&mut app, Named::Delete);
+
+    assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+    assert_eq!(app.tab.doc.atom(ids[2]).unwrap().element, "N");
+}
+
+#[test]
+fn context_menu_delete_picks_a_bond_without_selecting_its_atoms_for_deletion() {
+    for already_selected in [false, true] {
+        let (mut app, ids) = drawing();
+        let point = Point::new(21., 0.);
+        if already_selected {
+            let _ = app.update(Message::Canvas(Edit::SelectBond(ids[0], ids[1], point)));
+        }
+        let _ = app.update(Message::Canvas(Edit::ContextMenu {
+            position: iced::Point::ORIGIN,
+            at: point,
+            selected: vec![ids[0], ids[1]],
+            hit: vec![ids[0], ids[1]],
+        }));
+        assert_eq!(app.selected_bond(), Some((ids[0], ids[1])));
+
+        let _ = app.update(Message::Delete);
+
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+        assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+        assert!(app.tab.doc.bond_between(ids[1], ids[2]).is_some());
+    }
+}
+
+#[test]
+fn context_menu_in_blank_selection_space_does_not_invent_bond_identity() {
+    let (mut app, ids) = drawing();
+    app.set_selection(vec![ids[0], ids[1]]);
+    let _ = app.update(Message::Canvas(Edit::ContextMenu {
+        position: iced::Point::ORIGIN,
+        at: Point::new(21., 15.),
+        selected: vec![ids[0], ids[1]],
+        hit: vec![],
+    }));
+    assert_eq!(app.selected_bond(), None);
+
+    let _ = app.update(Message::Delete);
+
+    assert!(app.tab.doc.atom(ids[0]).is_none());
+    assert!(app.tab.doc.atom(ids[1]).is_none());
+}
+
+#[test]
+fn bond_deletion_reconciles_ring_fills_and_is_one_undo_step() {
+    let (mut app, _) = drawing();
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let ids = app.tab.doc.all_ids();
+    let painted = reshiki::ring_fills::apply(
+        &mut app.tab.doc,
+        &ids,
+        Some(reshiki::palette::Color::Custom([18, 52, 86])),
+    );
+    assert_eq!(painted, 1);
+    let bond = app.tab.doc.bonds[0].clone();
+    let a = app.tab.doc.atom(bond.a).unwrap().position;
+    let b = app.tab.doc.atom(bond.b).unwrap().position;
+    let _ = app.update(Message::Canvas(Edit::SelectBond(
+        bond.a,
+        bond.b,
+        Point::new((a.x + b.x) / 2., (a.y + b.y) / 2.),
+    )));
+    let before = app.tab.doc.clone();
+
+    let _ = app.update(Message::Delete);
+
+    assert_eq!(app.tab.doc.atoms.len(), before.atoms.len());
+    assert_eq!(app.tab.doc.bonds.len(), before.bonds.len() - 1);
+    assert!(app.tab.doc.ring_fills.is_empty());
+    assert!(!app.error, "{}", app.status);
+    one_undo(&mut app, &before);
+}
+
+#[test]
+fn bond_deletion_prunes_link_definitions_like_the_eraser() {
+    let (mut app, ids) = drawing();
+    app.tab.doc.generic.links.push(reshiki::generic::LinkNode {
+        atom: ids[1],
+        min: 1,
+        max: 3,
+    });
+    assert!(reshiki::generic::validate(&app.tab.doc).is_ok());
+    let _ = app.update(Message::Canvas(Edit::SelectBond(
+        ids[0],
+        ids[1],
+        Point::new(21., 0.),
+    )));
+    let before = app.tab.doc.clone();
+
+    let _ = app.update(Message::Delete);
+
+    assert_eq!(app.tab.doc.atoms.len(), 3);
+    assert!(app.tab.doc.bond_between(ids[0], ids[1]).is_none());
+    assert!(app.tab.doc.generic.links.is_empty());
+    assert!(!app.error, "{}", app.status);
+    one_undo(&mut app, &before);
+}

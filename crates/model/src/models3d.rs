@@ -208,6 +208,11 @@ pub struct Model3d {
     pub rotation: [f32; 4],
     /// Frame centre minus the molecule's 2D centre, in drawing units.
     pub offset: Point,
+    /// The frame was moved or resized independently while showing both views.
+    /// Keep its placement when appearance changes would otherwise place it
+    /// beside the drawing again. Its offset still follows the linked atoms.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_frame: bool,
     /// Reference side in drawing units: the model's farthest ball edge from
     /// its centre reaches 44% of it, which sets the drawing scale.
     pub size: f32,
@@ -659,6 +664,7 @@ impl Model3d {
             notes: vec![],
             rotation: [1., 0., 0., 0.],
             offset: Point::default(),
+            manual_frame: false,
             size: 1.,
             style: Style::default(),
             probability: Probability::default(),
@@ -1496,7 +1502,7 @@ pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
 }
 
 /// [`frame`] grown by the model's orbital panels and their captions.
-fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
+pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     let (mut lo, mut hi) = frame(doc, model)?;
     for (small, caption) in panels(doc, model) {
         let boxes = [
@@ -1544,7 +1550,8 @@ pub use reaction_row::{place_reaction_row, zero_order_obstacles};
 
 /// Show the molecule of model `index` as `display`; returns whether it changed.
 /// Show both to the right when there is room, otherwise below the scheme,
-/// leaving a bond length between the model and nearby drawing ink.
+/// leaving a bond length between the model and nearby drawing ink. A manually
+/// placed frame keeps its offset while both views remain shown.
 pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     let Some(model) = doc.models.get(index) else {
         return false;
@@ -1555,6 +1562,7 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     // Leaving the place beside the drawing centres the frame on it again;
     // otherwise the frame stays where it is.
     let offset = match display {
+        Display::Both if model.display == Display::Both && model.manual_frame => model.offset,
         Display::Both => {
             let centered = Model3d {
                 offset: Point::default(),
@@ -1600,6 +1608,9 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
         return false;
     };
     let changed = model.display != display || model.offset != offset;
+    if model.display == Display::Both && display != Display::Both {
+        model.manual_frame = false;
+    }
     model.display = display;
     model.offset = offset;
     if changed {
@@ -1744,13 +1755,13 @@ pub fn frame_origin(doc: &Document, model: &Model3d) -> Option<Point> {
 }
 
 /// Keep model `index`'s frame centred on `origin` after its 2D atoms moved,
-/// as when flattening or restoring the drawing; beside the drawing it is
-/// placed beside the moved drawing instead.
+/// as when flattening or restoring the drawing. Automatic frames beside the
+/// drawing are placed beside the moved drawing again; manual frames stay put.
 pub fn keep_place(doc: &mut Document, index: usize, origin: Point) {
     let Some(model) = doc.models.get(index) else {
         return;
     };
-    if model.display == Display::Both {
+    if model.display == Display::Both && !model.manual_frame {
         set_display(doc, index, Display::Both);
         return;
     }
@@ -1855,6 +1866,22 @@ pub fn only_shown(doc: &Document, ids: &[u64]) -> bool {
         })
 }
 
+/// Move the frames shown beside the 2D drawings among `ids` by `delta`, in
+/// drawing units. The linked atoms, stored geometry, view and calculation
+/// results stay unchanged. Panels follow their model's frame. Later moves of
+/// the linked 2D atoms still carry the model, as its offset remains relative.
+pub fn translate(doc: &mut Document, ids: &[u64], delta: Point) {
+    if !delta.is_finite() || delta == Point::default() {
+        return;
+    }
+    for model in &mut doc.models {
+        if model.display == Display::Both && ids.iter().any(|id| model.contains(*id)) {
+            model.offset = model.offset.offset(delta.x, delta.y);
+            model.manual_frame = true;
+        }
+    }
+}
+
 /// Scale the frames of the shown models among `ids` by `scale` about `pivot`,
 /// as a corner handle does. The 2D drawings and the views stay.
 pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
@@ -1873,6 +1900,9 @@ pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
         };
         // Every frame point is the origin plus a multiple of the size.
         let size = (model.size * scale).clamp(1., 1e5);
+        if size == model.size {
+            continue;
+        }
         let s = size / model.size;
         let origin = center.offset(model.offset.x, model.offset.y);
         let moved = Point::new(
@@ -1882,6 +1912,9 @@ pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
         if let Some(model) = doc.models.get_mut(index) {
             model.size = size;
             model.offset = Point::new(moved.x - center.x, moved.y - center.y);
+            if model.display == Display::Both {
+                model.manual_frame = true;
+            }
         }
     }
 }

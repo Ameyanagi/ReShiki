@@ -35,6 +35,13 @@ pub enum Action {
 
 impl App {
     pub(super) fn cleanup_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(
+            action,
+            Action::Begin | Action::Scheme | Action::ToWedge | Action::ToFischer
+        ) && self.refuse_model_view_geometry()
+        {
+            return Task::none();
+        }
         match action {
             Action::ToWedge => return self.convert_projection("fischer_wedge", "Wedge drawing"),
             Action::ToFischer => return self.convert_projection("fischer", "Fischer projection"),

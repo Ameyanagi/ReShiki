@@ -141,17 +141,20 @@ pub fn objects(doc: &Document, polygon: &[Point]) -> Vec<u64> {
         })
         .map(|a| a.id)
         .collect();
-    // A 3D model inside the region selects its molecule.
-    for model in &doc.models {
+    // With the drawing hidden, the model represents its molecule. In Both,
+    // the visible drawing supplies the region targets and the view is picked separately.
+    for model in doc
+        .models
+        .iter()
+        .filter(|model| model.display == crate::models3d::Display::ThreeD)
+    {
         let ids = model.linked_ids(doc);
-        if model.display != crate::models3d::Display::TwoD
-            && crate::models3d::frame_corners(doc, model).is_some_and(|corners| {
-                let corners = ids
-                    .first()
-                    .map_or_else(|| corners.to_vec(), |id| cells.polygon(*id, &corners));
-                !corners.is_empty() && encloses(polygon, &corners, true)
-            })
-        {
+        if crate::models3d::frame_corners(doc, model).is_some_and(|corners| {
+            let corners = ids
+                .first()
+                .map_or_else(|| corners.to_vec(), |id| cells.polygon(*id, &corners));
+            !corners.is_empty() && encloses(polygon, &corners, true)
+        }) {
             for id in ids {
                 if !result.contains(&id) {
                     result.push(id);

@@ -366,6 +366,80 @@ fn result_key_uses_identity_and_ignores_result_values() {
 }
 
 #[test]
+fn moving_and_resizing_a_both_view_keeps_results_and_orbital_panels_attached() {
+    use crate::models3d::{
+        self, Display,
+        surface::{Figure, OrbitalRef, Panel, draw::figure_ready},
+    };
+
+    let (mut doc, oxygen) = water();
+    let start = launch(&doc, oxygen, 0, 1).unwrap();
+    let full = result(&start.frame, Task::Energy, true);
+    let figure = Figure {
+        orbital: OrbitalRef {
+            result: result_key(&full),
+            spin: Spin::Alpha,
+            index: 3,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    };
+    add_result(&mut doc, &start, full);
+    doc.models[0].surface = Some(figure.clone());
+    doc.models[0].panels = vec![Panel {
+        figure,
+        caption: "HOMO".into(),
+    }];
+    models3d::set_display(&mut doc, 0, Display::Both);
+    let before = doc.clone();
+    let old_origin = models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+    let old_panels = models3d::panels(&doc, &doc.models[0]);
+    let signature = models3d::surface::draw::view_signature(&doc, &doc.models[0]);
+    assert_eq!(old_panels.len(), 1);
+    let old_panel_origin = models3d::frame_origin(&doc, &old_panels[0].0).unwrap();
+    let by = Point::new(-180., 125.);
+    models3d::translate(&mut doc, &[oxygen], by);
+    assert_eq!(
+        models3d::surface::draw::view_signature(&doc, &doc.models[0]),
+        signature
+    );
+    let new_panels = models3d::panels(&doc, &doc.models[0]);
+    let new_panel_origin = models3d::frame_origin(&doc, &new_panels[0].0).unwrap();
+    assert!(new_panel_origin.distance(old_panel_origin.offset(by.x, by.y)) < 1e-3);
+    let caption_before = crate::scene::bounds(std::slice::from_ref(&old_panels[0].1));
+    let caption_after = crate::scene::bounds(std::slice::from_ref(&new_panels[0].1));
+    assert!(
+        caption_after
+            .0
+            .distance(caption_before.0.offset(by.x, by.y))
+            < 1e-3
+    );
+    let moved_origin = old_origin.offset(by.x, by.y);
+    models3d::resize(&mut doc, &[oxygen], moved_origin, 1.6);
+    let resized_panels = models3d::panels(&doc, &doc.models[0]);
+    assert!((resized_panels[0].0.size - old_panels[0].0.size * 1.6).abs() < 1e-3);
+    assert!(figure_ready(&doc, &doc.models[0]));
+    assert!(figure_ready(&doc, &resized_panels[0].0));
+    assert_eq!(doc.science, before.science);
+    assert_eq!(
+        doc.models[0].frame_positions(),
+        before.models[0].frame_positions()
+    );
+    assert_eq!(doc.models[0].surface, before.models[0].surface);
+    assert_eq!(doc.models[0].panels, before.models[0].panels);
+    assert_eq!(doc.atoms, before.atoms);
+    assert_eq!(doc.bonds, before.bonds);
+    let frame = models3d::frame(&doc, &doc.models[0]).unwrap();
+    let with_panels = models3d::frame_with_panels(&doc, &doc.models[0]).unwrap();
+    assert!(with_panels.1.y > frame.1.y);
+    let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert!(read.models[0].manual_frame);
+    assert!(figure_ready(&read, &read.models[0]));
+    assert_eq!(models3d::panels(&read, &read.models[0]).len(), 1);
+}
+
+#[test]
 fn figure_result_and_pinning_follow_the_model_across_paste() {
     use crate::models3d::surface::{Figure, OrbitalRef, draw::figure_ready};
 

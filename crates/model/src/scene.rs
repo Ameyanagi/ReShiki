@@ -1531,7 +1531,7 @@ pub fn selections_ink_bounds(
     doc: &Document,
     selections: &[Vec<u64>],
 ) -> Vec<Option<(Point, Point)>> {
-    selections_bounds_with_indicators(doc, selections, None, true, false)
+    selections_bounds_with_indicators(doc, selections, None, true, &[])
 }
 
 /// The live drawing's extents in axes turned clockwise about `pivot`.
@@ -1548,19 +1548,56 @@ pub fn selection_bounds_in_axes(
         .flatten()
 }
 
+/// Visible selected drawing extents, including models shown only in 3D but
+/// excluding frames shown beside their 2D drawings. Optional axes are turned
+/// clockwise about their pivot, as with [`selection_bounds_in_axes`].
+pub fn drawing_selection_bounds(
+    doc: &Document,
+    ids: &[u64],
+    axes: Option<(Point, f32)>,
+) -> Option<(Point, Point)> {
+    selections_bounds_with_indicators(
+        doc,
+        &[ids.to_vec()],
+        axes,
+        true,
+        &[crate::models3d::Display::ThreeD],
+    )
+    .pop()
+    .flatten()
+}
+
 pub(crate) fn selections_bounds_in_axes(
     doc: &Document,
     selections: &[Vec<u64>],
     axes: Option<(Point, f32)>,
 ) -> Vec<Option<(Point, Point)>> {
-    selections_bounds_with_indicators(doc, selections, axes, true, true)
+    selections_bounds_with_indicators(
+        doc,
+        selections,
+        axes,
+        true,
+        &[
+            crate::models3d::Display::Both,
+            crate::models3d::Display::ThreeD,
+        ],
+    )
 }
 
 pub(crate) fn primary_selections_bounds(
     doc: &Document,
     selections: &[Vec<u64>],
 ) -> Vec<Option<(Point, Point)>> {
-    selections_bounds_with_indicators(doc, selections, None, false, true)
+    selections_bounds_with_indicators(
+        doc,
+        selections,
+        None,
+        false,
+        &[
+            crate::models3d::Display::Both,
+            crate::models3d::Display::ThreeD,
+        ],
+    )
 }
 
 fn selections_bounds_with_indicators(
@@ -1568,7 +1605,7 @@ fn selections_bounds_with_indicators(
     selections: &[Vec<u64>],
     axes: Option<(Point, f32)>,
     indicators: bool,
-    model_frames: bool,
+    model_frames: &[crate::models3d::Display],
 ) -> Vec<Option<(Point, Point)>> {
     use crate::atom_labels::Owner;
     let drawn = doc.abbreviation_render_copy();
@@ -1664,7 +1701,7 @@ fn selections_bounds_with_indicators(
     for model in doc
         .models
         .iter()
-        .filter(|m| model_frames && m.display != crate::models3d::Display::TwoD)
+        .filter(|m| model_frames.contains(&m.display))
     {
         if let Some(id) = model
             .linked_ids(doc)

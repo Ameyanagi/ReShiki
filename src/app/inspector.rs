@@ -766,6 +766,18 @@ impl App {
     }
 
     pub(super) fn inspector_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(
+            action,
+            Action::Centroid
+                | Action::Attachment(_)
+                | Action::DepthBonds
+                | Action::RingArc
+                | Action::StereoGroup(_)
+                | Action::RenumberStereoGroups
+        ) && self.refuse_model_view_geometry()
+        {
+            return Task::none();
+        }
         match action {
             Action::BackPage => self.close_inspector_page(),
             Action::DismissMolecule => self.dismiss_molecular_properties(),
@@ -1103,6 +1115,21 @@ impl App {
         }
         let model = self.selected_existing_model();
         let molecular = self.properties_molecular_selection(&selected, model.is_some());
+        if self.selected_model_view().is_some() {
+            let mut body = column![text("3D view").size(14)].spacing(10);
+            if let Some(section) = self.model_section() {
+                body = body.push(section);
+            }
+            if let Some(section) = self.structure_section() {
+                body = body.push(section);
+            }
+            if molecular {
+                body = body.push(self.molecular_section(opened));
+            }
+            return body
+                .push(panel_action("Hide 3D view", Message::Delete).width(Length::Fill))
+                .into();
+        }
         let mut body = column![text(self.properties_selection_summary()).size(14)].spacing(10);
         if self.can_define_equipment() {
             body = body.push(super::workspace::command(
@@ -1255,14 +1282,16 @@ impl App {
             body = body.push(notice);
         }
         // Keep this the final control for every ordinary selection context.
+        let delete_label = if self.selected_bond().is_some() {
+            "Delete bond"
+        } else {
+            "Delete selection"
+        };
         body.push(
             reshiki::accessibility::button(
                 "selection-delete",
-                "Delete selection",
-                text("Delete selection")
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
+                delete_label,
+                text(delete_label).size(12).width(Length::Fill).center(),
             )
             .padding([6, 8])
             .width(Length::Fill)
@@ -1689,6 +1718,9 @@ impl App {
     }
 
     pub(super) fn alignment_count(&self) -> usize {
+        if self.selected_model_view().is_some() {
+            return 1;
+        }
         if self.tab.selected.len() <= 1 {
             return self.tab.selected.len();
         }

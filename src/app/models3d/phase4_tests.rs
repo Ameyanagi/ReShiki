@@ -7,7 +7,7 @@ fn drag_selected_model(app: &App) -> Edit {
     let center = models3d::frame_origin(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
     let camera = Camera { center, zoom: 1. };
     let bounds = iced::Rectangle::with_size(iced::Size::new(800., 600.));
-    let canvas = MoleculeCanvas::preview(
+    let mut canvas = MoleculeCanvas::preview(
         &app.tab.doc,
         &app.tab.selected,
         camera,
@@ -21,6 +21,7 @@ fn drag_selected_model(app: &App) -> Edit {
             bracket_sides: app.tab.bracket_sides,
         },
     );
+    canvas.selected_model_view = app.selected_model_view();
     let from = camera.screen(center, bounds);
     let mut state = State::default();
     [
@@ -777,6 +778,9 @@ fn updating_a_joined_model_replaces_both_views_and_keeps_both_original_drawings(
         // Selecting the remaining frame must resolve the same model for its
         // inspector, display controls and turn gesture.
         app.tab.selected = models3d::frame_hit(&app.tab.doc, current).unwrap();
+        if app.tab.doc.models[0].display == Display::Both {
+            let _ = app.update(Message::Canvas(Edit::SelectModelView(app.tab.selected[0])));
+        }
         assert_eq!(app.selected_model(), Some((linked.clone(), Some(0))));
         assert!(app.model_section().is_some());
         set(&mut app, Setting::Labels(Labels::Heteroatoms));

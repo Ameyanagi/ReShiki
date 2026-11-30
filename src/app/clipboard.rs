@@ -739,6 +739,9 @@ impl App {
     }
 
     pub(super) fn copy_selection(&mut self, cut: bool) -> Task<Message> {
+        if cut && self.refuse_model_view_geometry() {
+            return Task::none();
+        }
         if self.clipboard_working() {
             self.status = "A clipboard operation is already in progress".into();
             return Task::none();

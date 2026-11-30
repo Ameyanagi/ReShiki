@@ -1,7 +1,7 @@
 //! Pointer releases: finish the active gesture as one edit.
 
-use crate::canvas::hit::{BondTarget, hit_object, region_selection};
-use crate::canvas::pick::{CLICK_SLOP_PX, DRAG_SLOP_PX, HANDLE_PICK_PX};
+use crate::canvas::hit::{BondTarget, hit_object, region_selection, selected_bond_at};
+use crate::canvas::pick::{CLICK_SLOP_PX, DRAG_SLOP_PX, HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::snapping::arrow_endpoint;
 use crate::canvas::{
     Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World,
@@ -175,6 +175,16 @@ impl MoleculeCanvas<'_> {
                 ControlFlow::Continue(edit) => edit,
                 ControlFlow::Break(action) => return Some(action),
             },
+            Gesture::MoveModelView { id, start } => {
+                if start.distance(p) < self.camera.world_len(CLICK_SLOP_PX) {
+                    Edit::SelectModelView(id)
+                } else {
+                    Edit::MoveModelView(
+                        id,
+                        super::super::models3d::model_move_delta(start, p, state.modifiers.shift()),
+                    )
+                }
+            }
             Gesture::Tilt(drag) => match self.release_tilt(state, drag, position, inside) {
                 ControlFlow::Continue(edit) => edit,
                 ControlFlow::Break(action) => return Some(action),
@@ -212,7 +222,7 @@ impl MoleculeCanvas<'_> {
                 let polygon = vec![start, World::new(p.x, start.y), p, World::new(start.x, p.y)];
                 Edit::Select(region_selection(
                     self.doc,
-                    self.selected,
+                    self.drawing_selected(),
                     &polygon,
                     state.modifiers,
                 ))
@@ -221,7 +231,7 @@ impl MoleculeCanvas<'_> {
                 points.push(p);
                 Edit::Select(region_selection(
                     self.doc,
-                    self.selected,
+                    self.drawing_selected(),
                     &points,
                     state.modifiers,
                 ))
@@ -594,6 +604,11 @@ impl MoleculeCanvas<'_> {
                     true,
                     remove,
                 ))
+            } else if let [a, b] = clicked.as_slice()
+                && selected_bond_at(self.doc, start, self.camera.world_len(PICK_RADIUS_PX))
+                    .is_some_and(|(x, y)| (x == *a && y == *b) || (x == *b && y == *a))
+            {
+                Edit::SelectBond(*a, *b, p)
             } else {
                 Edit::Select(clicked)
             }
