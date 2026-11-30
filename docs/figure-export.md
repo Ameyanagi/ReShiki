@@ -41,6 +41,8 @@ viewer's lighting.
 
 See the [Flat GLB appearance comparison](images/3d-model-export/flat-glb-before-after.png)
 and [GLB and STL imported in PowerPoint](images/3d-model-export/powerpoint-glb-and-stl.png).
+The [light and dark PowerPoint examples](changes/3d-model-export-review.md)
+show both canvas palettes across several molecular styles.
 
 STL joins overlapping atom and bond shapes into a solid mesh. Molecules with
 disconnected parts may require separate positioning in the slicer. Thin
