@@ -2122,7 +2122,7 @@ fn subtitle(job: Option<&Job>, model: Option<&models3d::Model3d>) -> String {
     format!("{} · Chemistry and atom IDs stay the same", name(style))
 }
 
-fn name(style: Style) -> &'static str {
+pub(super) fn name(style: Style) -> &'static str {
     match style {
         Style::BallStick => "Ball & stick",
         Style::Stick => "Stick",

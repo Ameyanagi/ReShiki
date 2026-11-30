@@ -137,6 +137,7 @@ explains how the crates and modules fit together.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
 - `src/app/models3d/refine.rs`: Refine starting geometries whose force-field shapes need an electronic method.
 - `src/app/models3d/selection.rs`: A linked model frame can be selected independently of its source drawing.
@@ -745,6 +746,9 @@ explains how the crates and modules fit together.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
 - `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
 - `crates/io/src/lib.rs`
+- `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
+- `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
+- `crates/io/src/model_export/stl.rs`: A single union boundary for slicers, rather than intersecting primitive shells.
 - `crates/io/src/native_windows.rs`: Windows print geometry is passed to the isolated Rust platform crate.
 - `crates/io/src/nmr.rs`: Complete drawing graph adapter and separately licensed offline NMR index.
 - `crates/io/src/nmr/dataset.rs`: Reproducible measured-only nmrshiftdb2 SDF transformation.
@@ -952,6 +956,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/coordination.rs`: Metric 2D drawings of supported haptic dimetal hydride geometries.
 - `crates/model/src/models3d/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/model/src/models3d/ellipsoids.rs`: ORTEP displacement ellipsoids in Cartesian ångström and their exact silhouettes.
+- `crates/model/src/models3d/export_geometry.rs`: Static molecular solids shared by the 3D file exporters.
 - `crates/model/src/models3d/polish.rs`: Persistent generated chemistry, separate from the live source drawing.
 - `crates/model/src/models3d/reaction_row.rs`: Align the models of a reaction beneath its drawing.
 - `crates/model/src/models3d/surface.rs`: Orbital isosurfaces drawn as vector shapes in a 3D model (see docs/plans/xtb-surfaces.md).

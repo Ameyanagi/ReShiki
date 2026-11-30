@@ -35,6 +35,7 @@ pub mod exchange;
 pub mod export;
 pub mod formats;
 pub mod geometry;
+pub mod model_export;
 #[cfg(windows)]
 #[doc(hidden)]
 pub mod native_windows;

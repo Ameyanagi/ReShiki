@@ -1,6 +1,6 @@
 # Exporting figures
 
-Open **Export → Figure**, choose a format from the menu (**Vector**: **SVG**, **SVG for Office**, **PDF** and, on Windows, **EMF for Office**; **Raster**: **PNG**), then click the export button (for example **Export SVG…**) and choose a destination. File export includes the whole drawing. **Copy image** uses the selected objects, or the whole drawing when nothing is selected.
+Open **Export**, choose a **Picture file** format, click **Export…**, and choose a destination. Picture files include the whole drawing. **Copy image** uses the selected objects, or the whole drawing when nothing is selected.
 
 | Format                   | Output                                                                                                      |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
@@ -13,6 +13,44 @@ Open **Export → Figure**, choose a format from the menu (**Vector**: **SVG**, 
 By default, file exports in all formats include the document’s canvas colors and background, and copied pictures use a transparent background, preserving the visible ink for slides and other documents. With the bottom **Sun/Moon** control set to a dark canvas, exports use white bonds and labels on black paper; **Settings → Appearance → Interface** changes only the surrounding UI. To change either default, see [Background](#background).
 
 Canvas zoom, rulers, grid and crosshair do not affect the exported figure. **Export pages as PDF** uses an explicitly configured publication layout; ordinary figure export crops to the artwork. See [publication pages](publication-pages.md).
+
+## Export a 3D model
+
+With a stored 3D model, open **Export** and find **3D model**. Select the model
+if the drawing contains more than one. Update it first if its linked structure
+has changed.
+
+See the [original Export panel](images/3d-model-export/export-before.png) and
+the [updated panel with 3D controls](images/3d-model-export/export-after.png).
+
+- **GLB…** saves a color model. In PowerPoint, choose **Insert → 3D Models**
+  and select the file from your device. The inserted object can be rotated and
+  resized on the slide.
+- **STL…** saves a binary mesh for slicers and 3D printing. Enter the print
+  size in **STL longest dimension**, which defaults to 100 mm. Import the STL
+  in millimeters. The mesh rests at Z = 0. Check bond thickness, supports and
+  bed placement in the slicer.
+
+Choose a style under **Properties → 3D model controls**. The Export panel
+shows the current style and uses the model's orientation and hydrogen
+visibility. Both formats support Ball & Stick, Stick, Wireframe, Space Filling
+and Ellipsoids (ORTEP). Ellipsoids use the current thermal probability. GLB
+also carries the ORTEP section markings. Flat GLB models use matte colors and
+fine contours on solid atom and bond shapes to retain definition under the
+viewer's lighting.
+
+See the [Flat GLB appearance comparison](images/3d-model-export/flat-glb-before-after.png)
+and [GLB and STL imported in PowerPoint](images/3d-model-export/powerpoint-glb-and-stl.png).
+The [light and dark PowerPoint examples](changes/3d-model-export-review.md)
+show both canvas palettes across several molecular styles.
+
+STL joins overlapping atom and bond shapes into a solid mesh. Molecules with
+disconnected parts may require separate positioning in the slicer. Thin
+wireframe bonds can exceed the export resolution, in which case use Ball &
+Stick or Stick.
+
+The files contain static molecular geometry. Labels, orbital surfaces, crystal
+repeats and reaction animations stay in ReShiki.
 
 ## Export again
 
@@ -34,7 +72,7 @@ decides where it goes and whether it adds a suffix.
 
 ## Background
 
-Copied pictures and exported files each have their own background. Choose it in **Settings → Copy & export**, or for exported files in **Export → Figure → Background**. ReShiki remembers both choices.
+Copied pictures and exported picture files each have their own background. Choose it in **Settings → Copy & export**, or in the **Background** section of **Export**. ReShiki remembers both choices.
 
 | Background  | Result                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- |

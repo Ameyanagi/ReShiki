@@ -52,6 +52,7 @@ mod files;
 pub(crate) mod icon_browser;
 #[cfg(target_os = "macos")]
 mod macos_files;
+mod model_export;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_files::install_document_events;
 mod compound_numbers;
