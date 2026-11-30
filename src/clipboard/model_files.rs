@@ -18,10 +18,23 @@ pub(super) async fn write(extension: &'static str, bytes: Arc<Vec<u8>>) -> Resul
     })
     .await
     .map_err(|error| error.to_string())??;
-    super::invoke("write", &representations(&path)?).await?;
-    // File managers can paste after the editor closes. Keep the file in the
-    // user cache, and reclaim older copies the next time a model is copied.
+    let representations = representations(&path)?;
+    publish_staged(directory, async {
+        super::invoke("write", &representations).await.map(|_| ())
+    })
+    .await
+}
+
+async fn publish_staged(
+    directory: tempfile::TempDir,
+    publish: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    // The file can already be referenced when Wayland loses the receipt.
+    // Keep it before publication, even if the caller later receives an error.
     let directory = directory.keep();
+    publish.await?;
+    // A successful replacement lets us reclaim expired copies without
+    // removing the file still referenced by a previous clipboard offer.
     let _ = crate::task::spawn_blocking(move || {
         if let Some(root) = directory.parent()
             && let Ok(entries) = fs::read_dir(root)
@@ -94,6 +107,19 @@ fn representations(path: &Path) -> Result<Vec<Representation>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unacknowledged_clipboard_offer_keeps_the_staged_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (directory, file) = stage(root.path(), "glb", b"glTF").unwrap();
+        let result = publish_staged(directory, async {
+            assert_eq!(fs::read(&file).unwrap(), b"glTF");
+            Err("The clipboard did not acknowledge the write".into())
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(fs::read(file).unwrap(), b"glTF");
+    }
 
     #[test]
     fn model_files_have_unique_paths_and_real_clipboard_representations() {

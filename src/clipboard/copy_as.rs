@@ -52,7 +52,7 @@ impl CopyFormat {
             Self::Svg if !super::available() => "SVG text",
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
-            Self::Glb => "GLB",
+            Self::Glb => "PowerPoint 3D model (GLB)",
             Self::Stl => "STL",
             Self::Mol => "MOL",
             Self::Smiles => "SMILES",
