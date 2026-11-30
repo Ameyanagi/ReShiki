@@ -139,6 +139,7 @@ explains how the crates and modules fit together.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
 - `src/app/models3d/refine.rs`: Refine starting geometries whose force-field shapes need an electronic method.
+- `src/app/models3d/selection.rs`: A linked model frame can be selected independently of its source drawing.
 - `src/app/models3d/thumbnail.rs`: Prepared ball-and-stick thumbnails using the paper's model renderer.
 - `src/app/models3d/thumbnail/animation.rs`: Worker-owned movie frames through the model thumbnail/export SVG renderer.
 - `src/app/molecule_shortcuts.rs`: Molecule shortcuts and edit context.
@@ -222,6 +223,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/layout_snapshots/context_status.rs`: Snapshots of the context row in keyboard drawing, the Check drawing findings and the status bar at the minimum and default window sizes.
 - `src/app/workspace/layout_snapshots/features.rs`: Snapshot scenes for the UI surfaces added after the maintainability refactor (40c8d82a)
 - `src/app/workspace/layout_snapshots/property_continuity.rs`: Matched real renderer fixtures for molecular Properties continuity.
+- `src/app/workspace/layout_snapshots/tool_focus.rs`: Focus rings on both columns of the tool palette must fit its scroll viewport.
 - `src/app/workspace/layout_snapshots/xtb_palette.rs`: The actual bottom dock, including chrome, at the minimum window size.
 - `src/app/workspace/model_controls_qa.rs`: Opt-in real-renderer captures at the issue's 1600 × 1000 logical pixels.
 - `src/app/workspace/model_face_qa.rs`: Matched real-renderer and pointer evidence for model faces, frames and hints.

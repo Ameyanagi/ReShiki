@@ -147,6 +147,9 @@ impl App {
         self.engine_done(key.revision, job.kind, result)
     }
     pub(super) fn request_aromatic_display(&mut self) -> Task<Message> {
+        if self.refuse_model_view_geometry() {
+            return Task::none();
+        }
         if self.tab.selected.is_empty() {
             self.status = "Select an aromatic ring first".into();
             return Task::none();

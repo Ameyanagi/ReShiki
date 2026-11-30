@@ -563,8 +563,12 @@ fn model_drag_releases_return_the_hotspot_to_the_pointer_after_recording() {
             app.tab.selected = model.linked_ids(&app.tab.doc);
             let (lo, hi) = models3d::frame(&app.tab.doc, model).unwrap();
             let center = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-            let (selection_lo, selection_hi) =
-                reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+            let (selection_lo, selection_hi) = if display == Display::Both {
+                let _ = app.update(Message::Canvas(Edit::SelectModelView(app.tab.selected[0])));
+                (lo, hi)
+            } else {
+                reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap()
+            };
             app.tab.camera.center = center;
             app.tab.camera.zoom = 1.;
             let from = match gesture {
@@ -575,8 +579,13 @@ fn model_drag_releases_return_the_hotspot_to_the_pointer_after_recording() {
             };
             let point = from.offset(30., 20.);
             let _ = app.update(Message::Canvas(Edit::Hover(Some(from))));
-            assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(from));
-            assert!(app.tab.keyboard_drawing.camera_pointer(from));
+            if display == Display::Both {
+                assert!(!app.keyboard_drawing_active());
+                assert!(!app.tab.keyboard_drawing.camera_pointer(from));
+            } else {
+                assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(from));
+                assert!(app.tab.keyboard_drawing.camera_pointer(from));
+            }
             let before = app.tab.doc.clone();
             let history = app.tab.history.undo_frames().len();
             let edits: Vec<_> = {
@@ -596,7 +605,8 @@ fn model_drag_releases_return_the_hotspot_to_the_pointer_after_recording() {
                         bracket_sides: app.tab.bracket_sides,
                     },
                 );
-                canvas.keyboard_target = Some(from);
+                canvas.selected_model_view = app.selected_model_view();
+                canvas.keyboard_target = app.keyboard_drawing_active().then_some(from);
                 let mut state = State::default();
                 [
                     mouse::Event::CursorMoved {
@@ -621,25 +631,34 @@ fn model_drag_releases_return_the_hotspot_to_the_pointer_after_recording() {
                 })
                 .collect()
             };
-            let Some(Edit::Release(edit, release)) = edits.last() else {
-                panic!("{display:?} {gesture}: {edits:?}");
+            let (edit, release) = match (display, edits.last()) {
+                (Display::Both, Some(edit)) => (edit, point),
+                (Display::ThreeD, Some(Edit::Release(edit, release))) => (edit.as_ref(), *release),
+                _ => panic!("{display:?} {gesture}: {edits:?}"),
             };
             assert!(release.distance(point) < 1e-4);
             assert!(matches!(
-                (gesture, edit.as_ref()),
+                (gesture, edit),
                 ("turn", Edit::ModelView { .. })
                     | ("move", Edit::Move(..))
+                    | ("move", Edit::MoveModelView(..))
                     | ("resize", Edit::ResizeModels { .. })
             ));
-            let release = *release;
             for edit in edits {
                 let _ = app.update(Message::Canvas(edit));
             }
             assert!(!app.error, "{}", app.status);
             assert_ne!(app.tab.doc, before, "{display:?} {gesture}");
             assert_eq!(app.tab.history.undo_frames().len(), history + 1);
-            assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(release));
-            assert!(app.tab.keyboard_drawing.camera_pointer(release));
+            if display == Display::Both {
+                assert!(!app.keyboard_drawing_active());
+                assert!(!app.tab.keyboard_drawing.camera_pointer(release));
+                assert_eq!(app.tab.doc.atoms, before.atoms);
+                assert_eq!(app.tab.doc.bonds, before.bonds);
+            } else {
+                assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(release));
+                assert!(app.tab.keyboard_drawing.camera_pointer(release));
+            }
         }
     }
 }

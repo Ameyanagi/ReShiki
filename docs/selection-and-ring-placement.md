@@ -4,7 +4,7 @@ How ReShiki targets atoms and bonds under the pointer, previews bonds and places
 
 ## Behavior
 
-- Hovering an atom draws an outline circle. Hovering a bond marks both endpoints and highlights its segment. Selected atoms retain stronger outlines. Clicking a bond with Select selects its two endpoint atoms; their normal move, transform and delete semantics apply. Clicking one of those atoms narrows the selection; dragging a selected atom moves the current selection.
+- Hovering an atom draws an outline circle. Hovering a bond marks both endpoints and highlights its segment. Selected atoms retain stronger outlines. Clicking a bond with Select keeps its two endpoints selected for moving and transforming, while Delete removes only the picked bond and preserves both atoms. Shift-clicking atoms or selecting them with a region retains ordinary atom deletion. With no selection, Delete targets the hovered atom or bond; a heteroatom first changes to carbon. Clicking one of a bond's endpoints narrows the selection; dragging a selected atom moves the current selection.
 - Bond-order clicks select both endpoints so the edited bond is visibly identified. The single → double → triple → single cycle remains available.
 - No extra bond follows the idle pointer. The bond preview appears during a drag and vanishes on release. Leaving the canvas requests a redraw; leaving the window clears the hover position.
 - Attaching a ring at a terminal atom puts its center opposite the existing substituent. Other atom attachments use the widest angular gap. New ring bonds match the length of the attachment bond, or the mean incident bond length for an atom attachment. A new standalone ring uses the JACS default length.

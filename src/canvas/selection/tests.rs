@@ -423,7 +423,7 @@ fn a_molecule_shown_in_3d_keeps_rotation_and_corners_but_not_edges() {
     // Corners resize a shown model's frame; a drawing mixed with one does not resize.
     for (display, ids, corners, edges) in [
         (Display::TwoD, &[a, b][..], true, true),
-        (Display::Both, &[a, b][..], true, false),
+        (Display::Both, &[a, b][..], true, true),
         (Display::ThreeD, &[a, b][..], true, false),
         (Display::ThreeD, &[a, b, c][..], false, false),
     ] {

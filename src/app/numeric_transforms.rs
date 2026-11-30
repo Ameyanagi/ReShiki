@@ -481,6 +481,9 @@ impl App {
         &mut self,
         target: crate::canvas::TransformField,
     ) -> Task<Message> {
+        if self.refuse_model_view_geometry() {
+            return Task::none();
+        }
         if self.tab.selected.is_empty() {
             return Task::none();
         }
@@ -610,6 +613,13 @@ impl App {
     }
 
     pub(super) fn numeric_transform_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(
+            action,
+            Action::Apply(_) | Action::ApplyAll | Action::Reference(_)
+        ) && self.refuse_model_view_geometry()
+        {
+            return Task::none();
+        }
         match action {
             Action::Reference(action) => self.reference_transform_action(action),
             Action::Input(field, input) => {

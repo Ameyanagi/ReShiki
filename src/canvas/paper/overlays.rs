@@ -1,6 +1,6 @@
 //! Editing aids drawn over the document: handles, notices and badges, gesture outlines and hover, the erase cursor, the selection box and tilt bounds.
 
-use crate::canvas::hit::{bond_target_with, bond_text_at, hit_selection_cached};
+use crate::canvas::hit::{bond_target_with, bond_text_at, selection_hit_cached};
 use crate::canvas::overlay::{ACCENT, ACCENT_STRONG, ACCENT_TINT};
 use crate::canvas::{
     Camera, Gesture, Handle, MoleculeCanvas, SelectionBox, State, Tool, World, layered, markers,
@@ -1249,12 +1249,22 @@ impl MoleculeCanvas<'_> {
                         }
                         return ControlFlow::Continue(());
                     }
-                    let mut hit = hit_selection_cached(
+                    let picked = selection_hit_cached(
                         self.doc,
                         point,
                         self.camera.world_len(pick::PICK_RADIUS_PX),
                         &mut state.scene.borrow_mut(),
                     );
+                    if self.tool.selects()
+                        && picked.model().is_some_and(|id| {
+                            reshiki::models3d::model_of(self.doc, id).is_some_and(|model| {
+                                model.display == reshiki::models3d::Display::Both
+                            })
+                        })
+                    {
+                        return ControlFlow::Continue(());
+                    }
+                    let mut hit = picked.ids;
                     if self.tool.selects() && hit.is_empty() {
                         hit = state
                             .scene
@@ -1268,7 +1278,7 @@ impl MoleculeCanvas<'_> {
                         hit = if state.modifiers.shift() {
                             self.doc.expand_groups(&hit)
                         } else {
-                            self.doc.click_selection(self.selected, &hit)
+                            self.doc.click_selection(self.drawing_selected(), &hit)
                         };
                     }
                     markers::Markers::hover(self.doc, &hit).draw(frame, self.camera, bounds, false);
@@ -1366,6 +1376,13 @@ impl MoleculeCanvas<'_> {
             return;
         }
         if self.tool.selects() && self.optimizer.is_none() {
+            if let Some(id) = self.active_model_view(state) {
+                if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
+                {
+                    selection.draw(frame, 0.);
+                }
+                return;
+            }
             if let (Some(Gesture::Transform(drag)), Some(p)) = (&state.gesture, state.cursor)
                 && matches!(drag.handle, Handle::Rotate)
             {

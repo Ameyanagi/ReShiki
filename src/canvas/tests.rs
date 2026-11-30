@@ -1250,6 +1250,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         hidden_annotation: None,
         doc,
         selected: &[],
+        selected_model_view: None,
         tool: Tool::Chain(mode),
         camera: Camera {
             center: World::default(),
@@ -2840,7 +2841,7 @@ fn bond_midpoints_select_and_drag_both_atoms_without_losing_atom_targets() {
         ..chain_canvas(&doc, ChainMode::Straight)
     };
     assert!(
-        matches!(pointer_gesture(&canvas, Point::new(200.0, 150.0), Point::new(200.0, 150.0)), Edit::Select(ids) if ids == vec![a, b])
+        matches!(pointer_gesture(&canvas, Point::new(200.0, 150.0), Point::new(200.0, 150.0)), Edit::SelectBond(x, y, _) if (x, y) == (a, b))
     );
     assert!(
         matches!(pointer_gesture(&canvas, Point::new(200.0, 150.0), Point::new(230.0, 170.0)), Edit::Move(ids, 30.0, 20.0) if ids == vec![a, b])
@@ -2859,6 +2860,90 @@ fn bond_midpoints_select_and_drag_both_atoms_without_losing_atom_targets() {
 }
 
 #[test]
+fn bond_picks_are_distinct_from_two_atoms_selected_with_shift_or_a_region() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-42., 0.));
+    let b = doc.add_atom("C", World::default());
+    let c = doc.add_atom("C", World::new(42., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let midpoint = Point::new(179., 150.);
+    assert!(matches!(
+        pointer_gesture(&canvas, midpoint, midpoint),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b)
+    ));
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(145., 135.), Point::new(210., 165.)),
+        Edit::Select(ids) if ids == vec![a, b]
+    ));
+    let selected = [a];
+    let selected_canvas = MoleculeCanvas {
+        selected: &selected,
+        ..canvas
+    };
+    assert!(matches!(
+        pointer_gesture_with(
+            &selected_canvas,
+            Point::new(200., 150.),
+            Point::new(200., 150.),
+            iced::keyboard::Modifiers::SHIFT,
+        ),
+        Edit::Select(ids) if ids == vec![a, b]
+    ));
+}
+
+#[test]
+fn dragging_blank_space_in_the_selection_box_moves_an_open_chain() {
+    use iced::keyboard::Modifiers;
+
+    let mut doc = Document::default();
+    let selected = [(-36., -21.), (0., -42.), (36., -21.), (36., 21.), (0., 42.)]
+        .map(|(x, y)| doc.add_atom("C", World::new(x, y)));
+    for pair in selected.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let canvas = MoleculeCanvas {
+        selected: &selected,
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let delta = World::new(90., 20.);
+    // Include a point in the padding between the atom bounds and the outline.
+    for start in [World::default(), World::new(-44., 20.)] {
+        assert!(hit_selection(&doc, start, pick::PICK_RADIUS_PX).is_empty());
+        assert!(hit::ring_at(&doc, start).is_none());
+        let end = start.offset(delta.x, delta.y);
+        let (edits, preview) = guided_drag(&canvas, start, end, Modifiers::empty());
+        assert_eq!(preview.map(|(offset, _)| offset), Some(delta));
+        assert!(matches!(edits.last(), Some(Edit::Move(ids, 90., 20.)) if ids == &selected));
+    }
+
+    let (edits, _) = guided_drag(
+        &canvas,
+        World::default(),
+        delta,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+    );
+    assert!(matches!(edits.last(), Some(Edit::Duplicate(ids, 90., 0.)) if ids == &selected));
+
+    let blank = Point::new(200., 150.);
+    assert!(matches!(pointer_gesture(&canvas, blank, blank), Edit::Select(ids) if ids.is_empty()));
+    for (start, mods) in [
+        (World::new(-60., 20.), Modifiers::empty()),
+        (World::default(), Modifiers::SHIFT),
+        (World::default(), Modifiers::ALT),
+    ] {
+        let (edits, preview) = guided_drag(&canvas, start, start.offset(90., 20.), mods);
+        assert!(preview.is_none());
+        assert!(matches!(edits.last(), Some(Edit::Select(_))));
+    }
+}
+
+#[test]
 fn keyboard_click_preserves_world_point_and_stationary_screen_motion_does_not_handoff() {
     let mut doc = Document::default();
     let a = doc.add_atom("C", World::new(-21., 0.));
@@ -2870,7 +2955,7 @@ fn keyboard_click_preserves_world_point_and_stationary_screen_motion_does_not_ha
         ..chain_canvas(&doc, ChainMode::Straight)
     };
     assert!(
-        matches!(pointer_gesture(&canvas, Point::new(200., 150.), Point::new(200., 150.)), Edit::SelectAt(ids, point) if ids == vec![a, b] && point == World::default())
+        matches!(pointer_gesture(&canvas, Point::new(200., 150.), Point::new(200., 150.)), Edit::SelectBond(x, y, point) if (x, y) == (a, b) && point == World::default())
     );
     let blank_screen = Point::new(50., 50.);
     assert!(

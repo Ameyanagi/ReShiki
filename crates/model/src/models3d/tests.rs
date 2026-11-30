@@ -2020,12 +2020,132 @@ fn a_drag_turns_like_the_prototype_and_shift_rolls() {
 }
 
 #[test]
+fn a_both_frame_moves_independently_and_keeps_its_links_through_history_and_files() {
+    let (mut doc, atoms, _) = shown(Display::Both);
+    let before = doc.clone();
+    let origin = frame_origin(&doc, &doc.models[0]).unwrap();
+    let by = Point::new(-135., 92.);
+    translate(&mut doc, &atoms[..1], by);
+    assert_eq!(
+        frame_origin(&doc, &doc.models[0]),
+        Some(origin.offset(by.x, by.y))
+    );
+    assert!(doc.models[0].manual_frame);
+    let mut expected = before.clone();
+    expected.models[0].offset = expected.models[0].offset.offset(by.x, by.y);
+    expected.models[0].manual_frame = true;
+    assert_eq!(doc, expected);
+    assert!(!transaction::chemistry_changed(&before, &doc));
+    let mut history = History::default();
+    transaction::apply(&mut doc, &mut history, before.clone(), false).unwrap();
+    let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(read.models, doc.models);
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc, expected);
+
+    // A new optional flag leaves legacy files and their automatic placement valid.
+    let mut legacy: serde_json::Value = serde_json::from_slice(&doc.file_json().unwrap()).unwrap();
+    legacy["models"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("manual_frame");
+    let legacy = Document::from_json(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(!legacy.models[0].manual_frame);
+}
+
+#[test]
+fn independent_translation_reaches_only_both_views_and_nonzero_finite_moves() {
+    for display in [Display::TwoD, Display::ThreeD, Display::Both] {
+        let (mut doc, atoms, _) = drawing();
+        set_display(&mut doc, 0, display);
+        let before = doc.clone();
+        for by in [
+            Point::default(),
+            Point::new(f32::NAN, 0.),
+            Point::new(0., f32::INFINITY),
+        ] {
+            translate(&mut doc, &atoms, by);
+            assert_eq!(doc, before);
+        }
+        translate(&mut doc, &[u64::MAX], Point::new(20., 30.));
+        assert_eq!(doc, before);
+        translate(&mut doc, &atoms, Point::new(20., 30.));
+        assert_eq!(doc.models[0].manual_frame, display == Display::Both);
+        if display != Display::Both {
+            assert_eq!(doc, before);
+        }
+    }
+}
+
+#[test]
+fn manual_both_placement_survives_appearance_changes_and_follows_the_linked_drawing() {
+    let (mut doc, atoms, _) = shown(Display::Both);
+    translate(&mut doc, &atoms, Point::new(-160., 210.));
+    let origin = frame_origin(&doc, &doc.models[0]).unwrap();
+    let offset = doc.models[0].offset;
+    doc.models[0].look = Look::Glossy;
+    doc.models[0].size *= 1.4;
+    assert!(!set_display(&mut doc, 0, Display::Both));
+    assert_eq!(doc.models[0].offset, offset);
+    assert_eq!(frame_origin(&doc, &doc.models[0]), Some(origin));
+
+    let by = Point::new(36., -70.);
+    for id in &atoms {
+        let atom = doc.atom_mut(*id).unwrap();
+        atom.position = atom.position.offset(by.x, by.y);
+    }
+    assert_eq!(
+        frame_origin(&doc, &doc.models[0]),
+        Some(origin.offset(by.x, by.y))
+    );
+    // Flatten/restore can explicitly preserve the frame's pre-layout origin.
+    keep_place(&mut doc, 0, origin);
+    assert_eq!(frame_origin(&doc, &doc.models[0]), Some(origin));
+    assert!(set_display(&mut doc, 0, Display::ThreeD));
+    assert!(!doc.models[0].manual_frame);
+    assert_eq!(doc.models[0].offset, Point::default());
+}
+
+#[test]
+fn drawing_selection_bounds_exclude_both_frames_and_keep_3d_only_frames() {
+    let (mut doc, atoms, methane) = shown(Display::Both);
+    let model = Model3d::new(
+        &doc,
+        vec![Placed {
+            id: methane,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    );
+    doc.models.push(model);
+    set_display(&mut doc, 1, Display::ThreeD);
+    let ids: Vec<_> = atoms.iter().copied().chain([methane]).collect();
+    let mut drawing = doc.clone();
+    drawing.models[0].display = Display::TwoD;
+    for degrees in [0., 37.] {
+        let pivot = Point::new(16., -24.);
+        let axes = (degrees != 0.).then_some((pivot, degrees));
+        let expected = scene::selection_bounds_in_axes(&drawing, &ids, pivot, degrees);
+        assert_eq!(scene::drawing_selection_bounds(&doc, &ids, axes), expected);
+        assert_ne!(
+            scene::selection_bounds_in_axes(&doc, &ids, pivot, degrees),
+            expected
+        );
+    }
+}
+
+#[test]
 fn a_corner_resize_scales_the_frame_about_the_pivot_and_keeps_the_drawing() {
     for display in [Display::ThreeD, Display::Both] {
         let (mut doc, atoms, methane) = shown(display);
         let before = doc.clone();
         let (lo, hi) = frame(&doc, &doc.models[0]).unwrap();
         let pivot = Point::new(lo.x - 10., lo.y - 4.);
+        resize(&mut doc, &atoms, pivot, 1.);
+        assert_eq!(doc, before);
         assert!(only_shown(&doc, &atoms) && !only_shown(&doc, &[atoms[0], methane]));
         resize(&mut doc, &atoms, pivot, 1.5);
         let (a, b) = frame(&doc, &doc.models[0]).unwrap();
@@ -2040,6 +2160,10 @@ fn a_corner_resize_scales_the_frame_about_the_pivot_and_keeps_the_drawing() {
         }
         assert_eq!(doc.atoms, before.atoms);
         assert_eq!(doc.models[0].rotation, before.models[0].rotation);
+        assert_eq!(doc.models[0].manual_frame, display == Display::Both);
+        let resized = doc.models[0].offset;
+        assert!(!set_display(&mut doc, 0, display));
+        assert_eq!(doc.models[0].offset, resized);
         doc.validate().unwrap();
     }
     // A model shown as 2D has no frame to resize; sizes stay in range.

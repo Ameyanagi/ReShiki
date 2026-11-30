@@ -39,6 +39,9 @@ pub enum Action {
 
 impl App {
     pub(super) fn figure_action(&mut self, action: Action) {
+        if matches!(action, Action::Wrap) && self.refuse_model_view_geometry() {
+            return;
+        }
         match action {
             Action::Wrap => self.wrap_in_panel(),
             Action::Clear => self.clear_panels(),

@@ -110,6 +110,9 @@ impl Command {
         if app.tab.joining.is_some() {
             return false;
         }
+        if app.selected_model_view().is_some() {
+            return matches!(self, Self::Rotate);
+        }
         match self {
             Self::Layer(_) => {
                 app.tab
@@ -148,6 +151,9 @@ impl App {
     /// selection changes both in one history step, using the existing commands'
     /// ordering rules. Text and arrows have no editable stacking order.
     pub(super) fn layer_objects(&mut self, front: bool, graphics: bool, bonds: bool) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         if graphics {
             let edge = if front {

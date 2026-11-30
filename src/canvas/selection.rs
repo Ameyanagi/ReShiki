@@ -52,6 +52,8 @@ pub(super) struct SelectionBox {
     /// Equipment pieces and icons scale only uniformly, so a selection
     /// holding one has no edge handles.
     pieces: bool,
+    /// The independently selected frame of a model shown alongside its drawing.
+    model_view: bool,
 }
 
 impl SelectionBox {
@@ -63,17 +65,19 @@ impl SelectionBox {
         // caption selected for move/copy, while its model's own frame supplies
         // the resize handles and pivot. Other selected objects still disable
         // model resizing.
-        let only_models = reshiki::models3d::only_shown(doc, ids);
-        let molecule = (!only_models && reshiki::models3d::shows_3d(doc, ids))
+        let hides = |id| reshiki::models3d::hides(doc, id);
+        let any_hidden = ids.iter().copied().any(hides);
+        let only_models = ids.iter().copied().all(hides);
+        let molecule = (!only_models && any_hidden)
             .then(|| reshiki::models3d::whole_molecule(doc, ids))
             .flatten()
-            .filter(|atoms| reshiki::models3d::only_shown(doc, atoms));
+            .filter(|atoms| atoms.iter().copied().all(hides));
         let framed = molecule.as_deref().unwrap_or(ids);
         let models = only_models || molecule.is_some();
         if !models && matches!(ids, [id] if doc.atom(*id).is_some()) {
             return None;
         }
-        let (lo, hi) = scene::selection_bounds(doc, framed)?;
+        let (lo, hi) = scene::drawing_selection_bounds(doc, framed, None)?;
         // Rotation turns what is drawn about its own centre, and rolls the
         // models of molecules shown only in 3D in place.
         let drawn = reshiki::models3d::without_hidden(doc, framed);
@@ -85,12 +89,36 @@ impl SelectionBox {
                 .unwrap_or_else(|| editing::center(doc, turning)),
             camera,
             bounds,
-            resizable: models || !reshiki::models3d::shows_3d(doc, ids),
+            resizable: models || !any_hidden,
             models,
             pieces: doc
                 .graphics
                 .iter()
                 .any(|g| (g.piece.is_some() || g.is_icon()) && ids.contains(&g.id)),
+            model_view: false,
+        })
+    }
+
+    pub(super) fn model_view(
+        doc: &Document,
+        id: u64,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<Self> {
+        let model = reshiki::models3d::model_of(doc, id)?;
+        if model.display != reshiki::models3d::Display::Both {
+            return None;
+        }
+        let (lo, hi) = reshiki::models3d::frame_with_panels(doc, model)?;
+        Some(Self {
+            corners: [lo, World::new(hi.x, lo.y), hi, World::new(lo.x, hi.y)],
+            pivot: lo.lerp(hi, 0.5),
+            camera,
+            bounds,
+            resizable: true,
+            models: true,
+            pieces: false,
+            model_view: true,
         })
     }
 
@@ -115,7 +143,9 @@ impl SelectionBox {
         ids: &[u64],
         degrees: f32,
     ) -> Self {
-        if let Some((lo, hi)) = scene::selection_bounds_in_axes(preview, ids, self.pivot, degrees) {
+        if let Some((lo, hi)) =
+            scene::drawing_selection_bounds(preview, ids, Some((self.pivot, degrees)))
+        {
             self.corners = [lo, World::new(hi.x, lo.y), hi, World::new(lo.x, hi.y)];
         }
         self
@@ -130,6 +160,11 @@ impl SelectionBox {
             let p = self.camera.screen(corner, self.bounds);
             Point::new(p.x + x, p.y + y)
         })
+    }
+
+    pub(super) fn contains(self, p: Point) -> bool {
+        let [lo, _, hi, _] = self.grips();
+        p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y
     }
 
     /// A screen-space band on either side of the same outline that is drawn.
@@ -190,7 +225,7 @@ impl SelectionBox {
     }
 
     pub fn hit(self, p: Point) -> Option<Handle> {
-        if p.distance(self.rotation_grip()) < 10.0 {
+        if !self.model_view && p.distance(self.rotation_grip()) < 10.0 {
             return Some(Handle::Rotate);
         }
         self.grips()
@@ -240,6 +275,9 @@ impl SelectionBox {
                 frame.fill(&handle, Color::WHITE);
                 frame.stroke(&handle, stroke);
             }
+        }
+        if self.model_view {
+            return;
         }
         let top = Point::new(
             (corners[0].x + corners[1].x) / 2.0,

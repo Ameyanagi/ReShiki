@@ -261,6 +261,33 @@ fn check_reaction_row(mut scheme: Scheme, reverse: bool) {
 }
 
 #[test]
+fn automatic_reaction_rows_keep_manual_frames_as_obstacles() {
+    let mut scheme = claisen();
+    for atoms in &scheme.species {
+        model(&mut scheme.doc, atoms);
+    }
+    place_reaction_row(&mut scheme.doc, scheme.arrow, None);
+    let atoms = scheme.species[0].clone();
+    translate(&mut scheme.doc, &atoms, Point::new(0., 12.));
+    let manual = scheme.doc.models[0].clone();
+    let obstacle = frame_with_panels(&scheme.doc, &manual).unwrap();
+    let other = frame_with_panels(&scheme.doc, &scheme.doc.models[1]).unwrap();
+    // Put the manually placed frame across the other model's automatic slot.
+    translate(
+        &mut scheme.doc,
+        &atoms,
+        Point::new(other.0.x - obstacle.0.x, 0.),
+    );
+    let manual = scheme.doc.models[0].clone();
+    let obstacle = frame_with_panels(&scheme.doc, &manual).unwrap();
+    place_reaction_row(&mut scheme.doc, scheme.arrow, None);
+    assert_eq!(scheme.doc.models[0], manual);
+    let automatic = frame_with_panels(&scheme.doc, &scheme.doc.models[1]).unwrap();
+    assert!(automatic.0.y > obstacle.1.y);
+    scheme.doc.validate().unwrap();
+}
+
+#[test]
 fn claisen_models_and_ts_share_one_row() {
     check_reaction_row(claisen(), false);
 }
