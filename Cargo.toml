@@ -100,6 +100,9 @@ windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_HiDpi"] 
 [target.'cfg(all(not(windows), not(target_arch = "wasm32")))'.dependencies]
 iced = { version = "0.14", default-features = false, features = ["wgpu"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+url = "2.5"
+
 [dependencies]
 nazuchem-ir = { workspace = true }
 nazuchem-kernel = { workspace = true }

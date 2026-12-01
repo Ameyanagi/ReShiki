@@ -1104,11 +1104,13 @@ impl App {
         for format in CopyFormat::ALL {
             if matches!(
                 format,
-                CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
+                CopyFormat::Glb | CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
             ) {
                 entries.push(Separator);
             }
-            let reason = if format.is_chemical() {
+            let reason = if format.is_model_file() {
+                self.model_copy_target(format).err()
+            } else if format.is_chemical() {
                 match &chemical {
                     Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
                     Err(reason) => Some(*reason),

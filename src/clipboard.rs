@@ -40,10 +40,12 @@ const PICTURE_FALLBACK_NOTICE: &str = "Editable clipboard data could not be impo
 #[cfg(test)]
 mod browser_tests;
 mod copy_as;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod model_files;
 mod name;
 pub use copy_as::{
     CopyFormat, PreparedCopy, chemical_snapshot, chemical_text_snapshot, prepare_as,
-    prepare_chemical_text, prepare_name, selection_or_drawing, write_prepared,
+    prepare_chemical_text, prepare_model_file, prepare_name, selection_or_drawing, write_prepared,
 };
 /// Copy exact plain text through the acknowledged native clipboard transport.
 #[cfg(not(target_arch = "wasm32"))]

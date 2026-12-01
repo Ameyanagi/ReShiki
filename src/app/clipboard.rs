@@ -19,6 +19,7 @@ pub struct CopyAsKey {
     pub revision: u64,
     pub format: CopyFormat,
     pub selected: Vec<u64>,
+    pub model: Option<usize>,
     /// What was copied, when it is not the selection or drawing.
     pub what: Option<String>,
 }
@@ -83,6 +84,27 @@ impl App {
         if self.clipboard_working() {
             self.status = "A clipboard operation is already in progress".into();
             return Task::none();
+        }
+        if format.is_model_file() {
+            let (index, output) = match self.model_copy_target(format) {
+                Ok(target) => target,
+                Err(reason) => {
+                    self.status = reason.into();
+                    self.error = true;
+                    return Task::none();
+                }
+            };
+            let mut key = self.start_copy_as(format);
+            key.model = Some(index);
+            key.what = Some("3D model".into());
+            let doc = self.tab.doc.clone();
+            return Task::perform(
+                async move {
+                    let bytes = super::model_export::encode_model(doc, index, output).await?;
+                    reshiki::clipboard::prepare_model_file(format, bytes)
+                },
+                move |result| Message::CopyAsPrepared(key.clone(), Box::new(result)),
+            );
         }
         let snapshot = reshiki::clipboard::selection_or_drawing(&self.tab.doc, &self.tab.selected);
         let snapshot = if format.is_chemical() {
@@ -207,6 +229,7 @@ impl App {
             revision: self.tab.revision,
             format,
             selected: self.tab.selected.clone(),
+            model: None,
             what: None,
         }
     }
@@ -335,7 +358,12 @@ impl App {
             self.finish_copy_as();
             return Task::none();
         }
-        if key.revision != self.tab.revision || key.selected != self.tab.selected {
+        if key.revision != self.tab.revision
+            || key.selected != self.tab.selected
+            || key
+                .model
+                .is_some_and(|index| self.model_copy_index() != Some(index))
+        {
             self.finish_copy_as();
             self.status = "Drawing changed · Copy again · Clipboard unchanged".into();
             self.error = false;
