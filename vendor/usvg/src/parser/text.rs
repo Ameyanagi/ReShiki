@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use kurbo::{ParamCurve, ParamCurveArclen};
-use svgtypes::{parse_font_families, FontFamily, Length, LengthUnit};
+use svgtypes::{Length, LengthUnit};
 
 use super::svgtree::{AId, EId, FromValue, SvgNode};
-use super::{converter, style, OptionLog};
+use super::{converter, style};
 use crate::*;
 
 impl<'a, 'input: 'a> FromValue<'a, 'input> for TextAnchor {
@@ -408,28 +408,7 @@ fn convert_font(node: SvgNode, state: &converter::State) -> Font {
         ""
     };
 
-    let mut families = parse_font_families(font_families)
-        .ok()
-        .log_none(|| {
-            log::warn!(
-                "Failed to parse {} value: '{}'. Falling back to {}.",
-                AId::FontFamily,
-                font_families,
-                state.opt.font_family
-            )
-        })
-        .unwrap_or_default();
-
-    if families.is_empty() {
-        families.push(FontFamily::Named(state.opt.font_family.clone()))
-    }
-
-    Font {
-        families,
-        style,
-        stretch,
-        weight,
-    }
+    Font::from_svg_family(font_families, &state.opt.font_family, style, stretch, weight)
 }
 
 // TODO: properly resolve narrower/wider

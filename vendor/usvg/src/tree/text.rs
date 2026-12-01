@@ -116,6 +116,30 @@ pub struct Font {
 }
 
 impl Font {
+    /// Constructs a font from an SVG `font-family` value. Uses `fallback`
+    /// when the value is invalid or has no families.
+    pub fn from_svg_family(
+        family: &str,
+        fallback: &str,
+        style: FontStyle,
+        stretch: FontStretch,
+        weight: u16,
+    ) -> Self {
+        let mut families = svgtypes::parse_font_families(family).unwrap_or_else(|_| {
+            log::warn!("Failed to parse font-family value: '{family}'. Falling back to {fallback}.");
+            Vec::new()
+        });
+        if families.is_empty() {
+            families.push(FontFamily::Named(fallback.to_owned()));
+        }
+        Self {
+            families,
+            style,
+            stretch,
+            weight,
+        }
+    }
+
     /// A list of family names.
     ///
     /// Never empty. Uses `usvg::Options::font_family` as fallback.
