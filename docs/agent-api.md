@@ -14,6 +14,7 @@ This page explains the concepts both modes share. The other pages:
 
 - [Connect AI agents](https://reshiki.com/guide/agents/) sets up Claude Code,
   Claude Desktop or Codex.
+- [Open a recovery draft in your agent](https://reshiki.com/guide/agents/#open-a-recovery-draft-in-your-agent) shows how to copy a draft into a granted folder and open it with `file_open`.
 - The [command-line reference](agent-cli.md) covers every command, option and
   exit code of `reshiki --cli`.
 - The [generated reference](agent-reference.md) lists each tool's parameters
