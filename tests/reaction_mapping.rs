@@ -1136,6 +1136,28 @@ async fn aromatic_claisen_bonds_the_allyl_gamma_carbon_to_an_ortho_carbon() {
 }
 
 #[tokio::test]
+async fn aromatic_claisen_maps_the_allyl_shift_with_a_drawn_hydrogen() {
+    for hydrogen in ["[H]", "[2H]"] {
+        let ether = format!("C=CCOc1c({hydrogen})cccc1C");
+        let phenol = format!("C=CCc1cccc(C)c1O{hydrogen}");
+        for (smiles, expected) in [
+            (
+                format!("{ether}>>{phenol}"),
+                [pairs([(0, 5), (3, 6)]), pairs([(2, 3), (5, 6)])],
+            ),
+            (
+                format!("{phenol}>>{ether}"),
+                [pairs([(0, 10), (3, 11)]), pairs([(2, 3), (10, 11)])],
+            ),
+        ] {
+            let (p, [formed, broken, _]) = reaction_centre(&smiles).await;
+            assert_eq!([formed, broken], expected, "{smiles}");
+            assert!(!p.multiple_best, "{smiles}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn corrective_pins_after_exchange_preserve_provenance() {
     use reshiki::document::MapOrigin;
     let doc = import("C=CCOC=C>>C=CCCC=O").await;
@@ -1303,6 +1325,8 @@ async fn edited_unsupported_aromatic_system_requires_mapping_review() {
     // charge-separated form. Never accept a [1,3] map there silently.
     let (p, [formed, _, _]) = reaction_centre("C=CCOc1ccsc1>>C=CCc1c(O)csc1").await;
     assert!(formed == pairs([(0, 5)]) || p.multiple_best);
+    let (p, _) = reaction_centre("C=CCOc1c([2H])csc1>>C=CCc1c(O[2H])csc1").await;
+    assert!(p.multiple_best);
 
     // Number every atom so there cannot be a genuine second optimum. The
     // protonated ring is unsupported and the new C–C bond touches it.

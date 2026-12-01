@@ -132,7 +132,7 @@ fn alternating(
             return false;
         }
         if old_order < order {
-            pi_gains += 1;
+            pi_gains += usize::from(old_order != 0);
             gains.extend([a, b]);
         } else {
             pi_losses += usize::from(order != 0);
@@ -146,11 +146,18 @@ fn alternating(
         let Some((&a, &b)) = inverse.get(&x).zip(inverse.get(&y)) else {
             return false;
         };
-        if !source.edges.contains_key(&edge(a, b)) {
-            if right_form.order((x, y), Some(right)) != 1 {
-                return false;
+        let pair = edge(a, b);
+        if !source.edges.contains_key(&pair) {
+            // Reversing rearomatization may restore a drawn H bond in the
+            // left form or remove one from the right form.
+            match (
+                left_form.order(pair, None),
+                right_form.order((x, y), Some(right)),
+            ) {
+                (0, 1) => gains.extend([a, b]),
+                (0, 0) | (1, 1) => (),
+                _ => return false,
             }
-            gains.extend([a, b]);
         }
     }
     let hydrogen = source.atoms.len(); // unique vertex for the migrating undrawn H

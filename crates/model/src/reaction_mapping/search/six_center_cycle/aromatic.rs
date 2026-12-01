@@ -126,6 +126,7 @@ struct HydrogenTransfer {
     ipso: usize,
     ortho: usize,
     heteroatom: usize,
+    drawn_h: Option<usize>,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Form<'a> {
@@ -151,6 +152,14 @@ impl Form<'_> {
             if e == edge(site.ipso, site.heteroatom) {
                 return 2;
             }
+            if let Some(h) = site.drawn_h {
+                if e == edge(site.heteroatom, h) {
+                    return 0;
+                }
+                if e == edge(site.ortho, h) {
+                    return 1;
+                }
+            }
         }
         self.orders
             .and_then(|o| o.get(&e))
@@ -159,7 +168,7 @@ impl Form<'_> {
     }
     pub(super) fn hydrogens(self, id: usize, atom: &Atom) -> i64 {
         let h = i64::from(atom.undrawn_h);
-        match self.transfer {
+        match self.transfer.filter(|site| site.drawn_h.is_none()) {
             Some(site) if site.heteroatom == id => h - 1,
             Some(site) if site.ortho == id => h + 1,
             _ => h,
@@ -243,7 +252,7 @@ pub(in super::super) fn needs_review(
     if combinations(&sides).is_none() {
         return true;
     }
-    if score.six_center_cycle || score.property_delta != 2 || sigma != 2 {
+    if score.six_center_cycle {
         return false;
     }
     // Some adjacent positions in a heteroarene (e.g. the two beta carbons
@@ -257,8 +266,13 @@ pub(in super::super) fn needs_review(
                 .any(|form| form.get(&edge(site.ipso, site.ortho)) == Some(&2))
         })
     };
-    unavailable(rearomatization(source, target, map), &sides[1])
-        || unavailable(rearomatization(target, source, &inverse), &sides[0])
+    unavailable(
+        rearomatization(source, target, map, sigma, score.property_delta),
+        &sides[1],
+    ) || unavailable(
+        rearomatization(target, source, &inverse, sigma, score.property_delta),
+        &sides[0],
+    )
 }
 
 fn forms<'a>(systems: &[&'a System]) -> Cow<'a, [Orders]> {
@@ -283,11 +297,31 @@ fn forms<'a>(systems: &[&'a System]) -> Cow<'a, [Orders]> {
 /// Rearomatization transfers H from the newly substituted ortho position to
 /// an exocyclic OH, SH, NH₂ or NHR. Reverse it only on a Kekulé form with
 /// an ipso–ortho double bond. A direct dienone or pyridone needs no H transfer.
-fn rearomatization(source: &Graph, target: &Graph, map: &Map) -> Option<HydrogenTransfer> {
+fn rearomatization(
+    source: &Graph,
+    target: &Graph,
+    map: &Map,
+    sigma: usize,
+    delta: u64,
+) -> Option<HydrogenTransfer> {
+    // A drawn transfer also breaks a C–H bond and forms a heteroatom–H bond.
+    let drawn = match (sigma, delta) {
+        (2, 2) => false,
+        (4, 2) => true,
+        _ => return None,
+    };
     let (mut donor, mut acceptor) = (None, None);
     for (&a, &b) in map {
         let (x, y) = (source.atoms.get(a)?, target.atoms.get(b)?);
-        match i64::from(y.undrawn_h) - i64::from(x.undrawn_h) {
+        let (old_h, new_h) = if drawn {
+            if x.undrawn_h != y.undrawn_h {
+                return None;
+            }
+            (x.h, y.h)
+        } else {
+            (x.undrawn_h, y.undrawn_h)
+        };
+        match i64::from(new_h) - i64::from(old_h) {
             0 => (),
             1 if acceptor.is_none() && y.radical == 0 && y.charge == 0 => acceptor = Some((a, b)),
             -1 if donor.is_none() => donor = Some((a, b)),
@@ -296,15 +330,36 @@ fn rearomatization(source: &Graph, target: &Graph, map: &Map) -> Option<Hydrogen
     }
     let (old_heteroatom, heteroatom) = acceptor?;
     let (old_c, ortho) = donor?;
+    let drawn_h = if drawn {
+        let (_, &h) = map.iter().find(|&(&a, &b)| {
+            source
+                .atoms
+                .get(a)
+                .is_some_and(|h| h.element == "H" && h.charge == 0 && h.radical == 0)
+                && source
+                    .edges
+                    .get(&edge(old_c, a))
+                    .is_some_and(|e| e.order == 1)
+                && target
+                    .edges
+                    .get(&edge(heteroatom, b))
+                    .is_some_and(|e| e.order == 1)
+                && source.degree(a) == 1
+                && target.degree(b) == 1
+        })?;
+        Some(h)
+    } else {
+        None
+    };
     let atom = target.atoms.get(heteroatom)?;
-    let degree = match (atom.element.as_str(), atom.undrawn_h) {
+    let degree = match (atom.element.as_str(), atom.undrawn_h + u32::from(drawn)) {
         ("O" | "S", 1) | ("N", 2) => 1,
         ("N", 1) => 2,
         _ => return None,
     };
     if source.degree(old_heteroatom) != degree + 1
-        || target.degree(heteroatom) != degree
-        || target.degree(ortho) != source.degree(old_c) + 1
+        || target.degree(heteroatom) != degree + usize::from(drawn)
+        || target.degree(ortho) + usize::from(drawn) != source.degree(old_c) + 1
     {
         return None;
     }
@@ -336,6 +391,7 @@ fn rearomatization(source: &Graph, target: &Graph, map: &Map) -> Option<Hydrogen
         ipso,
         ortho,
         heteroatom,
+        drawn_h,
     })
 }
 
@@ -355,16 +411,9 @@ pub(super) fn matches(
     if sides.iter().all(Vec::is_empty) || combinations(&sides).is_none() {
         return false;
     }
-    let transfer = |s, t, m| {
-        if sigma == 2 && delta == 2 {
-            rearomatization(s, t, m)
-        } else {
-            None
-        }
-    };
     let (left_transfer, right_transfer) = (
-        transfer(target, source, inverse),
-        transfer(source, target, map),
+        rearomatization(target, source, inverse, sigma, delta),
+        rearomatization(source, target, map, sigma, delta),
     );
     let [left, right] = sides.map(|systems| forms(&systems));
     let pass_cost = (source.edges.len() + target.edges.len() + map.len()) as u64;
