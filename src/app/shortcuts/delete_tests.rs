@@ -310,6 +310,66 @@ fn explicit_two_atom_selection_is_not_a_picked_bond() {
 }
 
 #[test]
+fn shift_double_click_on_a_bond_leaves_an_ordinary_delete_selection() {
+    use crate::canvas::{Camera, MoleculeCanvas, PreviewStyles, State};
+    use iced::widget::canvas::Program;
+    use iced::{Event, Rectangle, Size, mouse};
+
+    let (mut app, [a, b, c]) = drawing();
+    app.tab.doc.delete(&[c]);
+    let at = Point::new(21., 0.);
+    let _ = app.update(Message::Canvas(Edit::SelectBond(a, b, at)));
+    assert_eq!(app.selected_bond(), Some((a, b)));
+    let bounds = Rectangle::with_size(Size::new(400., 300.));
+    let camera = Camera {
+        center: at,
+        zoom: 1.,
+    };
+    let cursor = mouse::Cursor::Available(bounds.center());
+    let mut state = State::default();
+    for expected in [&[][..], &[a, b]] {
+        let mut canvas = MoleculeCanvas::preview(
+            &app.tab.doc,
+            &app.tab.selected,
+            camera,
+            PreviewStyles {
+                bond_drawing: app.tab.bond_drawing,
+                chain_drawing: app.tab.chain_drawing,
+                arrow_preset: app.tab.arrow_style,
+                arrow_style: &app.tab.arrows.style,
+                orbital_phase: app.tab.orbital_phase,
+                graphic_style: &app.tab.graphic_style,
+                bracket_sides: app.tab.bracket_sides,
+            },
+        );
+        canvas.keyboard_target = Some(at);
+        for event in [
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ] {
+            canvas.update(&mut state, &event, bounds, cursor);
+        }
+        let edit = canvas
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                cursor,
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap();
+        assert!(matches!(&edit, Edit::SelectAt(ids, point) if ids == expected && *point == at));
+        let _ = app.update(Message::Canvas(edit));
+        assert_eq!(app.tab.selected, expected);
+    }
+    assert!(app.tab.selected_bond.is_none());
+    delete_key(&mut app, Named::Delete);
+    assert!(app.tab.doc.atoms.is_empty());
+}
+
+#[test]
 fn selected_bond_wins_over_an_unrelated_hovered_heteroatom() {
     let (mut app, ids) = drawing();
     app.tab.doc.atom_mut(ids[2]).unwrap().element = "N".into();

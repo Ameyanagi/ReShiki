@@ -9,6 +9,7 @@ pub(super) mod tube_bend;
 
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{Edit, Gesture, Handle, MoleculeCanvas, Navigation, State, Tool, optimization};
+use iced::keyboard::{Key, key::Named};
 use iced::widget::canvas::Action;
 use iced::{Event, Point, Rectangle, mouse};
 
@@ -62,6 +63,9 @@ impl MoleculeCanvas<'_> {
             | iced::keyboard::Event::KeyReleased { modifiers, .. },
         ) = event
         {
+            if state.modifiers != *modifiers {
+                state.shift_click = None;
+            }
             state.modifiers = *modifiers;
         }
         let bend_release = state.tube_bend_capture.is_some()
@@ -115,6 +119,17 @@ impl MoleculeCanvas<'_> {
             )
         {
             state.last_transform_click = None;
+            // A held Shift key can send repeat presses between pointer clicks;
+            // only modifier keys (pressed or repeating) keep the pair.
+            if !matches!(
+                event,
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Shift | Named::Control | Named::Alt | Named::Super),
+                    ..
+                })
+            ) {
+                state.shift_click = None;
+            }
         }
         match event {
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_)) => {
@@ -203,7 +218,16 @@ impl MoleculeCanvas<'_> {
                 Some(Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if inside => {
-                self.left_press(state, point, bounds)
+                state.selection_press = None;
+                let action = self.left_press(state, point, bounds);
+                if state.shift_click.as_ref().is_some_and(|click| {
+                    state.selection_press.is_none()
+                        || self.selected_model_view.is_some()
+                        || click.after != self.drawing_selected()
+                }) {
+                    state.shift_click = None;
+                }
+                action
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 self.cursor_moved(state, point, bounds, inside, was_inside, pointer_moved)

@@ -26,7 +26,7 @@ pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
     selection_hit(doc, p, r).ids
 }
 
-fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
+pub(super) fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
     hit_selection_with_object(doc, p, r, |clips| {
         hit_object_in_cells(doc, p, r, foreground_orbital(doc), clips, None)
     })
@@ -91,9 +91,30 @@ pub(super) fn selection_hit_cached(
     })
 }
 
-enum SelectionTarget {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionTarget {
+    Item(u64),
     Bond(u64, u64),
+    Ring(u64),
     Model(u64),
+}
+
+impl SelectionTarget {
+    pub(super) fn fragment_atom(self, doc: &Document) -> Option<u64> {
+        match self {
+            Self::Item(id) if doc.atom(id).is_some() => Some(id),
+            Self::Bond(a, _) | Self::Ring(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub(super) fn matches_shift_click(self, other: Self) -> bool {
+        self == other
+            || matches!((self, other),
+                (Self::Item(id), Self::Bond(a, b)) | (Self::Bond(a, b), Self::Item(id))
+                    if id == a || id == b
+            )
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +124,17 @@ pub(super) struct SelectionHit {
 }
 
 impl SelectionHit {
+    /// Model hits use the model's own double-click handling.
+    pub(super) fn drawing_target(&self) -> Option<SelectionTarget> {
+        match self.target {
+            Some(SelectionTarget::Model(_)) => None,
+            Some(SelectionTarget::Bond(a, b)) if a > b => Some(SelectionTarget::Bond(b, a)),
+            Some(target) => Some(target),
+            // Atom and object IDs are unique across the drawing.
+            None => self.ids.first().copied().map(SelectionTarget::Item),
+        }
+    }
+
     pub(super) fn model(&self) -> Option<u64> {
         match self.target {
             Some(SelectionTarget::Model(id)) => Some(id),

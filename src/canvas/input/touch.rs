@@ -166,6 +166,7 @@ impl MoleculeCanvas<'_> {
         bounds: Rectangle,
     ) -> Option<Action<Edit>> {
         let (position, _) = state.touch.pending.take()?;
+        state.shift_click = None;
         let paper = self.guides.paper(bounds);
         state.cursor = Some(position);
         self.right_press(
@@ -189,6 +190,8 @@ impl MoleculeCanvas<'_> {
             .map(|capture| capture.cancelled());
         let erasing = matches!(state.end_gesture(), Some(Gesture::Erase { .. }));
         state.last_click = None;
+        state.selection_press = None;
+        state.shift_click = None;
         state.last_transform_click = None;
         match bend
             .or(trial)
