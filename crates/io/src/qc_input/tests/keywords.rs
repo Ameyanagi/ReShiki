@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn semiempirical_methods_omit_the_basis() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let cases: &[(Program, &str, &[&str])] = &[
+        (
+            Program::Gaussian,
+            "#p",
+            &[
+                "AM1", "PM3", "PM3MM", "PM6", "PM7", "PM7R6", "PM7MOPAC", "PDDG", "CNDO", "INDO",
+                "mndo", "MINDO3", "ZIndo", "DFTB", "DFTBA", "AM1(Old)", "RAM1",
+            ],
+        ),
+        (
+            Program::Orca,
+            "!",
+            &[
+                "am1",
+                "PM3",
+                "MNDO",
+                "ZINDO/S",
+                "ZINDO/1",
+                "ZINDO/2",
+                "NDDO/1",
+                "NDDO/2",
+                "ZNDDO/1",
+                "ZNDDO/2",
+                "XTB",
+                "XTB0",
+                "XTB1",
+                "XTB2",
+                "XTBFF",
+                "GFN-FF",
+                "GFN-xTB",
+                "GFN0-xTB",
+                "GFN1-xTB",
+                "GFN2-xTB",
+                "Native-xTB",
+                "Native-xTB1",
+                "Native-xTB2",
+                "Native-GFN-xTB",
+                "Native-GFN1-xTB",
+                "Native-GFN2-xTB",
+                "Native-spXTB",
+                "Native-spXTB1",
+                "Native-spXTB2",
+                "Native-spGFN-xTB",
+                "Native-spGFN1-xTB",
+                "Native-spGFN2-xTB",
+            ],
+        ),
+    ];
+    for &(program, prefix, methods) in cases {
+        for &method in methods {
+            assert!(
+                method_has_builtin_basis(program, method),
+                "{program:?}: {method}"
+            );
+            let mut settings = settings(program, Job::SinglePoint);
+            settings.method = method.into();
+            let route = format!("{prefix} {method} SP");
+            for basis in ["", "def2-SVP"] {
+                settings.basis = basis.into();
+                let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
+                assert!(
+                    output.main.text.lines().any(|line| line == route),
+                    "{route}"
+                );
+                if basis.is_empty() {
+                    assert!(
+                        output.warnings.is_empty(),
+                        "{method}: {:?}",
+                        output.warnings
+                    );
+                } else {
+                    assert_eq!(
+                        output.warnings,
+                        [format!(
+                            "{method} brings its own basis; the Basis field is ignored."
+                        )]
+                    );
+                }
+            }
+        }
+    }
+    assert!(!method_has_builtin_basis(Program::Orca, "PM7"));
+    assert!(!method_has_builtin_basis(Program::Gaussian, "XTB2"));
+}
+
+#[test]
 fn gaussian_maps_basis_names_and_preserves_existing_spin_prefixes() {
     let frame = water();
     for (basis, expected) in [

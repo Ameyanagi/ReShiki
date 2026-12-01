@@ -432,13 +432,18 @@ pub fn write(
             program.label()
         ));
     }
+    if method.builtin_basis && !basis.is_empty() {
+        warnings.push(format!(
+            "{method_name} brings its own basis; the Basis field is ignored."
+        ));
+    }
     let header = job
         .is_transition_state()
         .then(|| ts_header(geometry.result, generator));
     let mut companions = Vec::new();
     let text = match program {
         Program::Gaussian => {
-            if basis.is_empty() {
+            if !method.builtin_basis && basis.is_empty() {
                 warnings.push("No basis set: Gaussian uses STO-3G.".into());
             }
             gaussian::write(
@@ -452,14 +457,13 @@ pub fn write(
             )
         }
         Program::Orca => {
-            // A custom input may carry its basis in Extra keywords, so warn instead of refusing.
-            if !method.composite && basis.is_empty() {
-                warnings.push("No basis set: ORCA needs one in Basis or Extra keywords.".into());
-            }
-            if method.composite && !basis.is_empty() {
-                warnings.push(format!(
-                    "{method_name} brings its own basis; the Basis field is ignored."
-                ));
+            if !method.builtin_basis
+                && basis.is_empty()
+                && !orca::has_orbital_basis(&settings.extra)
+            {
+                warnings.push(
+                    "Basis is empty: ORCA uses def2-SVP unless Extra keywords set one.".into(),
+                );
             }
             if matches!(job, Job::TransitionState | Job::Irc) && geometry.hessian().is_none() {
                 warnings.push("No xTB Hessian: ORCA computes the first Hessian itself.".into());
@@ -552,10 +556,11 @@ struct Method<'a> {
     base: &'a str,
     dispersion: Option<Dispersion>,
     composite: bool,
+    builtin_basis: bool,
 }
 
-pub fn method_has_builtin_basis(method: &str) -> bool {
-    Method::parse(method.trim(), Program::Orca).composite
+pub fn method_has_builtin_basis(program: Program, method: &str) -> bool {
+    Method::parse(method.trim(), program).builtin_basis
 }
 
 pub fn method_requires_single_point(method: &str) -> bool {
@@ -564,6 +569,77 @@ pub fn method_requires_single_point(method: &str) -> bool {
 
 fn is_orca_wb97x_d3(method: &str) -> bool {
     method.eq_ignore_ascii_case("wB97X-D3") || method.eq_ignore_ascii_case("wB97X-D3BJ")
+}
+
+// Simple input keywords from the Gaussian semiempirical, ZIndo and DFTB
+// references and the ORCA 6 semiempirical method tables.
+fn semiempirical_has_builtin_basis(program: Program, method: &str) -> bool {
+    let keyword = method
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | '='))
+        .next()
+        .unwrap_or_default();
+    match program {
+        Program::Gaussian => {
+            let keyword = keyword
+                .strip_prefix("RO")
+                .or_else(|| keyword.strip_prefix(['R', 'U']))
+                .unwrap_or(keyword);
+            matches!(
+                keyword,
+                "AM1"
+                    | "PM3"
+                    | "PM3MM"
+                    | "PM6"
+                    | "PM7"
+                    | "PM7R6"
+                    | "PM7MOPAC"
+                    | "PDDG"
+                    | "CNDO"
+                    | "INDO"
+                    | "MNDO"
+                    | "MINDO3"
+                    | "ZINDO"
+                    | "DFTB"
+                    | "DFTBA"
+            )
+        }
+        Program::Orca => matches!(
+            keyword,
+            "AM1"
+                | "PM3"
+                | "MNDO"
+                | "ZINDO/S"
+                | "ZINDO/1"
+                | "ZINDO/2"
+                | "NDDO/1"
+                | "NDDO/2"
+                | "ZNDDO/1"
+                | "ZNDDO/2"
+                | "XTB"
+                | "XTB0"
+                | "XTB1"
+                | "XTB2"
+                | "XTBFF"
+                | "GFN-FF"
+                | "GFN-XTB"
+                | "GFN0-XTB"
+                | "GFN1-XTB"
+                | "GFN2-XTB"
+                | "NATIVE-XTB"
+                | "NATIVE-XTB1"
+                | "NATIVE-XTB2"
+                | "NATIVE-GFN-XTB"
+                | "NATIVE-GFN1-XTB"
+                | "NATIVE-GFN2-XTB"
+                | "NATIVE-SPXTB"
+                | "NATIVE-SPXTB1"
+                | "NATIVE-SPXTB2"
+                | "NATIVE-SPGFN-XTB"
+                | "NATIVE-SPGFN1-XTB"
+                | "NATIVE-SPGFN2-XTB"
+        ),
+        Program::Gamess | Program::Xyz => false,
+    }
 }
 
 impl<'a> Method<'a> {
@@ -582,6 +658,7 @@ impl<'a> Method<'a> {
                 },
                 dispersion: None,
                 composite: false,
+                builtin_basis: false,
             };
         }
         // ORCA's native wB97X-D3 and wB97X-D3BJ are complete method keywords.
@@ -590,6 +667,7 @@ impl<'a> Method<'a> {
                 base: method,
                 dispersion: None,
                 composite: false,
+                builtin_basis: false,
             };
         }
         let upper = method.to_ascii_uppercase();
@@ -609,10 +687,13 @@ impl<'a> Method<'a> {
             (Program::Gamess, "CAM-B3LYP") => "CAMB3LYP",
             _ => &method[..base.len()],
         };
+        let composite = base.ends_with("-3C");
         Self {
             base: spelling,
             dispersion,
-            composite: base.ends_with("-3C"),
+            composite,
+            builtin_basis: (program == Program::Orca && composite)
+                || semiempirical_has_builtin_basis(program, base),
         }
     }
 }

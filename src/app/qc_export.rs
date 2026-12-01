@@ -313,7 +313,7 @@ impl Dialog {
     }
 
     fn uses_method_basis(&self) -> bool {
-        self.program == Program::Orca && qc_input::method_has_builtin_basis(&self.method)
+        qc_input::method_has_builtin_basis(self.program, &self.method)
     }
 
     fn basis_note(&self) -> Option<String> {

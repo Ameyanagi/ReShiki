@@ -132,46 +132,74 @@ impl Solvation {
             return Ok(());
         }
 
-        let keywords: &[&str] = match program {
-            Program::Gaussian => &["SCRF"],
-            Program::Orca => &["CPCM", "%CPCM", "SMD", "ALPB", "CPCMC", "COSMORS"],
-            Program::Gamess => &["$PCM", "$COSGMS"],
-            Program::Xyz => &[],
+        let conflict = match program {
+            Program::Gaussian => gaussian_route_has_scrf(extra),
+            Program::Orca => extra_has_keyword(
+                extra,
+                '#',
+                &["CPCM", "%CPCM", "SMD", "ALPB", "CPCMC", "COSMORS"],
+            ),
+            Program::Gamess => extra_has_keyword(extra, '!', &["$PCM", "$COSGMS"]),
+            Program::Xyz => false,
         };
-        let comment = match program {
-            Program::Orca => Some('#'),
-            Program::Gamess => Some('!'),
-            _ => None,
-        };
-        if extra
-            .split(['\r', '\n'])
-            .flat_map(|line| {
-                let mut commented = false;
-                line.split('"').step_by(2).map_while(move |segment| {
-                    if commented {
-                        return None;
-                    }
-                    if let Some((code, _)) = comment.and_then(|marker| segment.split_once(marker)) {
-                        commented = true;
-                        return Some(code);
-                    }
-                    Some(segment)
-                })
-            })
-            .flat_map(str::split_ascii_whitespace)
-            .filter_map(|word| word.split(['(', '=', ',']).next())
-            .any(|word| {
-                keywords
-                    .iter()
-                    .any(|keyword| word.eq_ignore_ascii_case(keyword))
-            })
-        {
+        if conflict {
             return Err(Error::Invalid(
                 "Solvation in Extra keywords. Choose Gas phase.".into(),
             ));
         }
         Ok(())
     }
+}
+
+fn gaussian_route_has_scrf(route: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut commented = false;
+    route
+        .split(|c: char| {
+            if commented {
+                return false;
+            }
+            if c == '"' {
+                quoted = !quoted;
+            } else if !quoted {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth = depth.saturating_sub(1),
+                    // Extra keywords are written on one route line.
+                    '!' => commented = true,
+                    _ => return depth == 0 && (c.is_ascii_whitespace() || matches!(c, ',' | '/')),
+                }
+            }
+            false
+        })
+        .filter_map(|item| item.split(['(', '=', '!']).next())
+        .any(|keyword| keyword.eq_ignore_ascii_case("SCRF"))
+}
+
+fn extra_has_keyword(extra: &str, comment: char, keywords: &[&str]) -> bool {
+    extra
+        .split(['\r', '\n'])
+        .flat_map(|line| {
+            let mut commented = false;
+            line.split('"').step_by(2).map_while(move |segment| {
+                if commented {
+                    return None;
+                }
+                if let Some((code, _)) = segment.split_once(comment) {
+                    commented = true;
+                    return Some(code);
+                }
+                Some(segment)
+            })
+        })
+        .flat_map(str::split_ascii_whitespace)
+        .filter_map(|word| word.split(['(', '=', ',']).next())
+        .any(|word| {
+            keywords
+                .iter()
+                .any(|keyword| word.eq_ignore_ascii_case(keyword))
+        })
 }
 
 impl fmt::Display for Solvation {

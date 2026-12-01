@@ -102,25 +102,60 @@ fn validation_messages() {
 }
 
 #[test]
-fn orca_validates_basis_and_dlpno_job() {
+fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
     let frame = water();
     let geometry = geometry(&frame);
     let mut settings = settings(Program::Orca, Job::SinglePoint);
+    settings.method = "HF".into();
     settings.basis.clear();
-    assert_eq!(
-        write(&settings, &geometry, "water", GENERATOR)
-            .unwrap()
-            .warnings,
-        ["No basis set: ORCA needs one in Basis or Extra keywords."]
-    );
-    // A basis given through Extra keywords still writes (Greptile on #1508).
-    settings.extra = "def2-SVP".into();
-    let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
-    assert!(output.main.text.contains("def2-SVP"));
-    settings.extra.clear();
-    settings.method = "B97-3c".into();
-    write(&settings, &geometry, "water", GENERATOR).unwrap();
+    for extra in [
+        "",
+        "TightSCF # def2-SVP",
+        "def2-SVP/C def2/J cc-pVTZ-F12-MP2Fit",
+        "def2-ECP not-def2-SVP def2-SVP-unknown",
+        "%basis Basis \"def2-SVP\" end",
+        "%moinp \"file named def2-SVP old.gbw\"",
+    ] {
+        settings.extra = extra.into();
+        assert_eq!(
+            write(&settings, &geometry, "water", GENERATOR)
+                .unwrap()
+                .warnings,
+            ["Basis is empty: ORCA uses def2-SVP unless Extra keywords set one."],
+            "{extra}"
+        );
+    }
+    for extra in [
+        "def2-SVP",
+        "dEf2-TzVpP",
+        "ma-def2-SV(P)",
+        "CC-pVQZ",
+        "aug-cc-pVTZ",
+        "cc-pVDZ-PP",
+        "6-31+G(d,p)",
+        "6-311++G(3df,3pd)",
+        "STO-3G",
+        "pcseg-2",
+        "TightSCF def2-QZVPD # def2/J",
+    ] {
+        settings.extra = extra.into();
+        let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
+        assert!(
+            output
+                .main
+                .text
+                .lines()
+                .any(|line| line == format!("! HF SP {extra}"))
+        );
+        assert!(output.warnings.is_empty(), "{extra}: {:?}", output.warnings);
+    }
+}
 
+#[test]
+fn orca_validates_the_dlpno_job() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
     settings.method = "DLPNO-CCSD(T)".into();
     settings.basis = "def2-TZVP".into();
     for job in Program::Orca
@@ -131,6 +166,36 @@ fn orca_validates_basis_and_dlpno_job() {
     {
         settings.job = job;
         invalid(&settings, &geometry, "DLPNO: single point only");
+    }
+}
+
+#[test]
+fn gaussian_solvent_conflicts_use_top_level_route_items() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let mut settings = settings(Program::Gaussian, Job::SinglePoint);
+    settings.solvation = Solvation::Smd(Solvent::Water);
+    for extra in [
+        "Opt SCRF=(SMD,Solvent=Water)",
+        "opt,scrf=(smd,solvent=water)",
+        "B3LYP/6-31G(d,p)/sCrF=(SMD,Solvent=Water)",
+        "Opt=(CalcFC,MaxCycles=8)\tSCRF(SMD,Solvent=Water)",
+    ] {
+        settings.extra = extra.into();
+        invalid(
+            &settings,
+            &geometry,
+            "Solvation in Extra keywords. Choose Gas phase.",
+        );
+    }
+    for extra in [
+        "Opt=(CalcFC,MaxCycles=8)/IOp(1/2=3)",
+        "ExtraOption=(Detail=(x,SCRF=Water),y)",
+        "External=\"tools/scrf example\"",
+        "Opt ! SCRF=(SMD,Solvent=Water)",
+    ] {
+        settings.extra = extra.into();
+        write(&settings, &geometry, "water", GENERATOR).unwrap();
     }
 }
 

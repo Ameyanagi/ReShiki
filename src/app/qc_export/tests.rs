@@ -248,6 +248,45 @@ fn composite_methods_hide_basis_until_the_method_changes() {
 }
 
 #[test]
+fn semiempirical_methods_hide_basis_without_losing_the_edit() {
+    let mut app = model_dialog();
+    for (program, method, route, restored) in [
+        (
+            Program::Gaussian,
+            "PM7",
+            "#p PM7 SP\n",
+            "#p HF/Def2TZVP SP\n",
+        ),
+        (
+            Program::Orca,
+            "GFN2-xTB",
+            "! GFN2-xTB SP\n",
+            "! HF def2-TZVP SP\n",
+        ),
+    ] {
+        send(&mut app, Action::Program(program));
+        send(&mut app, Action::BasisPreset("def2-TZVP"));
+        send(&mut app, Action::Field(Field::Method, method.into()));
+        let dialog = app.qc_export.as_ref().unwrap();
+        assert!(dialog.uses_method_basis());
+        assert_eq!(dialog.basis, "def2-TZVP");
+        let output = app.qc_output().unwrap();
+        assert!(output.main.text.contains(route));
+        assert!(
+            output
+                .warnings
+                .iter()
+                .all(|warning| !warning.contains("basis")),
+            "{:?}",
+            output.warnings
+        );
+        send(&mut app, select_method_preset("HF"));
+        assert!(!app.qc_export.as_ref().unwrap().uses_method_basis());
+        assert!(preview(&app).unwrap().contains(restored));
+    }
+}
+
+#[test]
 fn leaving_an_orca_composite_template_supplies_a_basis() {
     let mut app = model_dialog();
     send(&mut app, Action::Program(Program::Orca));

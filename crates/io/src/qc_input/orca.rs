@@ -10,6 +10,84 @@ pub(super) fn maxcore(settings: &Settings) -> u64 {
     u64::from(settings.memory_gb) * 768 / u64::from(settings.cores)
 }
 
+pub(super) fn has_orbital_basis(extra: &str) -> bool {
+    let code = extra.split('#').next().unwrap_or_default();
+    code.split('"')
+        .step_by(2)
+        .flat_map(str::split_ascii_whitespace)
+        .take_while(|keyword| !keyword.starts_with('%'))
+        .any(is_orbital_basis)
+}
+
+fn is_orbital_basis(keyword: &str) -> bool {
+    let upper = keyword.to_ascii_uppercase();
+    let keyword = upper.as_str();
+    if matches!(keyword, "STO-3G" | "3-21G") {
+        return true;
+    }
+    if let Some(name) = keyword.strip_prefix("DEF2-") {
+        return matches!(
+            name,
+            "SV(P)"
+                | "SVP"
+                | "TZVP"
+                | "TZVP(-F)"
+                | "TZVPP"
+                | "QZVP"
+                | "QZVPP"
+                | "SVPD"
+                | "TZVPD"
+                | "TZVPPD"
+                | "QZVPD"
+                | "QZVPPD"
+        );
+    }
+    if let Some(name) = keyword.strip_prefix("MA-DEF2-") {
+        return matches!(
+            name,
+            "SV(P)" | "SVP" | "MSVP" | "TZVP" | "TZVP(-F)" | "TZVPP" | "QZVPP"
+        );
+    }
+    let unaugmented = keyword.strip_prefix("AUG-").unwrap_or(keyword);
+    if let Some(order) = unaugmented.strip_prefix("PCSEG-") {
+        return matches!(order, "0" | "1" | "2" | "3" | "4");
+    }
+    if let Some(size) = ["CC-PV", "CC-PCV", "CC-PWCV"]
+        .into_iter()
+        .find_map(|prefix| unaugmented.strip_prefix(prefix))
+    {
+        let size = size.strip_suffix("-F12").unwrap_or(size);
+        let size = size.strip_suffix("-PP").unwrap_or(size);
+        return matches!(size, "DZ" | "TZ" | "QZ" | "5Z" | "6Z");
+    }
+    let Some(pople) = keyword
+        .strip_prefix("6-311")
+        .or_else(|| keyword.strip_prefix("6-31"))
+    else {
+        return false;
+    };
+    let pople = pople
+        .strip_prefix("++")
+        .or_else(|| pople.strip_prefix('+'))
+        .unwrap_or(pople);
+    matches!(
+        pople,
+        "G" | "G*"
+            | "G**"
+            | "G(D)"
+            | "G(D,P)"
+            | "G(2D)"
+            | "G(2D,P)"
+            | "G(2D,2P)"
+            | "G(2DF)"
+            | "G(2DF,2P)"
+            | "G(2DF,2PD)"
+            | "G(3DF)"
+            | "G(3DF,2P)"
+            | "G(3DF,3PD)"
+    )
+}
+
 fn is_coupled_cluster(base: &str) -> bool {
     ["CCSD", "QCISD", "DLPNO-CCSD"]
         .iter()
@@ -93,7 +171,7 @@ pub(super) fn write(
         None => "",
     });
     let basis = single_line(settings.basis.trim());
-    if !method.composite && !basis.is_empty() {
+    if !method.builtin_basis && !basis.is_empty() {
         let _ = write!(text, " {basis}");
     }
     let extra = single_line(settings.extra.trim());
