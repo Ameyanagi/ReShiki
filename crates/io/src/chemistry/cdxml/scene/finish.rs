@@ -107,6 +107,11 @@ impl CdxmlScene {
                         .get(i)
                         .ok_or(SceneError::Limit)?
                         .implicit_hydrogens,
+                map_origin: if map != 0 {
+                    document::MapOrigin::Imported
+                } else {
+                    Default::default()
+                },
                 map_num: u32::try_from(map).map_err(|_| SceneError::Invalid("Invalid atom map"))?,
                 display: Default::default(),
                 cip_label: None,
@@ -389,6 +394,11 @@ impl CdxmlScene {
                 .ok_or(SceneError::Invalid("Missing generic label atom"))?;
             atom.display.set_variable(Some(label));
             atom.cip_label = None;
+        }
+        for (id, origin) in self.map_origins {
+            if let Some(atom) = document.atom_mut(id).filter(|a| a.map_num != 0) {
+                atom.map_origin = origin;
+            }
         }
         for purpose in [Purpose::Reference, Purpose::Illustration] {
             let ids: Vec<_> = self

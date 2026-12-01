@@ -131,6 +131,8 @@ pub struct CdxmlScene {
     /// after owned circles are excluded from subsequent readers.
     pub objects: Vec<ObjectMapEntry>,
     pub removed_sources: Vec<usize>,
+    #[serde(skip)]
+    pub(crate) map_origins: Vec<(u64, crate::document::MapOrigin)>,
     /// Purposes ReShiki wrote, with the atom or arrow each applies to.
     #[serde(skip)]
     pub purposes: Vec<(crate::purpose::Purpose, u64)>,
@@ -563,6 +565,28 @@ pub fn assemble_cdxml(prepared: &PreparedCdxml) -> Result<CdxmlScene> {
     restore_abbreviation_presentations(prepared, root, &reader, &mut base)?;
     let mut scene = scene_result(prepared, base, objects, removed, &source_by_index)?;
     scene.purposes = purposes;
+    let marked: HashMap<_, _> = nodes
+        .iter()
+        .filter(|n| n.has_tag_name("n"))
+        .filter_map(|n| {
+            use crate::document::MapOrigin;
+            let origin = match n.attribute(crate::exchange::MAP_ORIGIN)? {
+                "automatic" => MapOrigin::Automatic,
+                "user" => MapOrigin::User,
+                "imported" => MapOrigin::Imported,
+                "unspecified" => MapOrigin::Unspecified,
+                _ => return None,
+            };
+            Some((n.attribute("id")?.parse::<u32>().ok()?, origin))
+        })
+        .collect();
+    scene.map_origins = prepared
+        .fragments
+        .iter()
+        .flat_map(|f| &f.atom_ids)
+        .zip(&prepared.molecule.ids)
+        .filter_map(|(file, &id)| Some((id, *marked.get(file)?)))
+        .collect();
     if !hidden.is_empty() {
         scene.notices.push(HIDDEN_DRAWING_NOTICE.into());
     }
@@ -1263,6 +1287,7 @@ fn scene_result(
                     .ok_or(SceneError::Limit)
             })
             .collect::<Result<_>>()?,
+        map_origins: Vec::new(),
         purposes: Vec::new(),
     })
 }

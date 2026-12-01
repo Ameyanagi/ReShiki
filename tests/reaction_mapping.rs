@@ -768,7 +768,13 @@ async fn aromatic_kekule_mapping_uses_adjacent_anchors_without_repainting_the_gr
         if before.map_num != 0 {
             assert_eq!(after.map_num, before.map_num);
         }
+        if before.map_num == 0 {
+            assert_eq!(after.map_origin, reshiki::document::MapOrigin::Automatic);
+        } else {
+            assert_eq!(after.map_origin, before.map_origin);
+        }
         after.map_num = before.map_num;
+        after.map_origin = before.map_origin;
     }
     assert_eq!(mapped.bonds, original.bonds);
     assert_eq!(restored_maps, original);
@@ -815,6 +821,10 @@ async fn reaction_centre(smiles: &str) -> (mapping::Proposal, [Pairs; 3]) {
 fn centre(doc: &Document) -> (mapping::Proposal, [Pairs; 3]) {
     let proposal = mapping::propose(doc, doc.reactions[0].arrow, Budget::default()).unwrap();
     assert!(proposal.complete);
+    let changes = changes_for(doc, &proposal);
+    (proposal, changes)
+}
+fn changes_for(doc: &Document, proposal: &mapping::Proposal) -> [Pairs; 3] {
     let reactants = side(doc, Role::Reactant);
     let products = side(doc, Role::Product);
     let position = |id: u64| reactants.iter().position(|r| *r == id);
@@ -854,7 +864,7 @@ fn centre(doc: &Document) -> (mapping::Proposal, [Pairs; 3]) {
             }
         }
     }
-    (proposal, [formed, broken, reordered])
+    [formed, broken, reordered]
 }
 fn pairs<const N: usize>(list: [(usize, usize); N]) -> Pairs {
     list.into_iter().collect()
@@ -868,7 +878,9 @@ async fn diels_alder_moves_the_double_bond_to_the_inner_diene_carbons() {
         "C=CC=C.C=C>>C1CC=CCC1",
         "C=CC=C.C=CC(=O)OC>>COC(=O)C1CC=CCC1",
     ] {
-        let (_, [formed, broken, reordered]) = reaction_centre(smiles).await;
+        let (proposal, [formed, broken, reordered]) = reaction_centre(smiles).await;
+
+        assert!(proposal.multiple_best);
         assert!(
             [pairs([(0, 4), (3, 5)]), pairs([(0, 5), (3, 4)])].contains(&formed),
             "{smiles}: formed {formed:?}"
@@ -897,6 +909,7 @@ async fn esterification_keeps_the_carbonyl_and_joins_acyl_carbon_to_oxygen() {
     assert_eq!(formed, pairs([(1, 4)]));
     assert_eq!(broken, pairs([(1, 3)]));
     assert_eq!(reordered, Pairs::new());
+
     // Fischer: the carbonyl stays and one C–O bond swaps. Which oxygen leaves
     // as water is a true graph tie (only ¹⁸O labelling tells), so the map asks
     // for review.
@@ -972,4 +985,388 @@ async fn reducing_several_triple_bonds_maps_within_the_default_budget() {
     assert_eq!(broken, Pairs::new());
     // Only the last molecule's three triple bonds change.
     assert_eq!(reordered, pairs([(32, 33), (34, 35), (36, 37)]));
+}
+
+#[tokio::test]
+async fn claisen_and_six_pi_ring_closure_shift_all_pi_bonds() {
+    let (p, edits) = reaction_centre("C=CCOC=C>>C=CCCC=O").await;
+    assert!(!p.multiple_best);
+    assert_eq!(
+        edits,
+        [
+            pairs([(0, 5)]),
+            pairs([(2, 3)]),
+            pairs([(0, 1), (1, 2), (3, 4), (4, 5)])
+        ]
+    );
+    let (p, edits) = reaction_centre("C=CC=CC=C>>C1C=CC=CC1").await;
+    assert!(p.multiple_best);
+    assert_eq!(
+        edits,
+        [
+            pairs([(0, 5)]),
+            pairs([]),
+            pairs([(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pin_distinguishes_degenerate_cope_from_unchanged_hexadiene() {
+    let doc = import("C=CCCC=C>>C=CCCC=C").await;
+    let (unmarked, edits) = centre(&doc);
+    assert!(unmarked.multiple_best);
+    assert_eq!(edits, [pairs([]), pairs([]), pairs([])]);
+    assert_eq!(centre(&doc).0.pairs, unmarked.pairs);
+    let (left, right) = (side(&doc, Role::Reactant), side(&doc, Role::Product));
+    let anchored = mapping::remap(
+        &doc,
+        doc.reactions[0].arrow,
+        &[(left[2], right[0])],
+        Budget::default(),
+    )
+    .unwrap();
+    assert!(!anchored.multiple_best);
+    assert_eq!(
+        changes_for(&doc, &anchored),
+        [
+            pairs([(0, 5)]),
+            pairs([(2, 3)]),
+            pairs([(0, 1), (1, 2), (3, 4), (4, 5)])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_undrawn_hydrogen_completes_the_five_atom_diene_and_ene_paths() {
+    // Mark one endpoint to distinguish the [1,5]-H shift from simply reading
+    // the same pentadiene from the other end. The inner double bond is Z.
+    let doc = import(r"C=C/C=C\C>>C/C=C\C=C").await;
+    let (left, right) = (side(&doc, Role::Reactant), side(&doc, Role::Product));
+    let p = mapping::remap(
+        &doc,
+        doc.reactions[0].arrow,
+        &[(left[0], right[0])],
+        Budget::default(),
+    )
+    .unwrap();
+    assert!(p.complete && !p.multiple_best);
+    assert_eq!(p.score.property_delta, 2);
+    assert_eq!(
+        changes_for(&doc, &p),
+        [
+            pairs([]),
+            pairs([]),
+            pairs([(0, 1), (1, 2), (2, 3), (3, 4)])
+        ]
+    );
+    let (p, [formed, broken, reordered]) = reaction_centre("C=CC.C=C>>C=CCCC").await;
+    assert!(p.multiple_best);
+    assert_eq!(p.score.property_delta, 2);
+    assert!([pairs([(0, 3)]), pairs([(0, 4)])].contains(&formed));
+    assert_eq!(broken, pairs([]));
+    assert_eq!(reordered, pairs([(0, 1), (1, 2), (3, 4)]));
+}
+
+#[tokio::test]
+async fn an_explicit_isotope_can_close_the_same_six_electron_path() {
+    let doc = import(r"C=C/C=C\C[2H]>>[2H]C/C=C\C=C").await;
+    let (left, right) = (side(&doc, Role::Reactant), side(&doc, Role::Product));
+    let p = mapping::remap(
+        &doc,
+        doc.reactions[0].arrow,
+        &[(left[0], right[1])],
+        Budget::default(),
+    )
+    .unwrap();
+    assert!(p.complete && !p.multiple_best);
+    assert!(p.pairs.contains(&(left[5], right[0])));
+    assert_eq!(
+        changes_for(&doc, &p),
+        [
+            pairs([(0, 5)]),
+            pairs([(4, 5)]),
+            pairs([(0, 1), (1, 2), (2, 3), (3, 4)])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn methyl_chloride_substitution_stays_noncyclic() {
+    let (p, edits) = reaction_centre("CCl.[OH-]>>CO.[Cl-]").await;
+    assert!(!p.multiple_best);
+    assert_eq!(edits, [pairs([(0, 2)]), pairs([(0, 1)]), pairs([])]);
+}
+
+#[tokio::test]
+async fn imported_anchors_and_a_new_pin_break_only_the_symmetries_they_select() {
+    let doc = import("[CH2:41]1CCCCC1>>[CH:41]1=CCCCC1").await;
+    let (l, r) = (side(&doc, Role::Reactant), side(&doc, Role::Product));
+    let arrow = doc.reactions[0].arrow;
+    let full = mapping::propose(&doc, arrow, Budget::default())
+        .unwrap()
+        .apply(&doc, true)
+        .unwrap();
+    assert!(
+        full.atom(l[0]).unwrap().map_origin.pinned()
+            && full.atom(r[0]).unwrap().map_origin.pinned()
+    );
+    let one = mapping::remap(&full, arrow, &[], Budget::default()).unwrap();
+    assert!(one.complete && one.multiple_best && one.pairs.contains(&(l[0], r[0])));
+    let two = mapping::remap(&full, arrow, &[(l[1], r[5])], Budget::default()).unwrap();
+    assert!(two.complete && !two.multiple_best);
+    assert!(two.pairs.contains(&(l[1], r[5])));
+    assert_eq!(two.number(r[0]), Some(41));
+}
+
+#[tokio::test]
+async fn aromatic_claisen_bonds_the_allyl_gamma_carbon_to_an_ortho_carbon() {
+    for substrate in ["C=CCOc1ccccc1", "C=CCOC1=CC=CC=C1"] {
+        for product in ["C=CCC1C=CC=CC1=O", "C=CCc1ccccc1O", "C=CCC1=CC=CC=C1O"] {
+            let (p, [formed, broken, _]) =
+                reaction_centre(&format!("{substrate}>>{product}")).await;
+            assert!(
+                [pairs([(0, 5)]), pairs([(0, 9)])].contains(&formed),
+                "{product} {formed:?}"
+            );
+            assert_eq!(broken, pairs([(2, 3)]));
+            assert!(p.multiple_best, "equivalent ortho positions");
+        }
+    }
+}
+
+#[tokio::test]
+async fn corrective_pins_after_exchange_preserve_provenance() {
+    use reshiki::document::MapOrigin;
+    let doc = import("C=CCOC=C>>C=CCCC=O").await;
+    let (left, right) = (side(&doc, Role::Reactant), side(&doc, Role::Product));
+    let mut wrong = doc.clone();
+    for (i, j) in [0, 1, 2, 5, 4, 3].into_iter().enumerate() {
+        for id in [left[i], right[j]] {
+            let atom = wrong.atom_mut(id).unwrap();
+            atom.map_num = i as u32 + 1;
+            atom.map_origin = MapOrigin::Automatic;
+        }
+    }
+    for format in ["cdxml", "rxn", "rsmi", "foreign cdxml"] {
+        let wire = if format == "foreign cdxml" {
+            "cdxml"
+        } else {
+            format
+        };
+        let mut data = output(wrong.clone(), wire).await;
+        if format == "foreign cdxml" {
+            data = data.replace("ReShikiMapOrigin", "ForeignMapOrigin");
+        }
+        let back = LocalEngine::default()
+            .execute(Request::import(wire, &data))
+            .await
+            .unwrap()
+            .document
+            .unwrap();
+        let arrow = back.reactions[0].arrow;
+        // Identify the ether’s allylic carbon and the product alkene terminus, independent
+        // of the atom order the exchange writer chose.
+        let terminal = |id| {
+            back.bonds
+                .iter()
+                .filter(|b| b.a == id || b.b == id)
+                .map(|b| b.order)
+                .collect::<Vec<_>>()
+                == [2]
+                && back.atom(id).unwrap().element == "C"
+        };
+        let ether = side(&back, Role::Reactant);
+        let oxygen = ether
+            .iter()
+            .copied()
+            .find(|&id| back.atom(id).unwrap().element == "O")
+            .unwrap();
+        let allylic = back
+            .bonds
+            .iter()
+            .filter(|b| b.a == oxygen || b.b == oxygen)
+            .map(|b| if b.a == oxygen { b.b } else { b.a })
+            .find(|&id| {
+                !back
+                    .bonds
+                    .iter()
+                    .any(|b| b.order == 2 && (b.a == id || b.b == id))
+            })
+            .unwrap();
+        let end = side(&back, Role::Product)
+            .into_iter()
+            .find(|&id| terminal(id))
+            .unwrap();
+        let pins = [(allylic, end)];
+        assert!(
+            back.atoms.iter().all(|a| a.map_num != 0
+                && a.map_origin
+                    == if format == "cdxml" {
+                        MapOrigin::Automatic
+                    } else {
+                        MapOrigin::Imported
+                    }),
+            "{format}"
+        );
+        let proposed = mapping::remap(&back, arrow, &pins, Budget::default());
+        let p = if format == "cdxml" {
+            proposed.unwrap()
+        } else {
+            let error = proposed.unwrap_err();
+            assert!(error.to_string().starts_with("Replace imported"));
+            let mapping::RemapError::ReplaceImportedMaps(numbers) = error else {
+                panic!("{format}")
+            };
+            assert_eq!(numbers.len(), 2);
+            mapping::remap_replacing_imported(&back, arrow, &pins, &numbers, Budget::default())
+                .unwrap()
+        };
+        assert!(p.complete && !p.multiple_best && p.pairs.contains(&pins[0]));
+        let fixed = p.apply(&back, false).unwrap();
+        assert_eq!(fixed.atom(allylic).unwrap().map_origin, MapOrigin::User);
+        assert_eq!(fixed.atom(end).unwrap().map_origin, MapOrigin::User);
+        for atom in &back.atoms {
+            if atom.map_origin == MapOrigin::Imported
+                && ![
+                    back.atom(allylic).unwrap().map_num,
+                    back.atom(end).unwrap().map_num,
+                ]
+                .contains(&atom.map_num)
+            {
+                assert_eq!(fixed.atom(atom.id), Some(atom));
+            }
+        }
+        if format == "cdxml" {
+            let data = output(fixed, "cdxml").await;
+            let reopened = LocalEngine::default()
+                .execute(Request::import("cdxml", &data))
+                .await
+                .unwrap()
+                .document
+                .unwrap();
+            assert_eq!(
+                reopened
+                    .atoms
+                    .iter()
+                    .filter(|a| a.map_origin == MapOrigin::User)
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn large_polyenes_complete_within_the_default_mapping_budget() {
+    for (name, smiles) in [
+        (
+            "beta-carotene",
+            "CC1=C(C(CCC1)(C)C)C=CC(=CC=CC(=CC=CC=C(C)C=CC=C(C)C=CC2=C(CCCC2(C)C)C)C)C.C=C>>CC1=C(C(CCC1)(C)C)C=CC(=CC=CC(=CC=CC=C(C)C=CC=C(C)C=CC2=C(CCCC2(C)C)C)C)C.C=C",
+        ),
+        (
+            "C21 terpene Claisen",
+            "CC(C)=CCCC(C)=CCCC(C)=CCCC(C)=CCOC=C>>CC(C)=CCCC(C)=CCCC(C)=CCCC(C)(C=C)CC=O",
+        ),
+        (
+            "squalene Diels-Alder",
+            "CC(C)=CCCC(C)=CCCC(C)=CCCC=C(C)CCC=C(C)CCC=C(C)C.C=CC=C.C=C>>CC(C)=CCCC(C)=CCCC(C)=CCCC=C(C)CCC=C(C)CCC=C(C)C.C1CC=CCC1",
+        ),
+    ] {
+        let doc = import(smiles).await;
+        let p = mapping::propose(&doc, doc.reactions[0].arrow, Budget::default()).unwrap();
+        println!("{name}: {} states", p.states);
+        assert!(p.complete);
+    }
+}
+
+#[tokio::test]
+async fn claisen_follows_the_allyl_gamma_carbon_into_fused_and_heteroaromatic_systems() {
+    for (smiles, ortho) in [
+        ("C=CCOc1ccc2ccccc2c1>>C=CCc1c(O)ccc2ccccc12", 13),
+        ("C=CCOC1=CC=C2C=CC=CC2=C1>>C=CCC1=C(O)C=CC2=CC=CC=C12", 13),
+        ("C=CCOc1ccc2ccccc2c1>>C=CCC1C(=O)C=Cc2ccccc21", 13),
+        ("C=CCOc1ccccn1>>C=CCN1C=CC=CC1=O", 9),
+        ("C=CCOc1cccnc1>>C=CCc1ncccc1O", 9),
+        ("C=CCOc1cccnc1>>C=CCc1c(O)cncc1", 5),
+        ("C=CCOc1ccsc1>>C=CCc1sccc1O", 8),
+    ] {
+        let (_, [formed, broken, _]) = reaction_centre(smiles).await;
+        assert_eq!(formed, pairs([(0, ortho)]), "{smiles}");
+        assert_eq!(broken, pairs([(2, 3)]), "{smiles}");
+    }
+}
+
+#[tokio::test]
+async fn edited_unsupported_aromatic_system_requires_mapping_review() {
+    // Rearomatization across the two beta carbons of thiophene needs a
+    // charge-separated form. Never accept a [1,3] map there silently.
+    let (p, [formed, _, _]) = reaction_centre("C=CCOc1ccsc1>>C=CCc1c(O)csc1").await;
+    assert!(formed == pairs([(0, 5)]) || p.multiple_best);
+
+    // Number every atom so there cannot be a genuine second optimum. The
+    // protonated ring is unsupported and the new C–C bond touches it.
+    let mut doc = import("C=CCOc1ccc[nH+]c1>>C=CCc1[nH+]cccc1O").await;
+    let left = side(&doc, Role::Reactant);
+    let right = side(&doc, Role::Product);
+    for (i, j) in [0, 1, 2, 9, 8, 7, 6, 5, 4, 3].into_iter().enumerate() {
+        for id in [left[i], right[j]] {
+            doc.atom_mut(id).unwrap().map_num = i as u32 + 1;
+        }
+    }
+    let p = mapping::propose(&doc, doc.reactions[0].arrow, Budget::default()).unwrap();
+    assert!(p.complete && p.multiple_best);
+    assert!(p.apply(&doc, false).is_err());
+    let (p, _) = reaction_centre(concat!(
+        "[CH3:1][CH2:2][OH:3].[nH+:4]1[cH:5][cH:6][cH:7][cH:8][cH:9]1",
+        ">>[CH3:1][CH:2]=[O:3].[nH+:4]1[cH:5][cH:6][cH:7][cH:8][cH:9]1"
+    ))
+    .await;
+    assert!(
+        !p.multiple_best,
+        "an unchanged aromatic spectator does not require review"
+    );
+}
+
+#[tokio::test]
+async fn aromatic_charge_changes_keep_the_unique_map_applicable() {
+    for smiles in [
+        "Cc1cccnc1.CI>>Cc1ccc[n+](C)c1.[I-]",
+        "Cc1cccnc1.CI>>Cc1ccc[n+](C)c1",
+        "Cc1cccnc1.Cl>>Cc1ccc[nH+]c1.[Cl-]",
+        "Cc1cccnc1>>Cc1ccc[nH+]c1",
+        "Cc1cccnc1>>Cc1ccc[n+]([O-])c1",
+        "Cn1ccnc1.CI>>Cn1cc[n+](C)c1.[I-]",
+    ] {
+        let doc = import(smiles).await;
+        let p = mapping::propose(&doc, doc.reactions[0].arrow, Budget::default()).unwrap();
+        assert!(p.complete && !p.multiple_best, "{smiles}");
+        p.apply(&doc, false).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn unbalanced_pyrene_suzuki_does_not_require_resonance_review() {
+    // Two adjacent anchors on each ring distinguish its orientations. Pyrene
+    // and phenyl give 12 Kekulé combinations per side, 144 across this step.
+    let pyrene_tail = "[cH:2]c2ccc3cccc4ccc(c1)c2c34";
+    let phenyl = "[c:3]5[cH:4]cccc5";
+    let smiles = format!("Br[c:1]1{pyrene_tail}.OB(O){phenyl}>>[c:1]1(-{phenyl}){pyrene_tail}");
+    let (p, [formed, _, _]) = reaction_centre(&smiles).await;
+    assert_eq!(formed, pairs([(1, 20)]));
+    assert!(p.unmatched_reactants > 0 && !p.multiple_best);
+}
+
+#[tokio::test]
+async fn aza_and_thia_claisen_map_the_allyl_gamma_carbon_to_ortho() {
+    for (smiles, ortho) in [
+        ("C=CCNc1ccccc1C>>C=CCc1cccc(C)c1N", 5),
+        ("C=CCSc1ccccc1C>>C=CCc1cccc(C)c1S", 5),
+        ("C=CCN(C)c1ccccc1C>>C=CCc1cccc(C)c1NC", 6),
+    ] {
+        let (p, [formed, broken, _]) = reaction_centre(smiles).await;
+        assert_eq!(formed, pairs([(0, ortho)]), "{smiles}");
+        assert_eq!(broken, pairs([(2, 3)]), "{smiles}");
+        assert!(!p.multiple_best, "{smiles}");
+    }
 }

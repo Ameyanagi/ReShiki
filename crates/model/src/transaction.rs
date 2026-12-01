@@ -51,6 +51,7 @@ pub fn chemistry_changed(before: &Document, after: &Document) -> bool {
 /// decision. Borrowed views avoid cloning strings and presentation payloads.
 fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
     let Atom {
+        map_origin: _,
         display: _,
         cip_label: _,
         steroid_label: _,

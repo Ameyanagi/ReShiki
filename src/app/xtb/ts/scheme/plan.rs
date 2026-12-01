@@ -718,6 +718,7 @@ impl Plan {
         let mut copy = species.calculation.clone();
         for atom in &mut copy.atoms {
             atom.map_num = 0;
+            atom.map_origin = Default::default();
         }
         *copy_number = copy_number
             .checked_add(1)

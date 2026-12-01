@@ -993,7 +993,10 @@ explains how the crates and modules fit together.
 - `crates/model/src/reaction_cleanup.rs`: Clean up reaction
 - `crates/model/src/reaction_colors.rs`: Color a reaction by origin
 - `crates/model/src/reaction_mapping.rs`: Chemical atom correspondence, independent of printed custom atom numbers.
+- `crates/model/src/reaction_mapping/remapping.rs`: Propagate a corrected map along the existing pairs in neighboring steps.
 - `crates/model/src/reaction_mapping/search.rs`: Bounded maximum-cardinality graph matching.
+- `crates/model/src/reaction_mapping/search/six_center_cycle.rs`: Recognition of a single six-electron redistribution in a complete atom map.
+- `crates/model/src/reaction_mapping/search/six_center_cycle/aromatic.rs`: Valence-preserving Kekulé forms of the aromatic systems involved in a map.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.

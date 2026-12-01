@@ -1919,6 +1919,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         stereo,
         stereo_group,
         map_num,
+        map_origin,
         label_h: _,
         text_style,
         purpose,
@@ -1942,6 +1943,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         && *stereo == b.stereo
         && *stereo_group == b.stereo_group
         && *map_num == b.map_num
+        && *map_origin == b.map_origin
         && *text_style == b.text_style
         && *purpose == b.purpose
 }
