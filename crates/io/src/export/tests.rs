@@ -297,6 +297,84 @@ fn steroid_alpha_beta_figure_exports_share_the_canvas_labels() {
 }
 
 #[test]
+fn repeat_label_svg_matches_legacy_baseline_with_fallback_fonts() {
+    use resvg::usvg::{Group, Node, Text};
+
+    fn repeat_label(group: &Group) -> Option<&Text> {
+        group.children().iter().find_map(|node| match node {
+            Node::Text(text) if text.chunks().iter().any(|chunk| chunk.text() == "n") => {
+                Some(text.as_ref())
+            }
+            Node::Group(group) => repeat_label(group),
+            _ => None,
+        })
+    }
+
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../../tests/fixtures/chemdraw-generic-export-boundaries/dashed-semantic-bracket.rsk"
+    ))
+    .unwrap();
+    let top_y = doc.generic.repeats[0].label_position(&doc).unwrap().y;
+    // The two-family lists resolve to bundled faces with different ascents, so
+    // they discriminate even on hosts without the Microsoft core fonts.
+    for family in [
+        "monospace",
+        "ReShiki test unavailable family",
+        "ReShiki test unavailable family, Arial",
+        "ReShiki test unavailable family, ReShiki Symbols",
+    ] {
+        doc.drawing_style.font_family = family.into();
+        let svg = drawing(&doc, "svg").unwrap();
+        let svg = String::from_utf8(svg).unwrap();
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let label = xml
+            .descendants()
+            .find(|node| node.has_tag_name("text") && node.text() == Some("n"))
+            .unwrap();
+        assert_eq!(label.attribute("font-family"), Some(family));
+        assert!(label.attribute("dominant-baseline").is_none());
+        let svg_y: f32 = label.attribute("y").unwrap().parse().unwrap();
+
+        let mut legacy_svg = svg.clone();
+        legacy_svg.replace_range(
+            label.attribute_node("y").unwrap().range(),
+            &format!("y=\"{top_y}\" dominant-baseline=\"text-before-edge\""),
+        );
+        let legacy = parse_svg(legacy_svg).unwrap();
+        let tree = parse_svg(svg).unwrap();
+        // usvg picks the face before applying the baseline, so a missing face
+        // drops the label from both trees alike. Only bare `monospace` may lack
+        // a face (a CI image without the Microsoft core fonts).
+        let label = repeat_label(tree.root());
+        let Some(legacy_label) = repeat_label(legacy.root()) else {
+            assert!(
+                label.is_none(),
+                "{family}: only the legacy label was dropped"
+            );
+            assert_eq!(family, "monospace", "{family}: no face resolved");
+            continue;
+        };
+        let label = label.unwrap_or_else(|| panic!("{family}: only the new label was dropped"));
+        let glyph = &legacy_label.layouted()[0].positioned_glyphs[0];
+        assert_eq!(glyph.text, "n");
+        // At text-before-edge, usvg adds the selected face's ascent to top_y.
+        // The untransformed glyph baseline is in the SVG's user units.
+        let expected_y = glyph.transform().ty;
+        assert!(
+            (svg_y - expected_y).abs() < 0.001,
+            "{family}: SVG y={svg_y}, expected {expected_y}"
+        );
+
+        let ink_top = label.abs_stroke_bounding_box().top();
+        let legacy_ink_top = legacy_label.abs_stroke_bounding_box().top();
+        assert!(
+            (ink_top - legacy_ink_top).abs() < 0.001,
+            "{family}: rendered top={ink_top}, expected {legacy_ink_top}"
+        );
+    }
+}
+
+#[test]
 fn missing_named_family_keeps_text_in_svg_tree_and_raster_export() {
     let mut db = resvg::usvg::fontdb::Database::new();
     for bytes in [

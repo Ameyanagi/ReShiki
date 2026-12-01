@@ -937,6 +937,63 @@ fn free_text_labels_render_formula_scripts_in_svg() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn atom_scripts_use_their_emitted_size_for_svg_baseline() -> Result<(), String> {
+    let mut doc = Document::default();
+    let id = doc.add_atom("H", Point::new(20., 30.));
+    doc.atom_mut(id).ok_or("Atom")?.isotope = 2;
+    doc.drawing_style.hydrogen_isotopes = crate::style::HydrogenIsotopes::MassNumbers;
+    let style = doc.drawing_style.text_style();
+    let primitives = atom_label_runs(doc.atom(id).unwrap(), &doc);
+    let before = doc.clone();
+    let svg = svg(&doc);
+    let xml = roxmltree::Document::parse(&svg).map_err(|e| e.to_string())?;
+    let exported: Vec<_> = xml
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|node| {
+            Ok::<_, String>((
+                node.text().ok_or("Text content")?.to_owned(),
+                node.attribute("y")
+                    .ok_or("y")?
+                    .parse::<f32>()
+                    .map_err(|e| e.to_string())?,
+                node.attribute("font-size")
+                    .ok_or("font-size")?
+                    .parse::<f32>()
+                    .map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect::<Result<_, _>>()?;
+    assert_eq!(exported.len(), primitives.len(), "{svg}");
+    let full_ascent = crate::style::text_ascent(&style);
+    for ((text, svg_y, _svg_size), primitive) in exported.iter().zip(&primitives) {
+        let Primitive::Text {
+            position,
+            size,
+            style: p_style,
+            ..
+        } = primitive
+        else {
+            continue;
+        };
+        let expected_ascent = if p_style.size() > 0.0 {
+            full_ascent * size / p_style.size()
+        } else {
+            full_ascent
+        };
+        let expected_y = position.y + expected_ascent;
+        assert!(
+            (svg_y - expected_y).abs() < 0.001,
+            "'{text}': SVG y={svg_y}, expected={expected_y} (position.y={}, ascent={expected_ascent}, size={size}, style.size={})",
+            position.y,
+            p_style.size(),
+        );
+    }
+    assert_eq!(doc, before);
+    Ok(())
+}
+
+#[test]
 fn all_normal_free_labels_keep_their_existing_primitive() -> Result<(), String> {
     let mut source = Document::default();
     let id = source.add_atom("C", Point::new(20., 30.));

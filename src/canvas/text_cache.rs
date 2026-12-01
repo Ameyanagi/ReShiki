@@ -303,8 +303,8 @@ fn outline_with_glyphs(
     crate::web::text_drawn(text);
     let t = canvas_text(text, size, zoom, color, style);
     // Iced centers its font metrics within line height, whereas
-    // SVG's text-before-edge uses the font ascent. Align actual ink
-    // to our shared font metrics so screen and export agree.
+    // exported SVG uses the font ascent on an alphabetic baseline.
+    // Align actual ink to our shared font metrics so screen and export agree.
     let mut paths = Vec::new();
     let mut pictures = Vec::new();
     glyphs.unwrap_or(&mut glyphs::Glyphs::default()).draw(

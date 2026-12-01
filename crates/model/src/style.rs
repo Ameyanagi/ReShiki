@@ -1,5 +1,6 @@
 //! Default ACS structure settings, shared with the exchange worker.
 pub mod units;
+use resvg::usvg::{self, fontdb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -343,13 +344,18 @@ pub fn text_width(text: &str, size: f32) -> f32 {
 }
 
 pub fn text_ascent(style: &crate::typography::TextStyle) -> f32 {
-    use resvg::usvg::fontdb::{Family, Query};
+    text_ascent_ratio(style) * style.size()
+}
+
+fn text_ascent_ratio(style: &crate::typography::TextStyle) -> f32 {
+    use fontdb::{Family, Query};
     let fonts = fonts();
+    let weight = fontdb::Weight(if style.bold { 700 } else { 400 });
     fonts
         .db
         .query(&Query {
             families: &[Family::Name(&style.family), Family::SansSerif],
-            weight: resvg::usvg::fontdb::Weight(if style.bold { 700 } else { 400 }),
+            weight,
             style: if style.italic {
                 resvg::usvg::fontdb::Style::Italic
             } else {
@@ -358,14 +364,64 @@ pub fn text_ascent(style: &crate::typography::TextStyle) -> f32 {
             ..Query::default()
         })
         .or_else(|| glyph_face('N', style, &fonts))
-        .and_then(|id| {
-            fonts.db.with_face_data(id, |bytes, index| {
-                let face = font::face(bytes, index, if style.bold { 700 } else { 400 })?;
-                Some(face.ascender() as f32 / face.units_per_em() as f32 * style.size())
-            })
-        })
-        .flatten()
-        .unwrap_or(style.size() * 0.9)
+        .and_then(|id| ascent_ratio(&fonts.db, id, weight.0))
+        .unwrap_or(0.9)
+}
+
+fn ascent_ratio(db: &fontdb::Database, id: fontdb::ID, weight: u16) -> Option<f32> {
+    db.with_face_data(id, |bytes, index| {
+        let face = font::face(bytes, index, weight)?;
+        Some(face.ascender() as f32 / face.units_per_em() as f32)
+    })
+    .flatten()
+}
+
+/// Resolve SVG text the same way for baseline measurements and vector or raster export.
+pub fn svg_font_resolver() -> usvg::FontResolver<'static> {
+    usvg::FontResolver {
+        select_font: Box::new(select_svg_font),
+        select_fallback: usvg::FontResolver::default_fallback_selector(),
+    }
+}
+
+fn select_svg_font(font: &usvg::Font, db: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+    static SELECT_DEFAULT: LazyLock<usvg::FontSelectionFn<'static>> =
+        LazyLock::new(usvg::FontResolver::default_font_selector);
+    SELECT_DEFAULT(font, db).or_else(|| {
+        let family = font.families().iter().find_map(|family| match family {
+            usvg::FontFamily::Named(name) => Some(name.as_str()),
+            _ => None,
+        })?;
+        // usvg selects the base face before it exposes characters;
+        // its default glyph fallback handles the rest of the span.
+        resolve_font(
+            db,
+            family,
+            fontdb::Weight(font.weight()),
+            font.style().into(),
+            'N',
+        )
+    })
+}
+
+pub(crate) fn svg_ascent_ratio(style: &crate::typography::TextStyle) -> f32 {
+    static DEFAULT_FAMILY: LazyLock<String> =
+        LazyLock::new(|| usvg::Options::default().font_family);
+    let font = usvg::Font::from_svg_family(
+        &style.family,
+        &DEFAULT_FAMILY,
+        if style.italic {
+            usvg::FontStyle::Italic
+        } else {
+            usvg::FontStyle::Normal
+        },
+        usvg::FontStretch::Normal,
+        if style.bold { 700 } else { 400 },
+    );
+    let mut db = fontdb();
+    select_svg_font(&font, &mut db)
+        .and_then(|id| ascent_ratio(&db, id, font.weight()))
+        .unwrap_or_else(|| text_ascent_ratio(style))
 }
 
 pub fn styled_text_width(text: &str, size: f32, style: &crate::typography::TextStyle) -> f32 {

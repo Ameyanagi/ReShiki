@@ -1,6 +1,7 @@
 //! SVG serialization of the scene primitives.
 
 use super::{Document, Primitive, STYLE, bounds};
+use std::{cell::RefCell, collections::HashMap};
 
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -40,6 +41,7 @@ pub(super) fn render_svg(
         lo,
         hi,
         gradients: Default::default(),
+        font_ascents: Default::default(),
     };
     let mut content = String::new();
     push_svg(&mut content, drawing, &frame, &mut 0);
@@ -68,6 +70,7 @@ pub(super) fn render_part_on(
         lo,
         hi,
         gradients: Default::default(),
+        font_ascents: Default::default(),
     };
     let mut s = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {width} {height}\" width=\"{width}\" height=\"{height}\">",
@@ -88,6 +91,8 @@ struct Frame {
     hi: super::Point,
     /// Serial for gradient, clip and filter IDs.
     gradients: std::cell::Cell<usize>,
+    /// Ascent per em by CSS family, bold and italic, shared by text and halos.
+    font_ascents: RefCell<HashMap<(String, bool, bool), f32>>,
 }
 
 /// A gradient definition in drawing units with exact stop colors, and its ID.
@@ -288,7 +293,7 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
             }
             Primitive::Halo { radius, primitives } => {
                 if let Some([r, g, b]) = frame.paper {
-                    push_halo(s, &primitives, radius, &format!("rgb({r},{g},{b})"));
+                    push_halo(s, &primitives, radius, &format!("rgb({r},{g},{b})"), frame);
                 } else {
                     knockout(s, &primitives, radius, frame, halos, None);
                 }
@@ -693,6 +698,7 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
                     size,
                     &style,
                     &format!("fill=\"rgb({r},{g},{b})\""),
+                    frame,
                 );
             }
         }
@@ -726,7 +732,7 @@ fn knockout(
     if let Some(clip) = clip {
         mask.push_str(&format!("<g clip-path=\"url(#{clip})\">"));
     }
-    push_halo(&mut mask, primitives, radius, "black");
+    push_halo(&mut mask, primitives, radius, "black", frame);
     if clip.is_some() {
         mask.push_str("</g>");
     }
@@ -759,12 +765,27 @@ fn push_text(
     size: f32,
     style: &crate::typography::TextStyle,
     paint: &str,
+    frame: &Frame,
 ) {
-    s.push_str(&format!("<text xml:space=\"preserve\" x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" text-decoration=\"{}\" {paint} dominant-baseline=\"text-before-edge\">{}</text>",position.x,position.y,escape(&style.family),if style.bold {"bold"} else {"normal"},if style.italic {"italic"} else {"normal"},if style.underline {"underline"} else {"none"},escape(text)));
+    let ascent_ratio = *frame
+        .font_ascents
+        .borrow_mut()
+        .entry((style.family.clone(), style.bold, style.italic))
+        .or_insert_with(|| crate::style::svg_ascent_ratio(style));
+    let style_size = style.size();
+    let full_ascent = ascent_ratio * style_size;
+    // Keep the arithmetic order for runs that already used the export face.
+    let ascent = if style_size > 0.0 {
+        full_ascent * size / style_size
+    } else {
+        full_ascent
+    };
+    let baseline_y = position.y + ascent;
+    s.push_str(&format!("<text xml:space=\"preserve\" x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" text-decoration=\"{}\" {paint}>{}</text>",position.x,baseline_y,escape(&style.family),if style.bold {"bold"} else {"normal"},if style.italic {"italic"} else {"normal"},if style.underline {"underline"} else {"none"},escape(text)));
 }
 
 /// The halo shapes: each label shape filled and stroked `radius` wider in `color`.
-fn push_halo(s: &mut String, primitives: &[Primitive], radius: f32, color: &str) {
+fn push_halo(s: &mut String, primitives: &[Primitive], radius: f32, color: &str, frame: &Frame) {
     let spread = |width: f32| {
         format!(
             "stroke=\"{color}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
@@ -773,9 +794,13 @@ fn push_halo(s: &mut String, primitives: &[Primitive], radius: f32, color: &str)
     };
     for p in primitives {
         match p {
-            Primitive::Opacity { primitive, .. } => {
-                push_halo(s, std::slice::from_ref(primitive.as_ref()), radius, color)
-            }
+            Primitive::Opacity { primitive, .. } => push_halo(
+                s,
+                std::slice::from_ref(primitive.as_ref()),
+                radius,
+                color,
+                frame,
+            ),
             Primitive::Path {
                 commands,
                 style,
@@ -827,6 +852,7 @@ fn push_halo(s: &mut String, primitives: &[Primitive], radius: f32, color: &str)
                 *size,
                 style,
                 &format!("fill=\"{color}\" {}", spread(0.)),
+                frame,
             ),
             Primitive::Picture(_)
             | Primitive::Polyline { .. }
