@@ -40,8 +40,7 @@
 //! - Input schemas are hand-written JSON Schema 2020-12 built from the
 //!   [`wire`] helpers. Every argument struct follows the nullable rule
 //!   described in [`wire`]: the schema requires every property, and the
-//!   decoder reads an omitted nullable one as `null`. Apply's `set` field
-//!   may also be omitted under the schema.
+//!   decoder reads an omitted nullable one as `null`.
 //! - Results are a [`result::ToolResult`] whose `value` is always a JSON
 //!   object, valid as `structuredContent` in every supported MCP revision.
 //!   Every tool returns the envelope `{value, warnings, validation,

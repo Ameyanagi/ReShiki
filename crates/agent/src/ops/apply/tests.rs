@@ -154,6 +154,269 @@ fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
     json!({"document": document, "edit": "set", "base_revision": revision.to_string(), "set": edit})
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_order_resets_the_old_bond_appearance() {
+    let host = host();
+    for (order, display, secondary, next) in [
+        (1, "wedge", None, 2),
+        (1, "hash", None, 2),
+        (1, "hollow_wedge", None, 2),
+        (1, "hashed", None, 2),
+        (2, "dashed", Some("plain"), 3),
+        (2, "wavy", None, 3),
+    ] {
+        let mut doc = chain(&["C", "C"], 0.);
+        doc.add_bond(1, 2, order, display);
+        doc.bonds[0].secondary_display = secondary.map(str::to_owned);
+        doc.validate().unwrap();
+        let id = create(&host, doc);
+        apply_ok(
+            &host,
+            set(
+                &id,
+                0,
+                json!({"kind": "bond", "a": "1", "b": "2", "order": next}),
+            ),
+        )
+        .await;
+        let doc = stored(&host, &id);
+        let bond = &doc.bonds[0];
+        assert_eq!(
+            (
+                bond.order,
+                bond.display.as_str(),
+                bond.secondary_display.as_deref()
+            ),
+            (next, "plain", None)
+        );
+        assert_eq!(undo_all(&host, &id).await, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_wavy_clears_captured_stereo_on_the_double_bond_and_its_neighbor() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C"], 0.);
+    doc.atoms[0].position.y = 24.;
+    doc.atoms[3].position.y = -24.;
+    let bond = &mut doc.bonds[1];
+    bond.order = 2;
+    bond.stereo = Some("e".into());
+    bond.stereo_authoritative = true;
+    bond.stereo_atoms = vec![1, 4];
+    assert_eq!(
+        crate::chemistry::document::prepare(&doc)
+            .unwrap()
+            .state
+            .metadata
+            .bonds[1]
+            .stereo,
+        3
+    );
+    for (a, b) in [("1", "2"), ("2", "3")] {
+        let id = create(&host, doc.clone());
+        apply_ok(
+            &host,
+            set(
+                &id,
+                0,
+                json!({"kind": "bond", "a": a, "b": b, "style": "wavy"}),
+            ),
+        )
+        .await;
+        let edited = stored(&host, &id);
+        let bond = &edited.bonds[1];
+        assert_eq!(bond.stereo, None, "wavy {a}–{b}");
+        assert!(!bond.stereo_authoritative);
+        assert!(bond.stereo_atoms.is_empty());
+        assert!(
+            crate::chemistry::document::prepare(&edited)
+                .unwrap()
+                .state
+                .metadata
+                .bonds[1]
+                .stereo
+                <= 1
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_rejects_collapsed_abbreviation_members_and_attachment_points() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C"], 0.);
+    doc.abbreviations
+        .push(serde_json::from_value(json!({"label": "Me", "anchor": 1, "members": [1]})).unwrap());
+    let point = attachments::add(&mut doc, &[2, 3], attachments::Kind::Variable).unwrap();
+    let metal = doc.add_atom("Fe", Point::new(63., 42.));
+    doc.add_bond(point, metal, 1, "plain");
+    doc.validate().unwrap();
+    let id = create(&host, doc.clone());
+    for (target, param) in [
+        (json!({"kind": "atom", "id": "1", "charge": 1}), "set.id"),
+        (
+            json!({"kind": "atom", "id": point.to_string(), "charge": 1}),
+            "set.id",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "2", "style": "bold"}),
+            "set.a",
+        ),
+        (
+            json!({"kind": "bond", "a": metal.to_string(), "b": point.to_string(), "style": "bold"}),
+            "set.b",
+        ),
+    ] {
+        let result = host.call(call(set(&id, 0, target))).await.unwrap();
+        assert_eq!(
+            result.value["error"]["code"], "invalid_arguments",
+            "{:?}",
+            result.value
+        );
+        assert_eq!(result.value["error"]["param"], param);
+        assert_eq!(*stored(&host, &id), doc);
+    }
+    assert_eq!(undo_all(&host, &id).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_triple_bond_refuses_excess_valence() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C"], 0.);
+    let branch = doc.add_atom("C", Point::new(42., 42.));
+    doc.add_bond(2, branch, 1, "plain");
+    let id = create(&host, doc.clone());
+    let result = host
+        .call(call(set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": "2", "b": "3", "order": 3}),
+        )))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.value["error"]["code"], "invalid_arguments",
+        "{:?}",
+        result.value
+    );
+    assert_eq!(result.value["error"]["param"], "set.order");
+    assert_eq!(
+        result.value["error"]["message"],
+        "This endpoint would exceed its valence with a triple bond"
+    );
+    assert_eq!(*stored(&host, &id), doc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_triple_bond_straightens_its_substituents() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C"], 0.);
+    doc.atoms[0].position.y = 42.;
+    doc.atoms[3].position.y = -42.;
+    let id = create(&host, doc.clone());
+    apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": "2", "b": "3", "order": 3}),
+        ),
+    )
+    .await;
+    let edited = stored(&host, &id);
+    assert_eq!(edited.bonds[1].order, 3);
+    assert!(
+        edited
+            .atoms
+            .iter()
+            .all(|atom| atom.position.y.abs() < 0.001)
+    );
+    assert!(edited.atoms[0].position.x < 0.);
+    assert!(edited.atoms[3].position.x > 126.);
+    assert_eq!(edited.all_ids(), doc.all_ids());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_warns_when_a_crystal_substitution_keeps_the_original_charge() {
+    use crate::models3d::{Cell, Model3d, Placed};
+
+    let host = host();
+    let mut doc = Document::default();
+    let na = doc.add_atom("Na", Point::default());
+    let ion = doc.atom_mut(na).unwrap();
+    ion.charge = 1;
+    ion.no_implicit = true;
+    let cell = Cell {
+        vectors: [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+        crossing: vec![],
+    };
+    let model = Model3d::new(
+        &doc,
+        vec![Placed {
+            id: na,
+            xyz: [0., 0., 0.],
+        }],
+        vec![],
+        crate::models3d::ForceField::Mmff94s,
+    )
+    .with_cell(&doc, Some(cell), vec![]);
+    doc.models.push(model);
+    doc.require_version(crate::document::CRYSTALS);
+    doc.validate().unwrap();
+    let id = create(&host, doc);
+    let result = apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!({"kind": "atom", "id": na.to_string(), "element": "K"}),
+        ),
+    )
+    .await;
+    assert_eq!(stored(&host, &id).atom(na).unwrap().charge, 1);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("K+: charge kept")
+            }),
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_oversized_annotation_uses_the_document_text_budget() {
+    let host = host();
+    let mut doc = Document::default();
+    let id = doc.next_id();
+    doc.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::default(),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 23.,
+    });
+    let handle = create(&host, doc.clone());
+    let result = host.call(call(set(&handle, 0, json!({
+        "kind": "text", "id": id.to_string(), "text": "é".repeat(crate::document::MAX_ANNOTATION_TEXT / 2 + 1),
+    })))).await.unwrap();
+    assert_eq!(
+        result.value["error"]["code"], "rejected",
+        "{:?}",
+        result.value
+    );
+    assert_eq!(
+        result.value["error"]["message"],
+        "A text box can hold at most 64 KB of text"
+    );
+    assert_eq!(*stored(&host, &handle), doc);
+}
+
 /// The result value of a successful apply.
 async fn apply_ok(host: &HeadlessHost, arguments: Value) -> Value {
     let result = host.call(call(arguments)).await.unwrap();

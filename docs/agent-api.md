@@ -119,9 +119,11 @@ A bond's `stereo_atoms` in `inspect` gives the control IDs in endpoint order,
 and an atom's `map_num` gives its map number.
 
 Pass one target or an array of up to 200 distinct targets as `set`. Pass
-`source: null` and `ids: null`. All edits succeed together as one Undo step.
+`source: null` and `ids: null`, and use `set: null` for other edit kinds.
+All edits succeed together as one Undo step.
 Surviving objects keep their IDs and the GUI's rules update anchors and
-linked captions. Blank text removes its annotation. An unchanged edit
+linked captions. Changing bond order without a style uses a plain bond.
+Blank text removes its annotation. An unchanged edit
 returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
 for the tool contract and use `tools/list` for the full JSON Schema.
 

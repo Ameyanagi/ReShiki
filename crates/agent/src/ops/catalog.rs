@@ -219,8 +219,8 @@ pub const RESULTS: &[(&str, &str)] = &[
             "IDs, which may overlap because deleted IDs can be reused. set inserts nothing ",
             "and reports blank annotations it deleted and objects removed during reconciliation. undo and redo report ",
             "empty inserted and deleted lists. id_remap is [{source, inserted}], ",
-            "mapping source IDs to inserted IDs. Warnings report unknown nuclides, stored E/Z ",
-            "that disagrees with the drawing, and label refresh notices.",
+            "mapping source IDs to inserted IDs. Warnings report unknown nuclides, retained ",
+            "crystal-site charge, stored E/Z that disagrees with the drawing, and label refresh notices.",
         ),
     ),
     (

@@ -7,6 +7,20 @@ use crate::{
 /// Largest formal charge magnitude entered by the atom charge shortcut.
 pub const MAX_ENTERED_CHARGE: i32 = 15;
 
+/// Report the retained formal charge after replacing a crystal site's element.
+pub fn charge_kept_status(element: &str, charge: i32) -> String {
+    let amount = charge.unsigned_abs();
+    format!(
+        "{element}{}{}: charge kept · Edit atom label to change it",
+        if amount > 1 {
+            amount.to_string()
+        } else {
+            String::new()
+        },
+        if charge > 0 { "+" } else { "−" }
+    )
+}
+
 fn known_group(text: &str) -> bool {
     crate::abbreviations::is_group_label(text)
 }

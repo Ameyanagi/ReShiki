@@ -21,7 +21,7 @@ use super::{
     ids,
     policy::{Access, Effect},
     result::ToolResult,
-    set::{self, Payload, Set},
+    set::{self, Set},
     store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req, Snapshot},
     wire::{
         DocHandle, IdRemapJson, ObjectId, Principal, Revision, described, handle_schema,
@@ -79,9 +79,9 @@ fn schema() -> Value {
         "type": "object",
         "properties": {
             "document": handle_schema(),
-            "edit": {"type": "string", "enum": ["insert", "delete", "set", "undo", "redo"], "description": "insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history."},
+            "edit": {"type": "string", "enum": ["insert", "delete", "set", "undo", "redo"], "description": "insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps."},
             "source": described(nullable(handle_schema()), "The document to copy for insert. Null for other edits."),
-            "ids": described(nullable(ids_schema()), "Objects to replace or delete. Includes whole abbreviations. Null for other edits."),
+            "ids": described(nullable(ids_schema()), "Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits."),
             "base_revision": described(nullable(revision_schema()), "The last revision you saw. Required except for insert without ids. A mismatch gives stale."),
             "idempotency_key": described(nullable(json!({
                 "type": "string",
@@ -89,7 +89,7 @@ fn schema() -> Value {
             })), "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key."),
             "set": set::schema(),
         },
-        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key"],
+        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key", "set"],
         "additionalProperties": false,
         "$defs": {"set_target": set::target_schema()},
     })
@@ -121,7 +121,7 @@ struct Arguments {
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]
-    set: Option<Payload>,
+    set: Option<Value>,
 }
 
 /// What an apply does.
@@ -200,7 +200,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         (Kind::Set, None, None) => {
             let set =
                 set.ok_or_else(|| OpError::invalid("set needs a property edit").param("set"))?;
-            Action::Set(set.validate(budgets)?)
+            Action::Set(set::decode(set, budgets)?)
         }
         (Kind::Set, _, _) => {
             return Err(OpError::invalid(

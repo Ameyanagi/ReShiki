@@ -34,7 +34,7 @@ revisions 2026-07-28 and 2025-11-25: valid, unique names that differ from the
 in-app canvas tools; a root `"type": "object"` without `$schema`; explicit
 hints; the keyword allowlist and pattern table below; and strict objects
 (`additionalProperties: false`, every property required) everywhere except
-compose's sketch placeholder and apply's optional `set` payload. The checks run with each `$ref` replaced by its
+compose's sketch placeholder. The checks run with each `$ref` replaced by its
 `$defs` entry, as a client resolves it.
 
 compose publishes the Proposal schema in a shorter form, derived from the

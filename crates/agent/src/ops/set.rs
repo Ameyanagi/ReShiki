@@ -6,10 +6,10 @@ use super::{
     wire::{ObjectId, described, nullable, object_id_schema},
 };
 use crate::{
-    atom_text::MAX_ENTERED_CHARGE,
-    bonds::{BondPreset, dative_projects, is_stereo_marker},
+    atom_text::{MAX_ENTERED_CHARGE, charge_kept_status},
+    bonds::{BondPreset, dative_projects, finish_triple_edit},
     chemistry::isotopes::{MAX_MASS_NUMBER, nuclide_warning},
-    document::{Bond, Document, MAX_ANNOTATION_TEXT, Point},
+    document::{Annotation, Atom, Bond, Document, Point},
     editing::ELEMENTS,
     reaction_mapping::{MAX_MAP, validate_edited_atoms},
     typography::normalize_subscript_digits,
@@ -29,10 +29,6 @@ const STYLES: &[&str] = &[
     "hashed",
     "hollow_wedge",
     "dashed",
-    "dotted",
-    "wedge_end",
-    "hash_end",
-    "hollow_wedge_end",
 ];
 
 pub(super) fn schema() -> Value {
@@ -43,7 +39,7 @@ pub(super) fn schema() -> Value {
             target,
             {"type": "array", "minItems": 1, "maxItems": MAX_TARGETS, "items": target}
         ]}),
-        "For edit set, pass one target or up to 200 distinct targets in one Undo step. Use decimal IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation.",
+        "One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation.",
     )
 }
 
@@ -86,18 +82,11 @@ pub(super) fn target_schema() -> Value {
                 "required": ["kind", "id", "text"],
                 "properties": {
                     "kind": {"const": "text"}, "id": id,
-                    "text": {"type": "string", "maxLength": MAX_ANNOTATION_TEXT}
+                    "text": {"type": "string"}
                 }
             }
         ]
     })
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(super) enum Payload {
-    Single(Target),
-    Batch(Vec<Target>),
 }
 
 #[derive(Debug)]
@@ -105,7 +94,7 @@ pub(super) struct Set(Vec<Target>);
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Target {
+enum Target {
     Bond {
         a: ObjectId,
         b: ObjectId,
@@ -129,7 +118,7 @@ pub(super) enum Target {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Stereo {
+struct Stereo {
     // The schema lists the supported document values. "none" clears them.
     value: String,
     #[serde(default)]
@@ -209,12 +198,6 @@ impl Target {
                         .param("set.map_num"));
                 }
             }
-            Self::Text { text, .. } if text.len() > MAX_ANNOTATION_TEXT => {
-                return Err(OpError::invalid(format!(
-                    "Text may contain at most {MAX_ANNOTATION_TEXT} bytes"
-                ))
-                .param("set.text"));
-            }
             Self::Text { text, .. }
                 if text
                     .chars()
@@ -230,23 +213,39 @@ impl Target {
         Ok(())
     }
 
-    /// Check all drawing references and collect edits that invalidate captured stereo.
-    fn check(&self, doc: &Document, affected: &mut Vec<u64>) -> Result<(), OpError> {
+    /// Resolve each target's index and collect edits that invalidate captured stereo.
+    fn check(&self, doc: &Document, affected: &mut Vec<u64>) -> Result<usize, OpError> {
         match self {
             Self::Bond {
                 a,
                 b,
                 order,
+                style,
                 stereo,
-                ..
             } => {
-                let bond = find_bond(doc, *a, *b)?.1;
-                if order.is_some_and(|order| order != bond.order) {
+                editable_atom(doc, *a, "set.a")?;
+                editable_atom(doc, *b, "set.b")?;
+                let (index, bond) = doc.bond_between(a.0, b.0).ok_or_else(|| {
+                    OpError::new(
+                        ErrorKind::UnknownObject,
+                        format!("Bond between atoms {a} and {b} is not in the drawing"),
+                    )
+                    .param("set.b")
+                })?;
+                let changes_chemistry = order.is_some_and(|order| order != bond.order)
+                    || style.as_deref().is_some_and(|style| {
+                        style_changes(bond, *a, style)
+                            && !BondPreset::ALL.into_iter().any(|preset| {
+                                preset.parts().1 == style && preset.preserves_chemistry(bond)
+                            })
+                    });
+                if changes_chemistry {
                     affected.extend([a.0, b.0]);
                 }
                 if let Some(stereo) = stereo {
                     stereo.check(doc, *a, *b, order.unwrap_or(bond.order))?;
                 }
+                Ok(index)
             }
             Self::Atom {
                 id,
@@ -255,9 +254,7 @@ impl Target {
                 label,
                 ..
             } => {
-                let atom = doc
-                    .atom(id.0)
-                    .ok_or_else(|| missing("Atom", *id, "set.id"))?;
+                let (index, atom) = editable_atom(doc, *id, "set.id")?;
                 if element.as_ref().is_some_and(|e| *e != atom.element)
                     || charge.is_some_and(|charge| charge != atom.charge)
                 {
@@ -270,57 +267,77 @@ impl Target {
                         OpError::invalid("Atom labels require element *").param("set.label")
                     );
                 }
+                Ok(index)
             }
-            Self::Text { id, .. } => {
-                if !doc
+            Self::Text { id, text } => {
+                let index = doc
                     .annotations
                     .iter()
-                    .any(|annotation| annotation.id == id.0)
-                {
-                    return Err(missing("Annotation", *id, "set.id"));
-                }
+                    .position(|annotation| annotation.id == id.0)
+                    .ok_or_else(|| missing("Annotation", *id, "set.id"))?;
+                // Check the shared text budget before allocating styles or laying out text.
+                Annotation::validate_text(text)
+                    .map_err(|error| OpError::new(ErrorKind::Rejected, error).param("set.text"))?;
+                Ok(index)
             }
         }
-        Ok(())
     }
 }
 
-impl Payload {
-    pub(super) fn validate(self, budgets: &Budgets) -> Result<Set, OpError> {
-        let targets = match self {
-            Self::Single(target) => vec![target],
-            Self::Batch(targets) if (1..=MAX_TARGETS).contains(&targets.len()) => targets,
-            Self::Batch(_) => {
-                return Err(
-                    OpError::invalid(format!("Set needs from 1 to {MAX_TARGETS} targets"))
-                        .param("set"),
-                );
+fn editable_atom<'a>(
+    doc: &'a Document,
+    id: ObjectId,
+    param: &'static str,
+) -> Result<(usize, &'a Atom), OpError> {
+    let found = doc
+        .atoms
+        .iter()
+        .enumerate()
+        .find(|(_, atom)| atom.id == id.0)
+        .ok_or_else(|| missing("Atom", id, param))?;
+    if doc.abbreviation_containing(id.0).is_some() || !found.1.centroid.is_empty() {
+        return Err(
+            OpError::invalid("Expand this group before changing its atoms or bonds").param(param),
+        );
+    }
+    Ok(found)
+}
+
+pub(super) fn decode(payload: Value, budgets: &Budgets) -> Result<Set, OpError> {
+    let targets: Vec<Target> = if payload.is_array() {
+        serde_json::from_value(payload)
+    } else {
+        serde_json::from_value(payload).map(|target| vec![target])
+    }
+    .map_err(|error| OpError::invalid(error.to_string()).param("set"))?;
+    if !(1..=MAX_TARGETS).contains(&targets.len()) {
+        return Err(
+            OpError::invalid(format!("Set needs from 1 to {MAX_TARGETS} targets")).param("set"),
+        );
+    }
+    let mut seen = HashSet::new();
+    let mut references = Vec::new();
+    for target in &targets {
+        target.validate()?;
+        let key = match target {
+            Target::Bond { a, b, stereo, .. } => {
+                references.extend([*a, *b]);
+                if let Some(atoms) = stereo.as_ref().and_then(|s| s.atoms) {
+                    references.extend(atoms);
+                }
+                (a.0.min(b.0), Some(a.0.max(b.0)))
+            }
+            Target::Atom { id, .. } | Target::Text { id, .. } => {
+                references.push(*id);
+                (id.0, None)
             }
         };
-        let mut seen = HashSet::new();
-        let mut references = Vec::new();
-        for target in &targets {
-            target.validate()?;
-            let key = match target {
-                Target::Bond { a, b, stereo, .. } => {
-                    references.extend([*a, *b]);
-                    if let Some(atoms) = stereo.as_ref().and_then(|s| s.atoms) {
-                        references.extend(atoms);
-                    }
-                    (a.0.min(b.0), Some(a.0.max(b.0)))
-                }
-                Target::Atom { id, .. } | Target::Text { id, .. } => {
-                    references.push(*id);
-                    (id.0, None)
-                }
-            };
-            if !seen.insert(key) {
-                return Err(OpError::invalid("Each set target must be distinct").param("set"));
-            }
+        if !seen.insert(key) {
+            return Err(OpError::invalid("Each set target must be distinct").param("set"));
         }
-        ids::check_count(&references, budgets).map_err(|error| error.param("set"))?;
-        Ok(Set(targets))
     }
+    ids::check_count(&references, budgets).map_err(|error| error.param("set"))?;
+    Ok(Set(targets))
 }
 
 #[derive(Default)]
@@ -330,6 +347,12 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    fn warn(&mut self, message: String) {
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
+    }
+
     pub(super) fn messages(mut self, doc: &Document) -> Vec<String> {
         if self.stereo.into_iter().any(|(a, b)| {
             doc.bond_between(a, b)
@@ -344,9 +367,11 @@ impl Notices {
 impl Set {
     pub(super) fn edit(self, base: &Document) -> Result<(Document, Notices), OpError> {
         let mut affected = Vec::new();
-        for target in &self.0 {
-            target.check(base, &mut affected)?;
-        }
+        let indices = self
+            .0
+            .iter()
+            .map(|target| target.check(base, &mut affected))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut doc = base.clone();
         if !affected.is_empty() {
             // Invalidate old chemistry once, before any of this batch's captured stereo is written.
@@ -355,7 +380,9 @@ impl Set {
         let mut notices = Notices::default();
         let mut mapped = Vec::new();
         let mut deleted = Vec::new();
-        for target in self.0 {
+        let mut triples = Vec::new();
+        // The checked indices remain stable while editing the draft. Deletion runs last.
+        for (target, index) in self.0.into_iter().zip(indices) {
             match target {
                 Target::Bond {
                     a,
@@ -364,19 +391,21 @@ impl Set {
                     style,
                     stereo,
                 } => {
-                    let (index, existing) = find_bond(&doc, a, b)?;
-                    let mut bond = existing.clone();
+                    let bond = doc.bonds.get_mut(index).ok_or_else(missing_draft_target)?;
                     if let Some(order) = order.filter(|&order| order != bond.order) {
                         bond.order = order;
                         bond.ring_arc = false;
                         bond.projection = false;
                         bond.secondary_display = None;
-                        bond.stereo = None;
-                        bond.stereo_atoms.clear();
-                        bond.stereo_authoritative = false;
+                        if style.is_none() {
+                            bond.display = "plain".into();
+                        }
+                        if order == 3 {
+                            triples.push((a.0, b.0));
+                        }
                     }
                     if let Some(style) = style {
-                        apply_style(&mut bond, a, style)?;
+                        apply_style(bond, a, style);
                     }
                     bond.validate_appearance()
                         .map_err(|error| OpError::invalid(error).param("set.style"))?;
@@ -384,20 +413,7 @@ impl Set {
                         if matches!(stereo.value.as_str(), "e" | "z" | "cis" | "trans") {
                             notices.stereo.push((a.0, b.0));
                         }
-                        stereo.apply(a, &mut bond);
-                    }
-                    if existing.a != bond.a || existing.display != bond.display {
-                        // Replacing or flipping drawn stereo supersedes captured winding at its tips.
-                        let previous = drawn_stereo_tip(existing);
-                        let next = drawn_stereo_tip(&bond);
-                        for id in previous.into_iter().chain(next) {
-                            if let Some(atom) = doc.atom_mut(id) {
-                                atom.stereo = None;
-                            }
-                        }
-                    }
-                    if let Some(current) = doc.bonds.get_mut(index) {
-                        *current = bond;
+                        stereo.apply(a, bond);
                     }
                 }
                 Target::Atom {
@@ -412,9 +428,7 @@ impl Set {
                         .models
                         .iter()
                         .any(|m| m.cell.is_some() && m.contains(id.0));
-                    let atom = doc
-                        .atom_mut(id.0)
-                        .ok_or_else(|| missing("Atom", id, "set.id"))?;
+                    let atom = doc.atoms.get_mut(index).ok_or_else(missing_draft_target)?;
                     let element_changed = element.as_ref().is_some_and(|e| *e != atom.element);
                     let charge_changed = charge.is_some_and(|charge| charge != atom.charge);
                     if let Some(element) = element.filter(|_| element_changed) {
@@ -423,6 +437,8 @@ impl Set {
                         atom.isotope = 0;
                         if !crystal {
                             atom.charge = 0;
+                        } else if charge.is_none() && atom.charge != 0 {
+                            notices.warn(charge_kept_status(&atom.element, atom.charge));
                         }
                     }
                     if element_changed || charge_changed {
@@ -437,10 +453,8 @@ impl Set {
                     }
                     if let Some(isotope) = isotope {
                         atom.isotope = isotope;
-                        if let Some(warning) = nuclide_warning(&atom.element, isotope)
-                            && !notices.warnings.contains(&warning)
-                        {
-                            notices.warnings.push(warning);
+                        if let Some(warning) = nuclide_warning(&atom.element, isotope) {
+                            notices.warn(warning);
                         }
                     }
                     if let Some(label) = label {
@@ -463,9 +477,8 @@ impl Set {
                     }
                     let annotation = doc
                         .annotations
-                        .iter_mut()
-                        .find(|a| a.id == id.0)
-                        .ok_or_else(|| missing("Annotation", id, "set.id"))?;
+                        .get_mut(index)
+                        .ok_or_else(missing_draft_target)?;
                     if annotation.text != text {
                         let centre = annotation.centre();
                         annotation
@@ -484,6 +497,10 @@ impl Set {
         if !deleted.is_empty() {
             doc.delete(&deleted);
         }
+        for (a, b) in triples {
+            finish_triple_edit(&mut doc, a, b)
+                .map_err(|error| OpError::invalid(error).param("set.order"))?;
+        }
         if !mapped.is_empty() {
             validate_edited_atoms(&doc, &mapped, base)
                 .map_err(|error| OpError::invalid(error).param("set.map_num"))?;
@@ -492,44 +509,43 @@ impl Set {
     }
 }
 
-fn find_bond(doc: &Document, a: ObjectId, b: ObjectId) -> Result<(usize, &Bond), OpError> {
-    doc.bond_between(a.0, b.0).ok_or_else(|| {
-        if doc.atom(a.0).is_none() {
-            missing("Atom", a, "set.a")
-        } else if doc.atom(b.0).is_none() {
-            missing("Atom", b, "set.b")
-        } else {
-            OpError::new(
-                ErrorKind::UnknownObject,
-                format!("Bond between atoms {a} and {b} is not in the drawing"),
-            )
-            .param("set.b")
-        }
-    })
-}
-
-fn apply_style(bond: &mut Bond, a: ObjectId, style: String) -> Result<(), OpError> {
-    let wedge = match style.as_str() {
+fn wedge_preset(style: &str) -> Option<BondPreset> {
+    match style {
         "wedge" => Some(BondPreset::Wedge),
         "hash" => Some(BondPreset::HashedWedge),
         "hollow_wedge" => Some(BondPreset::HollowWedge),
         _ => None,
-    };
-    if let Some(preset) = wedge {
-        if !matches!(bond.order, 1 | 4 | 5) {
-            return Err(
-                OpError::invalid("Unsupported bond appearance for this order").param("set.style"),
-            );
-        }
-        let narrow = if bond.narrowed_at_acceptor() {
-            bond.b
+    }
+}
+
+fn style_changes(bond: &Bond, a: ObjectId, style: &str) -> bool {
+    if wedge_preset(style).is_some() {
+        let (display, narrow) = if bond.narrowed_at_acceptor() {
+            (bond.base_display(), bond.b)
         } else {
-            bond.a
+            (bond.display.as_str(), bond.a)
         };
-        if bond.base_display() != style || narrow != a.0 {
-            preset.apply_from(bond, a.0);
-        }
-    } else if style != bond.display {
+        style != display || narrow != a.0
+    } else {
+        style != bond.display
+    }
+}
+
+fn missing_draft_target() -> OpError {
+    OpError::failed("A checked set target is missing from the edit draft")
+}
+
+fn apply_style(bond: &mut Bond, a: ObjectId, style: String) {
+    if !style_changes(bond, a, &style) {
+        return;
+    }
+    if let Some(preset) = wedge_preset(&style) {
+        // A style request never changes order. validate_appearance checks the
+        // combined order and style after the directional preset is applied.
+        let order = bond.order;
+        preset.apply_from(bond, a.0);
+        bond.order = order;
+    } else {
         if matches!(bond.order, 4 | 5) {
             bond.projection = dative_projects(&style);
         }
@@ -538,11 +554,6 @@ fn apply_style(bond: &mut Bond, a: ObjectId, style: String) -> Result<(), OpErro
         }
         bond.display = style;
     }
-    Ok(())
-}
-
-fn drawn_stereo_tip(bond: &Bond) -> Option<u64> {
-    (bond.order == 1 && !bond.projection && is_stereo_marker(&bond.display)).then_some(bond.a)
 }
 
 impl Stereo {

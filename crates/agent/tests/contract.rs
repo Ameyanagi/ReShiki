@@ -1207,7 +1207,7 @@ fn loose_objects_finds_every_non_strict_object_level() {
 ///
 /// ReShiki's own rules, checked with `$defs` resolved: every schema uses
 /// only the contract harness's keywords and pattern table, and every object
-/// level is strict except that apply allows callers to omit the set payload.
+/// level is strict.
 #[test]
 fn the_operation_catalog_follows_the_mcp_tool_rules() {
     let mut names = HashSet::new();
@@ -1228,28 +1228,7 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         // schema the schema tool returns.
         let (mut loose, mut skipped) = (Vec::new(), Vec::new());
         loose_objects(&schema, "", &sketch_placeholder(), &mut loose, &mut skipped);
-        if name == "apply" {
-            assert_eq!(loose, [""], "Only the apply root may be loose");
-            assert_eq!(schema["additionalProperties"], false);
-            let required: HashSet<_> = schema["required"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|name| name.as_str().unwrap())
-                .collect();
-            assert_eq!(
-                required,
-                schema["properties"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|name| *name != "set")
-                    .collect()
-            );
-        } else {
-            assert!(loose.is_empty(), "{name}: not strict at {loose:?}");
-        }
+        assert!(loose.is_empty(), "{name}: not strict at {loose:?}");
         let open: &[&str] = if name == "compose" {
             &["/properties/proposal/properties/sketch/anyOf/1"]
         } else {
@@ -1258,6 +1237,24 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         assert_eq!(skipped, open, "{name}");
     }
     assert_eq!(catalog_json().as_array().map(Vec::len), Some(SPECS.len()));
+}
+
+#[test]
+fn apply_schema_documents_the_history_and_abbreviation_rules() {
+    let schema = (spec("apply").input_schema)();
+    let properties = &schema["properties"];
+    assert!(
+        properties["edit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("history_depth")
+    );
+    assert!(
+        properties["ids"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("an abbreviation member pulls in the whole abbreviation")
+    );
 }
 
 /// What a tool does to state, read against the MCP ToolAnnotations

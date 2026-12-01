@@ -7,8 +7,7 @@
 //! field decodes as `null`. The published schemas stay strict for clients
 //! that validate in strict mode: they list every property in `required`
 //! and wrap nullable ones in [`nullable`]. An omitted nullable field is
-//! therefore outside the schema, but the decoder accepts it. The `apply`
-//! schema makes the new `set` payload optional for existing clients.
+//! therefore outside the schema, but the decoder accepts it.
 //!
 //! # Schemas
 //!

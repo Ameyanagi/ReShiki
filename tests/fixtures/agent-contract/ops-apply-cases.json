@@ -10,7 +10,7 @@
     },
     {
       "id": "apply.document_handle",
-      "cite": "crates/agent/src/ops/wire.rs:83-92,166-173,185-188"
+      "cite": "crates/agent/src/ops/wire.rs:82-91,165-172,184-187"
     },
     {
       "id": "apply.edit_enum",
@@ -18,35 +18,35 @@
     },
     {
       "id": "apply.source_nullable_required",
-      "cite": "crates/agent/src/ops/wire.rs:3-11,195-198; crates/agent/src/ops/apply.rs:83,92,115-116"
+      "cite": "crates/agent/src/ops/wire.rs:3-10,194-197; crates/agent/src/ops/apply.rs:83,92,115-116"
     },
     {
       "id": "apply.source_handle",
-      "cite": "crates/agent/src/ops/wire.rs:83-92,166-173,185-188"
+      "cite": "crates/agent/src/ops/wire.rs:82-91,165-172,184-187"
     },
     {
       "id": "apply.ids_nullable_required",
-      "cite": "crates/agent/src/ops/wire.rs:3-11,195-198; crates/agent/src/ops/apply.rs:84,92,117-118"
+      "cite": "crates/agent/src/ops/wire.rs:3-10,194-197; crates/agent/src/ops/apply.rs:84,92,117-118"
     },
     {
       "id": "apply.ids_items",
-      "cite": "crates/agent/src/ops/wire.rs:62-73,148-155,175-178"
+      "cite": "crates/agent/src/ops/wire.rs:61-72,147-154,174-177"
     },
     {
       "id": "apply.ids_count",
-      "cite": "crates/agent/src/ops/ids.rs:11-24; crates/agent/src/ops/apply.rs:185-187; crates/agent/src/ops/wire.rs:190-193; crates/agent/src/ops/budget.rs:12,30-31,100"
+      "cite": "crates/agent/src/ops/ids.rs:11-24; crates/agent/src/ops/apply.rs:185-187; crates/agent/src/ops/wire.rs:189-192; crates/agent/src/ops/budget.rs:12,30-31,100"
     },
     {
       "id": "apply.base_revision_nullable_required",
-      "cite": "crates/agent/src/ops/wire.rs:3-11,195-198; crates/agent/src/ops/apply.rs:85,92,119-120"
+      "cite": "crates/agent/src/ops/wire.rs:3-10,194-197; crates/agent/src/ops/apply.rs:85,92,119-120"
     },
     {
       "id": "apply.base_revision_decimal",
-      "cite": "crates/agent/src/ops/wire.rs:62-69,75-81,157-164,180-183"
+      "cite": "crates/agent/src/ops/wire.rs:61-68,74-80,156-163,179-182"
     },
     {
       "id": "apply.idempotency_key_nullable_required",
-      "cite": "crates/agent/src/ops/wire.rs:3-11,195-198; crates/agent/src/ops/apply.rs:86-92,121-122"
+      "cite": "crates/agent/src/ops/wire.rs:3-10,194-197; crates/agent/src/ops/apply.rs:86-92,121-122"
     },
     {
       "id": "apply.idempotency_key_bytes",
@@ -78,15 +78,15 @@
     },
     {
       "id": "apply.set_payload",
-      "cite": "crates/agent/src/ops/apply.rs:90-94,123-124; crates/agent/src/ops/set.rs:38-128"
+      "cite": "crates/agent/src/ops/apply.rs:90-94,123-124; crates/agent/src/ops/set.rs:34-117,306-315"
     },
     {
       "id": "apply.set_arguments",
-      "cite": "crates/agent/src/ops/apply.rs:188-224"
+      "cite": "crates/agent/src/ops/apply.rs:188-224; crates/agent/src/ops/set.rs:306-340"
     },
     {
       "id": "apply.set_values",
-      "cite": "crates/agent/src/ops/set.rs:50-95,139-230,548-556"
+      "cite": "crates/agent/src/ops/set.rs:22-32,46-94,128-214,559-567"
     }
   ],
   "bases": {
@@ -212,10 +212,10 @@
     {"name": "set_bond", "rule": "apply.set_payload", "base": "set_bond", "expect": "both_accept"},
     {"name": "set_atom", "rule": "apply.set_payload", "base": "set_atom", "expect": "both_accept"},
     {"name": "set_text", "rule": "apply.set_payload", "base": "set_text", "expect": "both_accept"},
-    {"name": "set_omitted_for_insert", "rule": "apply.set_payload", "base": "insert", "patch": [{"op": "remove", "path": "/arguments/set"}], "expect": "both_accept"},
+    {"name": "set_omitted_for_insert", "rule": "apply.set_payload", "base": "insert", "patch": [{"op": "remove", "path": "/arguments/set"}], "expect": "schema_rejects_only"},
     {"name": "set_omits_nullable_style", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "remove", "path": "/arguments/set/style"}], "expect": "schema_rejects_only"},
-    {"name": "set_wrong_kind", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/kind", "value": "arrow"}], "expect": "both_reject"},
-    {"name": "set_unknown_field", "rule": "apply.set_payload", "base": "set_atom", "patch": [{"op": "add", "path": "/arguments/set/stereo", "value": null}], "expect": "both_reject"},
+    {"name": "set_wrong_kind", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/kind", "value": "arrow"}], "expect": "both_reject", "message": "unknown variant `arrow`, expected one of `bond`, `atom`, `text`"},
+    {"name": "set_unknown_field", "rule": "apply.set_payload", "base": "set_atom", "patch": [{"op": "add", "path": "/arguments/set/stereo", "value": null}], "expect": "both_reject", "message": "unknown field `stereo`, expected one of `id`, `element`, `charge`, `isotope`, `label`, `map_num`"},
     {"name": "set_numeric_endpoint", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/a", "value": 1}], "expect": "both_reject"},
     {"name": "set_with_payload_and_revision", "rule": "apply.set_arguments", "base": "set_bond", "expect": "both_accept"},
     {"name": "set_requires_payload", "rule": "apply.set_arguments", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set", "value": null}], "expect": "decoder_rejects_only", "message": "set needs a property edit"},
@@ -230,7 +230,7 @@
     {"name": "set_map_number_out_of_range", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/map_num", "value": 2147483648}], "expect": "both_reject"},
     {"name": "set_label_over_limit", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/label", "value": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"}], "expect": "both_reject"},
     {"name": "set_unrecognized_element", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/element", "value": "Q"}], "expect": "decoder_rejects_only"},
-    {"name": "set_text_over_byte_limit", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": {"$text": "é", "count": 32769}}], "expect": "decoder_rejects_only"},
+    {"name": "set_text_over_byte_limit", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": {"$text": "é", "count": 65537}}], "expect": "both_accept"},
     {"name": "set_single_target_array", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set", "value": [{"kind": "bond", "a": "1", "b": "2", "order": null, "style": "wedge", "stereo": null}]}], "expect": "both_accept"},
     {"name": "set_mixed_targets", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set", "value": [{"kind": "bond", "a": "1", "b": "2", "order": null, "style": "wedge", "stereo": null}, {"kind": "atom", "id": "1", "element": null, "charge": 1, "isotope": null, "label": null, "map_num": null}]}], "expect": "both_accept"},
     {"name": "set_empty_array", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set", "value": []}], "expect": "both_reject"},
@@ -243,6 +243,10 @@
     {"name": "set_isotope_limit", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/isotope", "value": 300}], "expect": "both_accept"},
     {"name": "set_isotope_out_of_range", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/isotope", "value": 301}], "expect": "both_reject"},
     {"name": "set_text_newline_and_tab", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": "a\t\nb"}], "expect": "both_accept"},
-    {"name": "set_text_control_character", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": "a\u0007b"}], "expect": "decoder_rejects_only"}
+    {"name": "set_text_control_character", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": "a\u0007b"}], "expect": "decoder_rejects_only"},
+    {"name": "set_disallows_style_wedge_end", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/style", "value": "wedge_end"}], "expect": "both_reject", "message": "Unknown bond style"},
+    {"name": "set_disallows_style_hash_end", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/style", "value": "hash_end"}], "expect": "both_reject", "message": "Unknown bond style"},
+    {"name": "set_disallows_style_hollow_wedge_end", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/style", "value": "hollow_wedge_end"}], "expect": "both_reject", "message": "Unknown bond style"},
+    {"name": "set_disallows_style_dotted", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/style", "value": "dotted"}], "expect": "both_reject", "message": "Unknown bond style"}
   ]
 }
