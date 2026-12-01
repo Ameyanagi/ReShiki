@@ -3,14 +3,15 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+from retrying_temp_directory import RetryingTemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="reshiki-reference-") as directory:
+    with RetryingTemporaryDirectory(prefix="reshiki-reference-") as directory:
         environment = Path(directory) / "venv"
         env: dict[str, str] = {
             **os.environ,

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from installers import InstallerCheckDirectory
+from retrying_temp_directory import RetryingTemporaryDirectory
 
 
 class CleanupTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class CleanupTests(unittest.TestCase):
         original_cleanup = tempfile.TemporaryDirectory.cleanup
         for code in (5, 32, 33):
             with self.subTest(winerror=code):
-                directory = InstallerCheckDirectory()
+                directory = RetryingTemporaryDirectory()
                 root = Path(directory.name)
                 uninstaller = root / "Installed ReShiki/unins000.exe"
                 uninstaller.parent.mkdir()
@@ -50,8 +50,10 @@ class CleanupTests(unittest.TestCase):
                 try:
                     with (
                         patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup),
-                        patch("installers.time.monotonic", side_effect=lambda: elapsed),
-                        patch("installers.time.sleep", side_effect=sleep),
+                        patch(
+                            "retrying_temp_directory.time.monotonic", side_effect=lambda: elapsed
+                        ),
+                        patch("retrying_temp_directory.time.sleep", side_effect=sleep),
                     ):
                         with directory as temporary:
                             self.assertEqual(Path(temporary), root)
@@ -63,7 +65,7 @@ class CleanupTests(unittest.TestCase):
                     original_cleanup(directory)
 
     def test_persistent_lock_preserves_os_error_and_stops_at_deadline(self):
-        directory = InstallerCheckDirectory()
+        directory = RetryingTemporaryDirectory()
         error = self.locked_file(5)
         elapsed = 0.0
         waits = []
@@ -76,8 +78,8 @@ class CleanupTests(unittest.TestCase):
         try:
             with (
                 patch.object(tempfile.TemporaryDirectory, "cleanup", side_effect=error) as cleanup,
-                patch("installers.time.monotonic", side_effect=lambda: elapsed),
-                patch("installers.time.sleep", side_effect=sleep),
+                patch("retrying_temp_directory.time.monotonic", side_effect=lambda: elapsed),
+                patch("retrying_temp_directory.time.sleep", side_effect=sleep),
             ):
                 with self.assertRaises(PermissionError) as caught:
                     with directory:
@@ -95,13 +97,13 @@ class CleanupTests(unittest.TestCase):
     def test_unrelated_errors_are_not_retried(self):
         for error in (OSError(errno.EIO, "I/O failure"), self.locked_file(87)):
             with self.subTest(error=error):
-                directory = InstallerCheckDirectory()
+                directory = RetryingTemporaryDirectory()
                 try:
                     with (
                         patch.object(
                             tempfile.TemporaryDirectory, "cleanup", side_effect=error
                         ) as cleanup,
-                        patch("installers.time.sleep") as sleep,
+                        patch("retrying_temp_directory.time.sleep") as sleep,
                     ):
                         with self.assertRaises(OSError) as caught:
                             directory.cleanup()
@@ -112,9 +114,9 @@ class CleanupTests(unittest.TestCase):
                     directory.cleanup()
 
     def test_successful_cleanup_does_not_delay_or_suppress_verification_failure(self):
-        directory = InstallerCheckDirectory()
+        directory = RetryingTemporaryDirectory()
         verification_error = ValueError("Uninstaller modified user data")
-        with patch("installers.time.sleep") as sleep:
+        with patch("retrying_temp_directory.time.sleep") as sleep:
             with self.assertRaises(ValueError) as caught:
                 with directory:
                     raise verification_error
@@ -123,14 +125,14 @@ class CleanupTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_persistent_cleanup_failure_retains_the_original_verification_error(self):
-        directory = InstallerCheckDirectory()
+        directory = RetryingTemporaryDirectory()
         verification_error = ValueError("Uninstaller left the application executable behind")
         cleanup_error = self.locked_file(5)
         try:
             with (
                 patch.object(tempfile.TemporaryDirectory, "cleanup", side_effect=cleanup_error),
-                patch("installers.time.monotonic", side_effect=[0.0, 30.0]),
-                patch("installers.time.sleep") as sleep,
+                patch("retrying_temp_directory.time.monotonic", side_effect=[0.0, 30.0]),
+                patch("retrying_temp_directory.time.sleep") as sleep,
             ):
                 with self.assertRaises(PermissionError) as caught:
                     with directory:
