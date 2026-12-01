@@ -39,7 +39,7 @@ fn orca_uses_the_right_open_shell_reference_and_memory_per_core() {
         ("HF", "UHF", false),
         ("MP2", "UHF", false),
         ("RI-MP2", "UHF", true),
-        ("DLPNO-CCSD(T)", "UHF", true),
+        ("DLPNO-CCSD(T)", "UHF", false),
         ("CCSD(T)", "UHF", false),
         ("B2PLYP", "UKS", false),
         ("PBE0", "UKS", false),
@@ -51,7 +51,12 @@ fn orca_uses_the_right_open_shell_reference_and_memory_per_core() {
         settings.memory_gb = 2;
         let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
         let text = &output.main.text;
-        assert!(text.contains(&format!("! {prefix} {method} def2-SVP SP\n")));
+        let auxiliary = if method == "DLPNO-CCSD(T)" {
+            " AutoAux"
+        } else {
+            ""
+        };
+        assert!(text.contains(&format!("! {prefix} {method} def2-SVP{auxiliary} SP\n")));
         assert!(text.contains("%pal nprocs 7 end\n%maxcore 219\n"));
         let warning = format!(
             "{method} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
@@ -91,7 +96,6 @@ fn orca_gradient_and_frequency_jobs_use_method_specific_keywords_and_warnings() 
             ("SCS-MP2", "NumFreq", false, false),
             ("DLPNO-MP2", "NumFreq", false, true),
             ("B2PLYP", "NumFreq", false, false),
-            ("DLPNO-CCSD(T)", "NumFreq", true, true),
             ("CCSD(T)", "NumFreq", true, false),
             ("QCISD(T)", "NumFreq", true, false),
             ("RI-B3LYP", "Freq", false, true),
@@ -144,6 +148,41 @@ fn orca_accepts_an_auxiliary_basis_or_autoaux_in_extra_keywords() {
 }
 
 #[test]
+fn orca_dlpno_uses_explicit_auxiliary_basis_once() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    settings.method = "DLPNO-CCSD(T)".into();
+    for auxiliary in ["def2-SVP/C", "AutoAux"] {
+        settings.extra = auxiliary.into();
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(
+            output
+                .main
+                .text
+                .contains(&format!("! DLPNO-CCSD(T) def2-SVP SP {auxiliary}\n"))
+        );
+        assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    }
+}
+
+#[test]
+fn typed_omega_methods_write_ascii_keywords() {
+    let frame = water();
+    for (program, method, keyword) in [
+        (Program::Gaussian, "ωB97X", "#p wB97X/Def2SVP SP"),
+        (Program::Orca, "ωB97X-D3", "wB97X-D3"),
+        (Program::Orca, "ΩB97X-D3BJ", "wB97X-D3BJ"),
+        (Program::Gamess, "ωB97X", "DFTTYP=WB97X"),
+    ] {
+        let mut settings = settings(program, Job::SinglePoint);
+        settings.method = method.into();
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(output.main.text.contains(keyword));
+        assert!(output.main.text.is_ascii());
+    }
+}
+
+#[test]
 fn orca_warns_when_maxcore_is_below_1000_mb() {
     let frame = water();
     let mut settings = settings(Program::Orca, Job::SinglePoint);
@@ -170,6 +209,11 @@ fn gamess_basis_substitution_keeps_supported_names_and_aliases() {
         "6-31g(D)",
         "6-31G*",
         "6-31G",
+        "6-31+G(d,p)",
+        "6-311+G(d,p)",
+        "cc-pVDZ",
+        "cc-pVTZ",
+        "aug-cc-pVTZ",
         "STO-3G",
         " sto-3g\t",
     ] {
@@ -189,7 +233,6 @@ fn gamess_basis_substitutions_write_with_the_nearest_builtin() {
         ("6-21G", "6-31G", "GBASIS=N31 NGAUSS=6"),
         ("6-31+G", "6-31G", "GBASIS=N31 NGAUSS=6"),
         ("6-31++G", "6-31G", "GBASIS=N31 NGAUSS=6"),
-        ("6-311G", "6-31G", "GBASIS=N31 NGAUSS=6"),
         ("6-311++G", "6-31G", "GBASIS=N31 NGAUSS=6"),
         ("SV", "6-31G", "GBASIS=N31 NGAUSS=6"),
         ("def-SV", "6-31G", "GBASIS=N31 NGAUSS=6"),
@@ -197,11 +240,7 @@ fn gamess_basis_substitutions_write_with_the_nearest_builtin() {
         ("def2-SVP", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
         ("def2-SV(P)", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
         ("def2-TZVP", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
-        ("cc-pVDZ", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
-        ("6-31G**", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
-        ("6-311G(d,p)", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
         ("3-21G*", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
-        ("6-31+G(d)", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
         ("custom", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
         ("", "6-31G(d)", "GBASIS=N31 NGAUSS=6 NDFUNC=1"),
     ] {
@@ -214,6 +253,50 @@ fn gamess_basis_substitutions_write_with_the_nearest_builtin() {
                 .main
                 .text
                 .contains(&format!(" $BASIS {group} $END\n"))
+        );
+    }
+}
+
+#[test]
+fn gamess_preserves_additional_builtin_basis_names_and_aliases() {
+    let frame = water();
+    for (basis, keywords, spherical) in [
+        ("6-31G(d,p)", "GBASIS=N31 NGAUSS=6 NDFUNC=1 NPFUNC=1", false),
+        ("6-31G**", "GBASIS=N31 NGAUSS=6 NDFUNC=1 NPFUNC=1", false),
+        (
+            "6-31+G(d)",
+            "GBASIS=N31 NGAUSS=6 NDFUNC=1 DIFFSP=.TRUE.",
+            false,
+        ),
+        (
+            "6-31+G*",
+            "GBASIS=N31 NGAUSS=6 NDFUNC=1 DIFFSP=.TRUE.",
+            false,
+        ),
+        (
+            "6-311G(d,p)",
+            "GBASIS=N311 NGAUSS=6 NDFUNC=1 NPFUNC=1",
+            false,
+        ),
+        ("6-311G**", "GBASIS=N311 NGAUSS=6 NDFUNC=1 NPFUNC=1", false),
+        ("6-311G", "GBASIS=N311 NGAUSS=6", false),
+        ("aug-cc-pVDZ", "GBASIS=ACCD", true),
+    ] {
+        assert_eq!(nearest_gamess_basis(basis), None, "{basis}");
+        let mut settings = settings(Program::Gamess, Job::SinglePoint);
+        settings.basis = basis.into();
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(
+            output
+                .main
+                .text
+                .contains(&format!(" $BASIS {keywords} $END\n")),
+            "{basis}"
+        );
+        assert_eq!(
+            output.main.text.contains("UNITS=ANGS ISPHER=1 $END"),
+            spherical,
+            "{basis}"
         );
     }
 }

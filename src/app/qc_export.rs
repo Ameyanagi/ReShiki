@@ -12,7 +12,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{Space, column, container, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Border, Color, Element, Font, Length, Task};
 use reshiki::models3d::Display;
-use reshiki::qc_input::{self, Geometry, Job, Output, Program, Settings, Template};
+use reshiki::qc_input::{
+    self, Geometry, Job, Output, Program, Settings, Solvation, Solvent, Template,
+};
 use reshiki::qcdata::{Frame, FrameHash};
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
@@ -24,6 +26,31 @@ const ACCENT: Color = Color::from_rgb8(47, 122, 95);
 const WARNING: Color = Color::from_rgb8(161, 98, 7);
 const ERROR: Color = Color::from_rgb8(185, 28, 28);
 const METHOD: &str = "qc-export-method";
+const BASIS: &str = "qc-export-basis";
+const METHOD_PRESETS: [(&str, bool); 10] = [
+    ("B3LYP-D3(BJ)", false),
+    ("ωB97X-D", false),
+    ("PBE0-D3(BJ)", false),
+    ("M06-2X", false),
+    ("CAM-B3LYP", false),
+    ("r2SCAN-3c", true),
+    ("B97-3c", true),
+    ("HF", false),
+    ("MP2", false),
+    ("DLPNO-CCSD(T)", true),
+];
+const BASIS_PRESETS: [&str; 10] = [
+    "def2-SVP",
+    "def2-TZVP",
+    "def2-TZVPP",
+    "def2-QZVP",
+    "6-31G(d)",
+    "6-31+G(d,p)",
+    "6-311+G(d,p)",
+    "cc-pVDZ",
+    "cc-pVTZ",
+    "aug-cc-pVTZ",
+];
 const GEOMETRY_CHANGED: &str =
     "That xTB geometry is no longer available. Choose a geometry to export.";
 static NEXT_DIALOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -50,6 +77,8 @@ pub enum Action {
     Template(Choice),
     Source(SourceChoice),
     Field(Field, String),
+    BasisPreset(&'static str),
+    Solvation(Solvation),
     /// Show the name field for a new template.
     NameTemplate,
     TemplateName(String),
@@ -110,6 +139,8 @@ pub(super) struct Dialog {
     template: Template,
     method: String,
     basis: String,
+    solvation: Solvation,
+    last_solvent: Solvent,
     replaced_basis: Option<(String, &'static str)>,
     charge: String,
     multiplicity: String,
@@ -201,6 +232,8 @@ impl Dialog {
             template: default.clone(),
             method: String::new(),
             basis: String::new(),
+            solvation: Solvation::GasPhase,
+            last_solvent: Solvent::Water,
             replaced_basis: None,
             charge: charge.to_string(),
             multiplicity: multiplicity.to_string(),
@@ -224,8 +257,10 @@ impl Dialog {
     }
 
     fn apply(&mut self, template: Template) {
+        let used_method_basis = self.uses_method_basis();
         self.method = template.method.clone();
         self.basis = template.basis.clone();
+        self.set_solvation(template.solvation);
         self.replaced_basis = None;
         self.job = template.job;
         self.cores = template.cores.to_string();
@@ -233,6 +268,39 @@ impl Dialog {
         self.extra = template.extra.clone();
         self.template = template;
         self.substitute_gamess_basis();
+        self.method_changed(used_method_basis);
+    }
+
+    fn set_solvation(&mut self, solvation: Solvation) {
+        if let Some(solvent) = solvation.solvent() {
+            self.last_solvent = solvent;
+        }
+        self.solvation = solvation;
+    }
+
+    fn solvation_choices(&self) -> [Solvation; 3] {
+        [
+            Solvation::GasPhase,
+            Solvation::Smd(self.last_solvent),
+            Solvation::Cpcm(self.last_solvent),
+        ]
+    }
+
+    fn method_changed(&mut self, used_method_basis: bool) {
+        if used_method_basis && !self.uses_method_basis() && self.basis.trim().is_empty() {
+            self.basis = "def2-SVP".into();
+        }
+        if self.single_point_only() {
+            self.job = Job::SinglePoint;
+        }
+    }
+
+    fn single_point_only(&self) -> bool {
+        self.program == Program::Orca && qc_input::method_requires_single_point(&self.method)
+    }
+
+    fn offers_job(&self, job: Job) -> bool {
+        self.program.jobs().contains(&job) && (!self.single_point_only() || job == Job::SinglePoint)
     }
 
     fn substitute_gamess_basis(&mut self) {
@@ -244,17 +312,18 @@ impl Dialog {
         }
     }
 
+    fn uses_method_basis(&self) -> bool {
+        self.program == Program::Orca && qc_input::method_has_builtin_basis(&self.method)
+    }
+
     fn basis_note(&self) -> Option<String> {
         let (old, substitute) = self.replaced_basis.as_ref()?;
-        let reason = if old.trim().is_empty() {
-            "No basis was specified for GAMESS".into()
+        let old = old.trim();
+        if old.is_empty() {
+            Some(format!("GAMESS: using {substitute}."))
         } else {
-            format!(
-                "The ReShiki GAMESS exporter does not support {}",
-                old.trim()
-            )
-        };
-        Some(format!("{reason}. Using {substitute}."))
+            Some(format!("GAMESS: no {old}; using {substitute}."))
+        }
     }
 
     fn field(&mut self, field: Field) -> &mut String {
@@ -356,7 +425,12 @@ impl Dialog {
             program: self.program,
             job: self.job,
             method: self.method.clone(),
-            basis: self.basis.clone(),
+            basis: if self.uses_method_basis() {
+                String::new()
+            } else {
+                self.basis.clone()
+            },
+            solvation: self.solvation,
             charge,
             multiplicity: number(&multiplicity, "Multiplicity")?,
             cores: number(&self.cores, "Cores")?,
@@ -604,17 +678,26 @@ impl App {
                     );
                     dialog.apply(default);
                 }
-                if program != Program::Xyz && !program.jobs().contains(&dialog.job) {
+                let previous_job = dialog.job;
+                dialog.method_changed(false);
+                if program != Program::Xyz && !program.jobs().contains(&previous_job) {
+                    if dialog.job == previous_job {
+                        dialog.job = Job::TransitionState;
+                    }
                     dialog.message = format!(
-                        "{} does not offer {}; switched to Transition state.",
+                        "{} does not offer {}; switched to {}.",
                         program.label(),
+                        previous_job.label(),
                         dialog.job.label()
                     );
-                    dialog.job = Job::TransitionState;
                 }
                 dialog.substitute_gamess_basis();
             }
-            Action::Job(job) => dialog.job = job,
+            Action::Job(job) => {
+                if dialog.offers_job(job) {
+                    dialog.job = job;
+                }
+            }
             Action::Template(choice) => {
                 dialog.apply(choice.0);
             }
@@ -627,8 +710,17 @@ impl App {
                     dialog.charge = charge.to_string();
                     dialog.multiplicity = multiplicity.to_string();
                 }
+                let used_method_basis = field == Field::Method && dialog.uses_method_basis();
                 *dialog.field(field) = value;
+                if field == Field::Method {
+                    dialog.method_changed(used_method_basis);
+                }
             }
+            Action::BasisPreset(basis) => {
+                *dialog.field(Field::Basis) = basis.into();
+                dialog.substitute_gamess_basis();
+            }
+            Action::Solvation(solvation) => dialog.set_solvation(solvation),
             Action::NameTemplate => {
                 dialog.template_name = Some(String::new());
                 return iced::widget::operation::focus("qc-export-template-name");
@@ -644,11 +736,12 @@ impl App {
                     Ok(settings) => Template {
                         name: name.into(),
                         method: settings.method,
-                        basis: settings.basis,
+                        basis: dialog.basis.clone(),
                         job: settings.job,
                         cores: settings.cores,
                         memory_gb: settings.memory_gb,
                         extra: settings.extra,
+                        solvation: settings.solvation,
                         only: None,
                     },
                     Err(error) => {
@@ -903,6 +996,39 @@ impl App {
             };
         let xyz = dialog.program == Program::Xyz;
         let caption = |label: &'static str| text(label).size(11).style(muted_text).width(70);
+        let method = (!xyz).then(|| {
+            preset_field(
+                METHOD,
+                "Method",
+                Field::Method,
+                &dialog.method,
+                method_preset_label(dialog.program, &dialog.method),
+                method_presets(dialog.program),
+                select_method_preset,
+            )
+        });
+        let basis = (!xyz).then(|| {
+            if dialog.uses_method_basis() {
+                return column![
+                    text("Basis").size(11).style(muted_text),
+                    text("Included in the method.").size(12).style(muted_text),
+                ]
+                .spacing(3)
+                .into();
+            }
+            preset_field(
+                BASIS,
+                "Basis",
+                Field::Basis,
+                &dialog.basis,
+                dialog
+                    .replaced_basis
+                    .as_ref()
+                    .map_or(&dialog.basis, |(old, _)| old),
+                BASIS_PRESETS.to_vec(),
+                Action::BasisPreset,
+            )
+        });
 
         // Program
         let mut programs = row![caption("Program")]
@@ -1006,7 +1132,7 @@ impl App {
         let job_row = |jobs: &[Job]| {
             let mut buttons = row![].spacing(4);
             for &job in jobs {
-                let offered = !xyz && dialog.program.jobs().contains(&job);
+                let offered = dialog.offers_job(job);
                 // The pairs of structures come from a transition-state search.
                 let needs_path = matches!(job, Job::Qst2 | Job::Qst3 | Job::NebTs);
                 buttons = buttons.push(segment(
@@ -1025,6 +1151,8 @@ impl App {
             .collect();
         let job_note = if xyz {
             "XYZ writes the coordinates only.".to_owned()
+        } else if dialog.single_point_only() {
+            "DLPNO: single point only".to_owned()
         } else if endpoints {
             "Reactant, product and TS guess from this transition-state search.".to_owned()
         } else if path_jobs.is_empty() {
@@ -1123,17 +1251,12 @@ impl App {
                 template_actions
             ]
             .spacing(3),
-            row![
-                input(METHOD, "Method", Field::Method, &dialog.method, !xyz),
-                input(
-                    "qc-export-basis",
-                    "Basis",
-                    Field::Basis,
-                    &dialog.basis,
-                    !xyz
-                ),
-            ]
-            .spacing(8),
+            method,
+            basis,
+            (!xyz).then(|| solvent_fields(
+                dialog.solvation.for_program(dialog.program),
+                dialog.solvation_choices()
+            )),
             column![
                 text("Task").size(11).style(muted_text),
                 job_row(&[Job::SinglePoint, Job::Optimize, Job::OptFreq]),
@@ -1360,6 +1483,114 @@ impl App {
             send(Action::Close),
         )
     }
+}
+
+fn method_preset_label(program: Program, method: &str) -> &str {
+    match (program, method) {
+        (Program::Orca, "ωB97X-D") => "ωB97X-D3",
+        _ => method,
+    }
+}
+
+fn method_presets(program: Program) -> Vec<&'static str> {
+    METHOD_PRESETS
+        .into_iter()
+        .filter(|&(_, orca_only)| !orca_only || program == Program::Orca)
+        .map(|(method, _)| method_preset_label(program, method))
+        .collect()
+}
+
+fn select_method_preset(label: &str) -> Action {
+    let method = if label == "ωB97X-D3" {
+        "ωB97X-D"
+    } else {
+        label
+    };
+    Action::Field(Field::Method, method.into())
+}
+
+fn preset_field<'a>(
+    id: &'static str,
+    label: &'static str,
+    field: Field,
+    value: &'a str,
+    preset_value: &str,
+    presets: Vec<&'static str>,
+    on_selected: impl Fn(&'static str) -> Action + Copy + 'static,
+) -> Element<'a, Message> {
+    let select = move |preset| Message::QcExport(on_selected(preset));
+    let picker = reshiki::accessibility::select(
+        format!("{id}-presets"),
+        format!("{label} presets"),
+        presets.clone(),
+        preset_value,
+        select,
+        crate::appearance::close_on_escape(
+            crate::appearance::pick_list(presets, None::<&str>, select)
+                .placeholder("Presets")
+                .width(132)
+                .text_size(12)
+                .padding([6, 8]),
+        ),
+    );
+    let input = reshiki::accessibility::text_input(id, label, "", value)
+        .on_input(move |value| Message::QcExport(Action::Field(field, value)))
+        .style(crate::appearance::input_style)
+        .size(12)
+        .padding([6, 8]);
+    column![
+        text(label).size(11).style(muted_text),
+        row![input, picker].spacing(6).align_y(Alignment::Center),
+    ]
+    .spacing(3)
+    .into()
+}
+
+fn solvent_fields(solvation: Solvation, models: [Solvation; 3]) -> Element<'static, Message> {
+    let solvent = solvation.solvent();
+    let select_model = |model| Message::QcExport(Action::Solvation(model));
+    let model_picker = reshiki::accessibility::select(
+        "qc-export-solvation",
+        "Solvent model",
+        models.to_vec(),
+        solvation.to_string(),
+        select_model,
+        crate::appearance::close_on_escape(
+            crate::appearance::pick_list(models, Some(solvation), select_model)
+                .width(112)
+                .text_size(12)
+                .padding([6, 8]),
+        ),
+    );
+    let solvent_picker = solvent.map(|selected| {
+        let select_solvent = move |solvent| {
+            Message::QcExport(Action::Solvation(match solvation {
+                Solvation::Smd(_) => Solvation::Smd(solvent),
+                _ => Solvation::Cpcm(solvent),
+            }))
+        };
+        reshiki::accessibility::select(
+            "qc-export-solvent",
+            "Solvent",
+            Solvent::ALL.to_vec(),
+            selected.to_string(),
+            select_solvent,
+            crate::appearance::close_on_escape(
+                crate::appearance::pick_list(Solvent::ALL, Some(selected), select_solvent)
+                    .width(Length::Fill)
+                    .text_size(12)
+                    .padding([6, 8]),
+            ),
+        )
+    });
+    column![
+        text("Solvent").size(11).style(muted_text),
+        row![model_picker, solvent_picker]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    ]
+    .spacing(3)
+    .into()
 }
 
 /// Save the main file through the file dialog and its companions beside it.

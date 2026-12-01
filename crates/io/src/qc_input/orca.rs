@@ -2,8 +2,8 @@
 use std::fmt::Write;
 
 use super::{
-    Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, single_line,
-    write_atoms, write_orca_hess, xyz,
+    Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, Solvation,
+    single_line, write_atoms, write_orca_hess, xyz,
 };
 
 pub(super) fn maxcore(settings: &Settings) -> u64 {
@@ -16,12 +16,29 @@ fn is_coupled_cluster(base: &str) -> bool {
         .any(|prefix| base.starts_with(prefix))
 }
 
+fn has_auxiliary_basis(keywords: &str) -> bool {
+    keywords
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .any(|word| {
+            word.eq_ignore_ascii_case("AutoAux")
+                || word
+                    .rsplit_once('/')
+                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
+        })
+}
+
 pub(super) fn warn_about_method(
     settings: &Settings,
     method: &Method,
     method_name: &str,
     warnings: &mut Vec<String>,
 ) {
+    if method.requires_single_point() {
+        return;
+    }
     let base = method.base.to_ascii_uppercase();
     if is_coupled_cluster(&base)
         && matches!(
@@ -33,13 +50,13 @@ pub(super) fn warn_about_method(
             "ORCA has no analytic gradients for {method_name}; add NumGrad under Extra keywords."
         ));
     }
-    if base.contains("RI-") || base.contains("RIMP2") || base.starts_with("DLPNO") {
-        let extra = settings.extra.to_ascii_uppercase();
-        if !extra.contains("/C") && !extra.contains("AUTOAUX") {
-            warnings.push(format!(
-                "{method_name} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
-            ));
-        }
+    if (base.contains("RI-") || base.contains("RIMP2") || base.starts_with("DLPNO"))
+        && !has_auxiliary_basis(&settings.extra)
+        && !has_auxiliary_basis(&settings.basis)
+    {
+        warnings.push(format!(
+            "{method_name} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
+        ));
     }
 }
 
@@ -79,6 +96,13 @@ pub(super) fn write(
     if !method.composite && !basis.is_empty() {
         let _ = write!(text, " {basis}");
     }
+    let extra = single_line(settings.extra.trim());
+    if method.requires_single_point()
+        && !has_auxiliary_basis(&basis)
+        && !has_auxiliary_basis(&extra)
+    {
+        text.push_str(" AutoAux");
+    }
     text.push_str(match settings.job {
         Job::SinglePoint => " SP",
         Job::Optimize | Job::OptFreq => " Opt",
@@ -97,7 +121,9 @@ pub(super) fn write(
             " Freq"
         });
     }
-    let extra = single_line(settings.extra.trim());
+    if let Solvation::Cpcm(solvent) = settings.solvation {
+        let _ = write!(text, " CPCM({solvent})");
+    }
     if !extra.is_empty() {
         let _ = write!(text, " {extra}");
     }
@@ -108,6 +134,9 @@ pub(super) fn write(
         let _ = writeln!(text, "%pal nprocs {cores} end");
     }
     let _ = writeln!(text, "%maxcore {}", maxcore(settings));
+    if let Solvation::Smd(solvent) = settings.solvation {
+        let _ = writeln!(text, "%cpcm\n  smd true\n  SMDsolvent \"{solvent}\"\nend");
+    }
 
     let has_companions = endpoints.is_some()
         || (matches!(settings.job, Job::TransitionState | Job::Irc)

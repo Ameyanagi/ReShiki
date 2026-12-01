@@ -54,6 +54,10 @@ pub(super) fn write(
         }
         Job::NebTs => {} // Rejected by write before dispatch.
     }
+    if let Some(solvent) = settings.solvation.solvent() {
+        let model = settings.solvation;
+        let _ = write!(text, " SCRF=({model},Solvent={})", solvent.gaussian());
+    }
     let extra = single_line(settings.extra.trim());
     if !extra.is_empty() {
         let _ = write!(text, " {extra}");

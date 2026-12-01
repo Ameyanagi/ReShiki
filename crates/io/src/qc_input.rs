@@ -12,6 +12,7 @@ mod gaussian;
 mod hess;
 mod orca;
 mod sdf;
+mod solvation;
 mod xyz;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod tests;
 
 pub use hess::{read_orca_hess, write_orca_hess};
 pub use sdf::{SdfEntry, write_sdf};
+pub use solvation::{Solvation, Solvent};
 pub use xyz::{parse_xyz, write_irc_xyz, write_xyz_trajectory, write_xyz_trajectory_with_comments};
 
 /// The zero-based species and first Cartesian coordinate columns in an XYZ file.
@@ -154,6 +156,8 @@ pub struct Template {
     pub memory_gb: u32,
     #[serde(default)]
     pub extra: String,
+    #[serde(default, skip_serializing_if = "Solvation::is_gas_phase")]
+    pub solvation: Solvation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Program>,
 }
@@ -190,6 +194,7 @@ pub fn builtin_templates() -> [Template; 3] {
         cores: 8,
         memory_gb: 16,
         extra: String::new(),
+        solvation: Solvation::GasPhase,
         only,
     })
 }
@@ -204,8 +209,8 @@ pub fn nearest_gamess_basis(basis: &str) -> Option<&'static str> {
     let substitute = match upper.as_str() {
         basis if basis.starts_with("STO-") => "STO-3G",
         "3-21G" | "3-21+G" | "3-21++G" | "4-31G" | "4-31+G" | "4-31++G" | "6-21G" | "6-21+G"
-        | "6-21++G" | "6-31+G" | "6-31++G" | "6-311G" | "6-311+G" | "6-311++G" | "SV"
-        | "DEF-SV" | "DEF2-SV" => "6-31G",
+        | "6-21++G" | "6-31+G" | "6-31++G" | "6-311+G" | "6-311++G" | "SV" | "DEF-SV"
+        | "DEF2-SV" => "6-31G",
         _ => "6-31G(d)",
     };
     Some(substitute)
@@ -223,6 +228,8 @@ pub struct Settings {
     pub memory_gb: u32,
     pub title: String,
     pub extra: String,
+    #[serde(default, skip_serializing_if = "Solvation::is_gas_phase")]
+    pub solvation: Solvation,
     pub irc_points: u32,
     pub neb_images: u32,
 }
@@ -246,6 +253,7 @@ impl Settings {
             memory_gb: t.memory_gb,
             title,
             extra: t.extra.clone(),
+            solvation: t.solvation,
             irc_points: 30,
             neb_images: 12,
         }
@@ -343,7 +351,10 @@ pub fn write(
     }
 
     let job = settings.job;
-    let method_name = single_line(settings.method.trim());
+    let mut method_name = single_line(settings.method.trim());
+    if method_name.contains(['ω', 'Ω']) {
+        method_name = method_name.replace(['ω', 'Ω'], "w");
+    }
     if !program.jobs().contains(&job) {
         let jobs = program
             .jobs()
@@ -367,6 +378,30 @@ pub fn write(
             "Cores and memory must be at least 1.".into(),
         ));
     }
+    if program != Program::Orca && is_orca_wb97x_d3(&method_name) {
+        return Err(Error::Invalid(format!("{method_name} is for ORCA only.")));
+    }
+    let method = Method::parse(&method_name, program);
+    if method.composite && program != Program::Orca {
+        return Err(Error::Invalid(format!(
+            "{method_name} is an ORCA composite method; {} does not offer it.",
+            program.label()
+        )));
+    }
+    if method.requires_single_point() {
+        if program != Program::Orca {
+            return Err(Error::Invalid(format!("{method_name} is for ORCA only.")));
+        }
+        if job != Job::SinglePoint {
+            return Err(Error::Invalid("DLPNO: single point only".into()));
+        }
+    }
+    let basis = settings.basis.trim();
+    if program == Program::Orca && !method.composite && basis.is_empty() {
+        return Err(Error::Invalid("Choose a basis.".into()));
+    }
+    let solvation = settings.solvation.for_program(program);
+    solvation.validate(program, &settings.extra)?;
     check_atoms(frame)?;
     let endpoints = if matches!(job, Job::Qst2 | Job::Qst3 | Job::NebTs) {
         Some(geometry.reactant.zip(geometry.product).ok_or_else(|| {
@@ -384,23 +419,6 @@ pub fn write(
     if !drawing_atoms_match || frames.any(|endpoint| endpoint.numbers != frame.numbers) {
         return Err(atom_order_error());
     }
-    let method = Method::parse(&method_name);
-    if method.composite && program != Program::Orca {
-        return Err(Error::Invalid(format!(
-            "{method_name} is an ORCA composite method; {} does not offer it.",
-            program.label()
-        )));
-    }
-    let basis = settings.basis.trim();
-    let gamess_basis = if program == Program::Gamess {
-        gamess::basis_keywords(basis).ok_or_else(|| {
-            Error::Invalid(
-                "GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G.".into(),
-            )
-        })?
-    } else {
-        ""
-    };
 
     let charge = settings.charge;
     let multiplicity = settings.multiplicity;
@@ -465,6 +483,11 @@ pub fn write(
             text
         }
         Program::Gamess => {
+            if let Solvation::Smd(solvent) = solvation
+                && solvation != settings.solvation
+            {
+                warnings.push(format!("GAMESS: SMD used for {solvent}"));
+            }
             warnings.push(
                 "GAMESS takes the number of cores when you start it (rungms), not from the file."
                     .into(),
@@ -479,10 +502,10 @@ pub fn write(
                 settings,
                 frame,
                 &method,
-                gamess_basis,
+                solvation,
                 &title,
                 header.as_deref(),
-            );
+            )?;
             if text.lines().any(|line| line.len() > 80) {
                 warnings
                     .push("GAMESS reads 80 columns; shorten the title or Extra keywords.".into());
@@ -530,18 +553,63 @@ struct Method<'a> {
     composite: bool,
 }
 
+pub fn method_has_builtin_basis(method: &str) -> bool {
+    Method::parse(method.trim(), Program::Orca).composite
+}
+
+pub fn method_requires_single_point(method: &str) -> bool {
+    Method::parse(method.trim(), Program::Orca).requires_single_point()
+}
+
+fn is_orca_wb97x_d3(method: &str) -> bool {
+    method.eq_ignore_ascii_case("wB97X-D3") || method.eq_ignore_ascii_case("wB97X-D3BJ")
+}
+
 impl<'a> Method<'a> {
-    fn parse(method: &'a str) -> Self {
+    fn requires_single_point(&self) -> bool {
+        self.base.eq_ignore_ascii_case("DLPNO-CCSD(T)")
+    }
+
+    fn parse(method: &'a str, program: Program) -> Self {
+        if method.eq_ignore_ascii_case("wB97X-D") {
+            return Self {
+                base: match program {
+                    Program::Gaussian => "wB97XD",
+                    Program::Orca => "wB97X-D3",
+                    Program::Gamess => "wB97X-D",
+                    Program::Xyz => method,
+                },
+                dispersion: None,
+                composite: false,
+            };
+        }
+        // ORCA's native wB97X-D3 and wB97X-D3BJ are complete method keywords.
+        if program == Program::Orca && is_orca_wb97x_d3(method) {
+            return Self {
+                base: method,
+                dispersion: None,
+                composite: false,
+            };
+        }
         let upper = method.to_ascii_uppercase();
-        let (base, dispersion) = if let Some(base) = upper.strip_suffix("-D3BJ") {
+        let (base, dispersion) = if let Some(base) = upper
+            .strip_suffix("-D3(BJ)")
+            .or_else(|| upper.strip_suffix("-D3BJ"))
+        {
             (base, Some(Dispersion::D3Bj))
         } else if let Some(base) = upper.strip_suffix("-D3") {
             (base, Some(Dispersion::D3))
         } else {
             (upper.as_str(), None)
         };
+        let spelling = match (program, base) {
+            (Program::Gaussian, "PBE0") => "PBE1PBE",
+            (Program::Gaussian | Program::Orca, "M06-2X") => "M062X",
+            (Program::Gamess, "CAM-B3LYP") => "CAMB3LYP",
+            _ => &method[..base.len()],
+        };
         Self {
-            base: method.get(..base.len()).unwrap_or(method),
+            base: spelling,
             dispersion,
             composite: base.ends_with("-3C"),
         }
