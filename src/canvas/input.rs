@@ -119,18 +119,14 @@ impl MoleculeCanvas<'_> {
             )
         {
             state.last_transform_click = None;
-            // A held Shift key can send repeat presses between pointer clicks.
+            // A held Shift key can send repeat presses between pointer clicks;
+            // only modifier keys (pressed or repeating) keep the pair.
             if !matches!(
                 event,
-                Event::Keyboard(
-                    iced::keyboard::Event::KeyPressed { repeat: true, .. }
-                        | iced::keyboard::Event::KeyPressed {
-                            key: Key::Named(
-                                Named::Shift | Named::Control | Named::Alt | Named::Super
-                            ),
-                            ..
-                        }
-                )
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Shift | Named::Control | Named::Alt | Named::Super),
+                    ..
+                })
             ) {
                 state.shift_click = None;
             }

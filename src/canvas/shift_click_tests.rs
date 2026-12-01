@@ -256,6 +256,36 @@ fn shift_repeat_preserves_the_click_pair() {
 }
 
 #[test]
+fn a_repeating_non_modifier_key_cancels_the_click_pair() {
+    let (doc, [a, ..], other) = drawing();
+    let at = doc.atom(a).unwrap().position;
+    let mut canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &[other],
+        ..tests::chain_canvas(&doc, ChainMode::Straight)
+    };
+    let mut state = shift();
+    let first = selected(click(&canvas, &mut state, at), None);
+    assert_eq!(first, [other, a]);
+    canvas.selected = &first;
+    send(
+        &canvas,
+        &mut state,
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::ArrowRight),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::ArrowRight),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::ArrowRight),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::SHIFT,
+            text: None,
+            repeat: true,
+        }),
+    );
+    // The pair is gone, so the second Shift-click toggles the atom back out.
+    assert_eq!(selected(click(&canvas, &mut state, at), None), [other]);
+}
+
+#[test]
 fn shift_double_click_in_a_ring_interior_adds_the_fragment() {
     let mut doc = reshiki::rings::Preset::Benzene.document(42., false);
     let first_atom = doc.atoms[0].id;
