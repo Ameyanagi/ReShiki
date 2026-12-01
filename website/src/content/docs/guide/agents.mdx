@@ -198,7 +198,7 @@ For Codex, use `~/.agents/skills`. Read the files before you install a skill. [A
 
 ## Open a recovery draft in your agent
 
-You can open a copy of an edited drawing from its recovery draft. The agent opens the copy in its own MCP session.
+You can give your agent a one-time copy of a drawing from its recovery draft. The copy is not live: edits you make afterwards don't reach the agent, and the agent's edits don't come back to your window. Repeat these steps to send a newer copy.
 
 1. In **About ReShiki**, click **Open** next to the data folder and look in `recovery/`. On macOS and Linux the default is `~/.reshiki/recovery/`. On Windows it is `%LOCALAPPDATA%\reshiki\ReShiki\data\recovery\`. If you set `RESHIKI_DATA_DIR` (or the older `MORUNO_DATA_DIR`), use `recovery/` inside that folder.
 2. Find the `.json` draft whose `source` matches your drawing's path or the filename shown in its window title. A drawing without a file path has `null` for `source` and the draft stores no separate title. Use `saved_at` (Unix seconds) to pick the latest matching draft. ReShiki also autosaves edited background tabs, so the newest draft overall could be from another tab.
