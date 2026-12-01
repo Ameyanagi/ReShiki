@@ -209,25 +209,19 @@ mod apply {
     use reshiki::{
         arrow_anchors::{Anchor, Target},
         arrows::{ArrowStyle, Preset},
-        atom_labels::refresh::Refresh,
+        atom_labels::{HydrogenPosition, refresh::Refresh},
         document::{Annotation, Arrow},
     };
     use reshiki_agent::ops::{
         budget::Budgets,
-        error::OpError,
         headless::HeadlessHost,
         host::{Call, ToolHost},
         policy::Access,
-        result::ToolResult,
-        session::SessionStore,
-        store::{Change, Created, Documents, IdempotencyKey, Listed, Req, Snapshot, StepTarget},
+        store::Req,
         wire::{DocHandle, Principal, RequestId},
     };
     use serde_json::{Value, json};
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicI64, Ordering},
-    };
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     async fn call(host: &HeadlessHost, tool: &str, arguments: Value) -> Value {
         static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -367,6 +361,25 @@ mod apply {
             .unwrap()
     }
 
+    fn forward_arrow(doc: &mut Document, atom: u64) -> u64 {
+        let mut arrow = Arrow::new(
+            doc.next_id(),
+            doc.atom(atom).unwrap().position,
+            Point::new(200., -140.),
+            Preset::Forward,
+            ArrowStyle::preset(Preset::Forward),
+        );
+        arrow.start_anchor = Some(Anchor {
+            target: Target::Atom { atom },
+            offset: Point::default(),
+            direction: Point::new(0.75, -0.66),
+            gap: 0.,
+        });
+        let arrow_id = arrow.id;
+        doc.arrows.push(arrow);
+        arrow_id
+    }
+
     /// Dimethyl ether loses a methyl, exposing a hydrogen on the oxygen
     /// where the arrow starts. Its linked name is orphaned by that deletion.
     fn arrow_and_caption() -> (Document, u64, u64, u64) {
@@ -377,22 +390,7 @@ mod apply {
         doc.add_bond(left, oxygen, 1, "plain");
         doc.add_bond(oxygen, removed, 1, "plain");
         let caption = name(&mut doc, "dimethyl ether");
-        let end = Point::new(200., -140.);
-        let mut arrow = Arrow::new(
-            doc.next_id(),
-            Point::default(),
-            end,
-            Preset::Forward,
-            ArrowStyle::preset(Preset::Forward),
-        );
-        arrow.start_anchor = Some(Anchor {
-            target: Target::Atom { atom: oxygen },
-            offset: Point::default(),
-            direction: Point::new(0.75, -0.66),
-            gap: 0.,
-        });
-        let arrow_id = arrow.id;
-        doc.arrows.push(arrow);
+        let arrow_id = forward_arrow(&mut doc, oxygen);
         reshiki::reactions::assign(
             &mut doc,
             arrow_id,
@@ -473,104 +471,56 @@ mod apply {
         assert_history(&host, &document, &app, &before).await;
     }
 
-    /// Returns the last snapshot taken before LabelsReady once; all later
-    /// calls see the drawing as it stands after that same-revision refresh.
-    struct SnapshotBeforeRefresh {
-        before_refresh: Mutex<Option<Document>>,
-        inner: SessionStore,
-    }
-
-    impl Documents for SnapshotBeforeRefresh {
-        fn create(&self, req: &Req, doc: Document) -> Result<Created, OpError> {
-            self.inner.create(req, doc)
-        }
-
-        fn snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError> {
-            let mut snapshot = self.inner.snapshot(req, handle)?;
-            if req.access == Access::Edit
-                && let Some(before) = self.before_refresh.lock().unwrap().take()
-            {
-                snapshot.doc = Arc::new(before);
-            }
-            Ok(snapshot)
-        }
-
-        fn step_target(
-            &self,
-            req: &Req,
-            handle: &DocHandle,
-            redo: bool,
-        ) -> Result<StepTarget, OpError> {
-            self.inner.step_target(req, handle, redo)
-        }
-
-        fn receipt(
-            &self,
-            req: &Req,
-            handle: &DocHandle,
-            key: &IdempotencyKey,
-        ) -> Result<Option<Arc<ToolResult>>, OpError> {
-            self.inner.receipt(req, handle, key)
-        }
-
-        fn fits(
-            &self,
-            req: &Req,
-            handle: &DocHandle,
-            before: &Document,
-            doc: &Document,
-        ) -> Result<(), OpError> {
-            self.inner.fits(req, handle, before, doc)
-        }
-
-        fn commit(
-            &self,
-            req: &Req,
-            handle: &DocHandle,
-            change: Change,
-        ) -> Result<Arc<ToolResult>, OpError> {
-            self.inner.commit(req, handle, change)
-        }
-
-        fn close(&self, req: &Req, handle: &DocHandle) -> Result<(), OpError> {
-            self.inner.close(req, handle)
-        }
-
-        fn list(&self, req: &Req) -> Result<Vec<Listed>, OpError> {
-            self.inner.list(req)
-        }
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ops_apply_undo_uses_the_drawing_after_a_same_revision_label_refresh() {
-        let (mut snapshot, _, removed, _) = arrow_and_caption();
-        let water = snapshot.add_atom("O", Point::new(500., 300.));
-        let (mut app, _) = App::new();
-        app.tab.doc = snapshot.clone();
-        app.tab.labels_dirty = true;
-        let revision = app.tab.revision;
-        finish_label_refresh(&mut app).await;
-        assert_eq!(app.tab.revision, revision);
-        assert_eq!(app.tab.history.frames(), 0);
-        assert_eq!(snapshot.atom(water).unwrap().label_h, 0);
-        assert_eq!(app.tab.doc.atom(water).unwrap().label_h, 2);
-        let before = app.tab.doc.clone();
-        app_delete(&mut app, removed).await;
+    async fn ops_apply_delete_repairs_a_charged_atom_arrow_and_preserves_a_linked_caption() {
+        let mut before = Document::default();
+        let nitrogen = before.add_atom("N", Point::default());
+        let atom = before.atom_mut(nitrogen).unwrap();
+        atom.charge = 1;
+        atom.display.hydrogen_position = HydrogenPosition::Right;
+        let removed = before.add_atom("C", Point::new(42., 0.));
+        before.add_bond(nitrogen, removed, 1, "plain");
+        for position in [
+            Point::new(-42., 0.),
+            Point::new(0., -42.),
+            Point::new(0., 42.),
+        ] {
+            let methyl = before.add_atom("C", position);
+            before.add_bond(nitrogen, methyl, 1, "plain");
+        }
+        // The caption belongs to the carbon in a separate molecule.
+        let carbon = before.add_atom("C", Point::new(250., -140.));
+        reshiki::molecule_names::show(
+            &mut before,
+            &[carbon],
+            "methane".into(),
+            "C".into(),
+            Default::default(),
+            false,
+        )
+        .unwrap();
+        forward_arrow(&mut before, nitrogen);
+        Refresh::calculate(&before, &Refresh::default())
+            .unwrap()
+            .apply(&mut before);
+        let _ = reshiki::transaction::reconcile(&mut before, Document::default()).unwrap();
 
-        let budgets = Budgets::default();
-        let host = HeadlessHost::with_store(
-            "9.8.7",
-            budgets.clone(),
-            Arc::new(SnapshotBeforeRefresh {
-                before_refresh: Mutex::new(Some(snapshot)),
-                inner: SessionStore::new(budgets),
-            }),
-        );
+        let (mut app, _) = App::new();
+        app.tab.doc = before.clone();
+        app_delete(&mut app, removed).await;
+        assert_eq!(before.atom(nitrogen).unwrap().label_h, 0);
+        let ammonium = app.tab.doc.atom(nitrogen).unwrap();
+        assert_eq!((ammonium.charge, ammonium.label_h), (1, 1));
+        assert!(app.tab.doc.arrows[0].start.distance(before.arrows[0].start) > 1.);
+        assert_eq!(app.tab.doc.annotations, before.annotations);
+        assert_eq!(app.tab.doc.molecule_names, before.molecule_names);
+
+        let host = HeadlessHost::new("9.8.7", Budgets::default());
         let document = create(&host, &before);
         edit(&host, &document, "delete", None, &[removed]).await;
         let (applied, _) = stored(&host, &document);
-        assert_history(&host, &document, &app, &before).await;
         assert_eq!(applied, app.tab.doc);
+        assert_history(&host, &document, &app, &before).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

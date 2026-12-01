@@ -112,9 +112,9 @@ pub struct Listed {
     reason = "one Edit is built per commit and moved into it once"
 )]
 pub enum Edit {
-    /// Replaces the document with `doc`, already reconciled by
-    /// [`transaction::reconcile`](crate::transaction::reconcile) against the
-    /// snapshot at [`Change::base`]. The commit records one history step.
+    /// Replaces the document with `doc`, already prepared by
+    /// [`transaction::prepare_edit`](crate::transaction::prepare_edit) from
+    /// the edit snapshot. The commit records one history step.
     Replace {
         doc: Document,
         reconciled: Reconciled,
