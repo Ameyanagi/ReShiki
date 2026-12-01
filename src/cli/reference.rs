@@ -221,16 +221,19 @@ fn branches(schema: &Value) -> Vec<&Value> {
 }
 
 fn schema_type(schema: &Value) -> String {
-    branches(schema)
-        .into_iter()
-        .flat_map(|branch| {
-            types(branch).map(move |kind| match branch.get("items") {
-                Some(items) if kind == "array" => format!("array<{}>", schema_type(items)),
-                _ => kind.to_owned(),
-            })
+    let kinds = branches(schema).into_iter().flat_map(|branch| {
+        types(branch).map(move |kind| match branch.get("items") {
+            Some(items) if kind == "array" => format!("array<{}>", schema_type(items)),
+            _ => kind.to_owned(),
         })
-        .collect::<Vec<_>>()
-        .join(" or ")
+    });
+    let mut unique = Vec::new();
+    for kind in kinds {
+        if !unique.contains(&kind) {
+            unique.push(kind);
+        }
+    }
+    unique.join(" or ")
 }
 
 fn types(schema: &Value) -> impl Iterator<Item = &str> {

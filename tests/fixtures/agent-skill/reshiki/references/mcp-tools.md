@@ -278,14 +278,15 @@ Edit a session document as one undo step. Returns the new revision, recorded (fa
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `base_revision` | `null or string` | true | true | pattern: `"^(0\|[1-9][0-9]{0,19})$"` | The document revision you last saw. Required for delete, for insert with ids, and for undo and redo; a different current revision gives stale and changes nothing. |
+| `base_revision` | `null or string` | true | true | pattern: `"^(0\|[1-9][0-9]{0,19})$"` | The last revision you saw. Required except for insert without ids. A mismatch gives stale. |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `edit` | `string` | true | false | enum: `["insert","delete","undo","redo"]` | insert copies every object of source into document: with ids it replaces those objects and puts the copy where they were; with ids null or empty it adds the copy below the drawing. delete removes ids. undo and redo step through the document's history, which keeps history_depth undo steps. |
+| `edit` | `string` | true | false | enum: `["insert","delete","set","undo","redo"]` | insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history. |
 | `idempotency_key` | `null or string` | true | true | maxLength: `128` | At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key. |
-| `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | The objects insert replaces or delete removes; an abbreviation member pulls in the whole abbreviation. null for undo and redo. |
-| `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The session document insert copies (made by import or compose, for example); null for delete, undo and redo. |
+| `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | Objects to replace or delete. Includes whole abbreviations. Null for other edits. |
+| `set` | `null or object` | true | true |  | Null except for edit set. Use {kind: bond, a, b, order, style, stereo}, {kind: atom, id, element, charge, isotope, label, map_num}, or {kind: text, id, text}. Null properties stay as they are. Use decimal IDs from inspect. Bond style (e.g. plain, wedge, hash, wavy) uses the stored direction. For explicit double-bond stereo send {value: e, z, cis, trans, any or none, atoms: [neighbor of a, neighbor of b]}. atoms can be null for any and must be null for none. Atom labels need element *; an empty label clears it. Use 0 to clear isotope or map_num. |
+| `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The document to copy for insert. Null for other edits. |
 
-Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused; both are empty for undo and redo. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. The label refresh's notice becomes a warning.
+Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused. set inserts nothing and reports any objects removed during reconciliation. undo and redo report empty inserted and deleted lists. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. The label refresh's notice becomes a warning.
 
 ## label_atoms
 

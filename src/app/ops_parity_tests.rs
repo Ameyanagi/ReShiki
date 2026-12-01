@@ -524,6 +524,56 @@ mod apply {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ops_apply_set_charge_matches_the_gui_edit_and_moves_anchored_ink() {
+        let mut before = Document::default();
+        let nitrogen = before.add_atom("N", Point::default());
+        before.atom_mut(nitrogen).unwrap().display.hydrogen_position = HydrogenPosition::Right;
+        for position in [
+            Point::new(-42., 0.),
+            Point::new(0., -42.),
+            Point::new(0., 42.),
+        ] {
+            let methyl = before.add_atom("C", position);
+            before.add_bond(nitrogen, methyl, 1, "plain");
+        }
+        let caption = name(&mut before, "trimethylamine");
+        forward_arrow(&mut before, nitrogen);
+        Refresh::calculate(&before, &Refresh::default())
+            .unwrap()
+            .apply(&mut before);
+        let _ = reshiki::transaction::reconcile(&mut before, Document::default()).unwrap();
+
+        let (mut app, _) = App::new();
+        app.tab.doc = before.clone();
+        app.tab.selected = vec![nitrogen];
+        app.change_charge(1);
+        finish_label_refresh(&mut app).await;
+        assert_eq!(app.tab.selected, vec![nitrogen]);
+        let ammonium = app.tab.doc.atom(nitrogen).unwrap();
+        assert_eq!((ammonium.charge, ammonium.label_h), (1, 1));
+        assert!(app.tab.doc.arrows[0].start.distance(before.arrows[0].start) > 1.);
+
+        let host = HeadlessHost::new("9.8.7", Budgets::default());
+        let document = create(&host, &before);
+        let receipt = call(
+            &host,
+            "apply",
+            json!({
+                "document": document,
+                "edit": "set",
+                "base_revision": "0",
+                "set": {"kind": "atom", "id": nitrogen.to_string(), "charge": 1},
+            }),
+        )
+        .await;
+        assert_eq!(receipt["value"]["recorded"], true);
+        assert_eq!(receipt["value"]["deleted"], json!([caption.to_string()]));
+        let (applied, _) = stored(&host, &document);
+        assert_eq!(applied, app.tab.doc);
+        assert_history(&host, &document, &app, &before).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ops_apply_inserts_as_the_app_applies_a_draft_with_its_label_refresh() {
         let (doc, [member, _, _, caption], ring, _) = analysis_drawing();
         // Ethanol: its oxygen gets a computed hydrogen.

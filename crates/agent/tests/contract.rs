@@ -400,7 +400,7 @@ fn compose_derives_its_proposal_schema_from_the_pinned_one() {
 fn the_operation_catalog_stays_small() {
     let size = catalog_json().to_string().chars().count();
     eprintln!("the operation catalog is {size} characters");
-    assert!(size <= 24_610, "the catalog is {size} characters");
+    assert!(size <= 26_480, "the catalog is {size} characters");
     let sketch = reshiki_agent::ops::schema::sketch()
         .to_string()
         .chars()

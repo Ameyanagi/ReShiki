@@ -150,6 +150,10 @@ fn step(document: &DocHandle, edit: &str, base: u64, key: Option<&str>) -> Value
     })
 }
 
+fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
+    json!({"document": document, "edit": "set", "base_revision": revision.to_string(), "set": edit})
+}
+
 /// The result value of a successful apply.
 async fn apply_ok(host: &HeadlessHost, arguments: Value) -> Value {
     let result = host.call(call(arguments)).await.unwrap();
@@ -502,6 +506,11 @@ async fn a_stale_base_revision_changes_nothing() {
     for arguments in [
         insert(&document, &source, Some(&[1]), Some(0), None),
         delete(&document, &[1], 0, Some("k")),
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "3", "charge": 1}),
+        ),
         step(&document, "undo", 0, None),
         step(&document, "redo", 2, None),
     ] {
@@ -517,6 +526,165 @@ async fn a_stale_base_revision_changes_nothing() {
     // The stale keyed delete stored no receipt.
     apply_ok(&host, delete(&document, &[1], 1, Some("k"))).await;
     assert_eq!(revision(&host, &document), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_rejects_missing_targets_without_recording_history() {
+    let host = host();
+    let before = chain(&["C", "N", "O"], 0.);
+    let document = create(&host, before.clone());
+    for (payload, param) in [
+        (json!({"kind": "atom", "id": "17", "charge": 1}), "set.id"),
+        (
+            json!({"kind": "text", "id": "17", "text": "note"}),
+            "set.id",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "17", "style": "wedge"}),
+            "set",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "3", "style": "wedge"}),
+            "set",
+        ),
+        (
+            json!({
+                "kind": "bond", "a": "1", "b": "2", "order": 2,
+                "stereo": {"value": "e", "atoms": ["17", "3"]}
+            }),
+            "set.stereo.atoms",
+        ),
+    ] {
+        let result = host.call(call(set(&document, 0, payload))).await.unwrap();
+        assert!(result.is_error);
+        assert_eq!(result.value["error"]["code"], "unknown_object");
+        assert_eq!(result.value["error"]["param"], param);
+        assert_eq!(result.value["error"]["retryable"], false);
+    }
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(revision(&host, &document), 0);
+    assert_eq!(undo_all(&host, &document).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_an_existing_value_keeps_the_revision_and_adds_no_history() {
+    use crate::{
+        arrow_anchors::{Anchor, Target},
+        arrows::{ArrowStyle, Preset},
+    };
+
+    let host = host();
+    let mut before = chain(&["C", "O"], 0.);
+    // A saved drawing can have geometry that would settle on its next edit.
+    let mut arrow = Arrow::new(
+        before.next_id(),
+        Point::new(140., 0.),
+        Point::new(180., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    );
+    arrow.start_anchor = Some(Anchor {
+        target: Target::Atom { atom: 2 },
+        direction: Point::new(1., 0.),
+        offset: Point::default(),
+        gap: 0.,
+    });
+    before.arrows.push(arrow);
+    let document = create(&host, before.clone());
+    let mut args = set(
+        &document,
+        0,
+        json!({"kind": "bond", "a": "1", "b": "2", "style": "plain"}),
+    );
+    args["idempotency_key"] = json!("unchanged");
+    let receipt = apply_ok(&host, args.clone()).await;
+    assert_eq!(receipt["value"]["recorded"], false);
+    assert_eq!(receipt["value"]["revision"], "0");
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(undo_all(&host, &document).await, 0);
+
+    apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "2", "charge": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(apply_ok(&host, args).await, receipt);
+    assert_eq!(revision(&host, &document), 1);
+    assert_eq!(undo_all(&host, &document).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_updates_the_requested_atom_bond_and_text_properties() {
+    let host = host();
+    let mut before = chain(&["F", "C", "C", "Cl"], 0.);
+    let atom = before.add_atom("N", Point::new(0., 75.));
+    let id = before.next_id();
+    before.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::new(100., 75.),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let document = create(&host, before.clone());
+    for (revision, payload) in [
+        json!({"kind": "atom", "id": atom.to_string(), "element": "O", "isotope": 18, "charge": -1, "map_num": 9}),
+        json!({"kind": "bond", "a": "3", "b": "2", "order": 2, "stereo": {"value": "z", "atoms": ["4", "1"]}}),
+        json!({"kind": "text", "id": id.to_string(), "text": "after"}),
+    ].into_iter().enumerate() {
+        let applied = apply_ok(&host, set(&document, revision as u64, payload)).await;
+        assert_eq!(applied["value"]["recorded"], true);
+    }
+    let changed = stored(&host, &document);
+    assert_eq!(changed.all_ids(), before.all_ids());
+    let oxygen = changed.atom(atom).unwrap();
+    assert_eq!(
+        (
+            oxygen.element.as_str(),
+            oxygen.isotope,
+            oxygen.charge,
+            oxygen.map_num
+        ),
+        ("O", 18, -1, 9)
+    );
+    let (_, bond) = changed.bond_between(2, 3).unwrap();
+    assert_eq!(
+        (
+            bond.order,
+            bond.stereo.as_deref(),
+            bond.stereo_atoms.as_slice()
+        ),
+        (2, Some("z"), &[1_u64, 4][..])
+    );
+    assert_eq!(changed.annotations[0].text, "after");
+
+    apply_ok(&host, set(&document, 3, json!({"kind": "atom", "id": atom.to_string(), "element": "*", "isotope": 0, "charge": 0, "label": "R", "map_num": 0}))).await;
+    let changed = stored(&host, &document);
+    assert_eq!(
+        changed.atom(atom).unwrap().display.variable.as_deref(),
+        Some("R")
+    );
+    apply_ok(
+        &host,
+        set(
+            &document,
+            4,
+            json!({"kind": "atom", "id": atom.to_string(), "label": ""}),
+        ),
+    )
+    .await;
+    assert!(
+        stored(&host, &document)
+            .atom(atom)
+            .unwrap()
+            .display
+            .variable
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

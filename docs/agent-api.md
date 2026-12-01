@@ -111,6 +111,15 @@ four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
 `apply`, `label_atoms` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
+`apply` with `edit: "set"` changes properties of an existing atom, bond or
+text annotation in one undo step. Use the `revision` and decimal-string IDs
+from `inspect`. For example, change a bond's drawn stereo to a wedge with
+`set: {"kind":"bond","a":"7","b":"8","style":"wedge","order":null,"stereo":null}`.
+Pass `source: null` and `ids: null`. The edit keeps the IDs of surviving
+objects, and the same rules as a GUI edit update anchors and linked captions.
+An unchanged value returns `recorded: false`. See the
+[apply reference](agent-reference.md#apply) for all supported fields.
+
 `predict_nmr` predicts ¹H or ¹³C shifts offline for one molecule, as the
 app's **Predict NMR…** does. `ids: null` predicts the whole drawing, which must
 be one molecule; atom IDs predict the molecule they belong to. Each row's
@@ -198,8 +207,8 @@ model requires a different parity.
 - Revisions are decimal strings too. A new document starts at revision `"0"`.
   The revision changes only when an `apply` or `label_atoms` is recorded; a
   call that changes nothing returns `recorded: false` and keeps it.
-- `apply` needs `base_revision`, the revision you last saw, for delete, for
-  insert with `ids`, and for undo and redo. If the document has moved on, the
+- `apply` needs `base_revision`, the revision you last saw, for set, delete,
+  insert with `ids`, undo and redo. If the document has moved on, the
   call fails with `stale` and changes nothing. The error's `current_revision`
   says which revision the document has now. Inspect the document again and
   reconsider the edit before you retry: an object that was replaced can leave

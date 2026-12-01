@@ -75,14 +75,29 @@
     {
       "id": "apply.no_unknown_fields",
       "cite": "crates/agent/src/ops/apply.rs:90,106-107"
+    },
+    {
+      "id": "apply.set_payload",
+      "cite": "crates/agent/src/ops/set.rs:31-112"
+    },
+    {
+      "id": "apply.set_arguments",
+      "cite": "crates/agent/src/ops/apply.rs:188-224"
+    },
+    {
+      "id": "apply.set_values",
+      "cite": "crates/agent/src/ops/set.rs:115-175,319-331"
     }
   ],
   "bases": {
-    "insert": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "insert", "source": "doc_fedcba9876543210fedcba9876543210", "ids": null, "base_revision": null, "idempotency_key": null}},
-    "replace": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "insert", "source": "doc_fedcba9876543210fedcba9876543210", "ids": ["1", "12"], "base_revision": "3", "idempotency_key": "retry-1"}},
-    "delete": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "delete", "source": null, "ids": ["7"], "base_revision": "0", "idempotency_key": null}},
-    "undo": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "undo", "source": null, "ids": null, "base_revision": "2", "idempotency_key": "undo-2"}},
-    "redo": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "redo", "source": null, "ids": null, "base_revision": "4", "idempotency_key": null}}
+    "insert": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "insert", "source": "doc_fedcba9876543210fedcba9876543210", "ids": null, "base_revision": null, "idempotency_key": null, "set": null}},
+    "replace": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "insert", "source": "doc_fedcba9876543210fedcba9876543210", "ids": ["1", "12"], "base_revision": "3", "idempotency_key": "retry-1", "set": null}},
+    "delete": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "delete", "source": null, "ids": ["7"], "base_revision": "0", "idempotency_key": null, "set": null}},
+    "undo": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "undo", "source": null, "ids": null, "base_revision": "2", "idempotency_key": "undo-2", "set": null}},
+    "redo": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "redo", "source": null, "ids": null, "base_revision": "4", "idempotency_key": null, "set": null}},
+    "set_bond": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "set", "source": null, "ids": null, "base_revision": "0", "idempotency_key": null, "set": {"kind": "bond", "a": "1", "b": "2", "order": null, "style": "wedge", "stereo": null}}},
+    "set_atom": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "set", "source": null, "ids": null, "base_revision": "0", "idempotency_key": null, "set": {"kind": "atom", "id": "1", "element": null, "charge": 1, "isotope": null, "label": null, "map_num": null}}},
+    "set_text": {"tool": "apply", "arguments": {"document": "doc_0123456789abcdef0123456789abcdef", "edit": "set", "source": null, "ids": null, "base_revision": "0", "idempotency_key": null, "set": {"kind": "text", "id": "7", "text": "caption"}}}
   },
   "cases": [
     {"name": "arguments_object", "rule": "arguments.object", "base": "insert", "expect": "both_accept"},
@@ -102,7 +117,7 @@
     {"name": "edit_delete", "rule": "apply.edit_enum", "base": "delete", "expect": "both_accept"},
     {"name": "edit_undo", "rule": "apply.edit_enum", "base": "undo", "expect": "both_accept"},
     {"name": "edit_redo", "rule": "apply.edit_enum", "base": "redo", "expect": "both_accept"},
-    {"name": "edit_unknown", "rule": "apply.edit_enum", "base": "insert", "patch": [{"op": "replace", "path": "/arguments/edit", "value": "replace"}], "expect": "both_reject", "message": "unknown variant `replace`, expected one of `insert`, `delete`, `undo`, `redo`"},
+    {"name": "edit_unknown", "rule": "apply.edit_enum", "base": "insert", "patch": [{"op": "replace", "path": "/arguments/edit", "value": "replace"}], "expect": "both_reject", "message": "unknown variant `replace`, expected one of `insert`, `delete`, `set`, `undo`, `redo`"},
     {"name": "edit_capitalized", "rule": "apply.edit_enum", "base": "undo", "patch": [{"op": "replace", "path": "/arguments/edit", "value": "Undo"}], "expect": "both_reject"},
     {"name": "edit_null", "rule": "apply.edit_enum", "base": "insert", "patch": [{"op": "replace", "path": "/arguments/edit", "value": null}], "expect": "both_reject"},
     {"name": "edit_omitted", "rule": "apply.edit_enum", "base": "insert", "patch": [{"op": "remove", "path": "/arguments/edit"}], "expect": "both_reject", "message": "missing field `edit`"},
@@ -191,7 +206,30 @@
     {"name": "redo_without_base", "rule": "apply.base_revision_guard", "base": "redo", "patch": [{"op": "replace", "path": "/arguments/base_revision", "value": null}], "expect": "decoder_rejects_only", "message": "base_revision is required for delete, for insert with ids, and for undo and redo"},
 
     {"name": "known_fields_only", "rule": "apply.no_unknown_fields", "base": "replace", "expect": "both_accept"},
-    {"name": "unknown_null_field", "rule": "apply.no_unknown_fields", "base": "insert", "patch": [{"op": "add", "path": "/arguments/force", "value": null}], "expect": "both_reject", "message": "unknown field `force`, expected one of `document`, `edit`, `source`, `ids`, `base_revision`, `idempotency_key`"},
-    {"name": "unknown_field", "rule": "apply.no_unknown_fields", "base": "undo", "patch": [{"op": "add", "path": "/arguments/steps", "value": 2}], "expect": "both_reject"}
+    {"name": "unknown_null_field", "rule": "apply.no_unknown_fields", "base": "insert", "patch": [{"op": "add", "path": "/arguments/force", "value": null}], "expect": "both_reject", "message": "unknown field `force`, expected one of `document`, `edit`, `source`, `ids`, `base_revision`, `idempotency_key`, `set`"},
+    {"name": "unknown_field", "rule": "apply.no_unknown_fields", "base": "undo", "patch": [{"op": "add", "path": "/arguments/steps", "value": 2}], "expect": "both_reject"},
+
+    {"name": "set_bond", "rule": "apply.set_payload", "base": "set_bond", "expect": "both_accept"},
+    {"name": "set_atom", "rule": "apply.set_payload", "base": "set_atom", "expect": "both_accept"},
+    {"name": "set_text", "rule": "apply.set_payload", "base": "set_text", "expect": "both_accept"},
+    {"name": "set_omitted_for_insert", "rule": "apply.set_payload", "base": "insert", "patch": [{"op": "remove", "path": "/arguments/set"}], "expect": "schema_rejects_only"},
+    {"name": "set_omits_nullable_style", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "remove", "path": "/arguments/set/style"}], "expect": "schema_rejects_only"},
+    {"name": "set_wrong_kind", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/kind", "value": "arrow"}], "expect": "both_reject"},
+    {"name": "set_unknown_field", "rule": "apply.set_payload", "base": "set_atom", "patch": [{"op": "add", "path": "/arguments/set/stereo", "value": null}], "expect": "both_reject"},
+    {"name": "set_numeric_endpoint", "rule": "apply.set_payload", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/a", "value": 1}], "expect": "both_reject"},
+    {"name": "set_with_payload_and_revision", "rule": "apply.set_arguments", "base": "set_bond", "expect": "both_accept"},
+    {"name": "set_requires_payload", "rule": "apply.set_arguments", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set", "value": null}], "expect": "decoder_rejects_only", "message": "set needs a property edit"},
+    {"name": "set_requires_revision", "rule": "apply.set_arguments", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/base_revision", "value": null}], "expect": "decoder_rejects_only", "message": "base_revision is required for set"},
+    {"name": "set_takes_no_source", "rule": "apply.set_arguments", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/source", "value": "doc_2"}], "expect": "decoder_rejects_only", "message": "set takes no source or ids; pass null for both"},
+    {"name": "set_takes_no_ids", "rule": "apply.set_arguments", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/ids", "value": []}], "expect": "decoder_rejects_only"},
+    {"name": "delete_takes_no_set", "rule": "apply.set_arguments", "base": "delete", "patch": [{"op": "replace", "path": "/arguments/set", "value": {"kind": "text", "id": "7", "text": "caption"}}], "expect": "decoder_rejects_only"},
+    {"name": "set_order_out_of_range", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/order", "value": 8}], "expect": "both_reject"},
+    {"name": "set_style_unknown", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/style", "value": "other"}], "expect": "both_reject"},
+    {"name": "set_explicit_stereo_references", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/stereo", "value": {"value": "z", "atoms": ["3", "4"]}}], "expect": "both_accept"},
+    {"name": "set_explicit_stereo_missing_references", "rule": "apply.set_values", "base": "set_bond", "patch": [{"op": "replace", "path": "/arguments/set/stereo", "value": {"value": "z", "atoms": null}}], "expect": "decoder_rejects_only"},
+    {"name": "set_map_number_out_of_range", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/map_num", "value": 2147483648}], "expect": "both_reject"},
+    {"name": "set_label_over_limit", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/label", "value": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"}], "expect": "both_reject"},
+    {"name": "set_unrecognized_element", "rule": "apply.set_values", "base": "set_atom", "patch": [{"op": "replace", "path": "/arguments/set/element", "value": "Q"}], "expect": "decoder_rejects_only"},
+    {"name": "set_text_over_byte_limit", "rule": "apply.set_values", "base": "set_text", "patch": [{"op": "replace", "path": "/arguments/set/text", "value": {"$text": "é", "count": 32769}}], "expect": "decoder_rejects_only"}
   ]
 }
