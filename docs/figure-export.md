@@ -7,7 +7,7 @@ Open **Export**, choose a **Picture file** format, click **Export…**, and choo
 | PDF                      | Vector artwork at the drawing's physical publication size.                                                  |
 | SVG                      | Vector artwork for illustration and layout applications. Text becomes outlines unless you keep it editable. |
 | SVG for Office           | Physical-size SVG for Word and PowerPoint. Text always becomes outlines, so labels stay in place.           |
-| PNG                      | An opaque image at the chosen resolution (1200 dpi by default), with physical resolution metadata.          |
+| PNG                      | A raster image at the chosen resolution, with optional transparency and physical resolution metadata.       |
 | EMF for Office (Windows) | Vector picture for Microsoft Office at the drawing's physical size. Text becomes vector outlines.           |
 
 By default, file exports in all formats include the document’s canvas colors and background, and copied pictures use a transparent background, preserving the visible ink for slides and other documents. With the bottom **Sun/Moon** control set to a dark canvas, exports use white bonds and labels on black paper; **Settings → Appearance → Interface** changes only the surrounding UI. To change either default, see [Background](#background).
@@ -94,7 +94,7 @@ The background applies to PNG, SVG, PDF, **Export pages as PDF** and EMF for Off
 
 ## PNG resolution
 
-Copied pictures and exported files each have their own PNG resolution: 150, 300, 600 or 1200 dpi. Copies default to 300 dpi, which keeps them small and quick to paste into slides and chats. Exported files default to 1200 dpi, which suits journal line art. Choose them in **Settings → Copy & export → PNG resolution**, or for exported files in **Export → Figure → Resolution** when **PNG** is chosen. ReShiki remembers both choices. The resolution is an app preference. It does not change the drawing or its drawing style.
+Copied pictures and exported files each have their own PNG resolution: 150, 300, 600 or 1200 dpi. Copies default to 300 dpi, which keeps them small and quick to paste into slides and chats. Exported files default to 1200 dpi, which suits journal line art. Choose them in **Settings → Copy & export → PNG resolution**, or under **Resolution** in the **Export** tab when **Picture file** is set to **PNG**. ReShiki remembers both choices. The resolution is an app preference. It does not change the drawing or its drawing style.
 
 The size in centimeters is the same at every resolution: a higher resolution puts more pixels into the same printed size, and the PNG records its resolution so other apps place it at that size. The **Resolution** menu shows the drawing's size in centimeters and its pixel size at each setting. In Settings, close-ups show part of the current drawing at each resolution, made by the same renderer as the exported file and shown at the same size, so you can see what a lower resolution loses. When the drawing is empty, they show a sample structure on the drawing's canvas. On PNG, the **Export** tab's preview shows the file's pixels at the chosen resolution, scaled to fit.
 
