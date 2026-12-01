@@ -223,8 +223,8 @@ impl Target {
                 style,
                 stereo,
             } => {
-                editable_atom(doc, *a, "set.a")?;
-                editable_atom(doc, *b, "set.b")?;
+                bond_atom(doc, *a, "set.a")?;
+                bond_atom(doc, *b, "set.b")?;
                 let (index, bond) = doc.bond_between(a.0, b.0).ok_or_else(|| {
                     OpError::new(
                         ErrorKind::UnknownObject,
@@ -282,6 +282,19 @@ impl Target {
             }
         }
     }
+}
+
+/// Like GUI `bond_edit`: attachment-point bonds stay editable.
+fn bond_atom(doc: &Document, id: ObjectId, param: &'static str) -> Result<(), OpError> {
+    if doc.atom(id.0).is_none() {
+        return Err(missing("Atom", id, param));
+    }
+    if doc.abbreviation_containing(id.0).is_some() {
+        return Err(
+            OpError::invalid("Expand the abbreviation before changing its bonds").param(param),
+        );
+    }
+    Ok(())
 }
 
 fn editable_atom<'a>(

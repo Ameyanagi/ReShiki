@@ -242,7 +242,7 @@ async fn set_wavy_clears_captured_stereo_on_the_double_bond_and_its_neighbor() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn set_rejects_collapsed_abbreviation_members_and_attachment_points() {
+async fn set_rejects_collapsed_abbreviation_members_and_attachment_point_atoms() {
     let host = host();
     let mut doc = chain(&["C", "C", "C"], 0.);
     doc.abbreviations
@@ -262,10 +262,6 @@ async fn set_rejects_collapsed_abbreviation_members_and_attachment_points() {
             json!({"kind": "bond", "a": "1", "b": "2", "style": "bold"}),
             "set.a",
         ),
-        (
-            json!({"kind": "bond", "a": metal.to_string(), "b": point.to_string(), "style": "bold"}),
-            "set.b",
-        ),
     ] {
         let result = host.call(call(set(&id, 0, target))).await.unwrap();
         assert_eq!(
@@ -277,6 +273,16 @@ async fn set_rejects_collapsed_abbreviation_members_and_attachment_points() {
         assert_eq!(*stored(&host, &id), doc);
     }
     assert_eq!(undo_all(&host, &id).await, 0);
+    // Like the GUI, a bond to an attachment point can still be restyled.
+    let result = host
+        .call(call(set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": metal.to_string(), "b": point.to_string(), "style": "bold"}),
+        )))
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.value);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
