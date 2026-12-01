@@ -1,17 +1,18 @@
-//! Redraw only the molecules a preview changes, over the cached rest of the drawing.
+//! Render independent preview ink over the cached rest of the drawing.
 //!
 //! A ring, template or bond preview, or a partial move, changes a few atoms of
 //! a large drawing. A free equipment preview adds one piece. The changed part
 //! is drawn from the preview; the rest keeps its scene and tessellation.
+//! A rigid figure drag retains both parts in their original coordinates.
 //! The split applies only while the two
 //! parts stay apart: no ink, atom, bond or automatic indicator's reach of one
 //! comes near the other's. Then no crossing gap, halo,
 //! paint order or automatic label placement can differ from drawing the whole
 //! preview.
-use crate::canvas::{Camera, World, cache::SceneCache, markers::Markers};
+use crate::canvas::{Camera, Rectangle, SelectionBox, World, cache::SceneCache, markers::Markers};
 use reshiki::document::Document;
 use reshiki::graphics::{Graphic, PathCommand};
-use reshiki::scene::{self, Primitive};
+use reshiki::scene::{self, FigureTarget, Primitive};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -124,37 +125,235 @@ impl ScenePart {
         let (part, scene) = if excluded.is_empty() {
             (Cow::Borrowed(doc), scene())
         } else {
-            let kept: Vec<_> = doc
-                .object_ids()
-                .filter(|id| excluded.binary_search(id).is_err())
-                .collect();
-            let part = reshiki::editing::preserved_expansion_selection(doc, &kept).ok()?;
-            if part
-                .object_ids()
-                .any(|id| excluded.binary_search(&id).is_ok())
+            let removed = |id: u64| excluded.binary_search(&id).is_ok();
+            if doc
+                .graphics
+                .iter()
+                .filter(|g| !removed(g.id))
+                .any(|g| plot_source_moves(doc, g, removed))
             {
+                return None;
+            }
+            let kept: Vec<_> = doc.object_ids().filter(|&id| !removed(id)).collect();
+            let part = reshiki::editing::preserved_expansion_selection(doc, &kept).ok()?;
+            if part.object_ids().any(removed) {
                 return None;
             }
             let scene = scene::primitives(&part).into();
             (Cow::Owned(part), scene)
         };
-        let mut part = Self::from_scene(&part, scene);
+        Some(Self::from_scene(&part, scene).indexed())
+    }
+
+    fn indexed(mut self) -> Self {
         // Only retained ink needs an index. Tiny drawings are faster without
         // one; larger drawings reuse it across the frames of a drag.
-        if part.layout.len() > 64 {
-            part.index = Some(BoundsTree::new(&mut part.layout, 0));
+        if self.layout.len() > 64 {
+            self.index = Some(BoundsTree::new(&mut self.layout, 0));
         }
-        Some(part)
+        self
     }
+}
+
+/// Generic extraction can strip a stationary plot's source. This applies only to
+/// moving other objects: a figure drag paints both bands from the original document.
+fn plot_source_moves(
+    doc: &Document,
+    graphic: &Graphic,
+    moving: impl Fn(u64) -> bool + Copy,
+) -> bool {
+    if let Some(mo) = &graphic.mo {
+        return mo.molecule.is_some_and(moving);
+    }
+    let Some(profile) = graphic.energy_profile.as_deref().filter(|p| p.linked) else {
+        return false;
+    };
+    // A stationary profile paints its saved state pictures. Only a known,
+    // moving source can connect it to this molecular fragment.
+    let step_moves = |arrow: Option<u64>| {
+        let step = arrow.and_then(|id| reshiki::reactions::preview(doc, id).ok());
+        step.is_some_and(|reaction| reaction.ids().into_iter().any(moving))
+    };
+    step_moves(profile.source)
+        || profile
+            .steps
+            .iter()
+            .skip(1)
+            .any(|step| step_moves(step.source))
+}
+
+/// Both paint bands and the selection at the beginning of one rigid figure drag.
+pub(in crate::canvas) struct FigurePlan {
+    remainder: Rc<ScenePart>,
+    moving: Rc<[Primitive]>,
+    pub(super) markers: Rc<Markers>,
+    pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
+    pub selection: SelectionBox,
+    extent: Bounds,
+    label_margin: f32,
+}
+
+impl FigurePlan {
+    pub fn new(
+        base: &Document,
+        target: &FigureTarget<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<Self> {
+        // These scopes can clip or derive ink across object boundaries.
+        if base.page_layout.is_some()
+            || !base.depth_appearance.is_empty()
+            || !base.generic.is_empty()
+            || base.graphics.iter().any(|g| {
+                g.table.is_some() || g.panel.is_some() || g.cycle.is_some() || g.leader.is_some()
+            })
+            || base
+                .models
+                .iter()
+                .any(|m| m.cell.is_some() || m.turning || m.morph.is_some())
+        {
+            return None;
+        }
+        let (selection, extent, markers) = match target {
+            FigureTarget::Artwork(ids) => {
+                if !free_artwork(base, ids) {
+                    return None;
+                }
+                (
+                    SelectionBox::new(base, ids, camera, bounds)?,
+                    scene::drawing_selection_bounds(base, ids, None)?,
+                    Markers::new(base, ids),
+                )
+            }
+            FigureTarget::ModelView(id) => {
+                let model = reshiki::models3d::model_of(base, *id)?;
+                (
+                    SelectionBox::model_view(base, *id, camera, bounds)?,
+                    reshiki::models3d::frame_with_panels(base, model)?,
+                    Markers::default(),
+                )
+            }
+        };
+        let (rest, moving) = target.layers(base)?;
+        let extent = enclosing(&[extent, scene::bounds(&moving)])?;
+        Some(Self {
+            remainder: Rc::new(ScenePart::from_scene(base, rest.into()).indexed()),
+            moving: moving.into(),
+            markers: Rc::new(markers),
+            geometry: Default::default(),
+            selection,
+            extent,
+            label_margin: 0.12 * label_font(base),
+        })
+    }
+
+    fn at(
+        self: &Rc<Self>,
+        target: &FigureTarget<'_>,
+        base: &Document,
+        preview: &Document,
+        camera: Camera,
+        delta: World,
+    ) -> Option<Fragment> {
+        let margin = 3. / camera.zoom + self.label_margin;
+        let (lo, hi) = self.extent;
+        let padded = |d: World| {
+            (
+                lo.offset(d.x - margin, d.y - margin),
+                hi.offset(d.x + margin, d.y + margin),
+            )
+        };
+        if !self
+            .remainder
+            .apart(&[padded(World::default()), padded(delta)])
+        {
+            return None;
+        }
+        // Compare the complete candidate. Snapping, caption layout, or a
+        // future edit to the draft may have changed more than these positions.
+        let mut expected = base.clone();
+        match target {
+            FigureTarget::Artwork(ids) => {
+                for g in expected.graphics.iter_mut().filter(|g| ids.contains(&g.id)) {
+                    g.origin = g.origin.offset(delta.x, delta.y);
+                }
+                for a in expected
+                    .annotations
+                    .iter_mut()
+                    .filter(|a| ids.contains(&a.id))
+                {
+                    a.position = a.position.offset(delta.x, delta.y);
+                }
+            }
+            FigureTarget::ModelView(id) => {
+                reshiki::models3d::translate(&mut expected, &[*id], delta)
+            }
+        }
+        (expected == *preview).then(|| Fragment {
+            remainder: self.remainder.clone(),
+            scene: self.moving.clone(),
+            shift: Some(delta),
+            figure: Some(self.clone()),
+        })
+    }
+}
+
+fn free_artwork(doc: &Document, ids: &[u64]) -> bool {
+    use reshiki::graphics::GraphicKind;
+    let selected = |id: &u64| ids.contains(id);
+    let supported = if let [id] = ids {
+        // Both plots place their pictures and connectors in the graphic frame.
+        // Keep their scientific links: FigureTarget::layers paints the full document.
+        doc.graphics.iter().find(|g| g.id == *id).is_some_and(|g| {
+            g.mo.is_some()
+                || g.energy_profile.as_deref().is_some_and(|profile| {
+                    !profile.linked || crate::app::energy_profile_source_current(doc, profile)
+                })
+        })
+    } else {
+        let mut artwork = doc.graphics.iter().filter(|g| selected(&g.id));
+        doc.groups.iter().any(|group| {
+            group.layout.is_none()
+                && group.members.len() == ids.len()
+                && group.members.iter().all(selected)
+        }) && artwork.clone().any(|g| g.ir.is_some())
+            && artwork.all(|g| matches!(g.kind, GraphicKind::Line | GraphicKind::Path))
+            && !doc.atoms.iter().any(|a| selected(&a.id))
+            && !doc.arrows.iter().any(|a| selected(&a.id))
+    };
+    // The normal component extractor rejects partial groups and reaction
+    // scopes and includes any attached arrow, molecule or held annotation.
+    supported
+        && reshiki::editing::preserved_expansion_selection(doc, ids).is_ok_and(|part| {
+            part.object_ids().all(|id| selected(&id)) && part.object_ids().count() == ids.len()
+        })
+        && !doc.graphics.iter().any(|g| {
+            g.text.is_some_and(|id| selected(&id)) || (selected(&g.id) && g.text.is_some())
+        })
 }
 
 pub(super) struct Fragment {
     pub remainder: Rc<ScenePart>,
     pub scene: Rc<[Primitive]>,
     pub shift: Option<World>,
+    pub figure: Option<Rc<FigurePlan>>,
 }
 
 impl Fragment {
+    pub fn figure(
+        cache: &mut SceneCache,
+        base: &Document,
+        preview: &Document,
+        target: FigureTarget<'_>,
+        view: (Camera, Rectangle),
+        delta: World,
+    ) -> Option<Self> {
+        let (camera, bounds) = view;
+        cache
+            .figure_plan(base, &target, camera, bounds)?
+            .at(&target, base, preview, camera, delta)
+    }
+
     /// Split a small molecular edit or a freely placed piece from the retained
     /// drawing. Return `None` when the parts depend on or meet each other.
     pub fn new(
@@ -244,6 +443,7 @@ impl Fragment {
             remainder,
             scene,
             shift,
+            figure: None,
         })
     }
 }

@@ -5,7 +5,7 @@
 use crate::canvas::{Camera, World, layered};
 use iced::advanced::image::Handle;
 use iced::widget::canvas;
-use iced::{Point, Rectangle, Size};
+use iced::{Point, Rectangle, Size, Vector};
 use reshiki::scene::{self, Primitive};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -539,9 +539,10 @@ impl PreparedRun {
         camera: Camera,
         bounds: Rectangle,
         opacity: f32,
+        drag_origin: Option<Camera>,
     ) {
         let tiles = self.plan(camera, bounds, frame.canvas_theme());
-        draw_tiles(frame, run, &tiles, camera, bounds, opacity);
+        draw_tiles(frame, run, &tiles, camera, bounds, opacity, drag_origin);
     }
 }
 
@@ -569,7 +570,19 @@ pub(in crate::canvas) fn draw(
     bounds: Rectangle,
     opacity: f32,
 ) {
-    PreparedRun::new(run).draw(frame, run, camera, bounds, opacity);
+    PreparedRun::new(run).draw(frame, run, camera, bounds, opacity, None);
+}
+
+/// All tiles in a run use one sample grid. Software image positions are
+/// integral in sample space, so round the drag delta once for the whole run.
+fn tile_anchor(origin: Point, delta: Vector, samples: f32, software: bool) -> Point {
+    let snap = |v: f32| (v * samples).round() / samples;
+    let delta = if software {
+        Vector::new(snap(delta.x), snap(delta.y))
+    } else {
+        delta
+    };
+    Point::new(snap(origin.x), snap(origin.y)) + delta
 }
 
 fn draw_tiles(
@@ -579,6 +592,7 @@ fn draw_tiles(
     camera: Camera,
     bounds: Rectangle,
     opacity: f32,
+    drag_origin: Option<Camera>,
 ) {
     let oversample = SAMPLES.get();
     let scale = camera.zoom * oversample;
@@ -592,13 +606,17 @@ fn draw_tiles(
     let Some([ox, oy, ..]) = tiles.first().map(|tile| tile.rect) else {
         return;
     };
-    // Snapped to whole device pixels once, so the tiles are not resampled
-    // and meet exactly.
     let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
-    let anchor = camera.screen(world(ox, oy), bounds);
-    let anchor = Point::new(
-        (anchor.x * oversample).round() / oversample,
-        (anchor.y * oversample).round() / oversample,
+    let start = drag_origin.unwrap_or(camera);
+    let delta = Vector::new(
+        (start.center.x - camera.center.x) * camera.zoom,
+        (start.center.y - camera.center.y) * camera.zoom,
+    );
+    let anchor = tile_anchor(
+        start.screen(world(ox, oy), bounds),
+        delta,
+        oversample,
+        frame.uses_tiny_skia(),
     );
     let logical = |v: i64| v as f32 / oversample;
     frame.split();
@@ -620,12 +638,13 @@ fn draw_tiles(
         let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, size, render)) else {
             continue;
         };
-        frame.draw_image(
+        frame.draw_tile(
             Rectangle::new(
                 anchor + iced::Vector::new(logical(x0 - ox), logical(y0 - oy)),
                 Size::new(logical(x1 - x0), logical(y1 - y0)),
             ),
             canvas::Image::new(handle).opacity(opacity),
+            oversample,
         );
     }
     frame.split();

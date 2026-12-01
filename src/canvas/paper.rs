@@ -5,7 +5,7 @@ mod draft;
 mod fragment;
 #[cfg(test)]
 pub(super) use fragment::SPLIT;
-pub(super) use fragment::ScenePart;
+pub(super) use fragment::{FigurePlan, ScenePart};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -80,6 +80,7 @@ struct SelectionPreview<'a> {
     document: &'a Document,
     ids: &'a [u64],
     translation: Option<World>,
+    figure_camera: Option<Camera>,
     ink: &'a [(World, World)],
 }
 
@@ -275,26 +276,55 @@ impl MoleculeCanvas<'_> {
         let mut rotation_ink = Vec::new();
         let rotating = matches!(&state.gesture, Some(super::Gesture::Transform(drag)) if matches!(drag.handle, super::Handle::Rotate));
         let live_fragment = OnceCell::new();
-        let fragment = memo
+        let fragment_cache = memo
             .as_ref()
-            .map_or(&live_fragment, |record| &record.fragment)
-            .get_or_init(|| {
-                (cached_camera.is_none() && !rotating)
-                    .then(|| {
-                        Fragment::new(
-                            &mut state.scene.borrow_mut(),
+            .map_or(&live_fragment, |record| &record.fragment);
+        // Playback can highlight the source scheme and replace a picture in the plot.
+        // Check the live overlay even when the cursor and draft memo are unchanged.
+        let fragment = if cached_camera.is_some()
+            || rotating
+            || (move_delta.is_some() && self.graphics.profile_animation.is_some())
+        {
+            None
+        } else {
+            fragment_cache
+                .get_or_init(|| {
+                    let mut cache = state.scene.borrow_mut();
+                    let target = match &state.gesture {
+                        Some(super::Gesture::Move { ids, .. }) => {
+                            Some(reshiki::scene::FigureTarget::Artwork(Cow::Borrowed(ids)))
+                        }
+                        Some(super::Gesture::MoveModelView { id, .. }) => {
+                            Some(reshiki::scene::FigureTarget::ModelView(*id))
+                        }
+                        _ => None,
+                    };
+                    if memo.is_some()
+                        && let Some((target, delta)) = target.zip(*move_delta)
+                        && let Some(figure) = Fragment::figure(
+                            &mut cache,
                             self.doc,
                             preview,
-                            self.camera,
-                            *move_delta,
+                            target,
+                            (self.camera, bounds),
+                            delta,
                         )
-                    })
-                    .flatten()
-            })
-            .as_ref();
+                    {
+                        return Some(figure);
+                    }
+                    Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
+                })
+                .as_ref()
+        };
+        let shifted_camera = fragment
+            .and_then(|fragment| fragment.shift)
+            .map(|delta| Camera {
+                center: self.camera.center.offset(-delta.x, -delta.y),
+                ..self.camera
+            });
         if let Some(fragment) = fragment {
             self.reserve_result_label_ink(frame, &fragment.remainder.scene, self.camera, bounds);
-            if !self.reviewing_pair {
+            if !self.reviewing_pair && fragment.figure.is_none() {
                 let live_markers;
                 let markers = if let Some(record) = &memo {
                     record.markers(selected).as_ref()
@@ -305,22 +335,22 @@ impl MoleculeCanvas<'_> {
                 markers.draw_with_nmr(frame, self.camera, bounds, true, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            state.fragment.borrow_mut().draw(
+            let remainder_geometry = fragment
+                .figure
+                .as_ref()
+                .map_or(&state.fragment, |plan| &plan.geometry);
+            remainder_geometry.borrow_mut().draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
                     fragment.remainder.scene.clone(),
                 ),
-                self.camera,
-                bounds,
+                (self.camera, bounds),
+                None,
                 &[],
                 self.reviewing_pair,
             );
-            if let Some(delta) = fragment.shift {
-                let camera = Camera {
-                    center: self.camera.center.offset(-delta.x, -delta.y),
-                    ..self.camera
-                };
+            if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
                 state
                     .scene
@@ -329,10 +359,20 @@ impl MoleculeCanvas<'_> {
                     .get_or_insert_with(SceneGeometryCache::with_pan_margin)
                     .draw(
                         frame,
-                        (fragment.remainder.markers.clone(), fragment.scene.clone()),
-                        camera,
-                        bounds,
-                        &[],
+                        (
+                            fragment.figure.as_ref().map_or_else(
+                                || fragment.remainder.markers.clone(),
+                                |plan| plan.markers.clone(),
+                            ),
+                            fragment.scene.clone(),
+                        ),
+                        (camera, bounds),
+                        fragment.figure.as_ref().map(|_| self.camera),
+                        if fragment.figure.is_some() {
+                            &nmr_ids
+                        } else {
+                            &[]
+                        },
                         self.reviewing_pair,
                     );
             } else if let Some(record) = &memo
@@ -342,8 +382,8 @@ impl MoleculeCanvas<'_> {
                 record.geometry.borrow_mut().draw(
                     frame,
                     (fragment.remainder.markers.clone(), fragment.scene.clone()),
-                    self.camera,
-                    bounds,
+                    (self.camera, bounds),
+                    None,
                     &[],
                     self.reviewing_pair,
                 );
@@ -372,8 +412,8 @@ impl MoleculeCanvas<'_> {
             state.geometry.borrow_mut().draw(
                 frame,
                 (markers, scene),
-                camera,
-                bounds,
+                (camera, bounds),
+                None,
                 &nmr_ids,
                 self.reviewing_pair,
             );
@@ -458,6 +498,8 @@ impl MoleculeCanvas<'_> {
                 document: preview,
                 ids: selected,
                 translation: cached_camera.map(|_| translation.unwrap_or_default()),
+                figure_camera: shifted_camera
+                    .filter(|_| fragment.is_some_and(|f| f.figure.is_some())),
                 ink: &rotation_ink,
             },
         );

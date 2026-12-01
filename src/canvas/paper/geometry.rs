@@ -12,6 +12,7 @@ use std::rc::Rc;
 pub(in crate::canvas) struct SceneGeometryCache {
     entry: Option<Entry>,
     pan_margin: bool,
+    selection: Option<crate::canvas::SelectionBox>,
 }
 
 struct Entry {
@@ -25,6 +26,7 @@ struct Entry {
     // Raster sampling is frame-local; retain the vector layers around each run.
     layers: Vec<Layer>,
     raster: Vec<models3d::PreparedRun>,
+    outline: Vec<layered::RetainedGeometry>,
 }
 
 #[cfg(test)]
@@ -46,6 +48,15 @@ struct View {
     reviewing_pair: bool,
 }
 
+impl Entry {
+    fn shift(&self, camera: Camera) -> Vector {
+        Vector::new(
+            (self.center.x - camera.center.x) * camera.zoom,
+            (self.center.y - camera.center.y) * camera.zoom,
+        )
+    }
+}
+
 impl SceneGeometryCache {
     pub(super) fn with_pan_margin() -> Self {
         Self {
@@ -54,17 +65,34 @@ impl SceneGeometryCache {
         }
     }
 
+    pub(in crate::canvas) fn for_figure(selection: crate::canvas::SelectionBox) -> Self {
+        Self {
+            selection: Some(selection),
+            ..Self::with_pan_margin()
+        }
+    }
+
+    /// Replay handles at their original paint position, above the editor overlays.
+    pub(super) fn draw_outline(&self, frame: &mut layered::Frame<'_>, camera: Camera) {
+        if let Some(entry) = &self.entry
+            && !entry.outline.is_empty()
+        {
+            frame.retained(&entry.outline, entry.shift(camera));
+        }
+    }
+
     pub(in crate::canvas) fn draw(
         &mut self,
         frame: &mut layered::Frame<'_>,
         rendered: (Rc<Markers>, Rc<[Primitive]>),
-        camera: Camera,
-        bounds: Rectangle,
+        view: (Camera, Rectangle),
+        drag_origin: Option<Camera>,
         nmr_ids: &[u64],
         reviewing_pair: bool,
     ) {
         use iced::advanced::graphics::cache::{Cached, Group};
         let (markers, scene) = rendered;
+        let (camera, bounds) = view;
         let view = View {
             zoom: camera.zoom.to_bits(),
             bounds: [
@@ -82,18 +110,16 @@ impl SceneGeometryCache {
                 && entry.view == view
                 && entry.nmr_ids == nmr_ids
         });
-        let shift = same.map(|entry| {
-            Vector::new(
-                (entry.center.x - camera.center.x) * camera.zoom,
-                (entry.center.y - camera.center.y) * camera.zoom,
-            )
-        });
+        let shift = same.map(|entry| entry.shift(camera));
         let reuse = same.zip(shift).is_some_and(|(entry, shift)| {
             shift.x.abs() <= entry.margin.x && shift.y.abs() <= entry.margin.y
         });
         if !reuse {
-            // Only a pan pays for the margin; edits and zooms tessellate the view.
-            let margin = if self.pan_margin || shift.is_some() {
+            // A pointer can cross the entire viewport in one figure drag.
+            // Prepare all ink it could bring into view during that gesture.
+            let margin = if self.selection.is_some() {
+                Vector::new(bounds.width, bounds.height)
+            } else if self.pan_margin || shift.is_some() {
                 Vector::new(bounds.width / 2., bounds.height / 2.)
             } else {
                 Vector::ZERO
@@ -104,13 +130,11 @@ impl SceneGeometryCache {
                 ..bounds
             };
             let retain = |layer: layered::Frame<'_>| {
-                Layer::Retained(
-                    layer
-                        .finish()
-                        .into_iter()
-                        .map(|geometry| geometry.cache(Group::unique(), None))
-                        .collect(),
-                )
+                layer
+                    .finish()
+                    .into_iter()
+                    .map(|geometry| geometry.cache(Group::unique(), None))
+                    .collect()
             };
             let mut layers = Vec::new();
             // View/selection changes need new vector geometry, but an unchanged
@@ -130,7 +154,7 @@ impl SceneGeometryCache {
             for run in scene.chunk_by(|a, b| models3d::is_model(a) == models3d::is_model(b)) {
                 let end = start + run.len();
                 if run.first().is_some_and(models3d::is_model) {
-                    layers.push(retain(vector));
+                    layers.push(Layer::Retained(retain(vector)));
                     if raster_index == raster.len() {
                         raster.push(models3d::PreparedRun::new(run));
                     }
@@ -145,8 +169,17 @@ impl SceneGeometryCache {
                 }
                 start = end;
             }
-            layers.push(retain(vector));
+            layers.push(Layer::Retained(retain(vector)));
+            let outline = self
+                .selection
+                .map(|selection| {
+                    let mut layer = frame.layer(margin);
+                    selection.with_view(camera, wide).draw(&mut layer, 0.);
+                    retain(layer)
+                })
+                .unwrap_or_default();
             self.entry = Some(Entry {
+                outline,
                 scene: scene.clone(),
                 markers: markers.clone(),
                 view,
@@ -158,10 +191,7 @@ impl SceneGeometryCache {
             });
         }
         if let Some(entry) = self.entry.as_mut() {
-            let shift = Vector::new(
-                (entry.center.x - camera.center.x) * camera.zoom,
-                (entry.center.y - camera.center.y) * camera.zoom,
-            );
+            let shift = entry.shift(camera);
             for layer in &entry.layers {
                 match layer {
                     Layer::Retained(geometry) => frame.retained(geometry, shift),
@@ -171,11 +201,45 @@ impl SceneGeometryCache {
                         if let (Some(prepared), Some(primitives)) =
                             (entry.raster.get_mut(*run), entry.scene.get(range.clone()))
                         {
-                            prepared.draw(frame, primitives, camera, bounds, 1.);
+                            prepared.draw(frame, primitives, camera, bounds, 1., drag_origin);
                         }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl SceneGeometryCache {
+    /// These are the two inputs iced_wgpu's triangle storage checks before
+    /// writing a cached vertex/index batch. A camera change only writes uniforms.
+    pub(in crate::canvas) fn gpu_batches(
+        &self,
+    ) -> Vec<(
+        iced::advanced::graphics::mesh::Id,
+        *const [iced::advanced::graphics::mesh::Mesh],
+    )> {
+        self.entry
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .layers
+                    .iter()
+                    .filter_map(|layer| match layer {
+                        Layer::Retained(geometry) => Some(geometry),
+                        Layer::Raster { .. } => None,
+                    })
+                    .flatten()
+                    .chain(&entry.outline)
+            })
+            .filter_map(|geometry| {
+                let layered::RetainedGeometry::Primary(cache) = geometry else {
+                    return None;
+                };
+                let batch = cache.meshes.as_ref()?;
+                Some((batch.id(), batch.batch() as *const [_]))
+            })
+            .collect()
     }
 }

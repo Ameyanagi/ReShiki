@@ -749,8 +749,8 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
                 cache.draw(
                     &mut frame,
                     (markers.clone(), scene.clone()),
-                    camera,
-                    bounds,
+                    (camera, bounds),
+                    None,
                     nmr_ids,
                     reviewing_pair,
                 );

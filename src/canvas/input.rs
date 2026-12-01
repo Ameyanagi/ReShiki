@@ -183,7 +183,10 @@ impl MoleculeCanvas<'_> {
                     && self.tool == Tool::Template
                     && crate::platform::control(state.modifiers) =>
             {
-                if matches!(state.gesture, Some(Gesture::Move { .. })) {
+                if matches!(
+                    state.gesture,
+                    Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+                ) {
                     state.end_gesture();
                 }
                 state.gesture = Some(Gesture::Ring {
@@ -196,7 +199,10 @@ impl MoleculeCanvas<'_> {
                 self.right_press(state, point, bounds, canvas_bounds)
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) if inside => {
-                if matches!(state.gesture, Some(Gesture::Move { .. })) {
+                if matches!(
+                    state.gesture,
+                    Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+                ) {
                     state.end_gesture();
                 }
                 state.gesture = Some(Gesture::Pan { last: point? });

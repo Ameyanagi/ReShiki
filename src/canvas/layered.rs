@@ -286,6 +286,34 @@ impl<'a> Frame<'a> {
         text.color = crate::appearance::color(self.dark, text.color);
         self.current.fill_text(text);
     }
+    pub(super) fn uses_tiny_skia(&self) -> bool {
+        #[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
+        {
+            matches!(self.renderer, Renderer::Secondary(_))
+        }
+        #[cfg(not(all(not(target_arch = "wasm32"), any(windows, test))))]
+        {
+            false
+        }
+    }
+    /// Draw a paper tile whose origin is snapped to its raster sample grid.
+    pub(super) fn draw_tile(&mut self, bounds: Rectangle, image: canvas::Image, samples: f32) {
+        // iced_tiny_skia converts the transformed origin to image pixels with
+        // an integer cast. Rectangle::with_vertices can put a grid-aligned
+        // origin just below that integer, shifting the whole tile by one sample
+        // when a translation changes its clipping or width. Round both static
+        // and dragged tiles to the nearest sample.
+        let bounds = if self.uses_tiny_skia() {
+            Rectangle {
+                x: bounds.x + (0.5 / samples).copysign(bounds.x + self.offset.x),
+                y: bounds.y + (0.5 / samples).copysign(bounds.y + self.offset.y),
+                ..bounds
+            }
+        } else {
+            bounds
+        };
+        self.current.draw_image(bounds, image);
+    }
     pub fn split(&mut self) {
         let mut next = canvas::Frame::with_bounds(self.renderer, self.clip);
         next.translate(self.offset);

@@ -387,8 +387,15 @@ struct Layout<'a> {
     closed: bool,
 }
 
+#[cfg(feature = "canvas-metrics")]
+thread_local! {
+    pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Layout<'a> {
     fn new(mo: &'a MoDiagram, style: &DrawingStyle) -> Self {
+        #[cfg(feature = "canvas-metrics")]
+        LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
         let em = font.size();
         let tick_size = em * 0.82;
