@@ -81,7 +81,7 @@ fn parse_svg_with_fontdb(
     resvg::usvg::Tree::from_str(svg, &options).map_err(|error| error.to_string())
 }
 
-/// Office's SVG importer does not honor the editor's text-before-edge baseline.
+/// Office's SVG importer does not reliably handle the editor's text baseline.
 /// Resolve fonts to paths and retain physical dimensions for picture placement.
 fn office_svg(tree: &resvg::usvg::Tree) -> Result<Vec<u8>, String> {
     let outlined = tree.to_string(&resvg::usvg::WriteOptions::default());

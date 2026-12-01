@@ -760,7 +760,14 @@ fn push_text(
     style: &crate::typography::TextStyle,
     paint: &str,
 ) {
-    s.push_str(&format!("<text xml:space=\"preserve\" x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" text-decoration=\"{}\" {paint} dominant-baseline=\"text-before-edge\">{}</text>",position.x,position.y,escape(&style.family),if style.bold {"bold"} else {"normal"},if style.italic {"italic"} else {"normal"},if style.underline {"underline"} else {"none"},escape(text)));
+    let style_size = style.size();
+    let ascent = if style_size > 0.0 {
+        crate::style::text_ascent(style) * size / style_size
+    } else {
+        crate::style::text_ascent(style)
+    };
+    let baseline_y = position.y + ascent;
+    s.push_str(&format!("<text xml:space=\"preserve\" x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"{}\" font-style=\"{}\" text-decoration=\"{}\" {paint}>{}</text>",position.x,baseline_y,escape(&style.family),if style.bold {"bold"} else {"normal"},if style.italic {"italic"} else {"normal"},if style.underline {"underline"} else {"none"},escape(text)));
 }
 
 /// The halo shapes: each label shape filled and stroked `radius` wider in `color`.
