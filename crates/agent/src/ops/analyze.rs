@@ -173,9 +173,10 @@ pub(crate) async fn analyze(
 ) -> Result<ToolResult, OpError> {
     let Analyze { document, ids } = analyze;
     let whole = ids.is_none();
+    let req = ctx.request(who, Access::Read);
     let Part { atoms, doc } = ctx
         .blocking(move || {
-            let snapshot = store.snapshot(&who, &document, Access::Read)?;
+            let snapshot = store.snapshot(&req, &document)?;
             part(&snapshot.doc, ids.as_deref())
         })
         .await?;

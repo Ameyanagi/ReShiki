@@ -8,6 +8,7 @@ use crate::{
         exec::Hooks,
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::RequestId,
     },
 };
@@ -97,7 +98,7 @@ fn save_args(document: &Value, path: &Path, overwrite: bool) -> Value {
 fn stored(host: &HeadlessHost, value: &Value) -> Arc<Document> {
     let handle = DocHandle::new(value["value"]["document"].as_str().unwrap()).unwrap();
     host.store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap()
         .doc
 }
@@ -108,7 +109,10 @@ async fn ethanol(host: &HeadlessHost) -> Value {
 }
 
 fn documents(host: &HeadlessHost) -> usize {
-    host.store().list(&Principal::local()).len()
+    host.store()
+        .list(&Req::detached(Principal::local(), Access::Read))
+        .unwrap()
+        .len()
 }
 
 #[test]
@@ -430,7 +434,10 @@ async fn svg_file_saves_default_to_outlines_and_allow_live_text() {
     });
     let document = host
         .store()
-        .create(&Principal::local(), doc.clone())
+        .create(
+            &Req::detached(Principal::local(), Access::Edit),
+            doc.clone(),
+        )
         .unwrap()
         .handle;
     let live = crate::scene::svg_with_background(&doc).into_bytes();

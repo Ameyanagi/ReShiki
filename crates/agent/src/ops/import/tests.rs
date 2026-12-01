@@ -4,7 +4,7 @@ use crate::ops::{
     exec::Hooks,
     headless::HeadlessHost,
     host::{Call, ToolHost},
-    policy::Access,
+    store::Req,
     wire::{RequestId, versions_json},
 };
 use serde_json::json;
@@ -76,7 +76,7 @@ async fn inspect_ok(host: &HeadlessHost, document: &Value) -> Value {
 fn stored(host: &HeadlessHost, imported: &Value) -> Arc<Document> {
     let handle = DocHandle::new(imported["value"]["document"].as_str().unwrap()).unwrap();
     host.store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap()
         .doc
 }
@@ -196,7 +196,13 @@ async fn smiles_imports_into_a_new_document_with_an_analysis() {
     // Every call creates another document.
     let again = import_ok(&host, "smiles", "CCO").await;
     assert_ne!(again["value"]["document"], value["document"]);
-    assert_eq!(host.store().list(&Principal::local()).len(), 2);
+    assert_eq!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -312,7 +318,10 @@ async fn drawn_plain_alkene_geometry_still_defines_e_and_z_for_agent_analysis() 
                 .bonds
                 .is_empty()
         );
-        let created = host.store().create(&Principal::local(), doc).unwrap();
+        let created = host
+            .store()
+            .create(&Req::detached(Principal::local(), Access::Edit), doc)
+            .unwrap();
         let analysis = host
             .call(call(
                 "analyze",
@@ -430,7 +439,12 @@ async fn invalid_smiles_fails_with_the_engine_message() {
             "versions": versions_json(&Versions::current("9.8.7")),
         })
     );
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -448,7 +462,12 @@ async fn a_cancelled_import_creates_nothing() {
     });
     let error = host.call(request).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

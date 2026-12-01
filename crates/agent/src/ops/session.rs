@@ -31,7 +31,8 @@ use super::{
     policy::{self, Access, HandleKind, UNKNOWN_DOCUMENT},
     result::ToolResult,
     store::{
-        Applied, Change, Created, Documents, Edit, IdempotencyKey, Listed, Snapshot, StepTarget,
+        Applied, Change, Created, Documents, Edit, IdempotencyKey, Listed, Req, Snapshot,
+        StepTarget,
     },
     wire::{DocHandle, Principal, Revision},
 };
@@ -136,17 +137,19 @@ impl Store {
         }
     }
 
-    /// The principal's document `handle`, checked for `access` and marked as
-    /// used.
+    /// The caller's document `handle`, checked for access and marked as used.
     fn resolve(
         &mut self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
-        access: Access,
+        required: Access,
     ) -> Result<&mut Entry, OpError> {
         let now = (self.now)();
         let entry = self.entries.get_mut(handle).ok_or_else(unknown)?;
-        policy::check(HandleKind::Session, access, entry.owner == *who)?;
+        policy::check(HandleKind::Session, required, entry.owner == req.who)?;
+        if required == Access::Edit {
+            req.require_edit()?;
+        }
         entry.last_used = now;
         Ok(entry)
     }
@@ -282,11 +285,11 @@ impl SessionStore {
     fn decide(
         &self,
         store: &mut Store,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         change: &Change,
     ) -> Result<Decision, OpError> {
-        store.resolve(who, handle, Access::Edit)?;
+        store.resolve(req, handle, Access::Edit)?;
         let store = &*store;
         let entry = store.entries.get(handle).ok_or_else(unknown)?;
         if let Some(key) = &change.key
@@ -306,7 +309,7 @@ impl SessionStore {
         if applied.recorded
             && let Edit::Replace { doc, reconciled } = &change.edit
         {
-            self.preflight(store, who, handle, entry, doc, reconciled.before())?;
+            self.preflight(store, &req.who, handle, entry, doc, reconciled.before())?;
         }
         Ok(Decision::Apply(applied))
     }
@@ -385,8 +388,12 @@ fn mutate(entry: &mut Entry, edit: Edit, labels: Option<Result<Refresh, String>>
     }
 }
 
+// The executor's checkpoints bound session calls. The store ignores the
+// cancellation signal and deadline, including during a commit.
 impl Documents for SessionStore {
-    fn create(&self, who: &Principal, doc: Document) -> Result<Created, OpError> {
+    fn create(&self, req: &Req, doc: Document) -> Result<Created, OpError> {
+        req.require_edit()?;
+        let who = &req.who;
         let mut store = self.store();
         let max = self.budgets.max_documents;
         if store.owned(who, None).count() >= max {
@@ -424,14 +431,9 @@ impl Documents for SessionStore {
         })
     }
 
-    fn snapshot(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        access: Access,
-    ) -> Result<Snapshot, OpError> {
+    fn snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError> {
         let mut store = self.store();
-        let entry = store.resolve(who, handle, access)?;
+        let entry = store.resolve(req, handle, req.access)?;
         Ok(Snapshot {
             handle: handle.clone(),
             kind: HandleKind::Session,
@@ -442,12 +444,12 @@ impl Documents for SessionStore {
 
     fn step_target(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         redo: bool,
     ) -> Result<StepTarget, OpError> {
         let mut store = self.store();
-        let entry = store.resolve(who, handle, Access::Edit)?;
+        let entry = store.resolve(req, handle, Access::Edit)?;
         Ok(StepTarget {
             revision: Revision(entry.revision),
             current: Arc::clone(&entry.doc),
@@ -457,7 +459,7 @@ impl Documents for SessionStore {
 
     fn fits(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         before: &Document,
         doc: &Document,
@@ -465,33 +467,33 @@ impl Documents for SessionStore {
         // An edit that changes nothing records no step and keeps every
         // budget, as in `decide`.
         if before == doc {
-            return Ok(());
+            return req.require_edit();
         }
         let mut store = self.store();
-        store.resolve(who, handle, Access::Edit)?;
+        store.resolve(req, handle, Access::Edit)?;
         let entry = store.entries.get(handle).ok_or_else(unknown)?;
-        self.preflight(&store, who, handle, entry, doc, before)
+        self.preflight(&store, &req.who, handle, entry, doc, before)
     }
 
     fn receipt(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         key: &IdempotencyKey,
     ) -> Result<Option<Arc<ToolResult>>, OpError> {
         let mut store = self.store();
-        store.resolve(who, handle, Access::Edit)?.receipt(key)
+        store.resolve(req, handle, Access::Edit)?.receipt(key)
     }
 
     fn commit(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         change: Change,
     ) -> Result<Arc<ToolResult>, OpError> {
         let mut store = self.store();
         // (1) to (4): nothing is mutated until every check has passed.
-        let applied = match self.decide(&mut store, who, handle, &change)? {
+        let applied = match self.decide(&mut store, req, handle, &change)? {
             Decision::Replay(receipt) => return Ok(receipt),
             Decision::Apply(applied) => applied,
         };
@@ -520,28 +522,28 @@ impl Documents for SessionStore {
         Ok(result)
     }
 
-    fn close(&self, who: &Principal, handle: &DocHandle) -> Result<(), OpError> {
+    fn close(&self, req: &Req, handle: &DocHandle) -> Result<(), OpError> {
         let mut store = self.store();
-        store.resolve(who, handle, Access::Edit)?;
+        store.resolve(req, handle, Access::Edit)?;
         store.entries.remove(handle);
         store.order.retain(|live| live != handle);
         Ok(())
     }
 
-    fn list(&self, who: &Principal) -> Vec<Listed> {
+    fn list(&self, req: &Req) -> Result<Vec<Listed>, OpError> {
         let store = self.store();
-        store
+        Ok(store
             .order
             .iter()
             .filter_map(|handle| {
                 let entry = store.entries.get(handle)?;
-                (entry.owner == *who).then(|| Listed {
+                (entry.owner == req.who).then(|| Listed {
                     handle: handle.clone(),
                     revision: Revision(entry.revision),
                     objects: objects(&entry.doc),
                 })
             })
-            .collect()
+            .collect())
     }
 }
 

@@ -12,7 +12,7 @@ use super::{
     exec::Context,
     policy::Effect,
     result::ToolResult,
-    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt},
+    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req},
     wire::{
         DocHandle, ObjectId, Principal, Revision, described, handle_schema, nullable,
         object_id_schema, revision_schema, warnings,
@@ -166,7 +166,7 @@ struct Outcome<'a> {
 /// [`ErrorKind::InvalidArguments`]. Either changes nothing.
 fn edit(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     versions: Versions,
     args: LabelAtoms,
 ) -> Result<Prepared, OpError> {
@@ -178,7 +178,7 @@ fn edit(
         base_revision,
         key,
     } = args;
-    let snapshot = apply::current(store, who, &document, Some(base_revision))?;
+    let snapshot = apply::current(store, req, &document, Some(base_revision))?;
     if let Some((atom, _)) = rows
         .iter()
         .find(|(atom, _)| snapshot.doc.atom(*atom).is_none())
@@ -208,7 +208,7 @@ fn edit(
         )
     });
     if labelled != *snapshot.doc {
-        return apply::replace(store, who, &snapshot, labelled, key, &versions, receipt);
+        return apply::replace(store, req, &snapshot, labelled, key, &versions, receipt);
     }
     // Nothing to write: commit the snapshot as it is, without reconciliation,
     // which could normalize a drawing this call leaves alone. History
@@ -238,9 +238,9 @@ pub(crate) async fn label_atoms(
     let document = args.document.clone();
     let key = args.key.clone();
     let handle = document.clone();
-    apply::commit(ctx, store, who, document, move |store, who| {
-        apply::prepare(store, who, &handle, key.as_ref(), || {
-            edit(store, who, versions, args)
+    apply::commit(ctx, store, who, document, move |store, req| {
+        apply::prepare(store, req, &handle, key.as_ref(), || {
+            edit(store, req, versions, args)
         })
     })
     .await

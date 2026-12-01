@@ -8,14 +8,17 @@ use crate::{
         host::{Call, ToolHost},
         policy::UNKNOWN_DOCUMENT,
         session::SessionStore,
-        store::{Created, Listed, StepTarget},
+        store::tests::{Hooked, StoreCall},
         wire::{RequestId, versions_json},
     },
     reactions::{Participant, Reaction},
 };
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, AtomicI64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::task::JoinHandle;
@@ -79,19 +82,22 @@ fn labeled(mut doc: Document) -> Document {
 }
 
 fn create(host: &HeadlessHost, doc: Document) -> DocHandle {
-    host.store().create(&who(), doc).unwrap().handle
+    host.store()
+        .create(&Req::detached(who(), Access::Edit), doc)
+        .unwrap()
+        .handle
 }
 
 fn stored(host: &HeadlessHost, handle: &DocHandle) -> Arc<Document> {
     host.store()
-        .snapshot(&who(), handle, Access::Read)
+        .snapshot(&Req::detached(who(), Access::Read), handle)
         .unwrap()
         .doc
 }
 
 fn revision(host: &HeadlessHost, handle: &DocHandle) -> u64 {
     host.store()
-        .snapshot(&who(), handle, Access::Read)
+        .snapshot(&Req::detached(who(), Access::Read), handle)
         .unwrap()
         .revision
         .0
@@ -223,104 +229,21 @@ async fn race(host: &Arc<HeadlessHost>, first: Value, second: Value) -> [ToolRes
     results.try_into().unwrap()
 }
 
-/// A read of the store in the stage before the effect, or the commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Read {
-    Receipt,
-    /// The insert's source snapshot.
-    Source,
-    StepTarget,
-    /// The effect itself.
-    Commit,
-}
-
-/// A [`SessionStore`] that runs `hook` after each [`Read`].
-struct Hooked {
-    inner: Arc<SessionStore>,
-    hook: Box<dyn Fn(Read) + Send + Sync>,
-}
-
-impl Documents for Hooked {
-    fn create(&self, who: &Principal, doc: Document) -> Result<Created, OpError> {
-        self.inner.create(who, doc)
-    }
-
-    fn snapshot(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        access: Access,
-    ) -> Result<Snapshot, OpError> {
-        let snapshot = self.inner.snapshot(who, handle, access);
-        if access == Access::Read {
-            (self.hook)(Read::Source);
-        }
-        snapshot
-    }
-
-    fn step_target(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        redo: bool,
-    ) -> Result<StepTarget, OpError> {
-        let target = self.inner.step_target(who, handle, redo);
-        (self.hook)(Read::StepTarget);
-        target
-    }
-
-    fn receipt(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        key: &IdempotencyKey,
-    ) -> Result<Option<Arc<ToolResult>>, OpError> {
-        let receipt = self.inner.receipt(who, handle, key);
-        (self.hook)(Read::Receipt);
-        receipt
-    }
-
-    fn fits(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        before: &Document,
-        doc: &Document,
-    ) -> Result<(), OpError> {
-        self.inner.fits(who, handle, before, doc)
-    }
-
-    fn commit(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        change: Change,
-    ) -> Result<Arc<ToolResult>, OpError> {
-        (self.hook)(Read::Commit);
-        self.inner.commit(who, handle, change)
-    }
-
-    fn close(&self, who: &Principal, handle: &DocHandle) -> Result<(), OpError> {
-        self.inner.close(who, handle)
-    }
-
-    fn list(&self, who: &Principal) -> Vec<Listed> {
-        self.inner.list(who)
-    }
-}
-
 /// Runs `arguments` as request `id` on the host's executor over a [`Hooked`]
 /// view of its store.
 fn spawn_hooked(
     host: &HeadlessHost,
     id: RequestId,
     arguments: Value,
-    hook: impl Fn(Read) + Send + Sync + 'static,
+    hook: impl Fn(StoreCall, &Req) + Send + Sync + 'static,
 ) -> JoinHandle<Result<ToolResult, OpError>> {
     let decoded = decode(arguments, &Budgets::default()).unwrap();
     let store: Arc<dyn Documents> = Arc::new(Hooked {
         inner: host.store().clone(),
-        hook: Box::new(hook),
+        hook: Box::new(move |at, req| {
+            hook(at, req);
+            Ok(())
+        }),
     });
     let exec = host.exec().clone();
     tokio::spawn(async move {
@@ -329,6 +252,93 @@ fn spawn_hooked(
         })
         .await
     })
+}
+
+#[tokio::test]
+async fn an_injected_store_receives_the_request_context_through_apply() {
+    let budgets = Budgets {
+        op_deadline: BOUND,
+        ..Budgets::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let host = HeadlessHost::with_store(
+        "9.8.7",
+        budgets.clone(),
+        Arc::new(Hooked {
+            inner: Arc::new(SessionStore::new(budgets)),
+            hook: Box::new({
+                let seen = Arc::clone(&seen);
+                move |at, req| {
+                    seen.lock().unwrap().push((at, req.clone()));
+                    Ok(())
+                }
+            }),
+        }),
+    );
+    let document = create(&host, Document::default());
+    let source = create(&host, chain(&["C"], 0.));
+    seen.lock().unwrap().clear();
+    let earliest = Instant::now() + BOUND;
+    let applied = apply_ok(&host, insert(&document, &source, None, None, Some("k"))).await;
+    let latest = Instant::now() + BOUND;
+    assert_eq!(applied["value"]["revision"], "1");
+
+    let seen = seen.lock().unwrap();
+    let expected = [
+        (StoreCall::Receipt, Access::Edit),
+        (StoreCall::Target, Access::Edit),
+        (StoreCall::Source, Access::Read),
+        (StoreCall::Fits, Access::Edit),
+        (StoreCall::Commit, Access::Edit),
+    ];
+    assert_eq!(seen.len(), expected.len());
+    let deadline = seen[0].1.deadline.unwrap();
+    assert!((earliest..=latest).contains(&deadline));
+    for ((at, req), (call, access)) in seen.iter().zip(expected) {
+        assert_eq!((*at, req.access), (call, access));
+        assert_eq!(req.who, who());
+        assert_eq!(req.deadline, Some(deadline));
+        assert!(!req.cancel.is_cancelled());
+    }
+}
+
+#[tokio::test]
+async fn a_busy_store_error_is_returned_without_another_receipt_lookup() {
+    let budgets = Budgets::default();
+    let inner = Arc::new(SessionStore::new(budgets.clone()));
+    let document = inner
+        .create(&Req::detached(who(), Access::Edit), chain(&["C"], 0.))
+        .unwrap()
+        .handle;
+    let busy = OpError::new(ErrorKind::Busy, "The drawing is busy").param("document");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let host = HeadlessHost::with_store(
+        "9.8.7",
+        budgets,
+        Arc::new(Hooked {
+            inner,
+            hook: Box::new({
+                let (seen, busy) = (Arc::clone(&seen), busy.clone());
+                move |at, _| {
+                    seen.lock().unwrap().push(at);
+                    if at == StoreCall::Target {
+                        return Err(busy.clone());
+                    }
+                    Ok(())
+                }
+            }),
+        }),
+    );
+    let result = host
+        .call(call(delete(&document, &[1], 0, Some("k"))))
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    assert_eq!(result.value["error"], busy.json());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [StoreCall::Receipt, StoreCall::Target]
+    );
 }
 
 #[test]
@@ -517,7 +527,10 @@ async fn ids_and_handles_are_checked_before_any_change() {
     let empty = create(&host, Document::default());
     let foreign = host
         .store()
-        .create(&Principal::new("other"), chain(&["O"], 0.))
+        .create(
+            &Req::detached(Principal::new("other"), Access::Edit),
+            chain(&["O"], 0.),
+        )
         .unwrap()
         .handle;
     let (code, message) = apply_err(&host, delete(&document, &[2, 9], 0, None)).await;
@@ -719,8 +732,8 @@ async fn a_redo_overtaken_by_an_insert_is_stale() {
     let (read, resume) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
     let redo = spawn_hooked(&host, request(), step(&document, "redo", 2, None), {
         let (read, resume) = (read.clone(), resume.clone());
-        move |at| {
-            if at == Read::StepTarget {
+        move |at, _| {
+            if at == StoreCall::StepTarget {
                 read.wait();
                 resume.wait();
             }
@@ -746,8 +759,8 @@ async fn overtaken(
     let paused = AtomicBool::new(false);
     let retry = spawn_hooked(host, request(), retry, {
         let (missed, resume) = (missed.clone(), resume.clone());
-        move |at| {
-            if at == Read::Receipt && !paused.swap(true, Ordering::Relaxed) {
+        move |at, _| {
+            if at == StoreCall::Receipt && !paused.swap(true, Ordering::Relaxed) {
                 missed.wait();
                 resume.wait();
             }
@@ -861,17 +874,23 @@ async fn a_cancel_before_the_effect_changes_nothing() {
     let source = create(&host, chain(&["C", "O"], 0.));
     let arguments = insert(&document, &source, None, None, Some("k"));
     let id = request();
-    // The cancel lands while the edit and its labels are being prepared.
+    let source_cancelled = Arc::new(AtomicBool::new(false));
+    // The cancel lands after the first receipt lookup, while preparation
+    // continues to the insert's source snapshot in the same blocking job.
     let cancelled = spawn_hooked(&host, id.clone(), arguments.clone(), {
         let (exec, id) = (host.exec().clone(), id.clone());
-        move |at| {
-            if at == Read::Source {
-                exec.cancel(&who(), &id);
+        let source_cancelled = Arc::clone(&source_cancelled);
+        move |at, req| match at {
+            StoreCall::Receipt => exec.cancel(&who(), &id),
+            StoreCall::Source => {
+                source_cancelled.store(req.cancel.is_cancelled(), Ordering::Relaxed);
             }
+            _ => {}
         }
     });
     let error = bounded(cancelled).await.unwrap().unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert!(source_cancelled.load(Ordering::Relaxed));
     assert_eq!(revision(&host, &document), 0);
     assert!(stored(&host, &document).atoms.is_empty());
     // No receipt was stored, so the retry applies.
@@ -1025,8 +1044,8 @@ async fn an_edit_over_a_budget_is_refused_before_the_commit() {
             insert(&document, &source, None, Some(0), None),
             {
                 let committed = committed.clone();
-                move |at| {
-                    if at == Read::Commit {
+                move |at, _| {
+                    if at == StoreCall::Commit {
                         committed.store(true, Ordering::Relaxed);
                     }
                 }

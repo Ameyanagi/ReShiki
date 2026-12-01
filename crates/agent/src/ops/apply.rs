@@ -21,7 +21,7 @@ use super::{
     ids,
     policy::{Access, Effect},
     result::ToolResult,
-    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Snapshot},
+    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req, Snapshot},
     wire::{
         DocHandle, IdRemapJson, ObjectId, Principal, Revision, described, handle_schema,
         ids_schema, nullable, revision_schema, warnings,
@@ -388,11 +388,11 @@ fn delete(base: &Document, ids: &[u64]) -> Edited {
 /// The principal's document `handle` for editing, at `base` when given.
 pub(super) fn current(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     handle: &DocHandle,
     base: Option<Revision>,
 ) -> Result<Snapshot, OpError> {
-    let snapshot = store.snapshot(who, handle, Access::Edit)?;
+    let snapshot = store.snapshot(req, handle)?;
     check_base(base, snapshot.revision)?;
     Ok(snapshot)
 }
@@ -400,12 +400,12 @@ pub(super) fn current(
 /// The stored receipt for `key`, as the result.
 fn replay(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     document: &DocHandle,
     key: &IdempotencyKey,
 ) -> Result<Option<Prepared>, OpError> {
     Ok(store
-        .receipt(who, document, key)?
+        .receipt(req, document, key)?
         .map(|receipt| Prepared::Done(Arc::unwrap_or_clone(receipt))))
 }
 
@@ -417,9 +417,10 @@ fn replay(
 /// call with the same key may have committed since the first lookup, and its
 /// receipt (or the key's reuse) then wins over what this call made of the
 /// changed document, such as [`ErrorKind::Stale`], as it does in the commit.
+/// Busy, timeout and cancellation leave immediately without another store call.
 pub(super) fn prepare(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     document: &DocHandle,
     key: Option<&IdempotencyKey>,
     edit: impl FnOnce() -> Result<Prepared, OpError>,
@@ -427,12 +428,20 @@ pub(super) fn prepare(
     let Some(key) = key else {
         return edit();
     };
-    if let Some(replayed) = replay(store, who, document, key)? {
+    if let Some(replayed) = replay(store, req, document, key)? {
         return Ok(replayed);
     }
     match edit() {
         Ok(Prepared::Commit(change)) => Ok(Prepared::Commit(change)),
-        outcome => match replay(store, who, document, key)? {
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::Busy | ErrorKind::Timeout | ErrorKind::Cancelled
+            ) =>
+        {
+            Err(error)
+        }
+        outcome => match replay(store, req, document, key)? {
             Some(replayed) => Ok(replayed),
             None => outcome,
         },
@@ -450,18 +459,19 @@ pub(super) async fn commit(
     store: Arc<dyn Documents>,
     who: Principal,
     document: DocHandle,
-    prepare: impl FnOnce(&dyn Documents, &Principal) -> Result<Prepared, OpError> + Send + 'static,
+    prepare: impl FnOnce(&dyn Documents, &Req) -> Result<Prepared, OpError> + Send + 'static,
 ) -> Result<ToolResult, OpError> {
+    let req = ctx.request(who, Access::Edit);
     let prepared = {
-        let (store, who) = (Arc::clone(&store), who.clone());
-        ctx.blocking(move || prepare(store.as_ref(), &who)).await?
+        let (store, req) = (Arc::clone(&store), req.clone());
+        ctx.blocking(move || prepare(store.as_ref(), &req)).await?
     };
     let change = match prepared {
         Prepared::Done(result) => return Ok(result),
         Prepared::Commit(change) => change,
     };
     let receipt = ctx
-        .effect(move || store.commit(&who, &document, change))
+        .effect(move || store.commit(&req, &document, change))
         .await?;
     Ok(Arc::unwrap_or_clone(receipt))
 }
@@ -470,7 +480,7 @@ pub(super) async fn commit(
 /// precompute.
 fn edit(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     versions: Versions,
     apply: Apply,
 ) -> Result<Prepared, OpError> {
@@ -482,7 +492,7 @@ fn edit(
     } = apply;
     let (snapshot, edited) = match action {
         Action::Step { redo } => {
-            let step = store.step_target(who, &document, redo)?;
+            let step = store.step_target(req, &document, redo)?;
             check_base(base_revision, step.revision)?;
             let report = Report::new(document, versions);
             let (chemistry_changed, labels) = match &step.target {
@@ -516,14 +526,18 @@ fn edit(
             }));
         }
         Action::Insert { source, ids } => {
-            let snapshot = current(store, who, &document, base_revision)?;
+            let snapshot = current(store, req, &document, base_revision)?;
             let ids = ids::resolve(&snapshot.doc, &ids)?;
-            let fragment = store.snapshot(who, &source, Access::Read)?.doc;
+            let source_req = Req {
+                access: Access::Read,
+                ..req.clone()
+            };
+            let fragment = store.snapshot(&source_req, &source)?.doc;
             let edited = insert(&snapshot.doc, &fragment, &ids)?;
             (snapshot, edited)
         }
         Action::Delete { ids } => {
-            let snapshot = current(store, who, &document, base_revision)?;
+            let snapshot = current(store, req, &document, base_revision)?;
             let ids = ids::resolve(&snapshot.doc, &ids)?;
             let edited = delete(&snapshot.doc, &ids);
             (snapshot, edited)
@@ -542,7 +556,7 @@ fn edit(
         id_remap: IdRemapJson::from(&id_remap),
         deleted: object_ids(deleted),
     };
-    replace(store, who, &snapshot, doc, key, &versions, report.receipt())
+    replace(store, req, &snapshot, doc, key, &versions, report.receipt())
 }
 
 /// The commit that replaces the edit snapshot `snapshot` with `doc`:
@@ -551,14 +565,14 @@ fn edit(
 /// commit.
 pub(super) fn replace(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     snapshot: &Snapshot,
     mut doc: Document,
     key: Option<IdempotencyKey>,
     versions: &Versions,
     receipt: Receipt,
 ) -> Result<Prepared, OpError> {
-    store.fits(who, &snapshot.handle, &snapshot.doc, &doc)?;
+    store.fits(req, &snapshot.handle, &snapshot.doc, &doc)?;
     let reconciled = match transaction::reconcile(&mut doc, (*snapshot.doc).clone()) {
         Ok(reconciled) => reconciled,
         Err(rejection) => {
@@ -603,9 +617,9 @@ pub(crate) async fn apply(
     let document = apply.document.clone();
     let key = apply.key.clone();
     let handle = document.clone();
-    commit(ctx, store, who, document, move |store, who| {
-        prepare(store, who, &handle, key.as_ref(), || {
-            edit(store, who, versions, apply)
+    commit(ctx, store, who, document, move |store, req| {
+        prepare(store, req, &handle, key.as_ref(), || {
+            edit(store, req, versions, apply)
         })
     })
     .await

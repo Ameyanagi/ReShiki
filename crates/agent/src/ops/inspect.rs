@@ -411,8 +411,9 @@ pub(crate) async fn inspect(
     budgets: Budgets,
     inspect: Inspect,
 ) -> Result<ToolResult, OpError> {
+    let req = ctx.request(who, Access::Read);
     ctx.blocking(move || {
-        let snapshot = store.snapshot(&who, &inspect.document, Access::Read)?;
+        let snapshot = store.snapshot(&req, &inspect.document)?;
         let value = summary_json(&snapshot, inspect.ids.as_deref(), &budgets)?;
         let result = ToolResult::valid(value, Vec::new(), versions);
         let size = serde_json::to_vec(&result.value)

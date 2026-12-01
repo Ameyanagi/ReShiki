@@ -5,6 +5,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::RequestId,
     },
     pictures::Picture,
@@ -159,7 +160,10 @@ fn everything() -> (Document, Ids) {
 /// A host holding `doc` as a session document, and its handle.
 fn hosting(doc: Document, budgets: Budgets) -> (HeadlessHost, String) {
     let host = host_with(budgets);
-    let created = host.store().create(&Principal::local(), doc).unwrap();
+    let created = host
+        .store()
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
+        .unwrap();
     (host, created.handle.as_str().to_owned())
 }
 

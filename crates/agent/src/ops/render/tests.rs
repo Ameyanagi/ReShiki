@@ -4,6 +4,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::RequestId,
     },
 };
@@ -24,7 +25,10 @@ fn call(tool: &str, arguments: Value) -> Call {
 
 fn hosting_with(doc: Document, budgets: Budgets) -> (HeadlessHost, DocHandle) {
     let host = HeadlessHost::new("9.8.7", budgets);
-    let created = host.store().create(&Principal::local(), doc).unwrap();
+    let created = host
+        .store()
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
+        .unwrap();
     (host, created.handle)
 }
 
@@ -422,7 +426,7 @@ async fn rendering_never_changes_the_document() {
     let (host, handle) = hosting(drawing().0);
     let before = host
         .store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap();
     for format in ["png", "svg"] {
         render_ok(
@@ -433,7 +437,7 @@ async fn rendering_never_changes_the_document() {
     }
     let after = host
         .store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap();
     assert_eq!(after.revision, before.revision);
     assert!(Arc::ptr_eq(&after.doc, &before.doc));
