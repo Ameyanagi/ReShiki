@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 mod hessian;
 mod keywords;
+mod metal_basis;
 mod roundtrip;
 mod structure;
 mod validation;

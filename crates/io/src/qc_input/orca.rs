@@ -1,9 +1,13 @@
 //! ORCA 6 input: the keyword line, %pal, %maxcore, job blocks and the xyz block.
 use std::fmt::Write;
 
+use super::metal_basis::{
+    Ecp, MetalBasis, element_symbol, is_all_electron_basis, is_def2_basis, is_recontracted_def2,
+    lanl2dz_covers, past_krypton, symbols,
+};
 use super::{
     Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, Solvation,
-    single_line, write_atoms, write_orca_hess, xyz,
+    metal_elements, single_line, write_atoms, write_orca_hess, xyz,
 };
 
 pub(super) fn maxcore(settings: &Settings) -> u64 {
@@ -11,12 +15,15 @@ pub(super) fn maxcore(settings: &Settings) -> u64 {
 }
 
 pub(super) fn has_orbital_basis(extra: &str) -> bool {
-    let code = extra.split('#').next().unwrap_or_default();
+    input_keywords(extra).any(is_orbital_basis)
+}
+
+fn input_keywords(input: &str) -> impl Iterator<Item = &str> {
+    let code = input.split('#').next().unwrap_or_default();
     code.split('"')
         .step_by(2)
         .flat_map(str::split_ascii_whitespace)
         .take_while(|keyword| !keyword.starts_with('%'))
-        .any(is_orbital_basis)
 }
 
 fn is_orbital_basis(keyword: &str) -> bool {
@@ -215,6 +222,9 @@ pub(super) fn write(
     if let Solvation::Smd(solvent) = settings.solvation {
         let _ = writeln!(text, "%cpcm\n  smd true\n  SMDsolvent \"{solvent}\"\nend");
     }
+    if !method.builtin_basis {
+        write_metal_basis(&mut text, settings, geometry.frame)?;
+    }
 
     let has_companions = endpoints.is_some()
         || (matches!(settings.job, Job::TransitionState | Job::Irc)
@@ -288,4 +298,153 @@ pub(super) fn write(
     write_atoms(&mut text, inline, Program::Orca);
     text.push_str("*\n");
     Ok((text, files))
+}
+
+// https://www.faccts.de/docs/orca/6.1/manual/contents/essentialelements/basisset.html
+// NewGTO leaves the default ECP in place. NewECP replaces it and DelECP
+// removes it for an all-electron override.
+fn write_metal_basis(text: &mut String, settings: &Settings, frame: &Frame) -> Result<(), Error> {
+    let metals = metal_elements(frame.numbers.iter().copied());
+    let Some(selection) = MetalBasis::parse(&settings.metal_basis, &metals)? else {
+        return Ok(());
+    };
+    let basis = selection.basis;
+    let upper = basis.to_ascii_uppercase();
+    let unaugmented = upper.strip_prefix("AUG-").unwrap_or(&upper);
+    let recontracted_def2 = is_recontracted_def2(basis);
+    let covers: fn(u8) -> bool = match unaugmented {
+        "SDD" => {
+            let alternative = metal_basis_alternative(&metals);
+            return Err(Error::Invalid(format!(
+                "ORCA has no SDD valence basis. {alternative}"
+            )));
+        }
+        "LANL2DZ" => orca_lanl2dz_covers,
+        "LANL2TZ" => lanl2tz_covers,
+        "LANL2TZ(F)" | "LANL08(F)" => lanl2tzf_covers,
+        "LANL08" => lanl2dz_covers,
+        "SARC-DKH-SVP" | "SARC-ZORA-SVP" => |z| matches!(z, 72..=80),
+        "SARC-DKH-TZVP" | "SARC-ZORA-TZVP" | "SARC-DKH-TZVPP" | "SARC-ZORA-TZVPP" => {
+            |z| matches!(z, 37..=86 | 89..=103)
+        }
+        "CC-PVDZ-DK" | "CC-PV5Z-DK" => |z| !past_krypton(z),
+        "CC-PVTZ-DK" => |z| matches!(z, 21..=36 | 39..=54 | 72..=86),
+        "CC-PVQZ-DK" => |z| matches!(z, 21..=36 | 49..=54 | 81..=86),
+        "CC-PVDZ-DK3" | "CC-PVTZ-DK3" | "CC-PVQZ-DK3" => |z| z == 92,
+        "VDZP" => |z| z <= 86,
+        _ if recontracted_def2 => |z| !past_krypton(z),
+        _ if upper.starts_with("ANO-RCC-") => |z| z <= 96,
+        _ if is_def2_basis(basis)
+            || upper.starts_with("X2C-")
+            || upper.starts_with("SAPPORO-DKH3-") =>
+        {
+            |z| z <= 86
+        }
+        _ => |_| true,
+    };
+    let unsupported: Vec<_> = metals.iter().copied().filter(|&z| !covers(z)).collect();
+    if !unsupported.is_empty() {
+        let elements = symbols(&unsupported, ", ");
+        let alternative = if recontracted_def2 {
+            if metals.iter().all(|&z| matches!(z, 37..=86 | 89..=103)) {
+                if upper.contains("ZORA-") {
+                    "Use SARC-ZORA-TZVP."
+                } else {
+                    "Use SARC-DKH-TZVP."
+                }
+            } else {
+                "Choose an all-electron basis that covers those elements."
+            }
+        } else {
+            metal_basis_alternative(&metals)
+        };
+        return Err(Error::Invalid(format!(
+            "ORCA: no {basis} for {elements}. {alternative}"
+        )));
+    }
+    let ecp = selection.resolve_ecp(basis_ecp(basis), Program::Orca, &metals)?;
+    let extra = &settings.extra;
+    let main = input_keywords(&settings.basis)
+        .next()
+        .or_else(|| {
+            input_keywords(extra).find(|basis| {
+                is_orbital_basis(basis)
+                    || is_all_electron_basis(Program::Orca, basis)
+                    || basis_ecp(basis).is_some()
+            })
+        })
+        .unwrap_or("def2-SVP");
+    let no_ecp = input_keywords(&settings.basis)
+        .chain(input_keywords(extra))
+        .any(|keyword| keyword.eq_ignore_ascii_case("NoECP"));
+    let main_ecp = if no_ecp { None } else { basis_ecp(main) };
+    text.push_str("%basis\n");
+    for number in metals {
+        let element = element_symbol(number);
+        let _ = writeln!(text, "  NewGTO {element} \"{basis}\" end");
+        if let Some(ecp) = ecp.filter(|ecp| ecp.applies(number)) {
+            let ecp = ecp.name;
+            let _ = writeln!(text, "  NewECP {element} \"{ecp}\" end");
+        } else if main_ecp.is_some_and(|ecp| ecp.applies(number)) {
+            let _ = writeln!(text, "  DelECP {element}");
+        }
+    }
+    text.push_str("end\n");
+    Ok(())
+}
+
+fn metal_basis_alternative(metals: &[u8]) -> &'static str {
+    if metals.iter().all(|&z| z <= 86) {
+        "Use def2-TZVP."
+    } else if metals.iter().copied().all(orca_lanl2dz_covers) {
+        "Use LANL2DZ."
+    } else {
+        "Enter Basis / ECP, or Basis / none"
+    }
+}
+
+fn orca_lanl2dz_covers(number: u8) -> bool {
+    lanl2dz_covers(number) || matches!(number, 92..=94)
+}
+
+fn lanl2tzf_covers(number: u8) -> bool {
+    matches!(number, 21..=29 | 39..=47 | 57 | 72..=79)
+}
+
+fn lanl2tz_covers(number: u8) -> bool {
+    matches!(number, 21..=30 | 39..=48 | 57 | 72..=80)
+}
+
+fn basis_ecp(basis: &str) -> Option<Ecp<'static>> {
+    let upper = basis.to_ascii_uppercase();
+    let basis = upper.strip_prefix("AUG-").unwrap_or(&upper);
+    match basis {
+        "LANL2DZ" => Some(Ecp::new("HayWadt", orca_lanl2dz_covers)),
+        "LANL2TZ" => Some(Ecp::new("HayWadt", lanl2tz_covers)),
+        "LANL2TZ(F)" | "LANL08(F)" => Some(Ecp::new("HayWadt", lanl2tzf_covers)),
+        "LANL08" => Some(Ecp::new("HayWadt", lanl2dz_covers)),
+        "VDZP" => Some(Ecp::new("vDZP-ECP", |z| matches!(z, 5..=86))),
+        "CRENBL" => Some(Ecp::new("CRENBL-ECP", |z| z >= 3)),
+        "DEF-SV(P)" | "DEF-SVP" | "DEF-TZVP" | "DEF-TZVPP" | "MA-DEF-TZVP" => {
+            Some(Ecp::new("def-ECP", |z| matches!(z, 37..=103)))
+        }
+        basis if basis.starts_with("DHF-") && !basis.contains('/') => {
+            let name = if basis.ends_with("-2C") {
+                "dhf-ECP-2c"
+            } else {
+                "dhf-ECP"
+            };
+            Some(Ecp::new(name, |z| matches!(z, 37..=56 | 72..=86 | 92)))
+        }
+        "CC-PCVDZ-PP" | "CC-PCVTZ-PP" | "CC-PCVQZ-PP" | "CC-PCV5Z-PP" => {
+            Some(Ecp::new("SK-MCDHF-RSC", |z| matches!(z, 20 | 38 | 56 | 88)))
+        }
+        "CC-PVDZ-PP" | "CC-PVTZ-PP" | "CC-PVQZ-PP" | "CC-PV5Z-PP" | "CC-PWCVDZ-PP"
+        | "CC-PWCVTZ-PP" | "CC-PWCVQZ-PP" | "CC-PWCV5Z-PP" => Some(Ecp::new(
+            "SK-MCDHF-RSC",
+            |z| matches!(z, 20 | 29..=36 | 38..=54 | 56 | 72..=86 | 88 | 92),
+        )),
+        _ if is_def2_basis(basis) => Some(Ecp::new("def2-ECP", |z| matches!(z, 37..=86))),
+        _ => None,
+    }
 }

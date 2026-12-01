@@ -42,6 +42,7 @@ pub(crate) fn run(
         job: command.job,
         method: command.method,
         basis: command.basis,
+        metal_basis: String::new(),
         solvation: qc_input::Solvation::GasPhase,
         charge: command.charge,
         multiplicity: command.multiplicity,

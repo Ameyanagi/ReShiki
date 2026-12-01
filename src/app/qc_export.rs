@@ -27,6 +27,10 @@ const WARNING: Color = Color::from_rgb8(161, 98, 7);
 const ERROR: Color = Color::from_rgb8(185, 28, 28);
 const METHOD: &str = "qc-export-method";
 const BASIS: &str = "qc-export-basis";
+const METAL_BASIS: &str = "qc-export-metal-basis";
+const SAME_AS_MAIN: &str = "Same as main";
+const GAUSSIAN_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "SDD", "LANL2DZ", "def2-TZVP"];
+const ORCA_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "LANL2DZ", "def2-TZVP", "LANL2TZ(f)"];
 const METHOD_PRESETS: [(&str, bool); 10] = [
     ("B3LYP-D3(BJ)", false),
     ("ωB97X-D", false),
@@ -59,6 +63,7 @@ static NEXT_DIALOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub enum Field {
     Method,
     Basis,
+    MetalBasis,
     Charge,
     Multiplicity,
     Cores,
@@ -139,6 +144,8 @@ pub(super) struct Dialog {
     template: Template,
     method: String,
     basis: String,
+    metal_basis: String,
+    metal_basis_substitution: Option<&'static str>,
     solvation: Solvation,
     last_solvent: Solvent,
     replaced_basis: Option<(String, &'static str)>,
@@ -232,6 +239,8 @@ impl Dialog {
             template: default.clone(),
             method: String::new(),
             basis: String::new(),
+            metal_basis: String::new(),
+            metal_basis_substitution: None,
             solvation: Solvation::GasPhase,
             last_solvent: Solvent::Water,
             replaced_basis: None,
@@ -260,6 +269,9 @@ impl Dialog {
         let used_method_basis = self.uses_method_basis();
         self.method = template.method.clone();
         self.basis = template.basis.clone();
+        self.metal_basis = template.metal_basis.clone();
+        self.metal_basis_substitution = None;
+        self.substitute_metal_basis();
         self.set_solvation(template.solvation);
         self.replaced_basis = None;
         self.job = template.job;
@@ -326,12 +338,37 @@ impl Dialog {
         }
     }
 
+    fn metal_basis_note(&self) -> Option<&'static str> {
+        match self.program {
+            Program::Gamess => Some(qc_input::GAMESS_METAL_BASIS_NOTE),
+            _ if self.uses_method_basis() => Some("Included in the method."),
+            _ => None,
+        }
+    }
+
+    fn substitute_metal_basis(&mut self) {
+        let basis = self.metal_basis.trim();
+        let note = match self.program {
+            Program::Orca if basis.eq_ignore_ascii_case("SDD") => "ORCA: no SDD; using def2-TZVP.",
+            Program::Gaussian if basis.eq_ignore_ascii_case("LANL2TZ(f)") => {
+                "Gaussian: no LANL2TZ(f); using def2-TZVP."
+            }
+            _ => return,
+        };
+        self.metal_basis = "def2-TZVP".into();
+        self.metal_basis_substitution = Some(note);
+    }
+
     fn field(&mut self, field: Field) -> &mut String {
         match field {
             Field::Method => &mut self.method,
             Field::Basis => {
                 self.replaced_basis = None;
                 &mut self.basis
+            }
+            Field::MetalBasis => {
+                self.metal_basis_substitution = None;
+                &mut self.metal_basis
             }
             Field::Charge => {
                 self.electronic_state_edited = true;
@@ -429,6 +466,11 @@ impl Dialog {
                 String::new()
             } else {
                 self.basis.clone()
+            },
+            metal_basis: if self.metal_basis_note().is_some() {
+                String::new()
+            } else {
+                self.metal_basis.clone()
             },
             solvation: self.solvation,
             charge,
@@ -662,6 +704,7 @@ impl App {
             Action::Program(program) => {
                 if dialog.program != program {
                     dialog.message.clear();
+                    dialog.metal_basis_substitution = None;
                 }
                 dialog.program = program;
                 if program != Program::Gamess
@@ -692,6 +735,7 @@ impl App {
                     );
                 }
                 dialog.substitute_gamess_basis();
+                dialog.substitute_metal_basis();
             }
             Action::Job(job) => {
                 if dialog.offers_job(job) {
@@ -737,6 +781,7 @@ impl App {
                         name: name.into(),
                         method: settings.method,
                         basis: dialog.basis.clone(),
+                        metal_basis: dialog.metal_basis.clone(),
                         job: settings.job,
                         cores: settings.cores,
                         memory_gb: settings.memory_gb,
@@ -932,6 +977,86 @@ impl App {
         unit: crate::appearance::EnergyUnit,
     ) -> Result<Output, String> {
         Self::qc_input_for(dialog, source, model, unit)?.output()
+    }
+
+    fn qc_metal_elements(&self, dialog: &Dialog, model: &Model) -> Vec<u8> {
+        if let Some(ts) = &dialog.ts_source {
+            return qc_input::metal_elements(ts.frame.numbers.iter().copied());
+        }
+        if let Model::Ready {
+            frame,
+            stale: false,
+        } = model
+        {
+            return qc_input::metal_elements(frame.numbers.iter().copied());
+        }
+        let numbers = dialog.atoms.iter().filter_map(|&id| {
+            let atom = self.tab.doc.atom(id)?;
+            reshiki::editing::ELEMENTS
+                .iter()
+                .position(|&symbol| symbol == atom.element)
+                .map(|index| index as u8 + 1)
+        });
+        qc_input::metal_elements(numbers)
+    }
+
+    fn metal_basis_field<'a>(
+        &self,
+        dialog: &'a Dialog,
+        model: &Model,
+    ) -> Option<Element<'a, Message>> {
+        if dialog.program == Program::Xyz {
+            return None;
+        }
+        let metals = self.qc_metal_elements(dialog, model);
+        if metals.is_empty() {
+            return None;
+        }
+        let symbols = metals
+            .iter()
+            .filter_map(|&z| reshiki::editing::ELEMENTS.get(usize::from(z) - 1).copied())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = format!("Heavy-atom basis ({symbols})");
+        if let Some(note) = dialog.metal_basis_note() {
+            return Some(
+                column![
+                    text(label).size(11).style(muted_text),
+                    text(note).size(11).style(muted_text),
+                ]
+                .spacing(3)
+                .into(),
+            );
+        }
+        let selected = if dialog.metal_basis.is_empty() {
+            SAME_AS_MAIN
+        } else {
+            &dialog.metal_basis
+        };
+        let presets = match dialog.program {
+            Program::Gaussian => GAUSSIAN_METAL_BASIS_PRESETS,
+            Program::Orca => ORCA_METAL_BASIS_PRESETS,
+            Program::Gamess | Program::Xyz => return None,
+        };
+        let field = preset_field(
+            METAL_BASIS,
+            &label,
+            Field::MetalBasis,
+            &dialog.metal_basis,
+            selected,
+            presets.to_vec(),
+            select_metal_basis_preset,
+        );
+        Some(
+            column![
+                field,
+                dialog.metal_basis_substitution.map(|note| text(note)
+                    .size(11)
+                    .style(crate::appearance::text_color(WARNING))),
+            ]
+            .spacing(3)
+            .into(),
+        )
     }
 
     fn qc_input_for(
@@ -1253,6 +1378,7 @@ impl App {
             .spacing(3),
             method,
             basis,
+            self.metal_basis_field(dialog, &model),
             (!xyz).then(|| solvent_fields(
                 dialog.solvation.for_program(dialog.program),
                 dialog.solvation_choices()
@@ -1509,9 +1635,14 @@ fn select_method_preset(label: &str) -> Action {
     Action::Field(Field::Method, method.into())
 }
 
+fn select_metal_basis_preset(basis: &str) -> Action {
+    let value = if basis == SAME_AS_MAIN { "" } else { basis };
+    Action::Field(Field::MetalBasis, value.into())
+}
+
 fn preset_field<'a>(
     id: &'static str,
-    label: &'static str,
+    label: &str,
     field: Field,
     value: &'a str,
     preset_value: &str,
@@ -1533,13 +1664,18 @@ fn preset_field<'a>(
                 .padding([6, 8]),
         ),
     );
-    let input = reshiki::accessibility::text_input(id, label, "", value)
+    let placeholder = if field == Field::MetalBasis {
+        SAME_AS_MAIN
+    } else {
+        ""
+    };
+    let input = reshiki::accessibility::text_input(id, label, placeholder, value)
         .on_input(move |value| Message::QcExport(Action::Field(field, value)))
         .style(crate::appearance::input_style)
         .size(12)
         .padding([6, 8]);
     column![
-        text(label).size(11).style(muted_text),
+        text(label.to_owned()).size(11).style(muted_text),
         row![input, picker].spacing(6).align_y(Alignment::Center),
     ]
     .spacing(3)

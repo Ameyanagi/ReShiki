@@ -1,7 +1,14 @@
 //! Gaussian 16 input: Link 0 lines, the route, and one molecule section per structure.
 use std::{borrow::Cow, fmt::Write};
 
-use super::{Dispersion, Frame, Job, Method, Program, Settings, single_line, write_atoms};
+use super::metal_basis::{
+    Ecp, MetalBasis, is_def2_basis, is_metal_basis_element, lanl2dz_covers, past_krypton, symbols,
+    unique_elements,
+};
+use super::{
+    Dispersion, Error, Frame, Job, Method, Program, Settings, metal_elements, single_line,
+    write_atoms,
+};
 
 pub(super) fn write(
     settings: &Settings,
@@ -11,7 +18,7 @@ pub(super) fn write(
     title: &str,
     stem: &str,
     header: Option<&str>,
-) -> String {
+) -> Result<String, Error> {
     let mut text = String::new();
     if let Some(header) = header {
         let _ = writeln!(text, "! {header}");
@@ -32,9 +39,17 @@ pub(super) fn write(
         }
     }
     text.push_str(base);
-    let basis = settings.basis.trim();
-    if !method.builtin_basis && !basis.is_empty() {
-        let _ = write!(text, "/{}", basis_name(&single_line(basis)));
+    let basis = single_line(settings.basis.trim());
+    let basis = basis_name(&basis);
+    let mixed_basis = if method.builtin_basis {
+        None
+    } else {
+        mixed_basis(&basis, &settings.metal_basis, frame)?
+    };
+    if let Some((route, _)) = &mixed_basis {
+        let _ = write!(text, "/{route}");
+    } else if !method.builtin_basis && !basis.is_empty() {
+        let _ = write!(text, "/{basis}");
     }
     text.push_str(match method.dispersion {
         Some(Dispersion::D3Bj) => " EmpiricalDispersion=GD3BJ",
@@ -72,7 +87,113 @@ pub(super) fn write(
     } else {
         section(&mut text, settings, title, frame);
     }
-    text
+    if let Some((_, sections)) = mixed_basis {
+        text.push_str(&sections);
+    }
+    Ok(text)
+}
+
+// Gaussian 16 Gen/GenECP and Pseudo: https://gaussian.com/gen/ and
+// https://gaussian.com/pseudo/. GenECP already implies Pseudo=Read.
+// The basis and ECP are separate blank-line-terminated sections.
+fn mixed_basis(
+    main: &str,
+    selection: &str,
+    frame: &Frame,
+) -> Result<Option<(&'static str, String)>, Error> {
+    let metals = metal_elements(frame.numbers.iter().copied());
+    let Some(selection) = MetalBasis::parse(selection, &metals)? else {
+        return Ok(None);
+    };
+    let basis = selection.basis;
+    let covers: fn(u8) -> bool = match basis.to_ascii_uppercase().as_str() {
+        "LANL2TZ(F)" => {
+            return Err(Error::Invalid(
+                "Gaussian: use LANL2DZ or Basis / ECP.".into(),
+            ));
+        }
+        "LANL2DZ" | "LANL2MB" => lanl2dz_covers,
+        "SDD" | "SDDALL" => |z| matches!(z, 21..=86 | 89..=103),
+        "CEP-4G" | "CEP-31G" | "CEP-121G" => |z| z <= 86,
+        "QZVP" | "QZVPP" => def2_covers,
+        _ if is_def2_basis(basis) => def2_covers,
+        _ => |_| true,
+    };
+    check_coverage(&metals, basis, covers)?;
+    let metal_ecp = selection.resolve_ecp(basis_ecp(basis), Program::Gaussian, &metals)?;
+    let main_elements = unique_elements(
+        frame
+            .numbers
+            .iter()
+            .copied()
+            .filter(|&z| !is_metal_basis_element(z)),
+    );
+    let main = if main.is_empty() { "STO-3G" } else { main };
+    let mut text = String::new();
+    if !main_elements.is_empty() {
+        let elements = symbols(&main_elements, " ");
+        let _ = writeln!(text, "{elements} 0\n{main}\n****");
+    }
+    let elements = symbols(&metals, " ");
+    let basis = basis_name(basis);
+    let _ = writeln!(text, "{elements} 0\n{basis}\n****\n");
+
+    let mut has_ecp = false;
+    for (elements, potential) in [(&main_elements, basis_ecp(main)), (&metals, metal_ecp)] {
+        let Some(ecp) = potential else {
+            continue;
+        };
+        let elements: Vec<_> = elements
+            .iter()
+            .copied()
+            .filter(|&z| ecp.applies(z))
+            .collect();
+        if !elements.is_empty() {
+            let elements = symbols(&elements, " ");
+            let ecp = basis_name(ecp.name);
+            let _ = writeln!(text, "{elements} 0\n{ecp}");
+            has_ecp = true;
+        }
+    }
+    let route = if has_ecp {
+        text.push('\n');
+        "GenECP"
+    } else {
+        "Gen"
+    };
+    Ok(Some((route, text)))
+}
+
+fn basis_ecp(basis: &str) -> Option<Ecp<'_>> {
+    // Gaussian Gen/GenECP manual (https://www.conflex.co.jp/gaussian_support/gen.php):
+    // the ECP name `def2` (or its synonym `QZV`) in GenECP input requests the
+    // potential used by both the def2 and QZV basis sets.
+    match basis.to_ascii_uppercase().as_str() {
+        "LANL2DZ" => Some(Ecp::new("LANL2DZ", lanl2dz_covers)),
+        "LANL2MB" => Some(Ecp::new("LANL2MB", lanl2dz_covers)),
+        "SDD" => Some(Ecp::new("SDD", |z| matches!(z, 19..=86 | 89..=103))),
+        "SDDALL" => Some(Ecp::new("SDDALL", |z| matches!(z, 3..=86 | 89..=103))),
+        "CEP-4G" | "CEP-31G" | "CEP-121G" => Some(Ecp::new(basis, |z| matches!(z, 3..=86))),
+        "QZVP" | "QZVPP" => Some(Ecp::new("def2", past_krypton)),
+        _ if is_def2_basis(basis) => Some(Ecp::new("def2", past_krypton)),
+        _ => None,
+    }
+}
+
+fn def2_covers(number: u8) -> bool {
+    matches!(number, 1..=57 | 72..=86)
+}
+
+fn check_coverage(metals: &[u8], basis: &str, covers: impl Fn(u8) -> bool) -> Result<(), Error> {
+    let unsupported: Vec<_> = metals.iter().copied().filter(|&z| !covers(z)).collect();
+    if unsupported.is_empty() {
+        Ok(())
+    } else {
+        let elements = symbols(&unsupported, ", ");
+        Err(Error::Invalid(format!(
+            "Gaussian: no {basis} for {elements}."
+        )))
+    }
 }
 
 fn basis_name(basis: &str) -> Cow<'_, str> {

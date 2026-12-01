@@ -764,6 +764,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/gamess.rs`: GAMESS-US input
 - `crates/io/src/qc_input/gaussian.rs`: Gaussian 16 input
 - `crates/io/src/qc_input/hess.rs`: Read and write Cartesian Hessians in ORCA `.hess` files.
+- `crates/io/src/qc_input/metal_basis.rs`: Metal-basis selections and element groups shared by calculation input writers.
 - `crates/io/src/qc_input/orca.rs`: ORCA 6 input
 - `crates/io/src/qc_input/sdf.rs`: SDF records with V3000 3D connection tables.
 - `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
