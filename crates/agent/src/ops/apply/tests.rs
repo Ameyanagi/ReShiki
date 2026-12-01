@@ -343,6 +343,39 @@ async fn set_triple_bond_straightens_its_substituents() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_batch_keeps_requested_stereo_after_straightening_an_alkyne() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C", "C", "C"], 0.);
+    for (atom, y) in doc.atoms.iter_mut().zip([0., 42., 0., 42., 0., 42.]) {
+        atom.position.y = y;
+    }
+    let id = create(&host, doc.clone());
+    apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!([
+                {"kind": "bond", "a": "2", "b": "3", "order": 3},
+                {"kind": "bond", "a": "4", "b": "5", "order": 2, "stereo": {"value": "e", "atoms": ["3", "6"]}}
+            ]),
+        ),
+    )
+    .await;
+    let edited = stored(&host, &id);
+    assert_eq!(edited.bond_between(2, 3).unwrap().1.order, 3);
+    let (_, bond) = edited.bond_between(4, 5).unwrap();
+    assert_eq!(
+        (
+            bond.order,
+            bond.stereo.as_deref(),
+            bond.stereo_atoms.as_slice()
+        ),
+        (2, Some("e"), &[3_u64, 6][..])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_warns_when_a_crystal_substitution_keeps_the_original_charge() {
     use crate::models3d::{Cell, Model3d, Placed};
 

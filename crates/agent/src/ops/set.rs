@@ -394,6 +394,7 @@ impl Set {
         let mut mapped = Vec::new();
         let mut deleted = Vec::new();
         let mut triples = Vec::new();
+        let mut stereos = Vec::new();
         // The checked indices remain stable while editing the draft. Deletion runs last.
         for (target, index) in self.0.into_iter().zip(indices) {
             match target {
@@ -423,10 +424,7 @@ impl Set {
                     bond.validate_appearance()
                         .map_err(|error| OpError::invalid(error).param("set.style"))?;
                     if let Some(stereo) = stereo {
-                        if matches!(stereo.value.as_str(), "e" | "z" | "cis" | "trans") {
-                            notices.stereo.push((a.0, b.0));
-                        }
-                        stereo.apply(a, bond);
+                        stereos.push((a, b, stereo));
                     }
                 }
                 Target::Atom {
@@ -513,6 +511,19 @@ impl Set {
         for (a, b) in triples {
             finish_triple_edit(&mut doc, a, b)
                 .map_err(|error| OpError::invalid(error).param("set.order"))?;
+        }
+        // Straightening an alkyne clears stereo across moved bonds, so write
+        // the requested stereo only after all geometry changes.
+        for (a, b, stereo) in stereos {
+            let bond = doc
+                .bonds
+                .iter_mut()
+                .find(|bond| bond.connects(a.0, b.0))
+                .ok_or_else(missing_draft_target)?;
+            if matches!(stereo.value.as_str(), "e" | "z" | "cis" | "trans") {
+                notices.stereo.push((a.0, b.0));
+            }
+            stereo.apply(a, bond);
         }
         if !mapped.is_empty() {
             validate_edited_atoms(&doc, &mapped, base)

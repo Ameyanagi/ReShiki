@@ -82,7 +82,7 @@
     },
     {
       "id": "apply.set_arguments",
-      "cite": "crates/agent/src/ops/apply.rs:188-224; crates/agent/src/ops/set.rs:306-340"
+      "cite": "crates/agent/src/ops/apply.rs:188-224; crates/agent/src/ops/set.rs:319-353"
     },
     {
       "id": "apply.set_values",
