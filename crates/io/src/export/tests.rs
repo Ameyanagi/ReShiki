@@ -315,7 +315,14 @@ fn repeat_label_svg_matches_legacy_baseline_with_fallback_fonts() {
     ))
     .unwrap();
     let top_y = doc.generic.repeats[0].label_position(&doc).unwrap().y;
-    for family in ["monospace", "ReShiki test unavailable family"] {
+    // The two-family lists resolve to bundled faces with different ascents, so
+    // they discriminate even on hosts without the Microsoft core fonts.
+    for family in [
+        "monospace",
+        "ReShiki test unavailable family",
+        "ReShiki test unavailable family, Arial",
+        "ReShiki test unavailable family, ReShiki Symbols",
+    ] {
         doc.drawing_style.font_family = family.into();
         let svg = drawing(&doc, "svg").unwrap();
         let svg = String::from_utf8(svg).unwrap();
@@ -334,12 +341,20 @@ fn repeat_label_svg_matches_legacy_baseline_with_fallback_fonts() {
             &format!("y=\"{top_y}\" dominant-baseline=\"text-before-edge\""),
         );
         let legacy = parse_svg(legacy_svg).unwrap();
-        // Without a face for this family (e.g. a CI image lacking the Microsoft
-        // core fonts), usvg drops the text and the old and new baselines can't
-        // differ; the check only discriminates where the fallback face exists.
+        let tree = parse_svg(svg).unwrap();
+        // usvg picks the face before applying the baseline, so a missing face
+        // drops the label from both trees alike. Only bare `monospace` may lack
+        // a face (a CI image without the Microsoft core fonts).
+        let label = repeat_label(tree.root());
         let Some(legacy_label) = repeat_label(legacy.root()) else {
+            assert!(
+                label.is_none(),
+                "{family}: only the legacy label was dropped"
+            );
+            assert_eq!(family, "monospace", "{family}: no face resolved");
             continue;
         };
+        let label = label.unwrap_or_else(|| panic!("{family}: only the new label was dropped"));
         let glyph = &legacy_label.layouted()[0].positioned_glyphs[0];
         assert_eq!(glyph.text, "n");
         // At text-before-edge, usvg adds the selected face's ascent to top_y.
@@ -350,11 +365,7 @@ fn repeat_label_svg_matches_legacy_baseline_with_fallback_fonts() {
             "{family}: SVG y={svg_y}, expected {expected_y}"
         );
 
-        let tree = parse_svg(svg).unwrap();
-        let ink_top = repeat_label(tree.root())
-            .unwrap()
-            .abs_stroke_bounding_box()
-            .top();
+        let ink_top = label.abs_stroke_bounding_box().top();
         let legacy_ink_top = legacy_label.abs_stroke_bounding_box().top();
         assert!(
             (ink_top - legacy_ink_top).abs() < 0.001,
