@@ -935,18 +935,14 @@ impl App {
         reaction: Option<u64>,
     ) {
         self.prepare_document_change(self.tab.doc != before);
-        // Label the edited molecules before reconciling, so the edit's first
-        // frame and the layout around it already have their hydrogens.
-        reshiki::atom_labels::refresh::refresh_edited(&before, &mut self.tab.doc);
-        let result = match (anchor, reaction) {
-            (Some(id), _) => {
-                reshiki::transaction::reconcile_with_layout_anchor(&mut self.tab.doc, before, id)
+        use reshiki::transaction;
+        let result = transaction::prepare_edit(&mut self.tab.doc, before, |doc, before| {
+            match (anchor, reaction) {
+                (Some(id), _) => transaction::reconcile_with_layout_anchor(doc, before, id),
+                (None, Some(arrow)) => transaction::reconcile_with_reaction_row(doc, before, arrow),
+                (None, None) => transaction::reconcile(doc, before),
             }
-            (None, Some(arrow)) => {
-                reshiki::transaction::reconcile_with_reaction_row(&mut self.tab.doc, before, arrow)
-            }
-            (None, None) => reshiki::transaction::reconcile(&mut self.tab.doc, before),
-        };
+        });
         let reconciled = match result {
             Ok(reconciled) => reconciled,
             Err(rejection) => {
@@ -975,8 +971,8 @@ impl App {
             return Ok(());
         }
         let before = self.tab.doc.clone();
-        reshiki::atom_labels::refresh::refresh_edited(&before, &mut candidate);
-        let reconciled = reshiki::transaction::reconcile(&mut candidate, before)
+        use reshiki::transaction;
+        let reconciled = transaction::prepare_edit(&mut candidate, before, transaction::reconcile)
             .map_err(|error| error.message().to_owned())?;
         let changed = candidate != *reconciled.before();
         // Reference edits used to reconcile twice (a preflight, then changed).

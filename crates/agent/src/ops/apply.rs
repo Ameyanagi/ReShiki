@@ -560,7 +560,7 @@ fn edit(
 }
 
 /// The commit that replaces the edit snapshot `snapshot` with `doc`:
-/// [`transaction::reconcile`] against it and the label precompute. A
+/// [`transaction::prepare_edit`] against it and the full label precompute. A
 /// rejection is an `is_error` result with validation `rejected` and no
 /// commit.
 pub(super) fn replace(
@@ -573,7 +573,11 @@ pub(super) fn replace(
     receipt: Receipt,
 ) -> Result<Prepared, OpError> {
     store.fits(req, &snapshot.handle, &snapshot.doc, &doc)?;
-    let reconciled = match transaction::reconcile(&mut doc, (*snapshot.doc).clone()) {
+    let reconciled = match transaction::prepare_edit(
+        &mut doc,
+        (*snapshot.doc).clone(),
+        transaction::reconcile,
+    ) {
         Ok(reconciled) => reconciled,
         Err(rejection) => {
             return Ok(Prepared::Done(ToolResult::rejected(

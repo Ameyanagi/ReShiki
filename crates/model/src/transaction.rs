@@ -318,6 +318,17 @@ pub struct Committed {
     pub drawing_style_changed: bool,
 }
 
+/// Refresh edited hydrogen labels before reconciling, so arrows, captions and
+/// layouts see the label ink that the edit will draw.
+pub fn prepare_edit(
+    doc: &mut Document,
+    before: Document,
+    reconcile: impl FnOnce(&mut Document, Document) -> Result<Reconciled, Rejection>,
+) -> Result<Reconciled, Rejection> {
+    crate::atom_labels::refresh::refresh_edited(&before, doc);
+    reconcile(doc, before)
+}
+
 /// Reconciles `doc` after an edit from `before`, or rolls it back to `before`.
 ///
 /// The stages run in a fixed order:

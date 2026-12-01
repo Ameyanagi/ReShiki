@@ -39,6 +39,7 @@ use super::{
 use crate::{
     atom_labels::{self, refresh::Refresh},
     document::{Document, History},
+    transaction,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -287,7 +288,7 @@ impl SessionStore {
         store: &mut Store,
         req: &Req,
         handle: &DocHandle,
-        change: &Change,
+        change: &mut Change,
     ) -> Result<Decision, OpError> {
         store.resolve(req, handle, Access::Edit)?;
         let store = &*store;
@@ -301,6 +302,17 @@ impl SessionStore {
             return Err(OpError::new(ErrorKind::Stale, STALE)
                 .at_revision(entry.revision)
                 .param("base_revision"));
+        }
+        if let Edit::Replace { doc, reconciled } = &mut change.edit
+            && reconciled.before() != entry.doc.as_ref()
+        {
+            // Labels can land at the same revision. Record the drawing as it
+            // stands now and keep those labels on edits without a refresh.
+            if !transaction::chemistry_changed(reconciled.before(), doc) {
+                atom_labels::copy_computed(doc, &entry.doc);
+            }
+            let edited = std::mem::replace(doc, (*entry.doc).clone());
+            *reconciled = transaction::replace(doc, edited);
         }
         let applied = prospect(entry, &change.edit, change.labels.as_ref());
         // A step only moves frames between the document and its history, and
@@ -489,11 +501,11 @@ impl Documents for SessionStore {
         &self,
         req: &Req,
         handle: &DocHandle,
-        change: Change,
+        mut change: Change,
     ) -> Result<Arc<ToolResult>, OpError> {
         let mut store = self.store();
         // (1) to (4): nothing is mutated until every check has passed.
-        let applied = match self.decide(&mut store, req, handle, &change)? {
+        let applied = match self.decide(&mut store, req, handle, &mut change)? {
             Decision::Replay(receipt) => return Ok(receipt),
             Decision::Apply(applied) => applied,
         };

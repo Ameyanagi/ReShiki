@@ -206,16 +206,28 @@ fn ops_compose_settings_follow_the_app_drawing_defaults() {
 /// The apply results of the operation API, read back from its session store.
 mod apply {
     use super::*;
+    use reshiki::{
+        arrow_anchors::{Anchor, Target},
+        arrows::{ArrowStyle, Preset},
+        atom_labels::refresh::Refresh,
+        document::{Annotation, Arrow},
+    };
     use reshiki_agent::ops::{
         budget::Budgets,
+        error::OpError,
         headless::HeadlessHost,
         host::{Call, ToolHost},
         policy::Access,
-        store::Req,
+        result::ToolResult,
+        session::SessionStore,
+        store::{Change, Created, Documents, IdempotencyKey, Listed, Req, Snapshot, StepTarget},
         wire::{DocHandle, Principal, RequestId},
     };
     use serde_json::{Value, json};
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    };
 
     async fn call(host: &HeadlessHost, tool: &str, arguments: Value) -> Value {
         static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -265,7 +277,6 @@ mod apply {
     /// The app applies a draft and refreshes its labels as the event loop
     /// would: the label task runs to completion before anything else.
     async fn app_apply(base: &Document, fragment: &Document, replace: Vec<u64>) -> App {
-        use iced::futures::StreamExt;
         let (mut app, _) = App::new();
         app.tab.busy = false;
         app.tab.doc = base.clone();
@@ -279,6 +290,12 @@ mod apply {
         });
         let _ = app.assistant_action(assistant::Action::Apply);
         assert!(app.assistant.draft.is_none(), "The draft was not applied");
+        finish_label_refresh(&mut app).await;
+        app
+    }
+
+    async fn finish_label_refresh(app: &mut App) {
+        use iced::futures::StreamExt;
         let mut labels = iced_runtime::task::into_stream(app.start_label_refresh())
             .expect("The chemistry changed, so a label refresh starts");
         let Some(iced_runtime::Action::Output(Message::LabelsReady(key, result))) =
@@ -287,7 +304,273 @@ mod apply {
             panic!("The label task must return its completion");
         };
         app.labels_ready(key, result);
-        app
+    }
+
+    fn create(host: &HeadlessHost, doc: &Document) -> DocHandle {
+        host.store()
+            .create(
+                &Req::detached(Principal::local(), Access::Edit),
+                doc.clone(),
+            )
+            .unwrap()
+            .handle
+    }
+
+    async fn edit(
+        host: &HeadlessHost,
+        document: &DocHandle,
+        action: &str,
+        source: Option<&DocHandle>,
+        ids: &[u64],
+    ) {
+        let receipt = call(
+            host,
+            "apply",
+            json!({
+                "document": document,
+                "edit": action,
+                "source": source,
+                "ids": ids.iter().map(u64::to_string).collect::<Vec<_>>(),
+                "base_revision": "0",
+                "idempotency_key": null,
+            }),
+        )
+        .await;
+        assert_eq!(receipt["value"]["recorded"], true);
+        assert_eq!(receipt["value"]["revision"], "1");
+    }
+
+    async fn assert_history(
+        host: &HeadlessHost,
+        document: &DocHandle,
+        app: &App,
+        before: &Document,
+    ) {
+        let undo = host
+            .store()
+            .step_target(
+                &Req::detached(Principal::local(), Access::Edit),
+                document,
+                false,
+            )
+            .unwrap();
+        assert_eq!(app.tab.history.peek(false), Some(before));
+        assert_eq!(undo.target.as_ref(), Some(before), "Agent's raw Undo frame");
+        assert_eq!(app.tab.history.frames(), 1);
+        assert_eq!(frames(host, document).await, 1);
+    }
+
+    fn name(doc: &mut Document, text: &str) -> u64 {
+        let smiles = reshiki::naming::document_identity(doc).unwrap().smiles;
+        let atoms: Vec<_> = doc.atoms.iter().map(|atom| atom.id).collect();
+        reshiki::molecule_names::show(doc, &atoms, text.into(), smiles, Default::default(), false)
+            .unwrap()
+    }
+
+    /// Dimethyl ether loses a methyl, exposing a hydrogen on the oxygen
+    /// where the arrow starts. Its linked name is orphaned by that deletion.
+    fn arrow_and_caption() -> (Document, u64, u64, u64) {
+        let mut doc = Document::default();
+        let left = doc.add_atom("C", Point::new(-42., 0.));
+        let oxygen = doc.add_atom("O", Point::default());
+        let removed = doc.add_atom("C", Point::new(-21., 36.373));
+        doc.add_bond(left, oxygen, 1, "plain");
+        doc.add_bond(oxygen, removed, 1, "plain");
+        let caption = name(&mut doc, "dimethyl ether");
+        let end = Point::new(200., -140.);
+        let mut arrow = Arrow::new(
+            doc.next_id(),
+            Point::default(),
+            end,
+            Preset::Forward,
+            ArrowStyle::preset(Preset::Forward),
+        );
+        arrow.start_anchor = Some(Anchor {
+            target: Target::Atom { atom: oxygen },
+            offset: Point::default(),
+            direction: Point::new(0.75, -0.66),
+            gap: 0.,
+        });
+        let arrow_id = arrow.id;
+        doc.arrows.push(arrow);
+        reshiki::reactions::assign(
+            &mut doc,
+            arrow_id,
+            &[left, oxygen, removed],
+            reshiki::reactions::Role::Reactant,
+        )
+        .unwrap();
+        Refresh::calculate(&doc, &Refresh::default())
+            .unwrap()
+            .apply(&mut doc);
+        let _ = reshiki::transaction::reconcile(&mut doc, Document::default()).unwrap();
+        (doc, oxygen, removed, caption)
+    }
+
+    async fn app_delete(app: &mut App, id: u64) {
+        app.tab.selected = vec![id];
+        app.delete_selection();
+        finish_label_refresh(app).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ops_apply_delete_repairs_the_attached_arrow_and_removes_the_orphaned_caption() {
+        let (before, oxygen, removed, caption) = arrow_and_caption();
+        let (mut app, _) = App::new();
+        app.tab.doc = before.clone();
+        app_delete(&mut app, removed).await;
+        assert_eq!(before.atom(oxygen).unwrap().label_h, 0);
+        assert_eq!(app.tab.doc.atom(oxygen).unwrap().label_h, 1);
+        assert!(app.tab.doc.arrows[0].start.distance(before.arrows[0].start) > 1.);
+        assert!(
+            app.tab
+                .doc
+                .annotations
+                .iter()
+                .all(|annotation| annotation.id != caption)
+        );
+        assert!(app.tab.doc.molecule_names.is_empty());
+
+        let host = HeadlessHost::new("9.8.7", Budgets::default());
+        let document = create(&host, &before);
+        edit(&host, &document, "delete", None, &[removed]).await;
+        let (applied, _) = stored(&host, &document);
+        assert_eq!(applied.arrows, app.tab.doc.arrows);
+        assert_eq!(applied, app.tab.doc);
+        assert_history(&host, &document, &app, &before).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ops_apply_insert_places_a_linked_caption_using_the_new_label() {
+        let mut before = Document::default();
+        before.annotations.push(Annotation {
+            id: before.next_id(),
+            position: Point::new(0., 30.),
+            text: "Products".into(),
+            format: Default::default(),
+            angle: 0.,
+        });
+        let mut fragment = Document::default();
+        fragment.add_atom("O", Point::default());
+        name(&mut fragment, "water");
+        let (unreconciled, _) = reshiki::assistant::candidate(&before, &fragment, &[]).unwrap();
+        let app = app_apply(&before, &fragment, vec![]).await;
+        assert_eq!(app.tab.doc.atoms[0].label_h, 2);
+        assert_eq!(app.tab.doc.annotations[0], before.annotations[0]);
+        assert_eq!(app.tab.doc.annotations[1].text, "water");
+        assert_ne!(
+            app.tab.doc.annotations[1].position,
+            unreconciled.annotations[1].position
+        );
+
+        let host = HeadlessHost::new("9.8.7", Budgets::default());
+        let document = create(&host, &before);
+        let source = create(&host, &fragment);
+        edit(&host, &document, "insert", Some(&source), &[]).await;
+        let (applied, _) = stored(&host, &document);
+        assert_eq!(applied.annotations, app.tab.doc.annotations);
+        assert_eq!(applied, app.tab.doc);
+        assert_history(&host, &document, &app, &before).await;
+    }
+
+    /// Returns the last snapshot taken before LabelsReady once; all later
+    /// calls see the drawing as it stands after that same-revision refresh.
+    struct SnapshotBeforeRefresh {
+        before_refresh: Mutex<Option<Document>>,
+        inner: SessionStore,
+    }
+
+    impl Documents for SnapshotBeforeRefresh {
+        fn create(&self, req: &Req, doc: Document) -> Result<Created, OpError> {
+            self.inner.create(req, doc)
+        }
+
+        fn snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError> {
+            let mut snapshot = self.inner.snapshot(req, handle)?;
+            if req.access == Access::Edit
+                && let Some(before) = self.before_refresh.lock().unwrap().take()
+            {
+                snapshot.doc = Arc::new(before);
+            }
+            Ok(snapshot)
+        }
+
+        fn step_target(
+            &self,
+            req: &Req,
+            handle: &DocHandle,
+            redo: bool,
+        ) -> Result<StepTarget, OpError> {
+            self.inner.step_target(req, handle, redo)
+        }
+
+        fn receipt(
+            &self,
+            req: &Req,
+            handle: &DocHandle,
+            key: &IdempotencyKey,
+        ) -> Result<Option<Arc<ToolResult>>, OpError> {
+            self.inner.receipt(req, handle, key)
+        }
+
+        fn fits(
+            &self,
+            req: &Req,
+            handle: &DocHandle,
+            before: &Document,
+            doc: &Document,
+        ) -> Result<(), OpError> {
+            self.inner.fits(req, handle, before, doc)
+        }
+
+        fn commit(
+            &self,
+            req: &Req,
+            handle: &DocHandle,
+            change: Change,
+        ) -> Result<Arc<ToolResult>, OpError> {
+            self.inner.commit(req, handle, change)
+        }
+
+        fn close(&self, req: &Req, handle: &DocHandle) -> Result<(), OpError> {
+            self.inner.close(req, handle)
+        }
+
+        fn list(&self, req: &Req) -> Result<Vec<Listed>, OpError> {
+            self.inner.list(req)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ops_apply_undo_uses_the_drawing_after_a_same_revision_label_refresh() {
+        let (mut snapshot, _, removed, _) = arrow_and_caption();
+        let water = snapshot.add_atom("O", Point::new(500., 300.));
+        let (mut app, _) = App::new();
+        app.tab.doc = snapshot.clone();
+        app.tab.labels_dirty = true;
+        let revision = app.tab.revision;
+        finish_label_refresh(&mut app).await;
+        assert_eq!(app.tab.revision, revision);
+        assert_eq!(app.tab.history.frames(), 0);
+        assert_eq!(snapshot.atom(water).unwrap().label_h, 0);
+        assert_eq!(app.tab.doc.atom(water).unwrap().label_h, 2);
+        let before = app.tab.doc.clone();
+        app_delete(&mut app, removed).await;
+
+        let budgets = Budgets::default();
+        let host = HeadlessHost::with_store(
+            "9.8.7",
+            budgets.clone(),
+            Arc::new(SnapshotBeforeRefresh {
+                before_refresh: Mutex::new(Some(snapshot)),
+                inner: SessionStore::new(budgets),
+            }),
+        );
+        let document = create(&host, &before);
+        edit(&host, &document, "delete", None, &[removed]).await;
+        let (applied, _) = stored(&host, &document);
+        assert_history(&host, &document, &app, &before).await;
+        assert_eq!(applied, app.tab.doc);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -312,20 +595,7 @@ mod apply {
             let app = app_apply(&base, &fragment, base.expand_abbreviation_selection(&ids)).await;
             let document = import(&host, &base_native).await;
             let source = import(&host, &fragment_native).await;
-            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-            call(
-                &host,
-                "apply",
-                json!({
-                    "document": document.as_str(),
-                    "edit": "insert",
-                    "source": source.as_str(),
-                    "ids": ids,
-                    "base_revision": "0",
-                    "idempotency_key": null,
-                }),
-            )
-            .await;
+            edit(&host, &document, "insert", Some(&source), &ids).await;
             let (applied, _) = stored(&host, &document);
             assert_eq!(applied, app.tab.doc, "{ids:?}");
             assert!(
