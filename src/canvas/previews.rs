@@ -1,7 +1,9 @@
 //! Thumbnail, inspector, palette and proposal canvas programs; they render through the same scene path as the paper.
 
+#[cfg(test)]
+use super::BondChangeKind;
 use super::render::{draw_document, draw_document_with_minimum_stroke};
-use super::{BondChangeKind, BondChangeMark, Camera, Document, World, draw_bond_changes, layered};
+use super::{BondChangeMark, Camera, Document, World, draw_bond_changes, layered};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -16,6 +18,16 @@ fn thumbnail_camera(
     bounds: Rectangle,
     margin: f32,
 ) -> Camera {
+    fit_camera(document, focus, bounds, margin, 0.85)
+}
+
+fn fit_camera(
+    document: &Document,
+    focus: Option<(World, World)>,
+    bounds: Rectangle,
+    margin: f32,
+    max_zoom: f32,
+) -> Camera {
     let (lo, hi) = focus.unwrap_or_else(|| {
         reshiki::scene::selection_bounds(document, &document.all_ids())
             .unwrap_or_else(|| document.bounds())
@@ -26,7 +38,7 @@ fn thumbnail_camera(
         center: World::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
         zoom: (width.max(1.) / (hi.x - lo.x).max(60.0))
             .min(height.max(1.) / (hi.y - lo.y).max(50.0))
-            .min(0.85),
+            .min(max_zoom),
     }
 }
 
@@ -63,30 +75,96 @@ impl<Message> canvas::Program<Message> for TemplateThumbnail<'_> {
     }
 }
 
-/// Temporary reaction changes over the same cached drawing as other thumbnails.
-/// Marks are drawn separately so changing a proposal cannot reuse old marks.
-pub(crate) struct BondChangeThumbnail<'a> {
+/// A numbered map chip beside an atom: accent when pinned, muted when automatic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MapChip {
+    pub atom: u64,
+    pub number: u32,
+    pub pinned: bool,
+}
+
+const CHIP_OFFSET: iced::Vector = iced::Vector::new(9., -9.);
+
+/// One reaction side whose atoms can be clicked to pin map pairs. The drawing
+/// carries no map numbers, so its cached geometry survives every pin change;
+/// marks, chips and rings are redrawn on top.
+pub(crate) struct PinPicker<'a> {
     pub document: &'a Document,
     pub focus: Option<(World, World)>,
     pub marks: &'a [BondChangeMark],
+    pub chips: &'a [MapChip],
+    /// Atoms ringed in the accent (a pending pick) or red (a refused pin).
+    pub rings: &'a [(u64, bool)],
+    pub on_pick: Option<fn(u64) -> crate::app::Message>,
 }
 
-impl BondChangeThumbnail<'_> {
-    fn margin(&self) -> f32 {
-        if self
-            .marks
+impl PinPicker<'_> {
+    fn camera(&self, bounds: Rectangle) -> Camera {
+        fit_camera(
+            self.document,
+            self.focus,
+            bounds,
+            BondChangeMark::FORMING_ARC_MARGIN,
+            1.6,
+        )
+    }
+
+    fn hit(&self, p: Point, bounds: Rectangle) -> Option<u64> {
+        let camera = self.camera(bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        self.chips
             .iter()
-            .any(|mark| mark.kind == BondChangeKind::Form)
-        {
-            BondChangeMark::FORMING_ARC_MARGIN
-        } else {
-            0.
-        }
+            .find(|chip| screen(chip.atom).is_some_and(|at| (at + CHIP_OFFSET).distance(p) < 9.))
+            .map(|chip| chip.atom)
+            .or_else(|| {
+                self.document
+                    .atoms
+                    .iter()
+                    .map(|atom| (atom.id, camera.screen(atom.position, bounds).distance(p)))
+                    .filter(|(_, distance)| *distance < 13.)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(id, _)| id)
+            })
     }
 }
 
-impl<Message> canvas::Program<Message> for BondChangeThumbnail<'_> {
+impl canvas::Program<crate::app::Message> for PinPicker<'_> {
     type State = PreviewState;
+
+    fn update(
+        &self,
+        _: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<crate::app::Message>> {
+        let on_pick = self.on_pick?;
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let atom = self.hit(cursor.position_in(bounds)?, bounds)?;
+                Some(Action::publish(on_pick(atom)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.on_pick.is_some()
+            && cursor
+                .position_in(bounds)
+                .and_then(|p| self.hit(p, bounds))
+                .is_some()
+        {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 
     fn draw(
         &self,
@@ -96,18 +174,70 @@ impl<Message> canvas::Program<Message> for BondChangeThumbnail<'_> {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let margin = self.margin();
-        let mut geometry = TemplateThumbnail(self.document, self.focus)
-            .draw_with_margin(state, renderer, bounds, margin);
+        let camera = self.camera(bounds);
+        let margin = BondChangeMark::FORMING_ARC_MARGIN;
+        let mut geometry = state.draw(self.document, self.focus, bounds.size(), margin, || {
+            let mut frame = layered::Frame::new(renderer, bounds.size())
+                .with_canvas(self.document.canvas_theme);
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
+            draw_document(&mut frame, self.document, camera, bounds);
+            frame.finish()
+        });
         let mut frame =
             layered::Frame::new(renderer, bounds.size()).with_canvas(self.document.canvas_theme);
-        draw_bond_changes(
-            &mut frame,
-            self.document,
-            self.marks,
-            thumbnail_camera(self.document, self.focus, bounds, margin),
-            bounds,
-        );
+        draw_bond_changes(&mut frame, self.document, self.marks, camera, bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        for &(atom, refused) in self.rings {
+            if let Some(at) = screen(atom) {
+                let color = if refused {
+                    super::overlay::PROBLEM
+                } else {
+                    super::overlay::ACCENT
+                };
+                frame.stroke(
+                    &Path::circle(at, 11.),
+                    Stroke::default().with_color(color).with_width(2.5),
+                );
+            }
+        }
+        for chip in self.chips {
+            let Some(at) = screen(chip.atom) else {
+                continue;
+            };
+            let label = chip.number.to_string();
+            let width = (label.len() as f32 * 5.6 + 7.).max(14.);
+            let center = at + CHIP_OFFSET;
+            let body = Path::rounded_rectangle(
+                Point::new(center.x - width * 0.5, center.y - 7.),
+                iced::Size::new(width, 14.),
+                7.0.into(),
+            );
+            let (fill, ink) = if chip.pinned {
+                (super::overlay::ACCENT, Color::WHITE)
+            } else {
+                (Color::WHITE, Color::from_rgb8(104, 110, 114))
+            };
+            frame.fill(&body, fill);
+            frame.stroke(
+                &body,
+                Stroke::default()
+                    .with_color(if chip.pinned {
+                        super::overlay::ACCENT
+                    } else {
+                        Color::from_rgb8(160, 166, 170)
+                    })
+                    .with_width(1.),
+            );
+            frame.fill_text(canvas::Text {
+                content: label,
+                position: center,
+                size: 9.5.into(),
+                color: ink,
+                align_x: iced::advanced::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
         geometry.extend(frame.finish());
         geometry
     }
@@ -115,7 +245,7 @@ impl<Message> canvas::Program<Message> for BondChangeThumbnail<'_> {
 
 #[cfg(test)]
 #[test]
-fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
+fn tall_u_shaped_pin_picture_keeps_the_forming_arc_inside() {
     let mut doc = Document::default();
     doc.atom_labels.maps = true;
     let positions = [
@@ -136,7 +266,7 @@ fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
         doc.add_bond(pair[0], pair[1], order, "plain");
     }
     let [a, b] = [atoms[0], atoms[5]];
-    let thumbnail = BondChangeThumbnail {
+    let picker = PinPicker {
         document: &doc,
         focus: None,
         marks: &[BondChangeMark {
@@ -144,15 +274,17 @@ fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
             atoms: [a, b],
             highlighted: false,
         }],
+        chips: &[],
+        rings: &[],
+        on_pick: None,
     };
     let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 160.));
-    let arc_top = |margin| {
-        let camera = thumbnail_camera(&doc, thumbnail.focus, bounds, margin);
+    let arc_top = |camera: Camera| {
         let [from, to] = [a, b].map(|id| camera.screen(doc.atom(id).unwrap().position, bounds));
         from.y - BondChangeMark::forming_arc_height(from.distance(to))
     };
-    assert!(arc_top(0.) < 0.);
-    assert!(arc_top(thumbnail.margin()) >= 1.);
+    assert!(arc_top(fit_camera(&doc, None, bounds, 0., 1.6)) < 0.);
+    assert!(arc_top(picker.camera(bounds)) >= 1.);
 }
 
 /// Owns a temporary diagram for a tool inspector preview.

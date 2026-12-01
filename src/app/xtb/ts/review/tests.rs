@@ -165,6 +165,10 @@ fn unified_calculate_and_rerun_shortcut_follow_the_same_output_choices() {
                 XtbAction::Ts(TsAction::Calculate(arrow))
             };
             let _ = app.update(Message::Xtb(action));
+            if transition_state {
+                assert!(app.ts_review_visible(), "a first barrier run shows its map");
+                let _ = app.update(send(Action::Accept));
+            }
             let run = app
                 .tab
                 .xtb
@@ -449,6 +453,7 @@ async fn pasting_unlabelled_claisen_starts_a_three_three_shift() {
             break;
         }
     }
+    let _ = app.update(send(Action::Accept));
     let ts = app
         .xtb_live_ts()
         .expect("The accepted map starts the TS search");
@@ -460,7 +465,7 @@ async fn pasting_unlabelled_claisen_starts_a_three_three_shift() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn sure_auto_map_starts_silently_and_commits_inferred_roles_and_maps_together() {
+fn sure_auto_map_is_found_silently_then_reviewed_once_and_committed_together() {
     let (doc, arrow) = drawn_claisen();
     let before = doc.clone();
     let mut app = app(doc, arrow);
@@ -486,6 +491,13 @@ fn sure_auto_map_starts_silently_and_commits_inferred_roles_and_maps_together() 
     finish_mapping_with(&mut app, |proposal| {
         assert!(proposal.complete && !proposal.multiple_best);
     });
+    assert!(
+        app.ts_review_visible(),
+        "a first run shows its automatic map"
+    );
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(send(Action::Accept));
     assert_eq!(
         Changes::from_plan(&app.tab.doc, &scheme_plan(&app.tab.doc, arrow).unwrap()).bonds,
         "forms C1–C6 · breaks O3–C4"
@@ -544,6 +556,7 @@ fn inferred_claisen_completes_a_partial_map_and_keeps_existing_labels() {
     let mut app = app(doc, arrow);
     open(&mut app, Mode::TransitionState);
     finish_mapping_with(&mut app, |p| assert!(p.complete && !p.multiple_best));
+    let _ = app.update(send(Action::Accept));
     for atom in &reference.atoms {
         assert_eq!(app.tab.doc.atom(atom.id).unwrap().map_num, atom.map_num);
     }
@@ -985,9 +998,9 @@ fn diels_alder_review_crosses_product_bonds_and_draws_reactant_arcs() {
     let changes = dialog.changes.as_ref().unwrap();
     assert_eq!(changes.bonds, "forms C1–C6, C4–C5");
     assert_eq!(changes.action, "form C1–C6, C4–C5");
-    let [start, other] = dialog.pictures.as_ref().unwrap();
-    assert_eq!(start.label, "Products (search start)");
+    let [other, start] = dialog.pictures.as_ref().unwrap();
     assert_eq!(other.label, "Reactants");
+    assert_eq!(start.label, "Products (search start)");
     let doc = &app.tab.doc;
     let pairs = |picture: &Picture, kind| {
         picture
@@ -1198,23 +1211,6 @@ fn explicit_review_waits_even_with_a_complete_sure_map() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn a_complete_sure_map_starts_from_the_sole_target_without_review() {
-    let (doc, arrow) = claisen();
-    let before = doc.clone();
-    let mut app = app(doc, arrow);
-    app.tab.selected.clear();
-    open(&mut app, Mode::TransitionState);
-    assert!(!app.ts_review_open());
-    assert!(app.xtb_running());
-    assert_eq!(app.tab.selected, [arrow]);
-    assert_eq!(app.inspector_tab, InspectorTab::Predict);
-    assert_eq!(app.xtb.page, Page::Xtb);
-    assert_eq!(app.tab.doc, before);
-    assert!(!app.tab.history.can_undo());
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-#[test]
 fn a_stale_silent_map_never_edits_or_starts_the_changed_drawing() {
     let (doc, arrow) = drawn_claisen();
     let mut app = app(doc, arrow);
@@ -1233,19 +1229,6 @@ fn a_stale_silent_map_never_edits_or_starts_the_changed_drawing() {
     assert!(!app.xtb_running());
     assert!(!app.tab.history.can_undo());
     assert!(app.tab.doc.reactions.is_empty());
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-#[test]
-fn a_sure_automatic_map_keeps_a_newer_selection() {
-    let (doc, arrow) = drawn_claisen();
-    let atom = doc.atoms[0].id;
-    let mut app = app(doc, arrow);
-    open(&mut app, Mode::TransitionState);
-    app.tab.selected = vec![atom];
-    finish_mapping(&mut app);
-    assert!(app.xtb_running());
-    assert_eq!(app.tab.selected, [atom]);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1383,4 +1366,295 @@ fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
     open(&mut app, Mode::Energy);
     assert!(!app.ts_review_open());
     assert!(app.xtb_running(), "{}", app.status);
+}
+
+const CLAISEN_SHIFT: &str = "forms C1–C6 · breaks O3–C4";
+
+/// The [1,3] map an older mapper could give the Claisen: the allyl C4,
+/// not the vinyl C2, keeps its bond to oxygen.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn wrong_claisen(origin: reshiki::document::MapOrigin) -> (Document, u64, [u64; 6], [u64; 6]) {
+    let (mut doc, arrow) = claisen();
+    let reaction = &doc.reactions[0];
+    let [left, right]: [[u64; 6]; 2] = [&reaction.reactants, &reaction.products]
+        .map(|side| side[0].atoms.clone().try_into().unwrap());
+    for (index, (&reactant, &product)) in left.iter().zip(&right).enumerate() {
+        assert_eq!(doc.atom(reactant).unwrap().map_num, index as u32 + 1);
+        assert_eq!(doc.atom(product).unwrap().map_num, index as u32 + 1);
+    }
+    for (&id, number) in right.iter().zip([5, 4, 3, 1, 2, 6]) {
+        doc.atom_mut(id).unwrap().map_num = number;
+    }
+    for id in left.iter().chain(&right) {
+        doc.atom_mut(*id).unwrap().map_origin = origin;
+    }
+    (doc, arrow, left, right)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn sheet(app: &App) -> &Dialog {
+    app.tab.xtb.ts_review.as_ref().expect("review sheet")
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn bonds(app: &App) -> String {
+    sheet(app).changes.as_ref().unwrap().bonds.clone()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn chips(app: &App) -> Vec<MapChip> {
+    let pictures = sheet(app).pictures.as_ref().unwrap();
+    pictures.iter().flat_map(|p| p.chips.clone()).collect()
+}
+
+/// Deliver a click and every message its tasks produce, as the runtime would.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+async fn click(app: &mut App, action: Action) {
+    use iced::futures::StreamExt;
+    let mut queue = vec![send(action)];
+    while let Some(message) = queue.pop() {
+        let task = app.update(message);
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(event) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = event {
+                queue.push(message);
+            }
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+async fn first_focuses_the_drawing(task: Task<Message>) -> bool {
+    use iced::advanced::widget::operation::Focusable;
+    use iced::futures::StreamExt;
+
+    struct Focus(bool);
+    impl Focusable for Focus {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return false;
+    };
+    let Some(iced_runtime::Action::Widget(mut operation)) = stream.next().await else {
+        return false;
+    };
+    let mut field = Focus(true);
+    operation.focusable(None, iced::Rectangle::default(), &mut field);
+    !field.is_focused()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn one_pin_recovers_the_claisen_from_a_wrong_automatic_map_and_applies_as_one_undo() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    let before = doc.clone();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible(), "the first run shows its map");
+    assert!(!app.xtb_running());
+    assert_ne!(bonds(&app), CLAISEN_SHIFT);
+    assert!(!sheet(&app).legacy);
+    let drawings = |app: &App| {
+        sheet(app)
+            .pictures
+            .as_ref()
+            .unwrap()
+            .each_ref()
+            .map(|p| p.preview.document().cloned())
+    };
+    let drawn = drawings(&app);
+
+    // Click reactant C1, then the product carbon it really becomes.
+    click(&mut app, Action::Pin(left[0])).await;
+    assert_eq!(sheet(&app).pins.rings, [(left[0], false)]);
+    click(&mut app, Action::Pin(right[0])).await;
+    assert_eq!(bonds(&app), CLAISEN_SHIFT);
+    assert_eq!(sheet(&app).pins.pairs, [(left[0], right[0])]);
+    assert!(sheet(&app).pins.rings.is_empty());
+    let pinned: Vec<_> = chips(&app)
+        .into_iter()
+        .filter(|chip| chip.pinned)
+        .map(|chip| (chip.atom, chip.number))
+        .collect();
+    assert_eq!(pinned, [(left[0], 1), (right[0], 1)]);
+    assert_eq!(
+        drawings(&app),
+        drawn,
+        "pins redraw chips over the cached drawing"
+    );
+    assert_eq!(app.tab.doc, before, "nothing is written before Run");
+    assert!(!app.tab.history.can_undo());
+
+    let task = app.update(send(Action::Accept));
+    assert!(first_focuses_the_drawing(task).await);
+    assert!(!app.ts_review_open());
+    assert!(app.xtb_running());
+    assert_eq!(app.tab.history.undo_frames().len(), 1);
+    for (index, (&reactant, &product)) in left.iter().zip(&right).enumerate() {
+        let number = index as u32 + 1;
+        assert_eq!(app.tab.doc.atom(reactant).unwrap().map_num, number);
+        assert_eq!(app.tab.doc.atom(product).unwrap().map_num, number);
+    }
+    assert_eq!(
+        app.tab.doc.atom(right[0]).unwrap().map_origin,
+        MapOrigin::User
+    );
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    open(&mut app, Mode::TransitionState);
+    assert!(!app.ts_review_open(), "the reviewed map reruns at once");
+    assert!(app.xtb_running());
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.atoms, before.atoms);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn clicking_a_pinned_chip_removes_the_pin_and_restores_the_opening_map() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let wrong = bonds(&app);
+    click(&mut app, Action::Pin(left[0])).await;
+    click(&mut app, Action::Pin(right[0])).await;
+    assert_eq!(bonds(&app), CLAISEN_SHIFT);
+    click(&mut app, Action::Pin(right[0])).await;
+    assert!(sheet(&app).pins.pairs.is_empty());
+    assert!(matches!(sheet(&app).mapping, Mapping::Drawing));
+    assert_eq!(bonds(&app), wrong);
+    assert!(chips(&app).iter().all(|chip| !chip.pinned));
+
+    // A pin saved in the drawing comes off the same way.
+    let (mut doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    for id in [left[0], right[3]] {
+        doc.atom_mut(id).unwrap().map_origin = MapOrigin::User;
+    }
+    let mut app = self::app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(
+        chips(&app)
+            .iter()
+            .any(|chip| chip.atom == left[0] && chip.pinned)
+    );
+    click(&mut app, Action::Pin(left[0])).await;
+    assert_eq!(sheet(&app).pins.released, [1]);
+    assert_eq!(bonds(&app), CLAISEN_SHIFT);
+    assert!(chips(&app).iter().all(|chip| !chip.pinned));
+    let _ = app.update(send(Action::Accept));
+    assert_eq!(
+        app.tab.doc.atom(left[0]).unwrap().map_origin,
+        MapOrigin::Automatic
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn incompatible_pins_are_explained_at_the_pair() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::Pin(left[0])).await;
+    click(&mut app, Action::Pin(right[2])).await;
+    let pins = &sheet(&app).pins;
+    assert_eq!(
+        pins.refused.as_ref().unwrap().1,
+        "C → O: different elements"
+    );
+    assert_eq!(pins.rings, [(left[0], true), (right[2], true)]);
+    assert!(pins.pairs.is_empty() && !pins.busy);
+
+    click(&mut app, Action::Pin(left[0])).await;
+    click(&mut app, Action::Pin(right[0])).await;
+    click(&mut app, Action::Pin(left[1])).await;
+    click(&mut app, Action::Pin(right[0])).await;
+    let pins = &sheet(&app).pins;
+    assert_eq!(
+        pins.refused.as_ref().unwrap().1,
+        "Already pinned. Click its chip to unpin."
+    );
+    assert_eq!(pins.pairs, [(left[0], right[0])]);
+
+    let (mut doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    doc.atom_mut(left[5]).unwrap().isotope = 13;
+    let mut app = self::app(doc, arrow);
+    let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
+    click(&mut app, Action::Pin(left[5])).await;
+    click(&mut app, Action::Pin(right[5])).await;
+    assert_eq!(
+        sheet(&app).pins.refused.as_ref().unwrap().1,
+        "13C → C: different isotopes"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn a_pin_over_imported_maps_asks_once_and_cancel_keeps_them() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Imported);
+    let before = doc.clone();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let wrong = bonds(&app);
+    for replace in [false, true] {
+        click(&mut app, Action::Pin(left[0])).await;
+        click(&mut app, Action::Pin(right[0])).await;
+        let dialog = sheet(&app);
+        assert_eq!(dialog.pins.confirm.as_deref(), Some(&[1, 5][..]));
+        assert!(dialog.validate().is_err(), "Run waits for the answer");
+        assert!(!dialog.pinnable());
+        click(
+            &mut app,
+            if replace {
+                Action::ReplaceImported
+            } else {
+                Action::KeepImported
+            },
+        )
+        .await;
+        let dialog = sheet(&app);
+        assert!(dialog.pins.confirm.is_none());
+        if replace {
+            assert_eq!(dialog.pins.pairs, [(left[0], right[0])]);
+            assert!(matches!(dialog.mapping, Mapping::Proposed(_)));
+            assert_ne!(bonds(&app), wrong);
+        } else {
+            assert!(dialog.pins.pairs.is_empty());
+            assert!(matches!(dialog.mapping, Mapping::Drawing));
+            assert_eq!(bonds(&app), wrong);
+        }
+    }
+    assert_eq!(app.tab.doc, before);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn the_first_run_reviews_the_map_and_a_rerun_of_the_accepted_map_starts_directly() {
+    let (doc, arrow) = claisen();
+    let before = doc.clone();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    assert!(!app.xtb_running());
+    assert!(sheet(&app).legacy);
+    let _ = app.update(send(Action::Accept));
+    assert!(app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    open(&mut app, Mode::TransitionState);
+    assert!(!app.ts_review_open(), "an accepted map skips the review");
+    assert!(app.xtb_running());
 }
