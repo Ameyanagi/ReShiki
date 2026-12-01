@@ -397,9 +397,6 @@ pub fn write(
         }
     }
     let basis = settings.basis.trim();
-    if program == Program::Orca && !method.composite && basis.is_empty() {
-        return Err(Error::Invalid("Choose a basis.".into()));
-    }
     let solvation = settings.solvation.for_program(program);
     solvation.validate(program, &settings.extra)?;
     check_atoms(frame)?;
@@ -455,6 +452,10 @@ pub fn write(
             )
         }
         Program::Orca => {
+            // A custom input may carry its basis in Extra keywords, so warn instead of refusing.
+            if !method.composite && basis.is_empty() {
+                warnings.push("No basis set: ORCA needs one in Basis or Extra keywords.".into());
+            }
             if method.composite && !basis.is_empty() {
                 warnings.push(format!(
                     "{method_name} brings its own basis; the Basis field is ignored."

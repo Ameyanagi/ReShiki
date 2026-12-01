@@ -262,7 +262,7 @@ fn leaving_an_orca_composite_template_supplies_a_basis() {
             .contains("! B3LYP D3BJ def2-SVP Opt Freq\n")
     );
     send(&mut app, Action::Field(Field::Basis, " ".into()));
-    assert_eq!(preview(&app), Err("Choose a basis.".into()));
+    assert!(preview(&app).unwrap().contains("! B3LYP D3BJ Opt Freq\n"));
 }
 
 #[test]

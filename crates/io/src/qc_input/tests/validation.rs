@@ -107,7 +107,17 @@ fn orca_validates_basis_and_dlpno_job() {
     let geometry = geometry(&frame);
     let mut settings = settings(Program::Orca, Job::SinglePoint);
     settings.basis.clear();
-    invalid(&settings, &geometry, "Choose a basis.");
+    assert_eq!(
+        write(&settings, &geometry, "water", GENERATOR)
+            .unwrap()
+            .warnings,
+        ["No basis set: ORCA needs one in Basis or Extra keywords."]
+    );
+    // A basis given through Extra keywords still writes (Greptile on #1508).
+    settings.extra = "def2-SVP".into();
+    let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
+    assert!(output.main.text.contains("def2-SVP"));
+    settings.extra.clear();
     settings.method = "B97-3c".into();
     write(&settings, &geometry, "water", GENERATOR).unwrap();
 
