@@ -118,6 +118,35 @@ fn shift_double_click_unions_fragment_from_atom_or_bond() {
 }
 
 #[test]
+fn shift_double_click_keeps_property_captions_added_after_grouping() {
+    let (mut doc, atoms, other) = drawing();
+    doc.group_selection(&atoms).unwrap();
+    reshiki::linked_properties::toggle(
+        &mut doc,
+        &atoms,
+        reshiki::linked_properties::Property::Formula,
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    let caption = doc.property_captions[0].annotation.unwrap();
+    assert!(!doc.groups[0].members.contains(&caption));
+
+    let [a, b, c] = atoms;
+    let at = doc.atom(a).unwrap().position;
+    let mut canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &[other],
+        ..tests::chain_canvas(&doc, ChainMode::Straight)
+    };
+    let mut state = shift();
+    let first = selected(click(&canvas, &mut state, at), None);
+    assert_eq!(first, [other, a, b, c, caption]);
+    canvas.selected = &first;
+    assert_eq!(selected(click(&canvas, &mut state, at), None), first);
+}
+
+#[test]
 fn shift_double_click_adds_text_and_arrow_without_editing_them() {
     let mut doc = Document::default();
     let [a, c, other] = [-42., 42., 100.].map(|x| doc.add_atom("C", World::new(x, 0.)));
@@ -343,6 +372,67 @@ fn shift_double_click_pairs_across_a_one_pixel_atom_bond_boundary() {
                 [other, a, b, c]
             );
         }
+    }
+}
+
+#[test]
+fn quick_shift_clicks_on_different_atoms_within_four_pixels_stay_individual() {
+    let (doc, [a, b, _], other) = drawing();
+    let a_at = World::new(-23.5, 0.);
+    let b_at = World::new(-18.5, 0.);
+    let mut canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &[other],
+        camera: Camera {
+            zoom: 0.5,
+            center: World::default(),
+        },
+        ..tests::chain_canvas(&doc, ChainMode::Straight)
+    };
+    let reach = canvas.camera.world_len(pick::PICK_RADIUS_PX);
+    assert_eq!(hit::hit_selection(&doc, a_at, reach), [a]);
+    assert_eq!(hit::hit_selection(&doc, b_at, reach), [b]);
+    let mut state = shift();
+    let first = selected(click(&canvas, &mut state, a_at), None);
+    assert_eq!(first, [other, a]);
+    canvas.selected = &first;
+    assert_eq!(
+        selected(click(&canvas, &mut state, b_at), None),
+        [other, a, b]
+    );
+}
+
+#[test]
+fn quick_shift_clicks_on_crossing_bonds_stay_individual() {
+    let mut doc = Document::default();
+    let [a, b, c, d, tail] = [(-42., 0.), (42., 0.), (0., -42.), (0., 42.), (84., 0.)]
+        .map(|(x, y)| doc.add_atom("C", World::new(x, y)));
+    for (a, b) in [(a, b), (c, d), (b, c), (b, tail)] {
+        doc.add_bond(a, b, 1, "plain");
+    }
+    for zoom in [0.5, 1., 2.] {
+        let horizontal = World::new(1. / zoom, 0.);
+        let vertical = World::new(0., 1. / zoom);
+        let camera = Camera {
+            zoom,
+            center: World::default(),
+        };
+        let reach = camera.world_len(pick::PICK_RADIUS_PX);
+        assert_eq!(hit::hit_selection(&doc, horizontal, reach), [a, b]);
+        assert_eq!(hit::hit_selection(&doc, vertical, reach), [c, d]);
+        let mut canvas = MoleculeCanvas {
+            tool: Tool::Select,
+            camera,
+            ..tests::chain_canvas(&doc, ChainMode::Straight)
+        };
+        let mut state = shift();
+        let first = selected(click(&canvas, &mut state, horizontal), None);
+        assert_eq!(first, [a, b]);
+        canvas.selected = &first;
+        assert_eq!(
+            selected(click(&canvas, &mut state, vertical), None),
+            [a, b, c, d]
+        );
     }
 }
 

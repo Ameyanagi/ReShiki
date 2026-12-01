@@ -659,7 +659,7 @@ impl MoleculeCanvas<'_> {
             && first.position.distance(position) < DOUBLE_CLICK_SLOP_PX
             && self.selected_model_view.is_none()
             && first.after == selected
-            && self.same_shift_target(first.target, target)
+            && first.target.matches_shift_click(target)
         {
             let Some(before) = first.before.take() else {
                 state.shift_click = Some(first);
@@ -696,17 +696,10 @@ impl MoleculeCanvas<'_> {
         ControlFlow::Continue(Edit::Select(after))
     }
 
-    fn same_shift_target(&self, first: SelectionTarget, second: SelectionTarget) -> bool {
-        first == second
-            || first
-                .fragment_atom(self.doc)
-                .zip(second.fragment_atom(self.doc))
-                .is_some_and(|(a, b)| reshiki::molecule_names::component(self.doc, a).contains(&b))
-    }
-
     fn connected_group(&self, atom: u64) -> Option<Vec<u64>> {
         reshiki::editing::groups(self.doc, &self.doc.all_ids())
             .into_iter()
             .find(|g| g.contains(&atom))
+            .map(|group| self.doc.expand_groups(&group))
     }
 }

@@ -438,18 +438,17 @@ impl MoleculeCanvas<'_> {
     ) -> Option<Action<Edit>> {
         let selected = self.drawing_selected();
         let (mut hit, mut target) = if let Some(atoms) = model_frame {
-            let target = atoms.first().copied().map(SelectionTarget::Model);
-            (atoms, target)
+            (atoms, None)
         } else {
             let hit = selection_hit(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
-            let target = hit.click_target();
+            let target = hit.drawing_target();
             (hit.ids, target)
         };
         if self.tool.selects()
             && hit.is_empty()
             && let Some(ring) = ring_at(self.doc, p)
         {
-            target = ring.first().copied().map(SelectionTarget::Item);
+            target = ring.first().copied().map(SelectionTarget::Ring);
             hit = ring;
         }
         // An empty spot inside the drawn box can grab the selection. Keep

@@ -768,6 +768,33 @@ fn a_double_click_restores_the_opening_view() {
     }
 }
 
+#[test]
+fn double_click_on_an_unselected_in_place_model_restores_its_view_with_or_without_shift() {
+    let (mut doc, atoms) = drawing();
+    let opening = doc.models[0].rotation;
+    doc.models[0].rotation = models3d::turn(opening, 50., 20., false);
+    for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+        let mut canvas = canvas(&doc, &[]);
+        let at = frame_center(&canvas);
+        let mut state = State {
+            modifiers,
+            ..Default::default()
+        };
+        let (_, first) = drag(&canvas, &mut state, at, &[]);
+        let Some(Edit::Select(selected)) = first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(selected, atoms);
+        assert!(state.shift_click.is_none());
+        canvas.selected = &selected;
+        let (_, second) = drag(&canvas, &mut state, at, &[]);
+        assert!(
+            matches!(second, Some(Edit::ModelView { rotation, atoms: ids })
+            if rotation == opening && ids == atoms)
+        );
+    }
+}
+
 /// The turned model draws quickly while dragged, and not before it turns.
 #[test]
 fn a_model_is_turning_only_while_the_drag_turns_it() {
