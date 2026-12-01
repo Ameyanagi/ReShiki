@@ -1207,7 +1207,7 @@ fn loose_objects_finds_every_non_strict_object_level() {
 ///
 /// ReShiki's own rules, checked with `$defs` resolved: every schema uses
 /// only the contract harness's keywords and pattern table, and every object
-/// level is strict.
+/// level is strict except that apply allows callers to omit the set payload.
 #[test]
 fn the_operation_catalog_follows_the_mcp_tool_rules() {
     let mut names = HashSet::new();
@@ -1228,7 +1228,28 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         // schema the schema tool returns.
         let (mut loose, mut skipped) = (Vec::new(), Vec::new());
         loose_objects(&schema, "", &sketch_placeholder(), &mut loose, &mut skipped);
-        assert_eq!(loose, Vec::<String>::new(), "{name}: not strict");
+        if name == "apply" {
+            assert_eq!(loose, [""], "Only the apply root may be loose");
+            assert_eq!(schema["additionalProperties"], false);
+            let required: HashSet<_> = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                required,
+                schema["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| *name != "set")
+                    .collect()
+            );
+        } else {
+            assert!(loose.is_empty(), "{name}: not strict at {loose:?}");
+        }
         let open: &[&str] = if name == "compose" {
             &["/properties/proposal/properties/sketch/anyOf/1"]
         } else {

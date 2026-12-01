@@ -284,7 +284,10 @@ pub fn atom_edit(
                 atom.charge = atom
                     .charge
                     .checked_add(if key == "+" { 1 } else { -1 })
-                    .filter(|charge| (-15..=15).contains(charge))
+                    .filter(|charge| {
+                        (-atom_text::MAX_ENTERED_CHARGE..=atom_text::MAX_ENTERED_CHARGE)
+                            .contains(charge)
+                    })
                     .ok_or("Charge limit reached")?;
                 // An entered charge is shown, even where a shortcut hid one.
                 atom.display.hide_charge = false;

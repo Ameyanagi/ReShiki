@@ -249,6 +249,91 @@ fn set_bond_wedge_keeps_the_drawing_and_its_links_in_one_undo_step() {
     client.finish();
 }
 
+fn exported_smiles(client: &mut Client, document: &str) -> String {
+    client.ok("export", json!({"document": document, "format": "smiles"}))["content"][1]["resource"]
+        ["text"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn set_uses_the_requested_narrow_end_and_can_flip_an_existing_wedge() {
+    let mut client = Client::start(Era::Modern);
+    let result = client.ok("import", json!({"format": "smiles", "text": "CC(O)CC"}));
+    let document = handle(&result["structuredContent"]["value"]);
+    let set = |client: &mut Client, revision: &str, a: &str, b: &str, style: &str| {
+        let result = client.ok(
+            "apply",
+            json!({
+                "document": document, "edit": "set", "base_revision": revision,
+                "set": {"kind": "bond", "a": a, "b": b, "style": style},
+            }),
+        );
+        assert_eq!(result["structuredContent"]["value"]["recorded"], true);
+        let result = client.ok("inspect", json!({"document": document}));
+        let bonds = result["structuredContent"]["value"]["bonds"]
+            .as_array()
+            .unwrap();
+        assert!(
+            bonds
+                .iter()
+                .any(|bond| bond["a"] == a && bond["b"] == b && bond["display"] == style)
+        );
+    };
+
+    set(&mut client, "0", "1", "2", "wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CCC(C)O");
+    set(&mut client, "1", "2", "1", "wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CC[C@H](C)O");
+    set(&mut client, "2", "2", "1", "hash");
+    assert_eq!(exported_smiles(&mut client, &document), "CC[C@@H](C)O");
+    set(&mut client, "3", "1", "2", "hollow_wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CCC(C)O");
+    client.finish();
+}
+
+#[test]
+fn set_warns_when_captured_double_bond_stereo_disagrees_with_the_drawing() {
+    let mut client = Client::start(Era::Modern);
+    let result = client.ok("import", json!({"format": "smiles", "text": "F/C=C/F"}));
+    let document = handle(&result["structuredContent"]["value"]);
+    let set = |client: &mut Client, revision: &str, value: &str| {
+        client.ok("apply", json!({
+            "document": document, "edit": "set", "base_revision": revision,
+            "set": {"kind": "bond", "a": "3", "b": "2", "stereo": {"value": value, "atoms": ["4", "1"]}},
+        }))["structuredContent"].clone()
+    };
+    let agreed = set(&mut client, "0", "e");
+    assert_eq!(agreed["warnings"], json!([]));
+    let disagreed = set(
+        &mut client,
+        agreed["value"]["revision"].as_str().unwrap(),
+        "z",
+    );
+    assert!(
+        disagreed["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"message": "E/Z disagrees with the drawing"}))
+    );
+    let result = client.ok("inspect", json!({"document": document}));
+    let bonds = result["structuredContent"]["value"]["bonds"]
+        .as_array()
+        .unwrap();
+    let double = bonds.iter().find(|bond| bond["order"] == 2).unwrap();
+    assert_eq!(double["stereo"], "z");
+    let expected = if double["a"] == "2" {
+        json!(["1", "4"])
+    } else {
+        json!(["4", "1"])
+    };
+    assert_eq!(double["stereo_atoms"], expected);
+    assert_eq!(exported_smiles(&mut client, &document), r"F/C=C\F");
+    client.finish();
+}
+
 /// An in-process HeadlessHost, to compare with on the same machine.
 struct Local {
     runtime: Runtime,

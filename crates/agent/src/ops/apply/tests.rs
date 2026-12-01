@@ -541,11 +541,15 @@ async fn set_rejects_missing_targets_without_recording_history() {
         ),
         (
             json!({"kind": "bond", "a": "1", "b": "17", "style": "wedge"}),
-            "set",
+            "set.b",
+        ),
+        (
+            json!({"kind": "bond", "a": "17", "b": "2", "style": "wedge"}),
+            "set.a",
         ),
         (
             json!({"kind": "bond", "a": "1", "b": "3", "style": "wedge"}),
-            "set",
+            "set.b",
         ),
         (
             json!({
@@ -564,6 +568,146 @@ async fn set_rejects_missing_targets_without_recording_history() {
     assert_eq!(*stored(&host, &document), before);
     assert_eq!(revision(&host, &document), 0);
     assert_eq!(undo_all(&host, &document).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_batch_is_atomic_and_undoes_all_targets_together() {
+    let host = host();
+    let mut before = labeled(chain(&["C", "C", "C", "O"], 0.));
+    before.atoms[0].map_num = 1;
+    before.atoms[2].map_num = 2;
+    let id = before.next_id();
+    before.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::new(0., 75.),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let document = create(&host, before.clone());
+    let targets = vec![
+        json!({"kind": "bond", "a": "2", "b": "1", "style": "wedge"}),
+        json!({"kind": "bond", "a": "3", "b": "4", "style": "hash"}),
+        json!({"kind": "atom", "id": "1", "map_num": 2}),
+        json!({"kind": "atom", "id": "3", "map_num": 1}),
+        json!({"kind": "text", "id": id.to_string(), "text": " \t\n"}),
+    ];
+    // Invalid endpoint and snapshot-dependent final map validation both
+    // leave the bond edits, text deletion, revision and history untouched.
+    let mut invalid = targets.clone();
+    invalid.push(json!({"kind": "bond", "a": "2", "b": "17", "style": "wedge"}));
+    assert_eq!(
+        apply_err(&host, set(&document, 0, json!(invalid))).await.0,
+        "unknown_object"
+    );
+    let mut invalid = targets.clone();
+    invalid.remove(3);
+    assert_eq!(
+        apply_err(&host, set(&document, 0, json!(invalid))).await.0,
+        "invalid_arguments"
+    );
+    for bad in [
+        json!({"kind": "bond", "a": "2", "b": "2", "style": "wedge"}),
+        json!({"kind": "bond", "a": "2", "b": "3", "order": 0}),
+        json!({"kind": "bond", "a": "2", "b": "3", "order": 2, "style": "wedge"}),
+        json!({"kind": "text", "id": id.to_string(), "text": "a\u{7}b"}),
+    ] {
+        assert_eq!(
+            apply_err(&host, set(&document, 0, bad)).await.0,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(revision(&host, &document), 0);
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(undo_all(&host, &document).await, 0);
+
+    let applied = apply_ok(&host, set(&document, 0, json!(targets))).await;
+    assert_eq!(applied["value"]["revision"], "1");
+    assert_eq!(applied["value"]["deleted"], json!([id.to_string()]));
+    let changed = stored(&host, &document);
+    assert_eq!(changed.all_ids(), vec![1, 2, 3, 4]);
+    assert_eq!(changed.bonds[0].a, 2);
+    assert_eq!(changed.bonds[0].display, "wedge");
+    assert_eq!(changed.bonds[2].display, "hash");
+    assert_eq!((changed.atoms[0].map_num, changed.atoms[2].map_num), (2, 1));
+    assert_eq!(undo_all(&host, &document).await, 1);
+    assert_eq!(*stored(&host, &document), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_element_resets_old_charge_and_isotope_and_accepts_explicit_values() {
+    let host = host();
+    let mut before = chain(&["C", "N"], 0.);
+    let nitrogen = &mut before.atoms[1];
+    nitrogen.charge = 1;
+    nitrogen.isotope = 15;
+    nitrogen.explicit_h = 3;
+    nitrogen.no_implicit = true;
+    let document = create(&host, before.clone());
+    for (key, value) in [
+        ("charge", json!(16)),
+        ("charge", json!(-16)),
+        ("isotope", json!(301)),
+    ] {
+        let mut target = json!({"kind": "atom", "id": "2"});
+        target[key] = value;
+        assert_eq!(
+            apply_err(&host, set(&document, 0, target)).await.0,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(revision(&host, &document), 0);
+    apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "2", "element": "C"}),
+        ),
+    )
+    .await;
+    let changed = stored(&host, &document);
+    let carbon = &changed.atoms[1];
+    assert_eq!(
+        (
+            carbon.element.as_str(),
+            carbon.charge,
+            carbon.isotope,
+            carbon.explicit_h
+        ),
+        ("C", 0, 0, 0)
+    );
+
+    let document = create(&host, before);
+    let result = apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({
+                "kind": "atom", "id": "2", "element": "C", "charge": 1, "isotope": 300,
+            }),
+        ),
+    )
+    .await;
+    let changed = stored(&host, &document);
+    let carbon = &changed.atoms[1];
+    assert_eq!(
+        (carbon.element.as_str(), carbon.charge, carbon.isotope),
+        ("C", 1, 300)
+    );
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("³⁰⁰C is not a known nuclide")
+            })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

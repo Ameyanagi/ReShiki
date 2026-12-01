@@ -89,7 +89,13 @@ fn unique(doc: &Document, atoms: &[u64]) -> Result<BTreeMap<u32, u64>, String> {
     }
     Ok(maps)
 }
-fn validate_edited_atoms(doc: &Document, atoms: &[u64], before: &Document) -> Result<(), String> {
+/// Validate the final drawing after assigning maps to the listed atoms.
+/// Checking the finished edits together allows map swaps without transient duplicates.
+pub fn validate_edited_atoms(
+    doc: &Document,
+    atoms: &[u64],
+    before: &Document,
+) -> Result<(), String> {
     struct Side {
         role: Role,
         atoms: Vec<u64>,

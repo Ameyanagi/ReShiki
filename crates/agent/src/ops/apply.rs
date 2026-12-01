@@ -21,7 +21,7 @@ use super::{
     ids,
     policy::{Access, Effect},
     result::ToolResult,
-    set::{self, Set},
+    set::{self, Payload, Set},
     store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req, Snapshot},
     wire::{
         DocHandle, IdRemapJson, ObjectId, Principal, Revision, described, handle_schema,
@@ -64,7 +64,7 @@ const SET_BASE: &str = "base_revision is required for set";
 pub const APPLY: ToolSpec = ToolSpec {
     name: "apply",
     title: Some("Edit document"),
-    description: "Edit a session document as one undo step. Returns the new revision, recorded (false when nothing changed), the inserted IDs, id_remap from source to inserted IDs, and the deleted IDs. Deleted IDs can be reused, so inserted and deleted may share IDs.",
+    description: "Edit a session document as one Undo step. Returns the revision, recorded, inserted and deleted IDs, and id_remap. Deleted IDs may be reused.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: false,
@@ -89,8 +89,9 @@ fn schema() -> Value {
             })), "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key."),
             "set": set::schema(),
         },
-        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key", "set"],
+        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key"],
         "additionalProperties": false,
+        "$defs": {"set_target": set::target_schema()},
     })
 }
 
@@ -120,7 +121,7 @@ struct Arguments {
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]
-    set: Option<Set>,
+    set: Option<Payload>,
 }
 
 /// What an apply does.
@@ -199,8 +200,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         (Kind::Set, None, None) => {
             let set =
                 set.ok_or_else(|| OpError::invalid("set needs a property edit").param("set"))?;
-            set.validate()?;
-            Action::Set(set)
+            Action::Set(set.validate(budgets)?)
         }
         (Kind::Set, _, _) => {
             return Err(OpError::invalid(
@@ -270,6 +270,7 @@ struct Report {
     inserted: Vec<ObjectId>,
     id_remap: IdRemapJson,
     deleted: Vec<ObjectId>,
+    warnings: Vec<String>,
 }
 
 fn object_ids(ids: Vec<u64>) -> Vec<ObjectId> {
@@ -285,11 +286,17 @@ impl Report {
             inserted: Vec::new(),
             id_remap: IdRemapJson(Vec::new()),
             deleted: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
     /// The successful result documented in [`super::catalog::RESULTS`].
     fn result(self, applied: &Applied) -> ToolResult {
+        let messages = self
+            .warnings
+            .into_iter()
+            .chain(applied.label_notice.iter().cloned())
+            .collect();
         ToolResult::valid(
             Outcome {
                 effect: Effect::Applied,
@@ -300,7 +307,7 @@ impl Report {
                 id_remap: &self.id_remap,
                 deleted: &self.deleted,
             },
-            warnings(applied.label_notice.iter().cloned().collect()),
+            warnings(messages),
             self.versions,
         )
     }
@@ -573,15 +580,14 @@ fn edit(
         }
         Action::Set(set) => {
             let snapshot = current(store, req, &document, base_revision)?;
-            let mut doc = (*snapshot.doc).clone();
-            set.apply(&mut doc)?;
+            let (doc, notices) = set.edit(&snapshot.doc)?;
             let mut report = Report::new(document, versions.clone());
             if doc == *snapshot.doc {
+                report.warnings = notices.messages(&doc);
                 return Ok(unchanged(&snapshot, doc, key, report.receipt()));
             }
             return replace(store, req, &snapshot, doc, key, &versions, |doc| {
-                // The property write adds and deletes nothing directly. The
-                // GUI's reconciliation can remove an obsolete linked caption.
+                // Blank text and GUI reconciliation can remove existing annotations.
                 let kept: HashSet<_> = doc.object_ids().collect();
                 report.deleted = snapshot
                     .doc
@@ -589,6 +595,7 @@ fn edit(
                     .filter(|id| !kept.contains(id))
                     .map(ObjectId)
                     .collect();
+                report.warnings = notices.messages(doc);
                 report.receipt()
             });
         }
@@ -605,6 +612,7 @@ fn edit(
         inserted: object_ids(inserted),
         id_remap: IdRemapJson::from(&id_remap),
         deleted: object_ids(deleted),
+        warnings: Vec::new(),
     };
     replace(store, req, &snapshot, doc, key, &versions, |_| {
         report.receipt()

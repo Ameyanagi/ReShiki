@@ -4,6 +4,9 @@ use crate::{
     editing::ELEMENTS,
     typography::{Script, ScriptRun},
 };
+/// Largest formal charge magnitude entered by the atom charge shortcut.
+pub const MAX_ENTERED_CHARGE: i32 = 15;
+
 fn known_group(text: &str) -> bool {
     crate::abbreviations::is_group_label(text)
 }

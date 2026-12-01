@@ -111,14 +111,19 @@ four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
 `apply`, `label_atoms` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
-`apply` with `edit: "set"` changes properties of an existing atom, bond or
-text annotation in one undo step. Use the `revision` and decimal-string IDs
-from `inspect`. For example, change a bond's drawn stereo to a wedge with
-`set: {"kind":"bond","a":"7","b":"8","style":"wedge","order":null,"stereo":null}`.
-Pass `source: null` and `ids: null`. The edit keeps the IDs of surviving
-objects, and the same rules as a GUI edit update anchors and linked captions.
-An unchanged value returns `recorded: false`. See the
-[apply reference](agent-reference.md#apply) for all supported fields.
+`apply` with `edit: "set"` edits an atom, bond or text annotation. Use the
+`revision` and decimal-string IDs from `inspect`. For a wedge, put the narrow
+endpoint first in the payload
+`{"kind":"bond","a":"7","b":"8","style":"wedge","order":null,"stereo":null}`.
+A bond's `stereo_atoms` in `inspect` gives the control IDs in endpoint order,
+and an atom's `map_num` gives its map number.
+
+Pass one target or an array of up to 200 distinct targets as `set`. Pass
+`source: null` and `ids: null`. All edits succeed together as one Undo step.
+Surviving objects keep their IDs and the GUI's rules update anchors and
+linked captions. Blank text removes its annotation. An unchanged edit
+returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
+for the tool contract and use `tools/list` for the full JSON Schema.
 
 `predict_nmr` predicts ¹H or ¹³C shifts offline for one molecule, as the
 app's **Predict NMR…** does. `ids: null` predicts the whole drawing, which must

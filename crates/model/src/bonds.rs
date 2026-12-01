@@ -228,6 +228,22 @@ impl BondPreset {
         };
         bond.secondary_display = secondary.map(str::to_string);
     }
+    /// Style an existing bond with the named atom at the narrow end of a
+    /// wedge. For datives, the donor and acceptor keep their chemical order.
+    pub fn apply_from(self, bond: &mut Bond, a: u64) {
+        if bond.a != a && !bond.is_dative() {
+            bond.reverse();
+        }
+        self.apply(bond);
+        if bond.is_dative() && matches!(self, Self::Wedge | Self::HashedWedge | Self::HollowWedge) {
+            let display = self.parts().1;
+            bond.display = if bond.b == a {
+                narrowed_display(display)
+            } else {
+                display.into()
+            };
+        }
+    }
     /// Shared by committed bond gestures and their live canvas preview. Avoid
     /// replacing an aromatic edge before deciding whether this is only styling.
     pub fn place(self, doc: &mut Document, a: u64, b: u64) {
@@ -237,20 +253,7 @@ impl BondPreset {
             .iter_mut()
             .find(|bond| bond.connects(a, b) && self.preserves_chemistry(bond))
         {
-            if bond.a != a && !bond.is_dative() {
-                bond.reverse();
-            }
-            self.apply(bond);
-            if bond.is_dative()
-                && matches!(self, Self::Wedge | Self::HashedWedge | Self::HollowWedge)
-            {
-                let display = self.parts().1;
-                bond.display = if bond.b == a {
-                    narrowed_display(display)
-                } else {
-                    display.into()
-                };
-            }
+            self.apply_from(bond, a);
             return;
         }
         let (order, display, _) = self.parts();

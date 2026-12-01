@@ -97,6 +97,7 @@ struct AtomJson<'a> {
     position: Point,
     charge: i32,
     isotope: u32,
+    map_num: u32,
     explicit_h: u32,
     radical_electrons: u8,
     aromatic: bool,
@@ -113,6 +114,7 @@ struct BondJson<'a> {
     order: u8,
     display: &'a str,
     stereo: Option<&'a str>,
+    stereo_atoms: Vec<ObjectId>,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +279,7 @@ fn summary<'a>(
             position: atom.position,
             charge: atom.charge,
             isotope: atom.isotope,
+            map_num: atom.map_num,
             explicit_h: atom.explicit_h,
             radical_electrons: atom.radical_electrons,
             aromatic: atom.aromatic,
@@ -296,6 +299,7 @@ fn summary<'a>(
             order: bond.order,
             display: &bond.display,
             stereo: bond.stereo.as_deref(),
+            stereo_atoms: object_ids(&bond.stereo_atoms),
         },
     );
     let annotations = lister.list(
