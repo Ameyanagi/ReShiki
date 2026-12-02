@@ -225,16 +225,15 @@ impl App {
             self.xtb_place_path_profile(PathSource::Scheme);
             return;
         }
-        if arrow.is_none()
-            && let Some(graphic) = self.selected_energy_profile()
-            && graphic
-                .energy_profile
-                .as_ref()
-                .is_some_and(|profile| profile.steps.len() > 1)
-        {
-            self.select_energy_profile(graphic.id);
-            return;
-        }
+        let selected_path = self
+            .selected_energy_profile()
+            .filter(|g| {
+                arrow.is_none()
+                    && g.energy_profile
+                        .as_deref()
+                        .is_some_and(|p| p.steps.len() > 1)
+            })
+            .map(|g| g.id);
         let arrow = arrow
             .or_else(|| self.selected_reaction_arrow().map(|arrow| arrow.id))
             .or_else(|| match self.tab.selected.as_slice() {
@@ -249,9 +248,17 @@ impl App {
         {
             self.xtb_restore_single_path(&result);
             if self.xtb_single_path_for(&result) {
-                self.xtb_place_path_profile(PathSource::Single);
+                if let Some(id) = selected_path {
+                    self.xtb_select_single_path_profile(id);
+                } else {
+                    self.xtb_place_path_profile(PathSource::Single);
+                }
                 return;
             }
+        }
+        if let Some(id) = selected_path {
+            self.select_energy_profile(id);
+            return;
         }
         let doc = &self.tab.doc;
         let Some(reaction) = arrow.and_then(|id| reactions::preview(doc, id).ok()) else {

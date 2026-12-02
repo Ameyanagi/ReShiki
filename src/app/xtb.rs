@@ -1458,6 +1458,21 @@ impl App {
             self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial);
         }
         let before = std::mem::replace(&mut self.tab.doc, doc);
+        let single_path = ts.as_deref().and_then(|session| {
+            let result = &self.tab.doc.science.results.last()?.result;
+            self.xtb_single_path_state(result, session)
+        });
+        if let Some(path) = &single_path
+            && reaction.is_some_and(|arrow| {
+                ts::bound_arrow(&before, arrow, &pending.launch.atoms).is_some()
+            })
+        {
+            path.refresh_linked_profiles(
+                &before,
+                &mut self.tab.doc.graphics,
+                self.appearance.energy_unit,
+            );
+        }
         self.changed_with_reaction_row(before, reaction.filter(|_| !moved));
         if self.error {
             self.xtb_store_failed(pending, self.status.clone());
@@ -1474,7 +1489,9 @@ impl App {
             self.tab.xtb.remember(&result, Arc::new(pending.info));
             if let Some(ts) = ts {
                 self.tab.xtb.ts_sessions.remember(&result, ts);
-                self.xtb_restore_single_path(&result);
+                if let Some(path) = single_path {
+                    self.tab.xtb.single_path = Some(path);
+                }
                 if show_result && self.tabs.temporary_depth == 0 {
                     self.tab.xtb.palette.collapsed = false;
                 }

@@ -388,6 +388,36 @@ fn side_geometry(
     Some(geometry)
 }
 
+impl super::State {
+    /// Refresh each linked figure in the same edit that stores the calculation.
+    pub(in crate::app::xtb) fn refresh_linked_profiles(
+        &self,
+        drawing: &Document,
+        graphics: &mut [Graphic],
+        unit: EnergyUnit,
+    ) {
+        let electronic = std::cell::OnceCell::new();
+        let gibbs = std::cell::OnceCell::new();
+        for figure in graphics
+            .iter_mut()
+            .filter_map(|g| g.energy_profile.as_deref_mut())
+        {
+            if !self.follows(drawing, figure) {
+                continue;
+            }
+            let free = figure.energy_kind == EnergyProfileKind::Gibbs;
+            let cache = if free { &gibbs } else { &electronic };
+            let fresh = cache.get_or_init(|| {
+                build(drawing, &self.plan, &self.work.report, free, unit)
+                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)
+            });
+            if let Some(fresh) = fresh {
+                figure.relink(fresh.clone());
+            }
+        }
+    }
+}
+
 impl App {
     fn xtb_path_profile_for(&self, source: PathSource, gibbs: bool) -> Option<EnergyProfile> {
         let state = source.state(&self.tab.xtb)?;
@@ -445,6 +475,60 @@ impl App {
             .collect()
     }
 
+    pub(in crate::app::xtb::ts) fn xtb_select_single_path_profile(&mut self, id: u64) {
+        let Some((index, graphic)) = self
+            .tab
+            .doc
+            .graphics
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.id == id)
+        else {
+            return;
+        };
+        let fresh = graphic.energy_profile.as_deref().and_then(|profile| {
+            let path = self.tab.xtb.single_path.as_ref()?;
+            if !path.follows(&self.tab.doc, profile) {
+                return None;
+            }
+            self.xtb_path_profile_for(
+                PathSource::Single,
+                profile.energy_kind == EnergyProfileKind::Gibbs,
+            )
+            .filter(|fresh| fresh.states.len() <= EnergyProfile::MAX_STATES)
+        });
+        if let Some(fresh) = fresh {
+            self.xtb_relink_and_select_profile(index, fresh);
+        } else {
+            self.select_energy_profile(id);
+        }
+    }
+
+    fn xtb_relink_and_select_profile(&mut self, index: usize, fresh: EnergyProfile) {
+        let Some(graphic) = self.tab.doc.graphics.get(index) else {
+            return;
+        };
+        let id = graphic.id;
+        let Some(placed) = graphic.energy_profile.as_deref() else {
+            return;
+        };
+        let mut updated = placed.clone();
+        updated.relink(fresh);
+        if updated != *placed {
+            let before = self.tab.doc.clone();
+            let Some(graphic) = self.tab.doc.graphics.get_mut(index) else {
+                return;
+            };
+            graphic.energy_profile = Some(Box::new(updated));
+            self.error = false;
+            self.changed(before);
+            if self.error {
+                return;
+            }
+        }
+        self.select_energy_profile(id);
+    }
+
     pub(in crate::app) fn xtb_place_path_profile(&mut self, source: PathSource) {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
@@ -465,12 +549,12 @@ impl App {
         let Some(state) = source.state(&self.tab.xtb) else {
             return;
         };
-        if let Some(id) = self.tab.doc.graphics.iter().find_map(|g| {
-            let profile = g.energy_profile.as_deref()?;
-            (profile.energy_kind == fresh.energy_kind && state.follows(&self.tab.doc, profile))
-                .then_some(g.id)
+        if let Some(index) = self.tab.doc.graphics.iter().position(|g| {
+            g.energy_profile.as_deref().is_some_and(|profile| {
+                profile.energy_kind == fresh.energy_kind && state.follows(&self.tab.doc, profile)
+            })
         }) {
-            self.select_energy_profile(id);
+            self.xtb_relink_and_select_profile(index, fresh);
             return;
         }
         let ids: Vec<_> = state
@@ -506,28 +590,14 @@ impl App {
     /// Call once after a run completes. Authored position, style, model layout,
     /// view rotation, and detached figures retain the single-step behavior.
     pub(in crate::app) fn xtb_refresh_scheme_profile(&mut self, before: Document) {
-        let electronic = self.xtb_path_profile_for(PathSource::Scheme, false);
-        let gibbs = self.xtb_path_profile_for(PathSource::Scheme, true);
-        let Some(state) = &self.tab.xtb.scheme else {
-            return;
-        };
-        for profile in self
-            .tab
-            .doc
-            .graphics
-            .iter_mut()
-            .filter_map(|g| g.energy_profile.as_deref_mut())
+        if self.xtb_scheme_current()
+            && let Some(state) = &self.tab.xtb.scheme
         {
-            let fresh = match profile.energy_kind {
-                EnergyProfileKind::Electronic => electronic.as_ref(),
-                EnergyProfileKind::Gibbs => gibbs.as_ref(),
-            };
-            if let Some(fresh) = fresh
-                && fresh.states.len() <= EnergyProfile::MAX_STATES
-                && state.follows(&before, profile)
-            {
-                profile.relink(fresh.clone());
-            }
+            state.refresh_linked_profiles(
+                &before,
+                &mut self.tab.doc.graphics,
+                self.appearance.energy_unit,
+            );
         }
         if self.tab.doc != before {
             let status = self.status.clone();

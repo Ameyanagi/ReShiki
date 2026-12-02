@@ -217,24 +217,26 @@ impl App {
         if self.xtb_single_path_for(result) {
             return;
         }
-        let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
-            return;
-        };
-        let Some(path) = session.extras.discovered_path.as_deref() else {
-            return;
-        };
-        let arrow = session.arrow;
-        let Some(search) = super::saved_search(result) else {
-            return;
-        };
-        if super::saved_search_stale(&self.tab.doc, search) {
-            return;
+        if let Some(session) = self.tab.xtb.ts_sessions.get(result)
+            && let Some(state) = self.xtb_single_path_state(result, session)
+        {
+            self.tab.xtb.single_path = Some(state);
         }
-        let path = path.clone();
+    }
+
+    pub(in crate::app::xtb) fn xtb_single_path_state(
+        &self,
+        result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
+        session: &super::Session,
+    ) -> Option<State> {
+        let path = session.extras.discovered_path.as_deref()?;
+        let arrow = session.arrow;
+        let search = super::saved_search(result)?;
+        if super::saved_search_stale(&self.tab.doc, search) {
+            return None;
+        }
         let free = search.free_energy;
-        let Ok(mut plan) = Plan::single(&self.tab.doc, arrow) else {
-            return;
-        };
+        let mut plan = Plan::single(&self.tab.doc, arrow).ok()?;
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });
@@ -243,11 +245,11 @@ impl App {
         value.energy = super::view::reaction_energy_kcal(result);
         value.gibbs = super::view::reaction_gibbs_kcal(result);
         value.transition_state_requested = true;
-        value.discovered = Some(path);
+        value.discovered = Some(path.clone());
         let mut work = run::State::default();
         work.report.steps.push(Some(value));
         work.steps.push(run::StepStatus::Done);
-        self.tab.xtb.single_path = Some(State {
+        Some(State {
             options: vec![StepOptions {
                 free_energy: free,
                 free_barrier: free,
@@ -266,7 +268,7 @@ impl App {
             checked: Cell::default(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             pending_save: None,
-        });
+        })
     }
 
     pub(in crate::app) fn xtb_single_path_for(&self, result: &reshiki::qcdata::CalcResult) -> bool {
