@@ -160,11 +160,17 @@ fn linked_cycle(doc: &Document, profile: &EnergyProfile) -> Option<Document> {
         .map(|(drawing, _)| drawing)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(in crate::app::xtb) struct SourceCache {
     stamp: Option<(u64, u64)>,
     cycles: BTreeMap<u64, Option<Arc<Document>>>,
-    figures: BTreeMap<u64, Option<Arc<[Reaction]>>>,
+    figures: BTreeMap<u64, CachedSources>,
+}
+
+#[derive(Debug)]
+struct CachedSources {
+    prefix: Arc<[Reaction]>,
+    current: Option<bool>,
 }
 
 impl SourceCache {
@@ -187,6 +193,73 @@ impl SourceCache {
             })
             .clone()
     }
+
+    fn figure_cycle(&mut self, doc: &Document, profile: &EnergyProfile) -> Option<Arc<Document>> {
+        if profile.cycle_steps.is_empty() {
+            return None;
+        }
+        self.cycle(doc, profile.source?)
+    }
+
+    fn prefix(&mut self, doc: &Document, id: u64, profile: &EnergyProfile) -> Arc<[Reaction]> {
+        if let Some(cached) = self.figures.get(&id) {
+            return cached.prefix.clone();
+        }
+        let cycle = self.figure_cycle(doc, profile);
+        let prefix: Arc<[Reaction]> =
+            source_reaction_prefix_from(doc, profile, cycle.as_deref()).into();
+        self.figures.insert(
+            id,
+            CachedSources {
+                prefix: prefix.clone(),
+                current: None,
+            },
+        );
+        prefix
+    }
+
+    fn current(
+        &mut self,
+        doc: &Document,
+        id: u64,
+        profile: &EnergyProfile,
+    ) -> Option<Arc<[Reaction]>> {
+        let prefix = self.prefix(doc, id, profile);
+        if let Some(current) = self.figures.get(&id).and_then(|cached| cached.current) {
+            return current.then_some(prefix);
+        }
+        let cycle = self.figure_cycle(doc, profile);
+        let current = matches_sources(doc, profile, cycle.as_deref(), &prefix);
+        if let Some(cached) = self.figures.get_mut(&id) {
+            cached.current = Some(current);
+        }
+        current.then_some(prefix)
+    }
+}
+
+/// A revision-scoped view of the live drawing's placed-profile sources.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProfileSourceLookup<'a> {
+    drawing: &'a Document,
+    cache: &'a std::cell::RefCell<SourceCache>,
+    stamp: (u64, u64),
+}
+
+impl ProfileSourceLookup<'_> {
+    fn current(self, id: u64, profile: &EnergyProfile) -> Option<Arc<[Reaction]>> {
+        let mut cache = self.cache.borrow_mut();
+        cache.at(self.stamp);
+        cache.current(self.drawing, id, profile)
+    }
+
+    pub(crate) fn current_for(
+        self,
+        doc: &Document,
+        id: u64,
+        profile: &EnergyProfile,
+    ) -> Option<bool> {
+        std::ptr::eq(self.drawing, doc).then(|| self.current(id, profile).is_some())
+    }
 }
 
 fn resolved_sources(
@@ -195,8 +268,17 @@ fn resolved_sources(
     cycle: Option<&Document>,
 ) -> Option<Vec<Reaction>> {
     let reactions = source_reaction_prefix_from(doc, profile, cycle);
+    matches_sources(doc, profile, cycle, &reactions).then_some(reactions)
+}
+
+fn matches_sources(
+    doc: &Document,
+    profile: &EnergyProfile,
+    cycle: Option<&Document>,
+    reactions: &[Reaction],
+) -> bool {
     if reactions.is_empty() || reactions.len() != profile.steps.len() {
-        return None;
+        return false;
     }
     if let Some(saved) = &profile.resting_source_key {
         let mut arrows: Vec<_> = reactions.iter().map(|reaction| reaction.arrow).collect();
@@ -206,14 +288,15 @@ fn resolved_sources(
         if super::scheme::plan::Plan::resting_fingerprint(drawing, &arrows, cycle_id).as_ref()
             != Some(saved)
         {
-            return None;
+            return false;
         }
     }
-    Some(reactions)
+    true
 }
 
 /// A stale later step may still leave earlier, independently verified scheme
 /// highlights available. Refreshes require the complete sequence above.
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(in crate::app) fn source_reaction_prefix(
     doc: &Document,
     profile: &EnergyProfile,
@@ -342,7 +425,8 @@ fn profile(doc: &Document, id: u64) -> Option<&EnergyProfile> {
 }
 
 /// Keep the authored frame and appearance on the same graphic during a rerun.
-fn refresh(doc: &mut Document, fresh: EnergyProfile) {
+fn refresh(doc: &mut Document, fresh: EnergyProfile) -> bool {
+    let mut reset = false;
     for placed in doc
         .graphics
         .iter_mut()
@@ -353,9 +437,10 @@ fn refresh(doc: &mut Document, fresh: EnergyProfile) {
             && placed.source == fresh.source
             && placed.source_key == fresh.source_key
         {
-            placed.relink(fresh.clone());
+            reset |= placed.relink(fresh.clone());
         }
     }
+    reset
 }
 
 fn linked_reaction(doc: &Document, arrow: u64) -> Option<Reaction> {
@@ -370,10 +455,26 @@ fn linked_reaction(doc: &Document, arrow: u64) -> Option<Reaction> {
 }
 
 impl App {
+    pub(in crate::app::xtb) fn note_profile_zero_reset(&mut self) {
+        if !self.status.is_empty() {
+            self.status.push_str(" · ");
+        }
+        self.status
+            .push_str("The plotted states changed. The profile uses its default zero.");
+    }
+
     pub(super) fn xtb_cycle_drawing(&self, id: u64) -> Option<Arc<Document>> {
         let mut cache = self.tab.xtb.profile_sources.borrow_mut();
         cache.at((self.tab.file_epoch, self.tab.revision));
         cache.cycle(&self.tab.doc, id)
+    }
+
+    pub(in crate::app) fn xtb_profile_source_lookup(&self) -> ProfileSourceLookup<'_> {
+        ProfileSourceLookup {
+            drawing: &self.tab.doc,
+            cache: &self.tab.xtb.profile_sources,
+            stamp: (self.tab.file_epoch, self.tab.revision),
+        }
     }
 
     pub(in crate::app) fn xtb_placed_profile_reactions(
@@ -381,22 +482,30 @@ impl App {
         id: u64,
         figure: &EnergyProfile,
     ) -> Option<Arc<[Reaction]>> {
+        self.xtb_profile_source_lookup().current(id, figure)
+    }
+
+    pub(in crate::app) fn xtb_placed_profile_prefix(
+        &self,
+        id: u64,
+        figure: &EnergyProfile,
+    ) -> Arc<[Reaction]> {
         let mut cache = self.tab.xtb.profile_sources.borrow_mut();
         cache.at((self.tab.file_epoch, self.tab.revision));
-        if let Some(found) = cache.figures.get(&id) {
-            return found.clone();
-        }
-        let cycle = if figure.cycle_steps.is_empty() {
-            None
+        cache.prefix(&self.tab.doc, id, figure)
+    }
+
+    pub(super) fn xtb_profile_reactions(&self, figure: &EnergyProfile) -> Option<Arc<[Reaction]>> {
+        if let Some(graphic) = self.tab.doc.graphics.iter().find(|graphic| {
+            graphic
+                .energy_profile
+                .as_deref()
+                .is_some_and(|profile| std::ptr::eq(profile, figure))
+        }) {
+            self.xtb_placed_profile_reactions(graphic.id, figure)
         } else {
-            figure
-                .source
-                .and_then(|source| cache.cycle(&self.tab.doc, source))
-        };
-        let sources: Option<Arc<[Reaction]>> =
-            resolved_sources(&self.tab.doc, figure, cycle.as_deref()).map(Arc::from);
-        cache.figures.insert(id, sources.clone());
-        sources
+            source_reactions(&self.tab.doc, figure).map(Arc::from)
+        }
     }
 
     pub(super) fn xtb_place_energy_profile(&mut self, arrow: Option<u64>) {
@@ -552,7 +661,10 @@ impl App {
                 .iter()
                 .filter_map(|g| {
                     let p = g.energy_profile.as_deref()?;
-                    (p.linked && p.unit != unit && source_current(doc, p)).then_some(g.id)
+                    (p.linked
+                        && p.unit != unit
+                        && app.xtb_placed_profile_reactions(g.id, p).is_some())
+                    .then_some(g.id)
                 })
                 .collect();
             if ids.is_empty() {
@@ -678,9 +790,9 @@ impl App {
         doc: &mut Document,
         arrow: u64,
         finishing_serial: Option<u64>,
-    ) {
+    ) -> bool {
         let Some(reaction) = linked_reaction(doc, arrow) else {
-            return;
+            return false;
         };
         let answer = self.xtb_resolve_reaction(doc, arrow, finishing_serial);
         // An unsuccessful search or refinement can leave the card on an older result.
@@ -693,8 +805,9 @@ impl App {
                 .is_some_and(|(shown, stored)| Arc::ptr_eq(shown, &stored.result))
         };
         if new_answer && let Some(fresh) = self.xtb_resolved_profile(doc, &reaction, answer) {
-            refresh(doc, fresh);
+            return refresh(doc, fresh);
         }
+        false
     }
 
     pub(super) fn xtb_follow_energy_batch_profile(&mut self, arrow: u64) {
@@ -704,12 +817,15 @@ impl App {
         {
             let fresh = self.xtb_endpoint_energy_profile(doc, &reaction, batch);
             let before = doc.clone();
-            refresh(&mut self.tab.doc, fresh);
+            let reset = refresh(&mut self.tab.doc, fresh);
             if self.tab.doc != before {
                 let status = self.status.clone();
                 self.changed(before);
                 if !self.error {
                     self.status = status;
+                    if reset {
+                        self.note_profile_zero_reset();
+                    }
                 }
             }
         }
@@ -770,7 +886,7 @@ impl App {
         // Match its full geometry and trace below, step by step.
         let resolved = profile
             .source
-            .filter(|_| profile.steps.len() == 1 && source_current(doc, profile))
+            .filter(|_| profile.steps.len() == 1 && self.xtb_profile_reactions(profile).is_some())
             .and_then(|arrow| self.xtb_resolve_reaction(doc, arrow, None).result);
         let transient = self.xtb_scheme_profile_results(profile);
         profile

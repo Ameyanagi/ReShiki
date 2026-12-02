@@ -63,9 +63,8 @@ pub(super) struct Session {
 impl Session {
     fn new(
         target: Target,
-        doc: &Document,
-        graphic: &Graphic,
         profile: &EnergyProfile,
+        artwork: artwork::Artwork,
         paths: Vec<Option<ProfileIrc>>,
         preference: Motion,
         reduced_motion: bool,
@@ -81,7 +80,7 @@ impl Session {
             timeline,
             position,
             highlight: true,
-            artwork: artwork::Artwork::new(doc, graphic),
+            artwork,
             ink: vec![],
             hidden_picture: None,
             deadline: Instant::now(),
@@ -335,11 +334,11 @@ impl App {
         };
         let target = self.profile_animation_target(graphic);
         let mut session = previous.unwrap_or_else(|| {
+            let sources = self.xtb_placed_profile_prefix(graphic.id, profile);
             Session::new(
                 target,
-                &self.tab.doc,
-                graphic,
                 profile,
+                artwork::Artwork::from_reactions(&self.tab.doc, graphic, &sources),
                 self.energy_profile_paths(profile),
                 self.appearance.profile_motion,
                 self.profile_animation_reduced_motion(),

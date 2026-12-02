@@ -265,6 +265,10 @@ impl Plan {
             reference: None,
             balance_notes: Vec::new(),
         };
+        let resting_atoms: HashSet<_> = reactions::resting_states(doc)
+            .into_iter()
+            .flatten()
+            .collect();
         let mut excluded = HashSet::new();
         let mut reactions = Vec::new();
         for arrow in doc
@@ -285,7 +289,12 @@ impl Plan {
             validate_side(doc, &reaction.products)?;
             let drawn_reactants = plan.read_side(doc, &reaction.reactants)?;
             let drawn_products = plan.read_side(doc, &reaction.products)?;
-            if !reaction.agents.is_empty() || !reaction.annotations.is_empty() {
+            if reaction
+                .agents
+                .iter()
+                .any(|part| part.atoms.iter().any(|id| !resting_atoms.contains(id)))
+                || !reaction.annotations.is_empty()
+            {
                 excluded.insert(reaction.arrow);
             }
             plan.steps.push(Step {

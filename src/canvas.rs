@@ -714,6 +714,7 @@ pub struct GraphicOptions<'a> {
     /// The document revision, which invalidates per-drag caches.
     pub revision: u64,
     pub(crate) profile_animation: Option<ProfileAnimation<'a>>,
+    pub(crate) profile_sources: Option<crate::app::ProfileSourceLookup<'a>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -739,6 +740,7 @@ impl Default for GraphicOptions<'_> {
             superscript: None,
             revision: 0,
             profile_animation: None,
+            profile_sources: None,
         }
     }
 }
@@ -1166,3 +1168,21 @@ pub(crate) fn select_drag(
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::profile_animation_gesture;
+
+#[cfg(test)]
+pub(crate) fn measure_referenced_profile_drag(
+    doc: &Document,
+    id: u64,
+    sources: Option<crate::app::ProfileSourceLookup<'_>>,
+) -> bool {
+    let ids = [id];
+    let target = reshiki::scene::FigureTarget::Artwork(std::borrow::Cow::Borrowed(&ids));
+    std::hint::black_box(paper::FigurePlan::new(
+        doc,
+        &target,
+        Camera::default(),
+        Rectangle::with_size(iced::Size::new(1200., 800.)),
+        sources,
+    ))
+    .is_some()
+}

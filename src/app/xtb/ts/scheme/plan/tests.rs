@@ -909,3 +909,31 @@ fn detached_complex(adduct: bool) {
     assert_eq!(plan.species[complement[0].species].formula, "H2O");
     assert_eq!(complement[0].coefficient, 1);
 }
+
+#[test]
+fn a_resting_state_alone_never_produces_a_reagent_exclusion_note() {
+    let (mut doc, old) = two_step();
+    let resting = molecule_at(&mut doc, &["O"], &[], 190.);
+    doc.translate(&resting, 0., 28.);
+    reactions::set_resting_state(&mut doc, &resting, true);
+    doc.reactions[0].agents.push(Participant {
+        atoms: resting,
+        coefficient: 1,
+    });
+    let plan = Plan::read(&doc, &old.arrows).unwrap();
+    let note = "Reagents and conditions are excluded from step 1.";
+    assert!(!plan.notes.iter().any(|message| message == note));
+    let agent = molecule_at(&mut doc, &["N"], &[], 185.);
+    doc.translate(&agent, 0., -35.);
+    doc.reactions[0].agents.push(Participant {
+        atoms: agent,
+        coefficient: 1,
+    });
+    assert!(
+        Plan::read(&doc, &old.arrows)
+            .unwrap()
+            .notes
+            .iter()
+            .any(|message| message == note)
+    );
+}

@@ -159,7 +159,7 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
     let camera = Camera::default();
     let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds, None).unwrap());
     let delta = World::new(42., 8.);
     let mut preview = doc.clone();
     preview.translate(&ids, delta.x, delta.y);
@@ -175,10 +175,10 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     );
 
     let members = &doc.groups[0].members;
-    assert!(free_artwork(&doc, members));
-    assert!(!free_artwork(&doc, &members[..members.len() - 1]));
+    assert!(free_artwork(&doc, members, None));
+    assert!(!free_artwork(&doc, &members[..members.len() - 1], None));
     doc.page_layout = Some(Default::default());
-    assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+    assert!(FigurePlan::new(&doc, &target, camera, bounds, None).is_none());
 }
 
 #[test]
@@ -211,14 +211,14 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
     for (id, source) in plots {
         let selection = [id];
         let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
-        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds, None).unwrap());
         let delta = World::new(24., 8.);
         let mut moved = doc.clone();
         moved.translate(&selection, delta.x, delta.y);
         assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
         moved.translate(&[source], delta.x, delta.y);
         assert!(plan.at(&target, &doc, &moved, camera, delta).is_none());
-        assert!(!free_artwork(&doc, &[id, source]));
+        assert!(!free_artwork(&doc, &[id, source], None));
         let mut connected = doc.clone();
         let anchor = doc
             .atom(source)
@@ -246,7 +246,7 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
             shifted.graphics.last(),
             "leader endpoint follows the moving plot"
         );
-        assert!(FigurePlan::new(&connected, &target, camera, bounds).is_none());
+        assert!(FigurePlan::new(&connected, &target, camera, bounds, None).is_none());
     }
     let reactant = &doc.reactions[0].reactants[0].atoms;
     let mut inferred = doc.clone();
@@ -283,7 +283,7 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         step.source = source;
         step.source_key = Some("0".repeat(64));
         let target = FigureTarget::Artwork(Cow::Owned(vec![id]));
-        assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+        assert!(FigurePlan::new(&doc, &target, camera, bounds, None).is_none());
 
         let mut cache = SceneCache::default();
         let mut ring = |size| {

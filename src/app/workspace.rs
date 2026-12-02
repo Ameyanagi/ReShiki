@@ -356,6 +356,7 @@ impl App {
                     .text(&self.tab.bracket_superscript_input),
                 revision: self.tab.revision,
                 profile_animation: self.profile_animation_overlay(),
+                profile_sources: Some(self.xtb_profile_source_lookup()),
             },
             arrows: ArrowOptions {
                 preset: self.tab.arrow_style,

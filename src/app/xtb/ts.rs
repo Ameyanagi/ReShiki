@@ -640,10 +640,13 @@ impl App {
             Action::MarkRestingState(marked) => {
                 if let Some(atoms) =
                     reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+                    && reshiki::reactions::resting_state_role(&self.tab.doc, &atoms) != marked
                 {
                     let before = self.tab.doc.clone();
                     reshiki::reactions::set_resting_state(&mut self.tab.doc, &atoms, marked);
-                    self.changed(before);
+                    if self.tab.doc != before {
+                        self.changed(before);
+                    }
                 }
                 Task::none()
             }

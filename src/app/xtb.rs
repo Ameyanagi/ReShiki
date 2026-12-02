@@ -1468,9 +1468,10 @@ impl App {
         } else {
             None
         };
-        if same_file && let Some(arrow) = reaction_arrow.or(reaction) {
-            self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial);
-        }
+        let mut reset_profile_zero = same_file
+            && reaction_arrow.or(reaction).is_some_and(|arrow| {
+                self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial)
+            });
         let before = std::mem::replace(&mut self.tab.doc, doc);
         let single_path = ts.as_deref().and_then(|session| {
             let result = &self.tab.doc.science.results.last()?.result;
@@ -1481,7 +1482,7 @@ impl App {
                 ts::bound_arrow(&before, arrow, &pending.launch.atoms).is_some()
             })
         {
-            path.refresh_linked_profiles(
+            reset_profile_zero |= path.refresh_linked_profiles(
                 &before,
                 &mut self.tab.doc.graphics,
                 self.appearance.energy_unit,
@@ -1531,6 +1532,9 @@ impl App {
             self.status = status;
         } else {
             self.xtb_set_molecule_status(format!("xTB · {}", pending.line), &pending.launch.atoms);
+        }
+        if reset_profile_zero {
+            self.note_profile_zero_reset();
         }
         self.tab.xtb.outcome = Some(Outcome::Done {
             atoms: pending.launch.atoms.into_iter().flatten().collect(),

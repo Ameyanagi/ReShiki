@@ -448,9 +448,10 @@ impl super::State {
         drawing: &Document,
         graphics: &mut [Graphic],
         unit: EnergyUnit,
-    ) {
+    ) -> bool {
         let electronic = std::cell::OnceCell::new();
         let gibbs = std::cell::OnceCell::new();
+        let mut reset = false;
         for figure in graphics
             .iter_mut()
             .filter_map(|g| g.energy_profile.as_deref_mut())
@@ -461,12 +462,26 @@ impl super::State {
             let free = figure.energy_kind == EnergyProfileKind::Gibbs;
             let cache = if free { &gibbs } else { &electronic };
             let fresh = cache.get_or_init(|| {
-                build(drawing, &self.plan, &self.work.report, free, unit)
-                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)
+                let mut profile = build(drawing, &self.plan, &self.work.report, free, unit)
+                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)?;
+                self.apply_live_zero(&mut profile);
+                Some(profile)
             });
             if let Some(fresh) = fresh {
-                figure.relink(fresh.clone());
+                reset |= figure.relink(fresh.clone());
             }
+        }
+        reset
+    }
+
+    fn apply_live_zero(&self, profile: &mut EnergyProfile) {
+        if let Some(index) = self
+            .work
+            .reference_state
+            .as_ref()
+            .and_then(|choice| choice.resolve(profile))
+        {
+            profile.set_zero(index);
         }
     }
 }
@@ -492,14 +507,7 @@ impl App {
             gibbs,
             self.appearance.energy_unit,
         )?;
-        if let Some(index) = state
-            .work
-            .reference_state
-            .as_ref()
-            .and_then(|choice| choice.resolve(&profile))
-        {
-            profile.set_zero(index);
-        }
+        state.apply_live_zero(&mut profile);
         Some(profile)
     }
 
@@ -552,8 +560,12 @@ impl App {
             .into_iter()
             .filter_map(|source| {
                 let state = source.state(&self.tab.xtb)?;
-                (state.follows(&self.tab.doc, figure) && self.xtb_path_current(source))
-                    .then_some(state)
+                (state.can_follow(figure)
+                    && self.xtb_path_current(source)
+                    && self
+                        .xtb_profile_reactions(figure)
+                        .is_some_and(|steps| state.follows_steps(&steps)))
+                .then_some(state)
             })
             .flat_map(|state| &state.work.report.steps)
             .flatten()
@@ -605,7 +617,7 @@ impl App {
             return;
         };
         let mut updated = placed.clone();
-        updated.relink(fresh);
+        let reset = updated.relink(fresh);
         if updated != *placed {
             let before = self.tab.doc.clone();
             let Some(graphic) = self.tab.doc.graphics.get_mut(index) else {
@@ -619,6 +631,9 @@ impl App {
             }
         }
         self.select_energy_profile(id);
+        if reset {
+            self.note_profile_zero_reset();
+        }
     }
 
     pub(in crate::app) fn xtb_place_path_profile(&mut self, source: PathSource) {
@@ -686,21 +701,23 @@ impl App {
     /// Call once after a run completes. Authored position, style, model layout,
     /// view rotation, and detached figures retain the single-step behavior.
     pub(in crate::app) fn xtb_refresh_scheme_profile(&mut self, before: Document) {
-        if self.xtb_scheme_current()
-            && let Some(state) = &self.tab.xtb.scheme
-        {
-            state.refresh_linked_profiles(
-                &before,
-                &mut self.tab.doc.graphics,
-                self.appearance.energy_unit,
-            );
-        }
+        let reset = self.xtb_scheme_current()
+            && self.tab.xtb.scheme.as_ref().is_some_and(|state| {
+                state.refresh_linked_profiles(
+                    &before,
+                    &mut self.tab.doc.graphics,
+                    self.appearance.energy_unit,
+                )
+            });
         if self.tab.doc != before {
             let status = self.status.clone();
             self.error = false;
             self.changed(before);
             if !self.error {
                 self.status = status;
+                if reset {
+                    self.note_profile_zero_reset();
+                }
             }
         }
     }

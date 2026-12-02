@@ -1,5 +1,6 @@
 //! One view-only overlay for the drawing and exported animation frames.
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 use crate::app::xtb::ts::profile::source_reaction_prefix;
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{
@@ -33,7 +34,20 @@ pub(super) struct Artwork {
 }
 
 impl Artwork {
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn new(doc: &Document, graphic: &Graphic) -> Self {
+        let reactions = graphic
+            .energy_profile
+            .as_deref()
+            .map_or_else(Vec::new, |profile| source_reaction_prefix(doc, profile));
+        Self::from_reactions(doc, graphic, &reactions)
+    }
+
+    pub(super) fn from_reactions(
+        doc: &Document,
+        graphic: &Graphic,
+        reactions: &[Reaction],
+    ) -> Self {
         let Some(profile) = graphic.energy_profile.as_deref() else {
             return Self::default();
         };
@@ -45,8 +59,7 @@ impl Artwork {
             selection: vec![graphic.id],
             ..Self::default()
         };
-        let reactions = source_reaction_prefix(doc, profile);
-        for (index, (step, current)) in profile.steps.iter().zip(&reactions).enumerate() {
+        for (index, (step, current)) in profile.steps.iter().zip(reactions).enumerate() {
             // A discovered minimum between two legs of one arrow has no
             // corresponding molecule in the authored scheme.
             let from_drawn = index

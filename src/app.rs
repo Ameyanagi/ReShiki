@@ -151,6 +151,7 @@ pub(crate) use files::Picked;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
 pub(crate) use workspace::text_width;
+pub(crate) use xtb::ts::profile::ProfileSourceLookup;
 pub(crate) use xtb::ts::profile::source_current as energy_profile_source_current;
 
 /// The status bar's idle message.

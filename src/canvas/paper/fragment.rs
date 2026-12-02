@@ -214,6 +214,7 @@ impl FigurePlan {
         target: &FigureTarget<'_>,
         camera: Camera,
         bounds: Rectangle,
+        sources: Option<crate::app::ProfileSourceLookup<'_>>,
     ) -> Option<Self> {
         // These scopes can clip or derive ink across object boundaries.
         if base.page_layout.is_some()
@@ -231,7 +232,7 @@ impl FigurePlan {
         }
         let (selection, extent, markers) = match target {
             FigureTarget::Artwork(ids) => {
-                if !free_artwork(base, ids) {
+                if !free_artwork(base, ids, sources) {
                     return None;
                 }
                 (
@@ -313,7 +314,11 @@ impl FigurePlan {
     }
 }
 
-fn free_artwork(doc: &Document, ids: &[u64]) -> bool {
+fn free_artwork(
+    doc: &Document,
+    ids: &[u64],
+    sources: Option<crate::app::ProfileSourceLookup<'_>>,
+) -> bool {
     use reshiki::graphics::GraphicKind;
     let selected = |id: &u64| ids.contains(id);
     let supported = if let [id] = ids {
@@ -322,7 +327,12 @@ fn free_artwork(doc: &Document, ids: &[u64]) -> bool {
         doc.graphics.iter().find(|g| g.id == *id).is_some_and(|g| {
             g.mo.is_some()
                 || g.energy_profile.as_deref().is_some_and(|profile| {
-                    !profile.linked || crate::app::energy_profile_source_current(doc, profile)
+                    !profile.linked
+                        || sources
+                            .and_then(|lookup| lookup.current_for(doc, *id, profile))
+                            .unwrap_or_else(|| {
+                                crate::app::energy_profile_source_current(doc, profile)
+                            })
                 })
         })
     } else {
@@ -362,10 +372,11 @@ impl Fragment {
         target: FigureTarget<'_>,
         view: (Camera, Rectangle),
         delta: World,
+        sources: Option<crate::app::ProfileSourceLookup<'_>>,
     ) -> Option<Self> {
         let (camera, bounds) = view;
         cache
-            .figure_plan(base, &target, camera, bounds)?
+            .figure_plan(base, &target, camera, bounds, sources)?
             .at(&target, base, preview, camera, delta)
     }
 

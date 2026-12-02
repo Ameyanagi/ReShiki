@@ -339,10 +339,11 @@ impl EnergyProfile {
     }
     /// Replace calculation data while retaining the user's molecular view and placement.
     /// The caller retains the Graphic frame and its line/text style.
-    pub fn relink(&mut self, mut fresh: Self) {
+    /// Returns whether the old manual zero fell back to the calculation's default.
+    pub fn relink(&mut self, mut fresh: Self) -> bool {
         fresh.models = self.models;
         fresh.rotation = self.rotation;
-        if fresh
+        let reset = if fresh
             .reference
             .as_ref()
             .is_none_or(|reference| reference.state.is_none())
@@ -350,12 +351,19 @@ impl EnergyProfile {
                 .reference
                 .as_ref()
                 .and_then(|reference| reference.state)
-            && let Some((old, new)) = self.states.get(index).zip(fresh.states.get(index))
-            && old.kind == new.kind
         {
-            fresh.set_zero(index);
-        }
+            self.states.len() != fresh.states.len()
+                || !self
+                    .states
+                    .get(index)
+                    .zip(fresh.states.get(index))
+                    .is_some_and(|(old, new)| old.kind == new.kind)
+                || !fresh.set_zero(index)
+        } else {
+            false
+        };
         *self = fresh;
+        reset
     }
     pub fn natural_size(&self, style: &DrawingStyle) -> (f32, f32) {
         let layout = Layout::new(self, style);

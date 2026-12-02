@@ -1097,3 +1097,14 @@ fn pasting_a_cycle_together_with_its_profile_remaps_the_link() {
     assert_eq!(figure.source, Some(cycle));
     assert_eq!(figure.cycle_steps, [0, 1]);
 }
+
+#[test]
+fn relink_uses_the_default_zero_after_the_state_count_changes() {
+    let mut placed = profile(&[0., 10., 4., 12., -2.]);
+    assert!(placed.set_zero(2));
+    let fresh = profile(&[0., 11., 6., 14., 8., 12., -3.]);
+    placed.relink(fresh);
+    assert!(placed.reference.is_none());
+    assert_eq!(placed.states[0].energy_kcal, 0.);
+    assert_eq!(placed.states[2].energy_kcal, 6.);
+}
