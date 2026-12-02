@@ -982,7 +982,7 @@ async fn update_from_file_attaches_a_rerun_of_the_same_molecule() {
     .await;
     assert_eq!(
         app.status,
-        "reordered.out lists the atoms in another order than the spectrum's calculation"
+        "reordered.out lists the atoms in another order · open it normally to attach it"
     );
     assert_eq!(app.tab.doc.science.results.len(), results);
 
@@ -1163,7 +1163,7 @@ async fn update_from_file_refuses_atoms_swapped_between_different_sites() {
     assert!(app.error, "{}", app.status);
     assert_eq!(
         app.status,
-        "swapped.out lists the atoms in another order than the spectrum's calculation"
+        "swapped.out lists the atoms in another order · open it normally to attach it"
     );
     assert_eq!(app.tab.doc.science.results.len(), results);
 }
@@ -1173,8 +1173,6 @@ fn a_copied_figure_does_not_keep_its_source_molecule_link() {
     let mut app = opened();
     placed(&mut app);
     let part = reshiki::editing::selection(&app.tab.doc, &app.tab.selected);
-    let figure = part.graphics.iter().find_map(|g| g.uv.as_deref()).unwrap();
-    assert_eq!(figure.attachment, None);
     // Pasted into another drawing without the calculation, it is not linked.
     let (mut other, _) = App::new();
     let before = other.tab.doc.clone();
@@ -1187,6 +1185,7 @@ fn a_copied_figure_does_not_keep_its_source_molecule_link() {
         .iter()
         .find_map(|g| g.uv.as_deref())
         .unwrap();
+    assert_eq!(pasted.attachment, None);
     assert!(matches!(
         link(&other.tab.doc, pasted, &Keys::default()),
         Link::Outdated(_, None)
@@ -1249,4 +1248,90 @@ fn manual_link_cost() {
     }
     let warm = started.elapsed() / 1000;
     println!("LINK first {first:?}, cached {warm:?} per view");
+}
+
+#[test]
+fn a_duplicated_figure_keeps_following_its_own_molecule() {
+    let mut app = opened();
+    super::super::tests::duplicate_molecule(&mut app);
+    let [first, second] = [0, 1].map(|i| app.tab.doc.science.results[i].attachment);
+    app.tab.selected = app
+        .tab
+        .doc
+        .science
+        .attachment(first)
+        .unwrap()
+        .atoms
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    placed(&mut app);
+    // Duplicate the placed figure in the same drawing.
+    app.duplicate_selection();
+    let (copy, figure, _) = app.selected_uv_figure().expect("the copy is selected");
+    assert_eq!(figure.attachment, Some(first));
+    // Separate reruns: PBE0 on its molecule, then B3LYP on the duplicate.
+    rerun(&mut app, first, "PBE0", 0.1);
+    rerun(&mut app, second, "B3LYP", 0.2);
+    uv(&mut app, Action::Figure(copy, FigureEdit::Update));
+    let (_, updated, _) = app.selected_uv_figure().unwrap();
+    assert_eq!(updated.method, "PBE0");
+    assert_eq!(updated.attachment, Some(first));
+}
+
+/// A hydrogen-bonded water dimer: donor (O, H-bonding H, H), then acceptor.
+const DIMER: [(&str, [f64; 3]); 6] = [
+    ("O", [0.000, 0.000, 0.000]),
+    ("H", [0.960, 0.000, 0.000]),
+    ("H", [-0.240, 0.930, 0.000]),
+    ("O", [2.900, 0.000, 0.000]),
+    ("H", [3.200, 0.750, 0.500]),
+    ("H", [3.200, -0.750, 0.500]),
+];
+
+#[tokio::test]
+async fn update_from_file_refuses_swapped_blocks_of_a_dimer() {
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-dimer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dimer.out");
+    std::fs::write(&path, orca_water(&coordinates(&DIMER), 0.06, 0.25)).unwrap();
+    let (mut app, _) = App::new();
+    let opened = crate::app::files::read(path).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    send(
+        &mut app,
+        XtbAction::Palette(palette::Action::View(View::UvVis)),
+    );
+    let (curve, _) = placed(&mut app);
+    let results = app.tab.doc.science.results.len();
+    // Donor and acceptor trade rows: the same elements in order and the same
+    // bonds, but the donor's drawing atoms would get the acceptor's site.
+    let mut swapped = DIMER;
+    swapped.rotate_left(3);
+    update_from(
+        &mut app,
+        curve,
+        "dimer-swapped.out",
+        &orca_water(&coordinates(&swapped), 0.06, 0.25),
+    )
+    .await;
+    assert!(app.error, "{}", app.status);
+    assert_eq!(
+        app.status,
+        "dimer-swapped.out lists the atoms in another order · open it normally to attach it"
+    );
+    assert_eq!(app.tab.doc.science.results.len(), results);
+    // A rerun with slightly moved atoms is still accepted.
+    let mut moved = DIMER;
+    moved[3].1[0] += 0.05;
+    update_from(
+        &mut app,
+        curve,
+        "dimer-rerun.out",
+        &orca_water(&coordinates(&moved), 0.06, 0.25),
+    )
+    .await;
+    assert!(!app.error, "{}", app.status);
 }

@@ -583,6 +583,30 @@ fn same_bonds(a: &reshiki::qcdata::Frame, b: &reshiki::qcdata::Frame) -> bool {
     bonds(a).is_some_and(|a| Some(a) == bonds(b))
 }
 
+/// Whether every interatomic distance agrees within 0.5 Å: a rerun at another
+/// level moves atoms by hundredths of an ångström, while atoms listed in
+/// another order (even ones the bonds cannot tell apart, such as the two
+/// waters of a dimer) change distances by ångströms. Distances need no
+/// alignment of the two geometries.
+fn same_shape(a: &reshiki::qcdata::Frame, b: &reshiki::qcdata::Frame) -> bool {
+    const TOLERANCE_ANGSTROM: f64 = 0.5;
+    let distance = |p: &[f64; 3], q: &[f64; 3]| {
+        p.iter()
+            .zip(q)
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let (a, b) = (&a.positions_angstrom, &b.positions_angstrom);
+    a.len() == b.len()
+        && a.iter().zip(b).enumerate().all(|(i, (ai, bi))| {
+            a.iter()
+                .zip(b)
+                .skip(i + 1)
+                .all(|(aj, bj)| (distance(ai, aj) - distance(bi, bj)).abs() <= TOLERANCE_ANGSTROM)
+        })
+}
+
 /// "water.out (CAM-B3LYP/def2-TZVP)" or "xTB (GFN2-xTB)".
 fn describe(result: &CalcResult) -> String {
     let source = match &result.provenance.source {
@@ -1040,9 +1064,12 @@ impl App {
             .ok_or("The spectrum's molecule is no longer as calculated in the drawing")?;
         // The file's atom order must map onto the drawing's atoms: the same
         // element and the same bonds at every position.
-        if frame.numbers != own_frame.numbers || !same_bonds(frame, own_frame) {
+        if frame.numbers != own_frame.numbers
+            || !same_bonds(frame, own_frame)
+            || !same_shape(frame, own_frame)
+        {
             return Err(format!(
-                "{name} lists the atoms in another order than the spectrum's calculation"
+                "{name} lists the atoms in another order · open it normally to attach it"
             ));
         }
         let atoms: Vec<_> = own.atoms.iter().flatten().copied().collect();

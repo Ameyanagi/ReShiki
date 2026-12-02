@@ -102,11 +102,6 @@ pub(crate) fn selection_with_diagrams(
 ) -> Document {
     let mut part = selection_part(doc, ids);
     part.science = crate::science::for_figures_from(&part, &doc.science, stationary);
-    // A copied spectrum is not bound to the source's molecule: attachment IDs
-    // mean other molecules in another drawing.
-    for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
-        uv.attachment = None;
-    }
     part
 }
 
@@ -840,7 +835,21 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
     *depth_appearance = crate::depth_appearance::remap(depth_appearance, mapping);
     Some(())
 }
-pub(crate) fn extend_append_part(doc: &mut Document, part: Document) {
+pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
+    // A pasted spectrum keeps its molecule link only where its calculation
+    // is on that attachment, as after Duplicate: in another drawing the same
+    // attachment ID means another molecule.
+    for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        let here = uv.attachment.is_some_and(|attachment| {
+            doc.science.results.iter().any(|stored| {
+                stored.attachment == attachment
+                    && crate::science::result_key(&stored.result) == uv.result
+            })
+        });
+        if !here {
+            uv.attachment = None;
+        }
+    }
     doc.atoms.extend(part.atoms);
     doc.bonds.extend(part.bonds);
     doc.annotations.extend(part.annotations);
