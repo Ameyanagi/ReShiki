@@ -102,7 +102,7 @@ pub(crate) fn row(
 
 /// The isosurface meshes of one orbital around the model's `points` (Å),
 /// or why there are none.
-pub(super) fn meshes(
+pub(in crate::app::xtb) fn meshes(
     basis: &BasisSet,
     row: &[f64],
     points: &[[f32; 3]],

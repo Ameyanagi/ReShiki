@@ -39,6 +39,18 @@ impl Thumbnail {
         breaking: &[[usize; 2]],
         rotation: [f32; 4],
     ) -> Option<Self> {
+        Self::with_surface(frame, bonds, forming, breaking, rotation, None)
+    }
+
+    /// The same thumbnail with an orbital figure on its model.
+    pub(in crate::app) fn with_surface(
+        frame: &Frame,
+        bonds: &[[usize; 2]],
+        forming: &[[usize; 2]],
+        breaking: &[[usize; 2]],
+        rotation: [f32; 4],
+        surface: Option<reshiki::models3d::surface::Figure>,
+    ) -> Option<Self> {
         frame.validate().ok()?;
         if frame.numbers.is_empty() {
             return None;
@@ -106,6 +118,7 @@ impl Thumbnail {
                     .any(|change| pair == change || pair == &[change[1], change[0]])
             });
         }
+        model.surface = surface;
         doc.models.push(model);
         let artwork = themed_primitives(&mut doc);
         if artwork.iter().any(Vec::is_empty) {

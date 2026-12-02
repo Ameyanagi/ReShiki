@@ -19,7 +19,7 @@ use reshiki::qcdata::{self, CalcResult, Settings, Spin};
 use reshiki::science::{self, Stored};
 use std::sync::Arc;
 
-mod compute;
+pub(in crate::app::xtb) mod compute;
 mod diagram;
 mod levels;
 mod view;
@@ -130,6 +130,13 @@ impl LookChoice {
             Self::Mesh => (Fill::None, true),
         };
         Look { fill, mesh, ..look }
+    }
+}
+
+impl Orbitals {
+    /// The preview's isovalue and look, which path orbitals share.
+    pub(in crate::app::xtb) fn appearance(&self) -> (f32, Look) {
+        (self.iso, self.look)
     }
 }
 
@@ -1260,7 +1267,7 @@ fn routed(tab: crate::app::document_tab::TabId, action: Action) -> Message {
 }
 
 /// Run `work` on its own thread; the UI thread only waits for the answer.
-fn off_thread<T: Send + 'static>(
+pub(in crate::app::xtb) fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> impl std::future::Future<Output = Result<T, String>> {
     let (tx, rx) = iced::futures::channel::oneshot::channel();

@@ -17,6 +17,7 @@ use std::sync::Arc;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod evidence;
 pub(crate) mod figure;
+pub(in crate::app::xtb) mod surfaces;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
@@ -42,6 +43,8 @@ pub(crate) enum Action {
     Unpin,
     Place,
     Export(&'static str),
+    /// A path orbital's meshes finished building, or could not be built.
+    Surface(String, Result<surfaces::Built, String>),
 }
 
 fn send(action: Action) -> Message {
@@ -909,6 +912,10 @@ impl App {
     }
 
     pub(super) fn xtb_orbital_diagram_action(&mut self, action: Action) -> Task {
+        if let Action::Surface(key, built) = action {
+            self.xtb_path_surface_built(key, built);
+            return iced::Task::none();
+        }
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
@@ -942,6 +949,7 @@ impl App {
                 // The path timeline keeps arrow keys while focused: hand them back.
                 return crate::app::focus_drawing();
             }
+            Action::Surface(..) => {}
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 return self.xtb_export_orbital_diagram(&result, &plot, &view, format);
@@ -1034,6 +1042,14 @@ impl App {
         ]
         .spacing(4)
         .align_y(iced::Alignment::Center);
+        let ends = chart.plot.ends;
+        let mut thumbnails = view.selected.and_then(|track| {
+            self.tab.xtb.path_surfaces.thumbnails(
+                &chart.plot.diagram,
+                track,
+                self.tab.xtb.orbitals.appearance().0,
+            )
+        });
         let infos: Vec<_> = [(view.selected, false), (view.pinned, true)]
             .into_iter()
             .filter_map(|(id, pinned)| Some((chart.plot.describe(id?), pinned)))
@@ -1083,6 +1099,18 @@ impl App {
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
             );
+            if let Some(thumbnails) = thumbnails.take().filter(|_| !pinned) {
+                section = section.push(reshiki::accessibility::image(
+                    "xtb-orbitals-thumbnails",
+                    "The selected orbital at the reactant, transition state and product",
+                    iced::widget::Canvas::new(surfaces::Strip {
+                        thumbnails,
+                        labels: [ends[0], "TS‡", ends[1]],
+                    })
+                    .width(Length::Fill)
+                    .height(78),
+                ));
+            }
         }
         if hint {
             section = section.push(

@@ -750,3 +750,114 @@ async fn manual_orbital_scrub_timing() {
         samples[samples.len() * 95 / 100]
     );
 }
+
+/// One s function per level on the first atom, with identity coefficients.
+fn with_coefficients(d: &mut WalshDiagram) {
+    use reshiki::qcdata::{BasisSet, Shell};
+    for frame in &mut d.frames {
+        frame.basis = Some(BasisSet {
+            shells: (0..LEVELS)
+                .map(|i| Shell {
+                    atom: 0,
+                    l: 0,
+                    pure: false,
+                    exponents_per_bohr2: vec![0.4 + 0.1 * i as f64],
+                    coefficients: vec![1.],
+                })
+                .collect(),
+        });
+        frame.channels[0].coefficients = (0..LEVELS * LEVELS)
+            .map(|i| if i % (LEVELS + 1) == 0 { 1. } else { 0. })
+            .collect();
+    }
+}
+
+fn path_surface(app: &mut App) -> Option<String> {
+    app.xtb_irc_model_mut()?
+        .surface
+        .as_ref()
+        .map(|f| f.orbital.result.clone())
+}
+
+#[test]
+fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
+    use reshiki::models3d::surface::draw;
+    let (mut app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let diagram = path.orbitals.get().unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    let keys: Vec<_> = (0..3)
+        .map(|k| surfaces::key(&diagram, HOMO, k, iso).unwrap())
+        .collect();
+    assert!(keys[0] != keys[1] && keys[1] != keys[2]);
+
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(0))));
+    act(&mut app, Action::Select(Some(HOMO)));
+    // The nearest sample is shown, and its mesh is the first one built.
+    assert_eq!(path_surface(&mut app), Some(keys[0].clone()));
+    assert_eq!(
+        app.tab.xtb.path_surfaces.path_surfaces_building(),
+        Some(&keys[0])
+    );
+    let built = |app: &mut App, k: usize| {
+        let frame = path.orbital_frame(k).unwrap();
+        let points: Vec<_> = frame
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|x| x as f32))
+            .collect();
+        let row: Vec<f64> = diagram
+            .point(&diagram.tracks[HOMO], k)
+            .unwrap()
+            .coefficients
+            .unwrap()
+            .iter()
+            .map(|&c| f64::from(c))
+            .collect();
+        let meshes = crate::app::xtb::orbitals::compute::meshes(
+            diagram.frames[k].basis.as_ref().unwrap(),
+            &row,
+            &points,
+            iso,
+        )
+        .unwrap();
+        act(
+            app,
+            Action::Surface(keys[k].clone(), Ok(surfaces::Built(meshes.0))),
+        );
+    };
+    built(&mut app, 0);
+    assert!(draw::path_registered(&keys[0]).is_some());
+    // Scrubbing ahead of the builds keeps the nearest built orbital on screen.
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(2))));
+    assert_eq!(path_surface(&mut app), Some(keys[0].clone()));
+    built(&mut app, 2);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(2))));
+    assert_eq!(path_surface(&mut app), Some(keys[2].clone()));
+    // A step draws the coarse mesh; the next message at rest draws the fine one.
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(1))));
+    assert!(app.xtb_irc_model_mut().unwrap().turning);
+    act(&mut app, Action::Range(None));
+    assert!(!app.xtb_irc_model_mut().unwrap().turning);
+    let plot = chart(&app, &result).plot;
+    assert!(
+        app.tab
+            .xtb
+            .path_surfaces
+            .thumbnails(&plot.diagram, HOMO, iso)
+            .is_none()
+    );
+    built(&mut app, 1);
+    assert!(
+        app.tab
+            .xtb
+            .path_surfaces
+            .thumbnails(&plot.diagram, HOMO, iso)
+            .is_some()
+    );
+    act(&mut app, Action::Select(None));
+    assert_eq!(path_surface(&mut app), None);
+}

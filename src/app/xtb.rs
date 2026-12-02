@@ -158,6 +158,7 @@ pub(crate) struct State {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     walsh: ts::walsh::Jobs,
     orbital_diagram: ts::orbital_diagram::View,
+    path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
