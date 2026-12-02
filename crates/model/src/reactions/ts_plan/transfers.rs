@@ -7,6 +7,7 @@
 //! an equivalent molecule only changes the answer when the distance ratio
 //! crosses [`NEAR_TIE`].
 use super::{Participant, Side, TsPlan, prepare, side_drawing};
+use crate::chemistry::stereo::cip::label as cip;
 use crate::document::{Atom, Document};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -369,7 +370,8 @@ impl<'a> Choice<'a> {
 }
 
 /// The reaction as one graph over the start side's mapped atoms: each atom
-/// labelled by both sides' identity and its hydrogen change, each pair by
+/// labelled by both sides' identity, CIP centre descriptor and hydrogen
+/// change, each pair by
 /// both sides' bond order and wedge, and each double bond by its prepared
 /// cis/trans stereo on both sides. Its automorphisms are the symmetries
 /// that keep both endpoints, every bond change and the drawn stereo.
@@ -467,16 +469,31 @@ impl Symmetry {
         // drawn geometry, E/Z or cis/trans labels, and unknown. Unknown or
         // absent stereo says nothing, so it never tells two routes apart.
         let mut stereo: [BTreeMap<[usize; 4], bool>; 2] = Default::default();
+        // Each side's CIP centre descriptors (R, S, r, s) by symmetry index;
+        // a centre with no descriptor says nothing.
+        let mut centres: [BTreeMap<usize, String>; 2] = Default::default();
         let members = [
             plan.start_atoms.clone(),
             other_side.iter().copied().collect::<Vec<_>>(),
         ];
-        for ((map, members), ids) in stereo.iter_mut().zip(&members).zip([&index, &other]) {
+        for (((map, codes), members), ids) in stereo
+            .iter_mut()
+            .zip(centres.iter_mut())
+            .zip(&members)
+            .zip([&index, &other])
+        {
             let Ok(prepared) = side_drawing(doc, members).and_then(|part| prepare(&part)) else {
                 continue;
             };
             let graph = &prepared.state.graph;
             let id = |i: usize| ids.get(prepared.ids.get(i)?).copied();
+            if let Ok(assigned) = cip::assign(&prepared.state, &Default::default()) {
+                for (i, atom) in assigned.state.properties.atoms.iter().enumerate() {
+                    if let (Some(index), Some(code)) = (id(i), atom.cip_code.as_ref()) {
+                        codes.insert(index, code.clone());
+                    }
+                }
+            }
             let around = |atom: usize, not: usize| -> Vec<usize> {
                 graph
                     .bonds
@@ -574,8 +591,16 @@ impl Symmetry {
             .enumerate()
             .map(|(i, atom)| {
                 let twin = twins.get(i).copied().flatten();
+                let centre = |side: usize| {
+                    centres
+                        .get(side)
+                        .and_then(|codes| codes.get(&i))
+                        .map_or("", String::as_str)
+                };
                 let label = format!(
-                    "{}:{}:{}:{}:{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                    centre(0),
+                    centre(1),
                     atom.element,
                     atom.isotope,
                     atom.charge,

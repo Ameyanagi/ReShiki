@@ -1267,3 +1267,68 @@ fn e_z_labels_on_small_ring_or_cumulene_bonds_tell_routes_nothing() {
         assert_eq!(four_arm_ambiguity(&doc, arrow), None, "ring: {ring}");
     }
 }
+
+/// Four stereocentre arms on one carbon, C1–C*(F)(Cl)–X: two end in N⁺H₃,
+/// which each give one H, two in O⁻, which each take one. Within each pair
+/// the arms differ only in R or S.
+#[test]
+fn arms_that_differ_only_in_r_or_s_are_told_apart() {
+    let mut doc = Document::default();
+    let mut atoms = vec![("C", 1)];
+    let mut bonds = Vec::new();
+    for arm in 0..4u32 {
+        let base = 2 + 4 * arm;
+        let end = if arm < 2 { "N" } else { "O" };
+        atoms.extend([
+            ("C", base),
+            ("F", base + 1),
+            ("Cl", base + 2),
+            (end, base + 3),
+        ]);
+        bonds.extend([
+            (1, base, 1),
+            (base, base + 1, 1),
+            (base, base + 2, 1),
+            (base, base + 3, 1),
+        ]);
+    }
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for arm in 0..4u32 {
+        let end = 2 + 4 * arm + 3;
+        doc.atom_mut(left[&end]).unwrap().charge = if arm < 2 { 1 } else { -1 };
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let draw = |doc: &mut Document, side: &BTreeMap<u32, u64>, x0: f32| {
+        doc.atom_mut(side[&1]).unwrap().position = Point::new(x0, 0.);
+        for (arm, (dx, dy)) in [(-1., 0.), (1., 0.), (0., 1.), (0., -1.)]
+            .into_iter()
+            .enumerate()
+        {
+            let base = 2 + 4 * arm as u32;
+            let (px, py) = (-dy, dx);
+            // Every C–F bond is wedged; arms 1 and 3 draw F and Cl on
+            // swapped sides, so only their configuration differs.
+            let flip = if arm % 2 == 0 { 1. } else { -1. };
+            for (offset, (along, across)) in
+                [(20., 0.), (20., 10. * flip), (20., -10. * flip), (40., 0.)]
+                    .into_iter()
+                    .enumerate()
+            {
+                doc.atom_mut(side[&(base + offset as u32)])
+                    .unwrap()
+                    .position = Point::new(x0 + dx * along + px * across, dy * along + py * across);
+            }
+            let (index, _) = doc.bond_between(side[&base], side[&(base + 1)]).unwrap();
+            doc.bonds[index].display = "wedge".into();
+        }
+    };
+    draw(&mut doc, &left, 0.);
+    draw(&mut doc, &right, 200.);
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        Some(Ambiguity::NearTie)
+    );
+}
