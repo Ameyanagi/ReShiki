@@ -1389,3 +1389,132 @@ fn too_many_job_banners_are_refused_before_parsing() {
         Err(crate::qcread::Error::Unsupported(_))
     ));
 }
+
+// Handwritten ORCA 6.1.1 records. The LENGTH-gauge spectrum and NTO headings
+// follow the ORCA 6.1 manual, §§ 5.6 and 5.14.
+fn td_output(coordinates: &str, body: &str) -> String {
+    format!(
+        "                         * O   R   C   A *\nProgram Version 6.1.1\nINPUT FILE\n|  1> ! wB97X-D3 def2-TZVP\n|  2> %tddft NRoots 3 end\n|  3> * xyz 0 1\n****END OF INPUT****\n\nCARTESIAN COORDINATES (ANGSTROEM)\n---------------------------------\n{coordinates}\n\n{body}\nFINAL SINGLE POINT ENERGY -29.400\n****ORCA TERMINATED NORMALLY****\n"
+    )
+}
+
+#[test]
+fn orca_td_reads_v6_manifolds_with_strengths_and_nto_evidence() {
+    let source = td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT EXCITED STATES (SINGLETS)
+STATE  1: E= 0.147 au 4.000 eV  32262.2 cm**-1 <S**2> = 0.000000 Mult 1
+ 0a -> 1a : 0.8700 (c= -0.910)
+STATE  2: E= 0.184 au 5.000 eV  40327.7 cm**-1 <S**2> = 0.000000 Mult 1
+ 0a -> 2a : 0.9900
+
+TD-DFT EXCITED STATES (TRIPLETS)
+STATE  1: E= 0.110 au 3.000 eV  24196.6 cm**-1 <S**2> = 2.000000 Mult 3
+ 0a -> 3a : 0.9700
+
+NATURAL TRANSITION ORBITALS FOR STATE   2
+ 0a -> 2a : n= 0.997
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+--------------------
+ Transition          Energy  Energy Wavelength fosc(D2) D2   DX    DY    DZ
+                     (eV)    (cm-1) (nm)                (au**2) (au) (au) (au)
+--------------------
+ 0-1 Ag -> 2-1 Au     5.000001 40327.7 248.0 0.25 0.9  0.7 -0.3 0.2
+ 0-1A -> 1-1A         4.000012 32262.2 310.0 0.06 0.2  0.2  0.4 0.1
+
+CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+--------------------
+ Transition          Energy  Energy Wavelength R         MX    MY    MZ
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 -0.73    0.6  -0.4  0.1
+
+ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 0.99 0.2  0.2  0.4 0.1
+",
+    );
+    let file = parsed(&source);
+    let job = &file.jobs[0];
+    assert_eq!(job.kind, JobKind::ExcitedStates);
+    let states = &job.result.as_ref().unwrap().excited_states;
+    assert_eq!(states.len(), 3);
+    let first = &states[0];
+    assert_eq!(first.oscillator_strength, Some(0.06));
+    assert_eq!(first.transition_dipole_e_bohr, Some([0.2, 0.4, 0.1]));
+    assert_eq!(first.rotatory_strength_1e40_cgs, Some(-0.73));
+    close(first.energy_ev, 4.000012, 1e-9);
+    assert_eq!(first.configurations[0].from.index, 0);
+    assert_eq!(first.configurations[0].weight, Some(0.87));
+    assert_eq!(first.configurations[0].coefficient, Some(-0.91));
+    assert!(states[1].has_nto);
+    assert_eq!(states[1].label.as_deref(), Some("Singlet-Au"));
+    assert_eq!(states[2].multiplicity, Some(3));
+    assert_eq!(states[2].oscillator_strength, None);
+    assert!(!states[2].has_nto);
+}
+
+#[test]
+fn orca_tda_retains_open_shell_pairs_with_no_absorption_table() {
+    let file = parsed(&td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT/TDA EXCITED STATES
+STATE  1: E= 0.184 au 5.000 eV 40327.7 cm**-1 <S**2> = 0.790000
+ 1a -> 2a : 0.31 (c= +0.56)
+ 0b -> 1b : 0.68 (c=-0.82)
+",
+    ));
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.multiplicity, None);
+    assert_eq!(state.oscillator_strength, None);
+    close(state.wavelength_nm.unwrap(), 247.9685, 0.001);
+    assert_eq!(
+        state.configurations[1].from.spin,
+        Some(reshiki_qcdata::Spin::Beta)
+    );
+    assert_eq!(state.configurations[1].coefficient, Some(-0.82));
+}
+
+#[test]
+fn orca_td_pairs_a_molden_companion_and_reads_numeric_absorption_rows() {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formaldehyde.out");
+    let molden = fixture("orca/orca611_h2co_tddft.molden");
+    std::fs::write(path.with_extension("molden"), &molden).unwrap();
+    let companion = read("formaldehyde.molden", &molden).unwrap();
+    let frame = &companion.jobs[0].result_step().unwrap().frame;
+    let mut coordinates = String::new();
+    for (symbol, &[x, y, z]) in ["C", "O", "H", "H"]
+        .into_iter()
+        .zip(&frame.positions_angstrom)
+    {
+        writeln!(coordinates, "{symbol} {x:.6} {y:.6} {z:.6}").unwrap();
+    }
+    let text = td_output(
+        &coordinates,
+        "
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+ 7a -> 8a : 0.9824 (c= 0.99116)
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+ State Energy Wavelength fosc T2 TX TY TZ
+       (cm-1) (nm)           (au**2) (au) (au) (au)
+ 1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
+",
+    );
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    let result = file.jobs[0].result.as_ref().unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    assert!(result.orbitals.as_ref().unwrap().basis.is_some());
+    assert_eq!(result.excited_states[0].oscillator_strength, Some(0.025));
+    assert_eq!(
+        result.excited_states[0].configurations[0].from.row_index(),
+        7
+    );
+    assert!(matches!(
+        &result.provenance.source,
+        Source::Imported { file_name, .. } if file_name == "formaldehyde.out"
+    ));
+}

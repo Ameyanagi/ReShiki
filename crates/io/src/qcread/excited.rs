@@ -136,6 +136,14 @@ fn companion(
     let Some(orbitals) = job.result.take().and_then(|r| r.orbitals) else {
         return Ok(None);
     };
+    if order.alpha.len() != orbitals.alpha.energies_hartree.len()
+        || matches!(&orbitals.beta, reshiki_qcdata::Beta::Unrestricted(beta)
+            if order.beta.len() != beta.energies_hartree.len())
+    {
+        return Err(super::Error::Invalid(
+            "Its orbital numbering is incomplete".into(),
+        ));
+    }
     orbitals.validate(frame)?;
     Ok(Some((orbitals, order)))
 }

@@ -772,11 +772,13 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
+- `crates/io/src/qcread/excited.rs`: Shared conventions for reading electronic excitations.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
 - `crates/io/src/qcread/gaussian.rs`: Gaussian log jobs, coordinate steps, and results.
 - `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA and GAMESS input files.
 - `crates/io/src/qcread/molden.rs`: Molden records, converted at the boundary to the canonical AO convention.
 - `crates/io/src/qcread/orca.rs`: ORCA output read job by job into geometries, energies, orbital levels and vibrations.
+- `crates/io/src/qcread/orca_excited.rs`: ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`
@@ -1132,6 +1134,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.
 - `crates/qcdata/src/frame.rs`: Exact molecular frames, their SHA-256 identity, and trajectories.
 - `crates/qcdata/src/irc.rs`: Ordered intrinsic reaction coordinates, including the scalar data kept in light saves.
 - `crates/qcdata/src/lib.rs`: Quantum chemistry data, canonical orbital conventions, and storage formats.

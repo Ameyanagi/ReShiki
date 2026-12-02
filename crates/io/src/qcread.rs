@@ -20,6 +20,7 @@ mod gaussian;
 mod input;
 mod molden;
 mod orca;
+mod orca_excited;
 mod sdf;
 mod xyz;
 
@@ -394,8 +395,10 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
 /// A companion must describe the same atom order, geometry and electronic state.
 pub fn read_with_companions(path: &std::path::Path, bytes: &[u8]) -> Result<QcFile, Error> {
     let mut file = read(&path.to_string_lossy(), bytes)?;
-    if file.format == Format::GaussianLog {
-        excited::pair(&mut file, path, &["fchk", "fch"]);
+    match file.format {
+        Format::GaussianLog => excited::pair(&mut file, path, &["fchk", "fch"]),
+        Format::OrcaOutput => excited::pair(&mut file, path, &["molden.input", "molden"]),
+        _ => {}
     }
     Ok(file)
 }
@@ -422,7 +425,7 @@ fn read_with_order(
     let file = match format {
         Format::Xyz => xyz::read(text)?,
         Format::Sdf => sdf::read(text)?,
-        Format::Molden => molden::read(text, &origin)?,
+        Format::Molden => molden::read(text, &origin, order)?,
         Format::Fchk => fchk::read(text, &origin, order)?,
         Format::GaussianLog => gaussian::read(text, &origin)?,
         Format::OrcaOutput => orca::read(text, &origin)?,
