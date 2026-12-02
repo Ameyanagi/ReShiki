@@ -234,9 +234,13 @@ impl App {
             IboStatus::NotRun => {
                 section = section.push(text("Not computed for this path yet.").size(12));
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                if super::irc::saved(result)
-                    .is_some_and(|path| !self.tab.xtb.walsh.busy(&path.orbitals))
+                if let Some(path) = super::irc::saved(result)
+                    && !self.tab.xtb.walsh.busy(&path.orbitals)
                 {
+                    // A failed upgrade keeps the older diagram: say why before offering it again.
+                    if let Some(error) = self.tab.xtb.walsh.error(&path.orbitals) {
+                        section = section.push(line(error.to_owned(), Tone::Error));
+                    }
                     section = section.push(
                         accessible_command(
                             "xtb-ibo-compute",
@@ -271,9 +275,7 @@ impl App {
                 .push(text("No occupied orbitals to localize.").size(12))
                 .into();
         }
-        let arrows = (0..d.ibos.len())
-            .filter(|&r| d.curly_arrow(r).is_some())
-            .count();
+        let arrows = self.tab.xtb.orbital_diagram.arrow_count(d);
         section = section.push(
             accessible_command(
                 "xtb-ibo-arrows",
@@ -282,7 +284,12 @@ impl App {
             )
             .padding([2, 6])
             .style(control(false))
-            .on_press_maybe((interactive && arrows > 0).then(|| send(Action::PlaceArrows))),
+            .on_press_maybe((interactive && arrows > 0).then(|| {
+                send(Action::PlaceArrows(
+                    Arc::as_ptr(result) as usize,
+                    self.xtb_shown().map_or(0, |shown| shown.stored.attachment),
+                ))
+            })),
         );
         section = section.push(small(CAPTION.into()));
         let listed = listed(d);
@@ -426,6 +433,36 @@ fn picks(
     Ok((source, target))
 }
 
+/// Path atoms as drawn reactant atoms. The IRC starts at the reactant, while
+/// the attachment links the drawing the search started from: a product start
+/// reaches its reactant through the drawn atom map, or not at all.
+fn reactant_atoms(doc: &Document, linked: &[Option<u64>]) -> Option<Vec<Option<u64>>> {
+    let ids: Vec<u64> = linked.iter().flatten().copied().collect();
+    let holds = |side: &[reshiki::reactions::Participant]| {
+        ids.iter()
+            .all(|id| side.iter().any(|p| p.atoms.contains(id)))
+    };
+    let reaction = doc
+        .reactions
+        .iter()
+        .find(|r| holds(&r.reactants) || holds(&r.products))?;
+    if holds(&reaction.reactants) {
+        return Some(linked.to_vec());
+    }
+    let numbered: std::collections::HashMap<u32, u64> = reaction
+        .reactants
+        .iter()
+        .flat_map(|p| &p.atoms)
+        .filter_map(|&id| Some((doc.atom(id)?.map_num, id)))
+        .filter(|&(number, _)| number != 0)
+        .collect();
+    let mapped: Vec<_> = linked
+        .iter()
+        .map(|id| numbered.get(&doc.atom((*id)?)?.map_num).copied())
+        .collect();
+    mapped.iter().any(Option::is_some).then_some(mapped)
+}
+
 impl App {
     /// Draws every candidate arrow that maps to drawn atoms of the reactant as
     /// editable curly arrows, in one undo step.
@@ -451,19 +488,33 @@ impl App {
             );
             return;
         };
+        let Some(drawn) = reactant_atoms(&self.tab.doc, &drawn) else {
+            self.xtb_set_palette_status(
+                crate::app::xtb::palette::StatusKind::Palette,
+                "Arrows go on the reactant · draw it or map the reaction",
+                true,
+            );
+            return;
+        };
         let mut doc = self.tab.doc.clone();
         let (mut placed, mut skipped) = (vec![], vec![]);
-        for rank in 0..d.ibos.len() {
+        for (rank, track) in d.ibos.iter().enumerate() {
             let Some((from, to)) = d.curly_arrow(rank) else {
                 continue;
+            };
+            // One α or β electron moves along a fishhook; a closed-shell pair along a curved arrow.
+            let preset = if track.spin.is_some() {
+                Preset::Fishhook
+            } else {
+                Preset::Curved
             };
             match picks(&doc, &drawn, from, to).and_then(|(source, target)| {
                 arrow_anchors::create(
                     &mut doc,
                     &source,
                     &target,
-                    Preset::Curved,
-                    ArrowStyle::preset(Preset::Curved),
+                    preset,
+                    ArrowStyle::preset(preset),
                 )
             }) {
                 Ok(id) => placed.push(id),

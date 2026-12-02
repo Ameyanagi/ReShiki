@@ -54,8 +54,9 @@ pub(crate) enum Action {
     SelectLocalized(Option<usize>),
     /// List the localized tracks that change little.
     MoreLocalized(bool),
-    /// Draw the candidate curly arrows on the reactant.
-    PlaceArrows,
+    /// Draw the candidate curly arrows on the reactant. Carries the result's
+    /// address and its attachment, so a late click cannot reach another path.
+    PlaceArrows(usize, u64),
     /// The reactant, TS and product thumbnail scenes are ready.
     Pictures(Result<surfaces::Pictures, String>),
 }
@@ -78,9 +79,27 @@ pub(crate) struct View {
     /// The selected localized track, by rank.
     pub(super) ibo: Option<usize>,
     pub(super) more: bool,
+    /// Candidate arrows of a published diagram, by its address: counted once.
+    pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
 }
 
 impl View {
+    /// Candidate arrows of a diagram, counted the first time it is shown.
+    /// Call it on the stored view so the count survives the view's clones.
+    pub(super) fn arrow_count(&self, diagram: &Arc<WalshDiagram>) -> usize {
+        let key = Arc::as_ptr(diagram) as usize;
+        match self.arrows.get() {
+            Some((shown, count)) if shown == key => count,
+            _ => {
+                let count = (0..diagram.ibos.len())
+                    .filter(|&rank| diagram.curly_arrow(rank).is_some())
+                    .count();
+                self.arrows.set(Some((key, count)));
+                count
+            }
+        }
+    }
+
     /// The orbital on the 3D path animation.
     pub(super) fn shown(&self) -> Option<surfaces::Orbital> {
         if self.localized {
@@ -1038,8 +1057,20 @@ impl App {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
             Action::MoreLocalized(more) => view.more = more,
-            Action::PlaceArrows => {
-                self.xtb_place_curly_arrows(attachment, &plot);
+            // The button may outlive its path: place only on the same, current result.
+            Action::PlaceArrows(shown, linked) => {
+                if shown != Arc::as_ptr(&result) as usize
+                    || linked != attachment
+                    || self.xtb_ts_result_stale(&result)
+                {
+                    self.xtb_set_palette_status(
+                        crate::app::xtb::palette::StatusKind::Palette,
+                        "No arrows placed: this path no longer matches the drawing",
+                        true,
+                    );
+                } else {
+                    self.xtb_place_curly_arrows(attachment, &plot);
+                }
                 return crate::app::focus_drawing();
             }
             Action::Place => {

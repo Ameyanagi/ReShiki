@@ -213,6 +213,12 @@ fn an_older_cache_without_localized_orbitals_can_compute_them_and_cancel() {
     assert!(!fresh.tab.xtb.walsh.busy(&cache));
 }
 
+/// The Place curly arrows message for the shown Claisen result.
+fn place(app: &App) -> Action {
+    let stored = &app.tab.doc.science.results[0];
+    Action::PlaceArrows(Arc::as_ptr(&stored.result) as usize, stored.attachment)
+}
+
 fn arrows(app: &App) -> Vec<(Vec<u64>, Vec<u64>)> {
     app.tab
         .doc
@@ -234,7 +240,8 @@ fn place_curly_arrows_draws_the_three_claisen_arrows_on_the_reactant_in_one_undo
     let [c1, c2, o3, c4, c5, c6] = drawn(&app);
     let before = app.tab.doc.arrows.len();
     act(&mut app, Action::Localized(true));
-    act(&mut app, Action::PlaceArrows);
+    let place = place(&app);
+    act(&mut app, place);
     assert!(!app.error, "{}", app.status);
     assert_eq!(
         app.status,
@@ -279,7 +286,8 @@ async fn placing_arrows_returns_focus_to_the_drawing() {
         }
     }
     let (mut app, _) = claisen_app();
-    let task = app.xtb_orbital_diagram_action(Action::PlaceArrows);
+    let place = place(&app);
+    let task = app.xtb_orbital_diagram_action(place);
     let mut stream = iced_runtime::task::into_stream(task).expect("focus task");
     let Some(iced_runtime::Action::Widget(mut operation)) = stream.next().await else {
         panic!("placing must return focus to the drawing");
@@ -545,7 +553,8 @@ async fn manual_claisen_localized_panel_and_arrows() {
             center.y - length * angle.sin(),
         );
     }
-    act(&mut app, Action::PlaceArrows);
+    let place = place(&app);
+    act(&mut app, place);
     assert_eq!(arrows(&app).len(), 3, "{}", app.status);
     let source = &app.tab.doc;
     let doc = reshiki::document::Document {
@@ -583,4 +592,215 @@ async fn manual_claisen_localized_panel_and_arrows() {
     .await
     .unwrap();
     std::fs::write(dir.join("claisen-arrows.png"), png.bytes).unwrap();
+}
+
+/// Links the result to the drawn product, as a search started on the product
+/// does. Its atoms keep the reactant's numbering through the drawn atom map.
+fn product_start(app: &mut App) -> [u64; 6] {
+    let attachment = app.tab.doc.science.results[0].attachment;
+    let doc = &app.tab.doc;
+    let products = &doc.reactions[0].products[0].atoms;
+    let ids: [u64; 6] = std::array::from_fn(|i| {
+        products
+            .iter()
+            .copied()
+            .find(|&id| doc.atom(id).unwrap().map_num == i as u32 + 1)
+            .unwrap()
+    });
+    let link = app
+        .tab
+        .doc
+        .science
+        .attachments
+        .iter_mut()
+        .find(|l| l.id == attachment)
+        .unwrap();
+    for (slot, id) in link.atoms.iter_mut().zip(ids) {
+        *slot = Some(id);
+    }
+    ids
+}
+
+#[test]
+fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
+    let (mut app, result) = claisen_app();
+    let [c1, c2, o3, c4, c5, c6] = drawn(&app);
+    let product = product_start(&mut app);
+    let attachment = app.tab.doc.science.results[0].attachment;
+    let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    app.xtb_place_curly_arrows(attachment, &plot);
+    assert!(!app.error, "{}", app.status);
+    let sorted = |[a, b]: [u64; 2]| vec![a.min(b), a.max(b)];
+    let placed = arrows(&app);
+    assert_eq!(
+        placed,
+        [
+            (sorted([c5, c6]), sorted([c4, c5])),
+            (sorted([c1, c2]), vec![c6]),
+            (sorted([o3, c4]), sorted([c2, o3])),
+        ]
+    );
+    assert!(
+        placed
+            .iter()
+            .flat_map(|(a, b)| a.iter().chain(b))
+            .all(|id| !product.contains(id))
+    );
+    // Without an atom map the reactant cannot be found: nothing is placed.
+    let _ = app.update(Message::Undo);
+    for atom in &mut app.tab.doc.atoms {
+        atom.map_num = 0;
+    }
+    app.xtb_place_curly_arrows(attachment, &plot);
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "Arrows go on the reactant · draw it or map the reaction"
+    );
+    assert!(arrows(&app).is_empty());
+}
+
+#[test]
+fn place_arrows_checks_the_shown_result_and_its_freshness() {
+    let (mut app, _) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    let Action::PlaceArrows(_, attachment) = place(&app) else {
+        unreachable!()
+    };
+    // Another result, such as a rerun of the same reaction, is refused.
+    let other = Arc::new((*app.tab.doc.science.results[0].result).clone());
+    act(
+        &mut app,
+        Action::PlaceArrows(Arc::as_ptr(&other) as usize, attachment),
+    );
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "No arrows placed: this path no longer matches the drawing"
+    );
+    assert!(arrows(&app).is_empty());
+    let before = app.tab.doc.clone();
+    let reactant = app.tab.doc.reactions[0].reactants[0].atoms[0];
+    app.tab.doc.atom_mut(reactant).unwrap().charge += 1;
+    app.changed(before);
+    let place = place(&app);
+    act(&mut app, place);
+    assert!(app.error);
+    assert!(arrows(&app).is_empty());
+}
+
+#[test]
+fn open_shell_tracks_place_fishhook_arrows() {
+    let (mut app, result) = claisen_app();
+    let mut d = CLAISEN.clone();
+    for track in &mut d.ibos {
+        track.spin = Some(Spin::Alpha);
+    }
+    irc::saved(&result).unwrap().orbitals.publish(Arc::new(d));
+    let place = place(&app);
+    act(&mut app, place);
+    assert!(!app.error, "{}", app.status);
+    let placed: Vec<_> = app
+        .tab
+        .doc
+        .arrows
+        .iter()
+        .filter(|a| a.start_anchor.is_some())
+        .collect();
+    assert_eq!(placed.len(), 3);
+    assert!(placed.iter().all(|a| a.kind == Preset::Fishhook.kind()));
+}
+
+#[test]
+fn arrow_candidates_are_counted_once_per_diagram() {
+    let (mut app, result) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    let path = irc::saved(&result).unwrap();
+    let key = |d: &Arc<WalshDiagram>| Arc::as_ptr(d) as usize;
+    let d = path.orbitals.get().unwrap();
+    let render = |app: &App| {
+        app.xtb_orbital_diagram(&result, Some(0), 200., true, false)
+            .unwrap();
+    };
+    render(&app);
+    assert_eq!(app.tab.xtb.orbital_diagram.arrows.get(), Some((key(&d), 3)));
+    // A sentinel shows that later frames reuse the count.
+    app.tab.xtb.orbital_diagram.arrows.set(Some((key(&d), 7)));
+    render(&app);
+    assert_eq!(app.tab.xtb.orbital_diagram.arrows.get(), Some((key(&d), 7)));
+    // A newly published diagram is counted again.
+    path.orbitals.publish(Arc::new(CLAISEN.clone()));
+    let d = path.orbitals.get().unwrap();
+    render(&app);
+    assert_eq!(app.tab.xtb.orbital_diagram.arrows.get(), Some((key(&d), 3)));
+}
+
+/// Every text of the Localized panel at the 320 pt inspector width.
+async fn panel_texts(app: &App, result: &Arc<CalcResult>) -> Vec<String> {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, layout, renderer::Headless};
+    let mut view: Element<'_, Message> = iced::widget::container(
+        app.xtb_orbital_diagram(result, Some(0), 200., true, false)
+            .unwrap(),
+    )
+    .width(288.)
+    .into();
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tree = Tree::new(view.as_widget());
+    let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(288., 2000.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, content: &str) {
+            self.0.push(content.to_owned());
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    texts.0
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_failed_upgrade_of_an_older_cache_shows_its_error_in_the_localized_panel() {
+    use crate::app::xtb::ts::walsh::Action as Walsh;
+    let walsh = |app: &mut App, action| {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Walsh(action))));
+    };
+    let (mut app, result) = claisen_app();
+    let cache = irc::saved(&result).unwrap().orbitals.clone();
+    let mut d = CLAISEN.clone();
+    d.ibos.clear();
+    cache.publish(Arc::new(d));
+    act(&mut app, Action::Localized(true));
+    // The replaced path's job ends; this path's upgrade then runs and fails.
+    let old = app.tab.xtb.walsh.active_serial().unwrap();
+    walsh(&mut app, Walsh::Compute(result.clone()));
+    walsh(&mut app, Walsh::Done(old, Err("canceled".into())));
+    let serial = app.tab.xtb.walsh.active_serial().unwrap();
+    assert_ne!(serial, old);
+    walsh(
+        &mut app,
+        Walsh::Done(serial, Err("IRC frame 3: SCF did not converge".into())),
+    );
+    assert!(!app.tab.xtb.walsh.busy(&cache));
+    let texts = panel_texts(&app, &result).await;
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "IRC frame 3: SCF did not converge"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Compute"), "{texts:?}");
 }

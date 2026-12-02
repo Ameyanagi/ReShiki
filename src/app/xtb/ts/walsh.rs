@@ -67,6 +67,19 @@ impl Jobs {
             || self.queue.iter().any(|q| q.owner.cache.shares(cache))
     }
 
+    /// Why this path's last orbital job failed.
+    pub(super) fn error(&self, cache: &OrbitalCache) -> Option<&str> {
+        self.error
+            .as_ref()
+            .filter(|(failed, _)| failed.shares(cache))
+            .map(|(_, error)| error.as_str())
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_serial(&self) -> Option<u64> {
+        self.active.as_ref().map(|a| a.serial)
+    }
+
     pub(super) fn rerun(&mut self, arrow: u64) {
         self.queue.retain(|q| q.owner.arrow != Some(arrow));
         if let Some(a) = &self.active
