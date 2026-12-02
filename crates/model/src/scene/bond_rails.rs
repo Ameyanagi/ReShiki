@@ -1,9 +1,14 @@
 //! Screen-space offsets and per-end setbacks shared by every rail consumer.
-use super::{FaceIndex, automatic_double_side, double_position};
+use super::{
+    FaceIndex, automatic_double_side, depth_field::DepthField, double_position,
+    projected_bonds::RailDepth, trimmed_span,
+};
 use crate::{
     bonds::DoublePosition,
-    document::{Bond, Point},
+    document::{Atom, Bond, Point},
+    style::DrawingStyle,
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(crate) struct BondRail {
@@ -26,6 +31,97 @@ impl BondRail {
             ),
         )
     }
+}
+
+pub(super) fn can_draw_sided_rail(bond: &Bond) -> bool {
+    matches!(bond.order, 2 | 7)
+        && !matches!(
+            bond.display.as_str(),
+            "wavy" | "hash" | "hashed" | "hollow_wedge"
+        )
+}
+
+pub(crate) fn secondary_rail_width(bond: &Bond, style: &DrawingStyle) -> f32 {
+    if bond.secondary_display.as_deref().unwrap_or(&bond.display) == "bold" {
+        style.world(style.bold_width_pt)
+    } else {
+        style.line_width()
+    }
+}
+
+/// A sided double bond with label ink has an independent secondary rail.
+/// The outer option selects this
+/// geometry. The inner option records whether any of that rail survives.
+pub(super) fn labelled_side_rail<'a>(
+    faces: &FaceIndex<'_>,
+    bond: &Bond,
+    boxes: impl Fn(&Atom) -> Cow<'a, [(Point, Point)]>,
+) -> Option<Option<RailDepth>> {
+    if !can_draw_sided_rail(bond) || bond.double_position == DoublePosition::Center {
+        return None;
+    }
+    let (a, b) = faces.atom(bond.a).zip(faces.atom(bond.b))?;
+    let (a_boxes, b_boxes) = (boxes(a), boxes(b));
+    if a_boxes.is_empty() && b_boxes.is_empty() {
+        return None;
+    }
+    let rails = bond_rails(faces, bond);
+    let [backbone, secondary] = rails.as_slice() else {
+        return None;
+    };
+    let offset = secondary.offset.0;
+    if backbone.offset.0 != 0. || offset == 0. {
+        return None;
+    }
+
+    let style = &faces.doc().drawing_style;
+    let half_width = secondary_rail_width(bond, style) / 2.;
+    let projected = (bond.double_position == DoublePosition::Auto)
+        .then(|| {
+            faces.rail_depth(
+                bond,
+                a.position,
+                b.position,
+                offset,
+                secondary.trim,
+                half_width,
+            )
+        })
+        .flatten();
+    let mut rail = match projected {
+        Some(Some(rail)) => rail,
+        Some(None) => return Some(None),
+        None => RailDepth {
+            points: secondary.points(a.position, b.position),
+            field: DepthField::Bond {
+                a: a.position,
+                b: b.position,
+                wa: a.depth,
+                wb: b.depth,
+            },
+            support: vec![],
+        },
+    };
+    let (first, last) = rail.points;
+    if (last.x - first.x) * (b.position.x - a.position.x)
+        + (last.y - first.y) * (b.position.y - a.position.y)
+        <= 0.
+    {
+        return Some(None);
+    }
+    // Intersect the angle- and face-trimmed span with the label clearances on
+    // its own ray. Each endpoint moves only if the label extends past it.
+    let margin = style.world(style.margin_width_pt).max(half_width);
+    // A centreline shorter than this reads as a dot once its caps are painted.
+    let minimum = (4. * half_width).max(offset.abs() * 0.5);
+    Some(
+        trimmed_span(first, last, &a_boxes, &b_boxes, margin)
+            .filter(|span| span.along > 0.1 && span.along >= minimum)
+            .map(|span| {
+                rail.points = (span.start, span.end);
+                rail
+            }),
+    )
 }
 
 pub(crate) fn bond_rails(faces: &FaceIndex<'_>, bond: &Bond) -> Vec<BondRail> {

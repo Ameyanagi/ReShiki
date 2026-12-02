@@ -113,7 +113,7 @@ impl<'d> Sides<'d> {
     /// (foreshortened within a projected face), a crossed double runs its
     /// strokes diagonally, and an aromatic bond without a ring circle draws
     /// its inner line toward the ring.
-    fn rails(&self, bond: &crate::document::Bond) -> Rails {
+    fn rails(&self, bond: &crate::document::Bond, opacity: &crate::rear_opacity::Paint) -> Rails {
         use crate::bonds::DoublePosition::Auto;
         let style = &self.doc.drawing_style;
         let display = bond.base_display();
@@ -165,6 +165,14 @@ impl<'d> Sides<'d> {
                     .enumerate()
                     .filter_map(|(index, r)| {
                         let width = if index == 0 { width } else { second };
+                        if sided
+                            && index == 1
+                            && let Some(rail) =
+                                crate::scene::measured_side_rail(self.faces(), bond, Some(opacity))
+                        {
+                            let width = crate::scene::secondary_rail_width(bond, style);
+                            return self.rail_from_points(bond, rail?.points, width);
+                        }
                         if bond.double_position == Auto
                             && sided
                             && index == 1
@@ -213,21 +221,30 @@ impl<'d> Sides<'d> {
     ) -> Option<Option<Rail>> {
         let a = self.faces().atom(bond.a)?.position;
         let b = self.faces().atom(bond.b)?.position;
-        let length = a.distance(b).max(0.001);
-        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
         let rail = self
             .faces()
             .rail_depth(bond, a, b, offset, trim, width / 2.)?;
-        Some(rail.map(|rail| {
-            let (first, last) = (delta(a, rail.points.0), delta(a, rail.points.1));
-            let along = |p: Point| p.x * axis.x + p.y * axis.y;
-            Rail {
-                span: (along(first), along(last)),
-                offset: (cross(axis, first), cross(axis, last)),
-                width,
-                crossed: false,
-            }
-        }))
+        Some(rail.and_then(|rail| self.rail_from_points(bond, rail.points, width)))
+    }
+
+    fn rail_from_points(
+        &self,
+        bond: &crate::document::Bond,
+        (first, last): (Point, Point),
+        width: f32,
+    ) -> Option<Rail> {
+        let a = self.faces().atom(bond.a)?.position;
+        let b = self.faces().atom(bond.b)?.position;
+        let length = a.distance(b).max(0.001);
+        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
+        let (first, last) = (delta(a, first), delta(a, last));
+        let along = |p: Point| p.x * axis.x + p.y * axis.y;
+        Some(Rail {
+            span: (along(first), along(last)),
+            offset: (cross(axis, first), cross(axis, last)),
+            width,
+            crossed: false,
+        })
     }
 }
 /// Ink of a straight stroke: the segment `from`→`to`, padded by `ends` along
@@ -439,7 +456,7 @@ pub(crate) fn gaps_with_opacity(
         (0..doc.bonds.len()).map(|_| Default::default()).collect();
     let rail = |index: usize| {
         let bond = doc.bonds.get(index)?;
-        Some(rails.get(index)?.get_or_init(|| sides.rails(bond)))
+        Some(rails.get(index)?.get_or_init(|| sides.rails(bond, opacity)))
     };
     // The depth of each bond that lies at one depth. Two such bonds at the
     // same depth knock ink out only where their centerlines cross.

@@ -2,7 +2,8 @@ use crate::atom_labels::HydrogenIsotopeLabels;
 use crate::document::{Atom, Bond, Document, Point};
 use crate::style::DEFAULT as STYLE;
 use bond_pass::{BondInputs, BondPass, Resolve};
-pub(crate) use bond_rails::bond_rails;
+use bond_rails::labelled_side_rail;
+pub(crate) use bond_rails::{bond_rails, secondary_rail_width};
 use charge_placement::{ChargeLayout, place_automatic_charge};
 use depth_field::{DepthField, bond_depth_field_with_faces};
 pub(crate) use occlusion::{OcclusionSource, occlusion_ink};
@@ -252,6 +253,30 @@ pub(crate) fn label_trims_bonds(
 ) -> bool {
     label_trims_bonds_with(atom, doc, opacity, || visible(atom, doc))
 }
+
+fn bond_label_boxes(
+    faces: &FaceIndex<'_>,
+    atom: &Atom,
+    opacity: Option<&crate::rear_opacity::Paint>,
+) -> Vec<(Point, Point)> {
+    let doc = faces.doc();
+    if label_trims_bonds_with(atom, doc, opacity, || faces.graph().visible(atom)) {
+        atom_label_ink_boxes(atom, doc)
+    } else {
+        vec![]
+    }
+}
+
+pub(crate) fn measured_side_rail(
+    faces: &FaceIndex<'_>,
+    bond: &Bond,
+    opacity: Option<&crate::rear_opacity::Paint>,
+) -> Option<Option<projected_bonds::RailDepth>> {
+    labelled_side_rail(faces, bond, |atom| {
+        bond_label_boxes(faces, atom, opacity).into()
+    })
+}
+
 fn label_trims_bonds_with(
     atom: &Atom,
     doc: &Document,
@@ -1839,16 +1864,9 @@ pub(crate) fn bond_segment_with_faces(
         return None;
     }
     let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b))?;
-    let boxes = |a: &Atom| {
-        if label_trims_bonds(a, doc, opacity) {
-            atom_label_ink_boxes(a, doc)
-        } else {
-            vec![]
-        }
-    };
     let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
-    let mut a_boxes = boxes(a);
-    let mut b_boxes = boxes(b);
+    let mut a_boxes = bond_label_boxes(faces, a, opacity);
+    let mut b_boxes = bond_label_boxes(faces, b, opacity);
     let mut span = trimmed_span(a.position, b.position, &a_boxes, &b_boxes, margin)?;
     if dative_needs_core(bond, &span) {
         let core = |atom: &Atom, boxes: &[_]| {
@@ -3576,6 +3594,7 @@ struct BondFrame<'a> {
     nx: f32,
     ny: f32,
     rounded: bool,
+    collapsed: bool,
     /// Trimmed against full-size glyphs only (see `dative_needs_core`).
     core: bool,
     /// A plain dative's arrowhead length; its tip is `end`.
@@ -3728,7 +3747,9 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
     // A plain dative always keeps at least its head.
     let head = (b.is_dative() && b.display == "plain").then(|| dative_head_length(span.along));
     // Unlike bond_segment, rendering retains a NaN visible span.
-    if span.along <= 0.1 && head.is_none() {
+    let collapsed = span.along <= 0.1 && head.is_none();
+    // A sided double may still have room on its offset ray.
+    if collapsed && !bond_rails::can_draw_sided_rail(b) {
         return None;
     }
     let TrimmedSpan {
@@ -3746,6 +3767,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
         nx,
         ny,
         rounded,
+        collapsed,
         core,
         head,
     })
@@ -3991,6 +4013,7 @@ fn push_bond_rails(
         nx,
         ny,
         rounded,
+        collapsed,
         core,
         ..
     } = frame;
@@ -4028,6 +4051,11 @@ fn push_bond_rails(
             trim: (0., 0.),
         }]
     };
+    let mut side_rail = if order == b.order {
+        labelled_side_rail(faces, b, |atom| trim_boxes(scene, atom.id, core))
+    } else {
+        None
+    };
     for (index, rail) in rails.iter().enumerate() {
         let offset = rail.offset.0;
         let trim = rail.trim;
@@ -4036,7 +4064,13 @@ fn push_bond_rails(
         } else {
             &b.display
         };
-        let projected = if matches!(order, 2 | 7)
+        let own_span = index == 1 && side_rail.is_some();
+        if collapsed && !own_span {
+            continue;
+        }
+        let resolved_rail = if own_span {
+            side_rail.take()
+        } else if matches!(order, 2 | 7)
             && b.double_position == DoublePosition::Auto
             && offset != 0.
         {
@@ -4061,7 +4095,7 @@ fn push_bond_rails(
                 None => continue,
             }
         } else {
-            match projected.as_ref() {
+            match resolved_rail.as_ref() {
                 Some(Some(rail)) => rail.points,
                 Some(None) => continue,
                 None => rail.points(start, end),
@@ -4071,7 +4105,7 @@ fn push_bond_rails(
         if available <= 0.1 {
             continue;
         }
-        let first = if centered {
+        let first = if centered || own_span {
             first
         } else if rounded {
             rounded_label_end(
@@ -4092,7 +4126,7 @@ fn push_bond_rails(
                 style.world(style.margin_width_pt),
             )
         };
-        let last = if centered {
+        let last = if centered || own_span {
             last
         } else if rounded {
             rounded_label_end(
@@ -4116,7 +4150,7 @@ fn push_bond_rails(
         if (last.x - first.x) * ux + (last.y - first.y) * uy <= 0.1 {
             continue;
         }
-        let depth = depth.then(|| match projected {
+        let depth = depth.then(|| match resolved_rail {
             Some(Some(mut rail)) => {
                 rail.points = (first, last);
                 rail

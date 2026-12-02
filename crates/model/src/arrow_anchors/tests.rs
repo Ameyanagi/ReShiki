@@ -1961,3 +1961,53 @@ fn mechanism_attachment_506_carbonyl_aim_sweep_has_positive_rendered_clearance()
         assert_eq!(aimed, once, "{degrees}° changes on reconciliation");
     }
 }
+
+#[test]
+fn acetone_oxime_offset_rail_can_be_picked_past_its_backbone() {
+    use crate::scene::{self, Primitive};
+
+    crate::atom_labels::test_support::with_fonts(|| {
+        let mut doc = Document::default();
+        doc.drawing_style.font_family = "Liberation Sans".into();
+        let [c, n, methyl_a, methyl_b, o] = [
+            ("C", 0., 0.),
+            ("N", 42., 0.),
+            ("C", -21., 36.37),
+            ("C", -21., -36.37),
+            ("O", 63., 36.37),
+        ]
+        .map(|(element, x, y)| {
+            doc.add_atom(element, Point::new(x, y).turned(Point::default(), 45.))
+        });
+        for (a, b, order) in [(c, n, 2), (c, methyl_a, 1), (c, methyl_b, 1), (n, o, 1)] {
+            doc.add_bond(a, b, order, "plain");
+        }
+
+        let (_, main_end) = scene::bond_segment(&doc, &doc.bonds[0], None).unwrap();
+        let spacing = doc.drawing_style.bond_length_world * doc.drawing_style.bond_spacing_ratio;
+        let across = |p: Point| (p.y - p.x) * std::f32::consts::FRAC_1_SQRT_2;
+        let (start, end) = scene::primitives(&doc)
+            .into_iter()
+            .find_map(|part| match part {
+                Primitive::Line(a, b, _)
+                    if [a, b]
+                        .into_iter()
+                        .all(|p| (across(p) - spacing).abs() < 0.002) =>
+                {
+                    Some((a, b))
+                }
+                _ => None,
+            })
+            .expect("Visible C=N offset stroke");
+        let tip = start.lerp(end, 0.98);
+        let along = |p: Point| (p.x + p.y) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(along(tip) > along(main_end) + doc.drawing_style.line_width());
+        let expected_fraction =
+            along(tip) / doc.atom(n).unwrap().position.distance(Point::default());
+        assert!(matches!(
+            pick(&doc, tip, 0.1),
+            Some(Pick::Bond { a, b, fraction }) if a == c && b == n
+                && (expected_fraction - fraction).abs() < 0.002
+        ));
+    });
+}

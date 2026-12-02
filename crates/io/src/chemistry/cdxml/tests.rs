@@ -408,6 +408,56 @@ fn explicit_cdxml_double_positions_survive_import_and_export() {
     }
 }
 
+#[tokio::test]
+async fn guard_phosphazene_cdxml_round_trip_preserves_double_positions() {
+    use crate::{
+        bonds::DoublePosition::{Auto, Center, Left, Right},
+        document_styles::Preset,
+        engine::{LocalEngine, Request},
+    };
+
+    let mut doc = LocalEngine::in_process()
+        .request(Request::import_smiles("ClP1(Cl)=NP(Cl)(Cl)=NP(Cl)(Cl)=N1"))
+        .await
+        .unwrap()
+        .document
+        .unwrap();
+    doc.drawing_style = Preset::Acs1996.style();
+    let positions = |doc: &crate::document::Document| {
+        doc.bonds
+            .iter()
+            .filter(|bond| bond.order == 2)
+            .map(|bond| {
+                (
+                    doc.atom(bond.a).unwrap().element.clone(),
+                    doc.atom(bond.b).unwrap().element.clone(),
+                    bond.double_position,
+                    crate::scene::effective_double_position(doc, bond),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&doc).len(), 3);
+    for choices in [[Auto, Left, Right], [Center, Auto, Auto]] {
+        for (bond, position) in doc
+            .bonds
+            .iter_mut()
+            .filter(|bond| bond.order == 2)
+            .zip(choices)
+        {
+            bond.double_position = position;
+        }
+        let request = Request::molecule("export", doc.clone());
+        let exported = crate::exchange::drawing::write(&doc, (&request).into()).unwrap();
+        let reopened = import_cdxml(&exported).unwrap().document;
+        assert_eq!(
+            reopened.bonds.iter().filter(|bond| bond.order == 1).count(),
+            9
+        );
+        assert_eq!(positions(&reopened), positions(&doc));
+    }
+}
+
 #[test]
 fn predicate_defaults_and_preparation_error_precedence_are_preserved() {
     for &(name, defaults) in PREDICATES {
