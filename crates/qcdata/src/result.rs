@@ -1309,6 +1309,7 @@ mod tests {
             oscillator_strength: Some(0.12),
             transition_dipole_e_bohr: Some([0.5, 0.2, -0.1]),
             rotatory_strength_1e40_cgs: Some(-0.4),
+            rotatory_strength_velocity_1e40_cgs: Some(-0.3),
             configurations: vec![crate::ExcitationConfiguration {
                 from: crate::OrbitalRef {
                     index: 4,

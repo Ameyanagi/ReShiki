@@ -2,6 +2,9 @@
 ! wB97X-D3 def2-TZVP
 %pal nprocs 8 end
 %maxcore 1536
+%output
+  Print[P_OrbEn] 2
+end
 %tddft
   NRoots 10
   TDA false

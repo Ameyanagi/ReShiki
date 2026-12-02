@@ -1,5 +1,5 @@
 //! Gaussian log jobs, coordinate steps, and results.
-use super::excited::{OrbitalOrder, finite, orbital, source_order};
+use super::excited::{OrbitalOrder, finite, orbital, source_order, warn_state_specific_solvation};
 use super::{Completion, Error, Job, JobKind, Origin, QcFile, QcProgram, Step, frame};
 use reshiki_qcdata::{
     AtomicCharges, Beta, ChargeScheme, DEBYE_PER_E_BOHR, ExcitationConfiguration,
@@ -288,6 +288,9 @@ fn read_job(
     }
     result.energy_terms = energy_terms;
     result.excited_states = td_states(analysis);
+    if !result.excited_states.is_empty() && state_specific_solvation(&job.keywords) {
+        warn_state_specific_solvation(warnings, job.index);
+    }
     result.orbitals = orbitals(
         analysis,
         step.frame.multiplicity,
@@ -379,6 +382,32 @@ fn route(lines: &Lines<'_>) -> Vec<String> {
         )
         .map(str::to_string)
         .collect()
+}
+
+fn state_specific_solvation(keywords: &[String]) -> bool {
+    let route = keywords.join(" ").to_ascii_lowercase();
+    route.match_indices("scrf").any(|(index, token)| {
+        if route
+            .get(..index)
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+        let rest = route
+            .get(index + token.len()..)
+            .unwrap_or_default()
+            .trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+        let options = if let Some(list) = rest.strip_prefix('(') {
+            list.split(')').next().unwrap_or_default()
+        } else {
+            rest.split_whitespace().next().unwrap_or_default()
+        };
+        options
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|option| matches!(option, "externaliteration" | "correctedlr"))
+    })
 }
 
 fn route_level(keywords: &[String]) -> (Option<String>, Option<String>) {
@@ -677,7 +706,9 @@ fn td_states(lines: &Lines<'_>) -> Vec<ExcitedState> {
                 properties = std::mem::take(&mut pending);
             }
             state.transition_dipole_e_bohr = properties.dipoles.get(&state.index).copied();
-            state.rotatory_strength_1e40_cgs = properties.strengths.get(&state.index).copied();
+            state.rotatory_strength_1e40_cgs = properties.length.get(&state.index).copied();
+            state.rotatory_strength_velocity_1e40_cgs =
+                properties.velocity.get(&state.index).copied();
             states.push(state);
             reading_pairs = true;
             table = None;
@@ -699,7 +730,9 @@ fn td_states(lines: &Lines<'_>) -> Vec<ExcitedState> {
             pending = TdProperties::default();
             table = Some(TdProperty::Dipole);
         } else if line.starts_with("state ") && line.contains("R(length)") {
-            table = Some(TdProperty::Rotatory);
+            table = Some(TdProperty::RotatoryLength);
+        } else if line.starts_with("state ") && line.contains("R(velocity)") {
+            table = Some(TdProperty::RotatoryVelocity);
         } else if let Some(kind) = table {
             let mut fields = line.split_whitespace();
             if let Some(index) = fields.next().and_then(|word| word.parse::<u32>().ok()) {
@@ -713,13 +746,24 @@ fn td_states(lines: &Lines<'_>) -> Vec<ExcitedState> {
                             pending.dipoles.insert(index, [x, y, z]);
                         }
                     }
-                    TdProperty::Rotatory => {
+                    TdProperty::RotatoryLength => {
                         if let Some(r) = fields.nth(3).and_then(finite) {
-                            pending.strengths.insert(index, r);
+                            pending.length.insert(index, r);
+                        }
+                    }
+                    TdProperty::RotatoryVelocity => {
+                        if let Some(r) = fields.nth(3).and_then(finite) {
+                            pending.velocity.insert(index, r);
                         }
                     }
                 }
-            } else if !line.starts_with("state ") {
+            } else if !line.starts_with("state ")
+                && !(matches!(
+                    kind,
+                    TdProperty::RotatoryLength | TdProperty::RotatoryVelocity
+                ) && (line.starts_with("Total R(") || line.starts_with("R("))
+                    && line.contains("tensor"))
+            {
                 table = None;
             }
         }
@@ -730,13 +774,15 @@ fn td_states(lines: &Lines<'_>) -> Vec<ExcitedState> {
 #[derive(Default)]
 struct TdProperties {
     dipoles: BTreeMap<u32, [f64; 3]>,
-    strengths: BTreeMap<u32, f64>,
+    length: BTreeMap<u32, f64>,
+    velocity: BTreeMap<u32, f64>,
 }
 
 #[derive(Clone, Copy)]
 enum TdProperty {
     Dipole,
-    Rotatory,
+    RotatoryLength,
+    RotatoryVelocity,
 }
 
 fn td_state(text: &str) -> Option<ExcitedState> {
@@ -767,6 +813,7 @@ fn td_state(text: &str) -> Option<ExcitedState> {
         oscillator_strength,
         transition_dipole_e_bohr: None,
         rotatory_strength_1e40_cgs: None,
+        rotatory_strength_velocity_1e40_cgs: None,
         configurations: Vec::new(),
         has_nto: false,
     })
@@ -782,12 +829,18 @@ fn td_configuration(line: &str) -> Option<ExcitationConfiguration> {
     };
     let to = orbital(words.next()?, true)?;
     let coefficient = finite(words.next()?)?;
+    let spin_factor = if from.spin.is_none() && to.spin.is_none() {
+        2.0
+    } else {
+        1.0
+    };
+    let weight = coefficient.powi(2) * spin_factor;
     Some(ExcitationConfiguration {
         from,
         to,
         direction,
         coefficient: Some(coefficient),
-        weight: None,
+        weight: Some(weight),
     })
 }
 

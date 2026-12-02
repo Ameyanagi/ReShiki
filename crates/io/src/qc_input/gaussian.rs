@@ -61,7 +61,7 @@ pub(super) fn write(
         Job::ExcitedStates => {
             let options = &settings.excited_states;
             let keyword = if options.tda { "TDA" } else { "TD" };
-            let spin = if options.triplets { "Triplets," } else { "" };
+            let spin = if options.triplets { "50-50," } else { "" };
             let _ = write!(text, " {keyword}=({spin}NStates={})", options.n_states);
         }
         Job::Optimize => text.push_str(" Opt"),

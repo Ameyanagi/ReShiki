@@ -15,6 +15,7 @@ fn state(energy_ev: f64, oscillator_strength: Option<f64>) -> ExcitedState {
         oscillator_strength,
         transition_dipole_e_bohr: None,
         rotatory_strength_1e40_cgs: None,
+        rotatory_strength_velocity_1e40_cgs: None,
         configurations: vec![],
         has_nto: false,
     }
@@ -106,4 +107,11 @@ fn invalid_grid_and_width_return_errors() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn dark_states_are_omitted_from_the_sticks() {
+    let spectrum = broaden(&[state(4.0, Some(0.0))], &[HC / 4.0], Broadening::default()).unwrap();
+    assert!(spectrum.sticks.is_empty());
+    assert_eq!(spectrum.curve[0].molar_absorptivity, 0.0);
 }

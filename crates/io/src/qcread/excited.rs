@@ -1,6 +1,15 @@
 //! Shared conventions for reading electronic excitations.
 
-use reshiki_qcdata::{ExcitedState, OrbitalRef, Spin};
+use reshiki_qcdata::{Beta, ExcitedState, Frame, OrbitalRef, Orbitals, Spin};
+
+use super::Error;
+
+pub(super) fn warn_state_specific_solvation(warnings: &mut Vec<String>, index: u32) {
+    warnings.push(format!(
+        "Job {}: The output requests or reports a state-specific solvent correction. The linear-response energies are shown.",
+        index + 1
+    ));
+}
 
 pub(super) fn finite(word: &str) -> Option<f64> {
     let value = if word.contains(['d', 'D']) {
@@ -54,16 +63,16 @@ impl OrbitalOrder {
             .flat_map(|state| &mut state.configurations)
         {
             for orbital in [&mut config.from, &mut config.to] {
-                let order = match orbital.spin {
-                    Some(Spin::Beta) if !self.beta.is_empty() => &self.beta,
-                    _ => &self.alpha,
-                };
-                orbital.row = order
-                    .get(orbital.index as usize)
-                    .copied()
-                    .filter(|&row| row != orbital.index);
+                orbital.row = self.row(*orbital).filter(|&row| row != orbital.index);
             }
         }
+    }
+    fn row(&self, orbital: OrbitalRef) -> Option<u32> {
+        let order = match orbital.spin {
+            Some(Spin::Beta) if !self.beta.is_empty() => &self.beta,
+            _ => &self.alpha,
+        };
+        order.get(orbital.index as usize).copied()
     }
 }
 
@@ -82,34 +91,44 @@ pub(super) fn pair(file: &mut super::QcFile, path: &std::path::Path, extensions:
         let candidate = path.with_extension(extension);
         match companion(&candidate, &frame) {
             Ok(Some((orbitals, order))) => {
-                order.assign(&mut result.excited_states);
-                result.orbitals = Some(orbitals);
-                break;
+                match compare_orbitals(
+                    result.orbitals.as_ref(),
+                    &orbitals,
+                    &order,
+                    &result.excited_states,
+                ) {
+                    Ok(()) => {
+                        order.assign(&mut result.excited_states);
+                        result.orbitals = Some(orbitals);
+                        break;
+                    }
+                    Err(error) => warn_companion(&mut file.warnings, &candidate, &error),
+                }
             }
             Ok(None) => {}
-            Err(error) => {
-                let name = candidate.file_name().unwrap_or(candidate.as_os_str());
-                file.warnings.push(format!(
-                    "Orbital companion {}: {error}",
-                    name.to_string_lossy()
-                ));
-            }
+            Err(error) => warn_companion(&mut file.warnings, &candidate, &error),
         }
     }
 }
 
+fn warn_companion(warnings: &mut Vec<String>, path: &std::path::Path, error: &Error) {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    warnings.push(format!(
+        "Orbital companion {}: {error}",
+        name.to_string_lossy()
+    ));
+}
+
 fn companion(
     path: &std::path::Path,
-    frame: &reshiki_qcdata::Frame,
-) -> Result<Option<(reshiki_qcdata::Orbitals, OrbitalOrder)>, super::Error> {
+    frame: &Frame,
+) -> Result<Option<(Orbitals, OrbitalOrder)>, Error> {
     use std::io::{ErrorKind, Read};
-    let invalid = |error: std::io::Error| super::Error::Invalid(error.to_string());
+    let invalid = |error: std::io::Error| Error::Invalid(error.to_string());
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => {
-            return Err(super::Error::Invalid(
-                "The companion is not a regular file".into(),
-            ));
+            return Err(Error::Invalid("The companion is not a regular file".into()));
         }
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(invalid(error)),
@@ -125,33 +144,35 @@ fn companion(
     let Some(mut job) = file.jobs.into_iter().next() else {
         return Ok(None);
     };
-    if !job
+    let other = job
         .result_step()
-        .is_some_and(|step| same_frame(frame, &step.frame))
-    {
-        return Err(super::Error::Invalid(
-            "Its geometry or electronic state differs from the output".into(),
+        .ok_or_else(|| Error::Invalid("It has no result geometry".into()))?;
+    let other = &other.frame;
+    if (frame.charge, frame.multiplicity) != (other.charge, other.multiplicity) {
+        return Err(Error::Invalid(
+            "Its charge or multiplicity differs from the output".into(),
         ));
     }
-    let Some(orbitals) = job.result.take().and_then(|r| r.orbitals) else {
-        return Ok(None);
-    };
+    if !same_geometry(frame, other) {
+        return Err(Error::Invalid(
+            "Its geometry differs from the output".into(),
+        ));
+    }
+    let orbitals = job.result.take().and_then(|r| r.orbitals).ok_or_else(|| {
+        Error::Invalid("It has no orbital energies to match against the output".into())
+    })?;
     if order.alpha.len() != orbitals.alpha.energies_hartree.len()
-        || matches!(&orbitals.beta, reshiki_qcdata::Beta::Unrestricted(beta)
+        || matches!(&orbitals.beta, Beta::Unrestricted(beta)
             if order.beta.len() != beta.energies_hartree.len())
     {
-        return Err(super::Error::Invalid(
-            "Its orbital numbering is incomplete".into(),
-        ));
+        return Err(Error::Invalid("Its orbital numbering is incomplete".into()));
     }
     orbitals.validate(frame)?;
     Ok(Some((orbitals, order)))
 }
 
-fn same_frame(a: &reshiki_qcdata::Frame, b: &reshiki_qcdata::Frame) -> bool {
-    a.charge == b.charge
-        && a.multiplicity == b.multiplicity
-        && a.numbers == b.numbers
+fn same_geometry(a: &Frame, b: &Frame) -> bool {
+    a.numbers == b.numbers
         && (0..a.numbers.len()).all(|i| {
             a.isotopes.get(i).copied().unwrap_or_default()
                 == b.isotopes.get(i).copied().unwrap_or_default()
@@ -161,4 +182,77 @@ fn same_frame(a: &reshiki_qcdata::Frame, b: &reshiki_qcdata::Frame) -> bool {
             .flatten()
             .zip(b.positions_angstrom.iter().flatten())
             .all(|(x, y)| (x - y).abs() <= 2e-6)
+}
+
+fn beta_energies(orbitals: &Orbitals) -> Option<&[f64]> {
+    match &orbitals.beta {
+        Beta::Unrestricted(beta) => Some(&beta.energies_hartree),
+        _ => None,
+    }
+}
+
+fn compare_orbitals(
+    output: Option<&Orbitals>,
+    companion: &Orbitals,
+    order: &OrbitalOrder,
+    states: &[ExcitedState],
+) -> Result<(), Error> {
+    // Gaussian prints five decimals in the log. ORCA's E(Eh) column prints six.
+    const TOLERANCE_HARTREE: f64 = 1e-4;
+    let close = |a: f64, b: f64| (a - b).abs() <= TOLERANCE_HARTREE;
+    let output = output.ok_or_else(|| {
+        Error::Invalid("The output has no orbital energies to verify this companion".into())
+    })?;
+    for (spin, output, companion) in [
+        (
+            "alpha",
+            Some(output.alpha.energies_hartree.as_slice()),
+            Some(companion.alpha.energies_hartree.as_slice()),
+        ),
+        ("beta", beta_energies(output), beta_energies(companion)),
+    ] {
+        match (output, companion) {
+            (None, None) => {}
+            (Some(a), Some(b)) if a.len() == b.len() => {
+                if !a.iter().zip(b).all(|(&a, &b)| close(a, b)) {
+                    return Err(Error::Invalid(format!(
+                        "Its {spin} orbital energies differ from the output"
+                    )));
+                }
+            }
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "Its {spin} orbital count differs from the output"
+                )));
+            }
+        }
+    }
+
+    // Sorted spectra alone cannot detect a different source ordering. Check the
+    // orbital energies at the indices actually used by the transition pairs.
+    let energy = |orbitals: &Orbitals, spin: Option<Spin>, row: u32| {
+        let alpha = orbitals.alpha.energies_hartree.as_slice();
+        let levels = match spin {
+            Some(Spin::Beta) => beta_energies(orbitals).unwrap_or(alpha),
+            _ => alpha,
+        };
+        levels.get(row as usize).copied()
+    };
+    for orbital in states
+        .iter()
+        .flat_map(|state| &state.configurations)
+        .flat_map(|configuration| [configuration.from, configuration.to])
+    {
+        let reported = energy(output, orbital.spin, orbital.row_index());
+        let paired = order
+            .row(orbital)
+            .and_then(|row| energy(companion, orbital.spin, row));
+        if !reported.zip(paired).is_some_and(|(a, b)| close(a, b)) {
+            return Err(Error::Invalid(
+                "Its orbital energies at the printed transition indices differ from the output"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }

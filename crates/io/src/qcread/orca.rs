@@ -1,4 +1,5 @@
 //! ORCA output read job by job into geometries, energies, orbital levels and vibrations.
+use super::excited::warn_state_specific_solvation;
 use super::{
     Completion, Error, Format, Job, JobKind, Origin, QcFile, QcProgram, Step, element, frame,
     orca_excited,
@@ -72,6 +73,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         )));
     }
     let mut jobs = Vec::new();
+    let mut warnings = Vec::new();
     let mut inputs = Vec::new();
     let mut next_input = 0;
     let mut invocation_version = None;
@@ -108,7 +110,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         }
         let input = inputs.get(next_input).map_or(&[][..], Vec::as_slice);
         next_input += 1;
-        jobs.push(read_job(
+        let job = read_job(
             job_lines,
             input,
             start,
@@ -118,15 +120,41 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
                 .is_some_and(|line| job_banner(line).is_some()),
             origin,
             &program,
-        )?);
+        )?;
+        if job
+            .result
+            .as_ref()
+            .is_some_and(|r| !r.excited_states.is_empty())
+            && state_specific_solvation(input, job_lines)
+        {
+            warn_state_specific_solvation(&mut warnings, job.index);
+        }
+        jobs.push(job);
     }
     Ok(QcFile {
         format: Format::OrcaOutput,
         program: Some("ORCA".into()),
         program_version: version,
         jobs,
-        warnings: Vec::new(),
+        warnings,
     })
+}
+
+fn state_specific_solvation(input: &[&str], lines: &[&str]) -> bool {
+    let keywords: Vec<_> = input
+        .iter()
+        .flat_map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+        })
+        .collect();
+    keywords.array_windows::<2>().any(|&[key, value]| {
+        key.eq_ignore_ascii_case("dosolv") && value.eq_ignore_ascii_case("true")
+    }) || lines
+        .iter()
+        .any(|line| matches!(line.trim(), "CALCULATED SOLVENT SHIFTS" | "SOLVENT SHIFTS"))
 }
 
 fn program_version(lines: &[&str]) -> Option<String> {

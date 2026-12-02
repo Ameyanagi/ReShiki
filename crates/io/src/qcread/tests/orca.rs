@@ -1410,7 +1410,7 @@ STATE  2: E= 0.184 au 5.000 eV  40327.7 cm**-1 <S**2> = 0.000000 Mult 1
  0a -> 2a : 0.9900
 
 TD-DFT EXCITED STATES (TRIPLETS)
-STATE  1: E= 0.110 au 3.000 eV  24196.6 cm**-1 <S**2> = 2.000000 Mult 3
+STATE  3: E= 0.110 au 3.000 eV  24196.6 cm**-1 <S**2> = 2.000000 Mult 3
  0a -> 3a : 0.9700
 
 NATURAL TRANSITION ORBITALS FOR STATE   2
@@ -1429,6 +1429,9 @@ CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
  Transition          Energy  Energy Wavelength R         MX    MY    MZ
  0-1A -> 1-1A        4.000012 32262.2 310.0 -0.73    0.6  -0.4  0.1
 
+CD SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 -0.64    0.6  -0.4  0.1
+
 ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
  0-1A -> 1-1A        4.000012 32262.2 310.0 0.99 0.2  0.2  0.4 0.1
 ",
@@ -1442,6 +1445,10 @@ ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
     assert_eq!(first.oscillator_strength, Some(0.06));
     assert_eq!(first.transition_dipole_e_bohr, Some([0.2, 0.4, 0.1]));
     assert_eq!(first.rotatory_strength_1e40_cgs, Some(-0.73));
+    assert_eq!(
+        serde_json::to_value(first).unwrap()["rotatory_strength_velocity_1e40_cgs"],
+        -0.64
+    );
     close(first.energy_ev, 4.000012, 1e-9);
     assert_eq!(first.configurations[0].from.index, 0);
     assert_eq!(first.configurations[0].weight, Some(0.87));
@@ -1450,6 +1457,11 @@ ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
     assert_eq!(states[1].label.as_deref(), Some("Singlet-Au"));
     assert_eq!(states[2].multiplicity, Some(3));
     assert_eq!(states[2].oscillator_strength, None);
+    assert!(!states[2].has_nto);
+    // A nonstandard restart of numbering in the triplet manifold is ambiguous.
+    let repeated = parsed(&source.replace("STATE  3: E= 0.110", "STATE  2: E= 0.110"));
+    let states = &repeated.jobs[0].result.as_ref().unwrap().excited_states;
+    assert!(states[1].has_nto);
     assert!(!states[2].has_nto);
 }
 
@@ -1491,9 +1503,27 @@ fn orca_td_pairs_a_molden_companion_and_reads_numeric_absorption_rows() {
     {
         writeln!(coordinates, "{symbol} {x:.6} {y:.6} {z:.6}").unwrap();
     }
+    let alpha = &companion.jobs[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .orbitals
+        .as_ref()
+        .unwrap()
+        .alpha;
+    let mut spectrum = String::from("ORBITAL ENERGIES\nNO OCC E(Eh) E(eV)\n");
+    for (i, (&eh, &occ)) in alpha
+        .energies_hartree
+        .iter()
+        .zip(&alpha.occupations)
+        .enumerate()
+    {
+        writeln!(spectrum, "{i} {occ:.4} {eh:.6} 0.0").unwrap();
+    }
     let text = td_output(
         &coordinates,
-        "
+        &format!(
+            "{spectrum}
 TD-DFT/TDA EXCITED STATES (SINGLETS)
 STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
  7a -> 8a : 0.9824 (c= 0.99116)
@@ -1502,7 +1532,8 @@ ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
  State Energy Wavelength fosc T2 TX TY TZ
        (cm-1) (nm)           (au**2) (au) (au) (au)
  1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
-",
+"
+        ),
     );
     let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
     let result = file.jobs[0].result.as_ref().unwrap();
@@ -1517,4 +1548,35 @@ ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
         &result.provenance.source,
         Source::Imported { file_name, .. } if file_name == "formaldehyde.out"
     ));
+}
+
+#[test]
+fn orca_td_reads_the_orca5_cd_table_and_reports_separate_solvent_shifts() {
+    // ORCA 5.0's Electronic Circular Dichroism tutorial shows a numeric CD table.
+    let text = td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+ 0a -> 1a : 0.89
+
+CD SPECTRUM
+ State Energy Wavelength R MX MY MZ
+       (cm-1) (nm) (1e40*cgs) (au) (au) (au)
+ 1 32262.2 310.0 0.61 0.1 -0.3 0.2
+
+CALCULATED SOLVENT SHIFTS
+CPCM MODEL
+",
+    )
+    .replace("Program Version 6.1.1", "Program Version 5.0.4");
+    let file = parsed(&text);
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.rotatory_strength_1e40_cgs, Some(0.61));
+    assert_eq!(state.energy_ev, 4.0);
+    assert!(
+        file.warnings
+            .iter()
+            .any(|warning| warning.contains("linear-response energies"))
+    );
 }

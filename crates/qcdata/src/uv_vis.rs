@@ -102,10 +102,13 @@ impl Spectrum {
 /// absorptivity is 1.3062974×10⁸ · f/σ̃ · exp(−((ν̃−ν̃ᵢ)/σ̃)²).
 /// The prefactor gives f ≈ 4.319×10⁻⁹ ∫ε(ν̃)dν̃. Lorentzian bands use
 /// 1/(1+x²) in place of exp(−x²) and divide the prefactor by √π to
-/// conserve the same integrated area. The width converts linearly from eV
+/// conserve the same integrated area in wavenumber. The width converts linearly from eV
 /// to cm⁻¹, so the dimensionless offset can be computed directly in eV.
 ///
-/// A stick is included for each positive energy with a finite, nonnegative f.
+/// The wavelength plot samples ε(10⁷/λ). The ordinate remains molar
+/// absorptivity and no wavelength–wavenumber Jacobian is applied.
+///
+/// A stick is included for each positive energy with a finite, positive f.
 /// Its wavelength is computed from the energy, independently of the printing
 /// precision of the wavelength in the original output.
 pub fn broaden(
@@ -127,7 +130,7 @@ pub fn broaden(
             .filter_map(|(i, state)| {
                 let f = state
                     .oscillator_strength
-                    .filter(|&f| f.is_finite() && f >= 0.0)?;
+                    .filter(|&f| f.is_finite() && f > 0.0)?;
                 let wavelength = HC_EV_NM / state.energy_ev;
                 (state.energy_ev.is_finite() && wavelength.is_finite() && wavelength > 0.0)
                     .then_some((i, state.energy_ev, wavelength, f))

@@ -245,7 +245,7 @@ pub struct ExcitedStateSettings {
     pub n_states: u32,
     /// Use the Tamm–Dancoff approximation.
     pub tda: bool,
-    /// Request triplets from a closed-shell reference. ORCA also computes singlets.
+    /// Request both singlets and triplets from a closed-shell reference.
     pub triplets: bool,
     /// One-based ORCA roots for natural transition orbital output. Empty disables NTOs.
     pub nto_states: Vec<u32>,

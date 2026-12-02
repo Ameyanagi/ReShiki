@@ -5,7 +5,8 @@ use reshiki_qcdata::{ExcitationConfiguration, ExcitationDirection, ExcitedState}
 use super::excited::{finite, orbital};
 
 const ABSORPTION: &str = "ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS";
-const CIRCULAR_DICHROISM: &str = "CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS";
+const CD_LENGTH: &str = "CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS";
+const CD_VELOCITY: &str = "CD SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS";
 
 pub(super) fn is_state_section(line: &str) -> bool {
     line.starts_with("TD-DFT") && line.contains(" EXCITED STATES")
@@ -15,7 +16,8 @@ pub(super) fn is_state_section(line: &str) -> bool {
 enum Section {
     States(Option<u32>),
     Absorption,
-    CircularDichroism,
+    CdLength,
+    CdVelocity,
     Other,
 }
 
@@ -24,48 +26,43 @@ pub(super) fn read(lines: &[&str]) -> Vec<ExcitedState> {
     let mut section = Section::Other;
     let mut table_has_ev = false;
     let mut table_has_rows = false;
-    let mut manifold = None;
     for line in lines {
         let line = line.trim();
+        let spectrum = match line {
+            ABSORPTION => Some(Section::Absorption),
+            "CD SPECTRUM" | CD_LENGTH => Some(Section::CdLength),
+            CD_VELOCITY => Some(Section::CdVelocity),
+            _ => None,
+        };
         if is_state_section(line) {
-            manifold = if line.contains("(SINGLETS)") {
+            let manifold = if line.contains("(SINGLETS)") {
                 Some(1)
             } else if line.contains("(TRIPLETS)") {
                 Some(3)
             } else {
                 None
             };
-            // Singlets and triplets have independent root numbers. A new
-            // calculation at the same geometry starts a new set of manifolds.
+            // A new calculation at the same geometry starts a new set of
+            // manifolds. ORCA 6 numbers triplets after the singlet roots.
             if manifold != Some(3) || states.iter().any(|s| s.multiplicity == Some(3)) {
                 states.clear();
             }
             section = Section::States(manifold);
-        } else if line == ABSORPTION || line == CIRCULAR_DICHROISM {
-            section = if line == ABSORPTION {
-                Section::Absorption
-            } else {
-                Section::CircularDichroism
-            };
+        } else if let Some(spectrum) = spectrum {
+            section = spectrum;
             table_has_ev = false;
             table_has_rows = false;
         } else if let Some(root) = line.strip_prefix("NATURAL TRANSITION ORBITALS FOR STATE") {
             section = Section::Other;
-            if let Ok(index) = root.trim().parse::<u32>() {
-                // ORCA 6 prints the singlet NTOs after both manifolds and
-                // numbers the states across them. Also accept repeated root
-                // numbers when the immediately preceding manifold identifies it.
-                let unique = states
-                    .iter()
+            // ORCA 6 prints NTOs after both manifolds. When a legacy or
+            // restarted section repeats a root number, prefer the singlet.
+            if let Ok(index) = root.trim().parse::<u32>()
+                && let Some(state) = states
+                    .iter_mut()
                     .filter(|state| state.index == index)
-                    .take(2)
-                    .count()
-                    == 1;
-                if let Some(state) = states.iter_mut().find(|state| {
-                    state.index == index && (unique || state.multiplicity == manifold)
-                }) {
-                    state.has_nto = true;
-                }
+                    .min_by_key(|state| state.multiplicity != Some(1))
+            {
+                state.has_nto = true;
             }
         } else {
             match section {
@@ -78,7 +75,7 @@ pub(super) fn read(lines: &[&str]) -> Vec<ExcitedState> {
                         state.configurations.push(config);
                     }
                 }
-                Section::Absorption | Section::CircularDichroism => {
+                Section::Absorption | Section::CdLength | Section::CdVelocity => {
                     if line.split_whitespace().any(|word| word == "(eV)") {
                         table_has_ev = true;
                     } else if let Some(row) = SpectrumRow::parse(line, table_has_ev) {
@@ -139,6 +136,7 @@ fn state(line: &str, manifold: Option<u32>) -> Option<ExcitedState> {
         oscillator_strength: None,
         transition_dipole_e_bohr: None,
         rotatory_strength_1e40_cgs: None,
+        rotatory_strength_velocity_1e40_cgs: None,
         configurations: Vec::new(),
         has_nto: false,
     })
@@ -276,7 +274,8 @@ impl<'a> SpectrumRow<'a> {
                     });
                 }
             }
-            Section::CircularDichroism => state.rotatory_strength_1e40_cgs = Some(self.strength),
+            Section::CdLength => state.rotatory_strength_1e40_cgs = Some(self.strength),
+            Section::CdVelocity => state.rotatory_strength_velocity_1e40_cgs = Some(self.strength),
             _ => {}
         }
     }

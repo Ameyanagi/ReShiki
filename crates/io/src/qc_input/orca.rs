@@ -248,6 +248,8 @@ pub(super) fn write(
     }
 
     if settings.job == Job::ExcitedStates {
+        // Print the complete spectrum so the importer can verify Molden companions.
+        text.push_str("%output\n  Print[P_OrbEn] 2\nend\n");
         let options = &settings.excited_states;
         let _ = writeln!(
             text,

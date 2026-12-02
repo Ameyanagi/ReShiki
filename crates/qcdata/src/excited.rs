@@ -9,7 +9,7 @@ use crate::{Error, Spin};
 /// An electronic excited state reported by a quantum chemistry program.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExcitedState {
-    /// One-based root number within the program's manifold.
+    /// One-based root number as printed by the program.
     pub index: u32,
     /// Reported multiplicity and/or symmetry label (for example, `Singlet-A'`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22,7 +22,7 @@ pub struct ExcitedState {
     /// The vacuum wavelength in nm, when the excitation energy is positive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wavelength_nm: Option<f64>,
-    /// Dimensionless electric-dipole oscillator strength, if reported.
+    /// Dimensionless length-gauge electric-dipole oscillator strength, if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oscillator_strength: Option<f64>,
     /// Length-gauge transition electric dipole xyz in elementary charge times bohr.
@@ -31,6 +31,9 @@ pub struct ExcitedState {
     /// Length-gauge rotatory strength in units of 10⁻⁴⁰ cgs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotatory_strength_1e40_cgs: Option<f64>,
+    /// Velocity-gauge rotatory strength in units of 10⁻⁴⁰ cgs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotatory_strength_velocity_1e40_cgs: Option<f64>,
     /// Configuration contributions that passed the producer's printing threshold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub configurations: Vec<ExcitationConfiguration>,
@@ -79,7 +82,10 @@ pub struct ExcitationConfiguration {
     /// Signed amplitude, when printed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coefficient: Option<f64>,
-    /// Printed weight. With RPA this need not be the square of the amplitude.
+    /// ORCA's printed weight or Gaussian's squared amplitude (2c² for restricted
+    /// pairs, c² for spin-resolved pairs). This is the magnitude of an individual
+    /// contribution. RPA direction and the printing threshold affect its role
+    /// in the state's normalization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
 }
@@ -98,9 +104,13 @@ impl ExcitedState {
                 .iter()
                 .flatten()
                 .any(|x| !x.is_finite())
-            || self
-                .rotatory_strength_1e40_cgs
-                .is_some_and(|r| !r.is_finite())
+            || [
+                self.rotatory_strength_1e40_cgs,
+                self.rotatory_strength_velocity_1e40_cgs,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|r| !r.is_finite())
             || self.configurations.iter().any(|config| {
                 (config.coefficient.is_none() && config.weight.is_none())
                     || config.coefficient.is_some_and(|c| !c.is_finite())

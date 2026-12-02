@@ -335,7 +335,7 @@ fn excited_states_writers_have_program_specific_defaults() {
         ),
         (
             Program::Orca,
-            "# water\n! wB97X-D3 def2-TZVP\n%pal nprocs 8 end\n%maxcore 1536\n%tddft\n  NRoots 10\n  TDA false\nend",
+            "# water\n! wB97X-D3 def2-TZVP\n%pal nprocs 8 end\n%maxcore 1536\n%output\n  Print[P_OrbEn] 2\nend\n%tddft\n  NRoots 10\n  TDA false\nend",
         ),
     ] {
         let settings =
@@ -357,7 +357,7 @@ fn excited_states_writers_combined_with_solvation_and_metal_basis() {
     for (program, route, basis) in [
         (
             Program::Gaussian,
-            "#p wB97XD/GenECP TDA=(Triplets,NStates=3) SCRF=(SMD,Solvent=Water)",
+            "#p wB97XD/GenECP TDA=(50-50,NStates=3) SCRF=(SMD,Solvent=Water)",
             "Pd 0\nDef2SVP\n****",
         ),
         (

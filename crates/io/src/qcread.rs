@@ -392,7 +392,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
 
 /// Read an output and attach a matching, same-stem orbital file when available.
 /// The output supplies the calculation provenance, energy and excited states.
-/// A companion must describe the same atom order, geometry and electronic state.
+/// A companion must agree with the output's atom order, geometry, electronic
+/// state and orbital energies in each spin channel.
 pub fn read_with_companions(path: &std::path::Path, bytes: &[u8]) -> Result<QcFile, Error> {
     let mut file = read(&path.to_string_lossy(), bytes)?;
     match file.format {
