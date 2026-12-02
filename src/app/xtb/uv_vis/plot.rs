@@ -40,12 +40,21 @@ pub(crate) fn nice_step(span: f64, count: usize) -> f64 {
         .unwrap_or(10. * power)
 }
 
-/// Tick text with as many decimals as the step needs.
+/// Tick text with as many decimals as the step needs, or scientific
+/// notation ("2e−8") for steps below 0.001, so tiny strengths stay distinct.
 pub(crate) fn tick_text(value: f64, step: f64) -> String {
-    let decimals = (0..4)
-        .find(|&d| ((step * 10_f64.powi(d)).round() - step * 10_f64.powi(d)).abs() < 1e-6)
-        .unwrap_or(3) as usize;
-    format!("{value:.decimals$}")
+    let exponent = step.log10().floor();
+    // A 1, 2, 2.5 or 5 step needs one more digit than its exponent for 2.5.
+    let mantissa = step / 10_f64.powf(exponent);
+    let extra = usize::from((mantissa - mantissa.round()).abs() > 0.01);
+    if exponent >= -3. {
+        let decimals = (-exponent).max(0.) as usize + extra;
+        format!("{value:.decimals$}")
+    } else if value == 0. {
+        "0".into()
+    } else {
+        format!("{value:.extra$e}").replace('-', "−")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

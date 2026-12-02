@@ -165,9 +165,14 @@ fn hovering_a_stick_names_its_state_energy_strength_and_main_pair() {
     let bounds = Rectangle::with_size(Size::new(480., 190.));
     for band in 0..2 {
         let at = view::stick_point(&chart, band, bounds);
-        assert_eq!(view::picked(Arc::clone(&chart), bounds, at), Some(band));
+        assert_eq!(view::picked(&chart, bounds, at), Some(band));
         let off = iced::Point::new(at.x + 20., at.y);
-        assert_ne!(view::picked(Arc::clone(&chart), bounds, off), Some(band));
+        assert_ne!(view::picked(&chart, bounds, off), Some(band));
+        // The tick labels under the plot and the space far above a stick do not pick it.
+        let below = iced::Point::new(at.x, at.y + 12.);
+        assert_eq!(view::picked(&chart, bounds, below), None);
+        let above = iced::Point::new(at.x, 20.);
+        assert_eq!(view::picked(&chart, bounds, above), None);
     }
     let states = states();
     assert_eq!(state_name(&states, 0), "T1");
@@ -242,9 +247,9 @@ async fn copy_and_export_carry_the_plot_and_its_numbers() {
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
     let copied = table(&chart, &result.excited_states);
     let rows: Vec<_> = copied.lines().collect();
-    assert_eq!(rows[0], "State\tλ (nm)\tE (eV)\tε (M⁻¹ cm⁻¹)\tf");
+    assert_eq!(rows[0], "State\tλ (nm)\tE (eV)\tε (M⁻¹ cm⁻¹)\tf\tNote");
     assert!(rows[1].starts_with("S1\t177.1\t7.000\t"), "{}", rows[1]);
-    assert!(rows[2].starts_with("S2\t145.9\t8.500\t") && rows[2].ends_with("\t0.200"));
+    assert!(rows[2].starts_with("S2\t145.9\t8.500\t") && rows[2].ends_with("\t0.200\t"));
     assert_eq!(rows.len(), 3);
 
     let csv = exported(&mut app, "csv").await;
@@ -312,7 +317,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
         assert!(texts.contains(&title), "{title} in {texts:?}");
     }
     assert!(app.uv_figure_card().is_some());
-    assert!(matches!(link(&app.tab.doc, &figure), Link::Current));
+    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
     app.tab.doc.validate().unwrap();
     let saved = Document::from_json(&serde_json::to_vec(&app.tab.doc).unwrap()).unwrap();
     assert_eq!(
@@ -364,7 +369,13 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let (_, updated, _) = app.selected_uv_figure().unwrap();
     assert_eq!(updated.bands, [[7.0, 0.1], [8.5, 0.2]]);
     assert_eq!(updated.method, "PBE0");
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current));
+    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(
+        app.status
+            .starts_with("Updated the UV-Vis spectrum from axtb (PBE0)"),
+        "{}",
+        app.status
+    );
 
     // Removing the calculation leaves it Outdated with nothing to update from.
     app.tab.doc.science.results.clear();
@@ -421,4 +432,313 @@ async fn manual_reference_spectrum_png() {
     .await
     .unwrap();
     std::fs::write(&target, png.bytes).unwrap();
+}
+
+/// Group the placed spectrum with the molecule, as a user might.
+fn group_with_molecule(app: &mut App) -> Vec<u64> {
+    let mut members: Vec<_> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    members.extend(app.tab.selected.iter().copied());
+    let id = app.tab.doc.next_id();
+    app.tab.doc.groups.push(reshiki::grouping::Group {
+        id,
+        members: members.clone(),
+        integral: false,
+        layout: None,
+    });
+    members
+}
+
+#[test]
+fn property_edits_rebuild_only_the_spectrum_when_it_is_grouped_with_the_molecule() {
+    let mut app = opened();
+    let (id, _) = placed(&mut app);
+    let atoms = app.tab.doc.atoms.clone();
+    group_with_molecule(&mut app);
+    uv(&mut app, Action::Figure(id, FigureEdit::Energy(true)));
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.atoms, atoms);
+    let outer = app.tab.doc.groups.last().unwrap();
+    assert!(atoms.iter().all(|a| outer.members.contains(&a.id)));
+    assert!(app.selected_uv_figure().unwrap().1.energy_axis);
+    app.tab.doc.validate().unwrap();
+
+    // Without its own group, the figure is not edited at all.
+    let (curve, _, members) = app.selected_uv_figure().unwrap();
+    app.tab.doc.groups.retain(|g| g.members != members);
+    assert!(app.selected_uv_figure().is_none());
+    let before = app.tab.doc.clone();
+    uv(&mut app, Action::Figure(curve, FigureEdit::Energy(false)));
+    assert_eq!(app.tab.doc, before);
+    assert!(app.uv_figure_card().is_none());
+}
+
+#[test]
+fn a_line_added_to_the_spectrum_group_blocks_a_rebuild() {
+    let mut app = opened();
+    let (id, _) = placed(&mut app);
+    let (.., members) = app.selected_uv_figure().unwrap();
+    let line = app.tab.doc.next_id();
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            line,
+            GraphicKind::Line,
+            Point::new(0., -50.),
+            Point::new(40., -50.),
+            Default::default(),
+            reshiki::graphics::BracketSides::Both,
+            false,
+        ));
+    let group = app
+        .tab
+        .doc
+        .groups
+        .iter_mut()
+        .find(|g| g.members == members)
+        .unwrap();
+    group.members.push(line);
+    app.tab.selected.push(line);
+    let before = app.tab.doc.clone();
+    uv(
+        &mut app,
+        Action::Figure(id, FigureEdit::Shape(LineShape::Lorentzian)),
+    );
+    assert_eq!(app.tab.doc, before);
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "Ungroup what was added to the spectrum, then edit it"
+    );
+}
+
+fn rerun(app: &mut App, attachment: u64, method: &str, f: f64) {
+    let mut stored = app.tab.doc.science.results[0].clone();
+    let mut result = (*stored.result).clone();
+    result.provenance.method = Some(method.into());
+    result.excited_states[1].oscillator_strength = Some(f);
+    stored.result = Arc::new(result);
+    stored.attachment = attachment;
+    app.tab.doc.science.results.push(stored);
+}
+
+fn reselect(app: &mut App) -> u64 {
+    let curve = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find(|g| g.uv.is_some())
+        .unwrap()
+        .id;
+    let group = app
+        .tab
+        .doc
+        .groups
+        .iter()
+        .filter(|g| g.members.contains(&curve))
+        .min_by_key(|g| g.members.len())
+        .unwrap()
+        .members
+        .clone();
+    app.set_selection(group);
+    curve
+}
+
+#[test]
+fn update_finds_a_newer_result_of_the_same_atoms_under_another_attachment() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let own = app.tab.doc.science.results[0].attachment;
+    assert_eq!(figure.attachment, Some(own));
+    let mut reopened = app.tab.doc.science.attachment(own).unwrap().clone();
+    reopened.id = 99;
+    app.tab.doc.science.attachments.push(reopened);
+    rerun(&mut app, 99, "PBE0", 0.1);
+    let Link::Outdated(_, Some(newer)) = link(&app.tab.doc, &figure) else {
+        panic!("the reopened output outdates the figure");
+    };
+    assert_eq!(newer.attachment, 99);
+    let curve = reselect(&mut app);
+    uv(&mut app, Action::Figure(curve, FigureEdit::Update));
+    let (_, updated, _) = app.selected_uv_figure().unwrap();
+    assert_eq!(updated.attachment, Some(99));
+    assert_eq!(updated.method, "PBE0");
+    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(app.status.contains("from axtb (PBE0)"), "{}", app.status);
+
+    // With its own result gone, Update still finds the molecule's newest one.
+    let updated = updated.clone();
+    app.tab.doc.science.results.retain(|s| s.attachment != 99);
+    rerun(&mut app, own, "B3LYP", 0.15);
+    app.tab.doc.science.results.remove(0);
+    let Link::Outdated(why, Some(newer)) = link(&app.tab.doc, &updated) else {
+        panic!("a missing result offers the molecule's newest one");
+    };
+    assert_eq!(why, "Outdated · its calculation is not in this file");
+    assert_eq!(newer.result.provenance.method.as_deref(), Some("B3LYP"));
+}
+
+#[test]
+fn a_figure_follows_its_own_molecule_among_duplicates() {
+    let mut app = opened();
+    super::super::tests::duplicate_molecule(&mut app);
+    let [first, second] = [0, 1].map(|i| app.tab.doc.science.results[i].attachment);
+    app.tab.selected = app
+        .tab
+        .doc
+        .science
+        .attachment(first)
+        .unwrap()
+        .atoms
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    let (curve, figure) = placed(&mut app);
+    assert_eq!(figure.attachment, Some(first));
+    // A rerun of the copy leaves this figure current.
+    rerun(&mut app, second, "PBE0", 0.1);
+    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
+    // The same result again on its own molecule is not newer.
+    let again = app.tab.doc.science.results[0].clone();
+    app.tab.doc.science.results.push(again);
+    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
+    rerun(&mut app, first, "PBE0", 0.1);
+    rerun(&mut app, first, "PBE0", 0.1);
+    app.set_selection(app.tab.selected.clone());
+    uv(&mut app, Action::Figure(curve, FigureEdit::Update));
+    let (_, updated, _) = app.selected_uv_figure().unwrap();
+    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+}
+
+#[test]
+fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
+    let mut app = opened();
+    let (curve, figure) = placed(&mut app);
+    assert!(figure.auto_range);
+    assert_eq!((figure.from_nm, figure.to_nm), (120., 220.));
+    // The new strongest state, at 6 eV (207 nm), would sit near the edge.
+    let mut stored = app.tab.doc.science.results[0].clone();
+    let mut result = (*stored.result).clone();
+    result.provenance.method = Some("PBE0".into());
+    result.excited_states[1].energy_ev = 5.0;
+    result.excited_states[1].oscillator_strength = Some(0.9);
+    stored.result = Arc::new(result);
+    app.tab.doc.science.results.push(stored);
+    uv(&mut app, Action::Figure(curve, FigureEdit::Update));
+    let (curve, updated, _) = app.selected_uv_figure().unwrap();
+    assert!(updated.to_nm >= HC_EV_NM / 5.0, "{updated:?}");
+    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+
+    // A typed range is kept, with a warning when the strongest state leaves it.
+    uv(
+        &mut app,
+        Action::Figure(curve, FigureEdit::From("120".into())),
+    );
+    uv(
+        &mut app,
+        Action::Figure(curve, FigureEdit::To("200".into())),
+    );
+    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
+    let (curve, fixed, _) = app.selected_uv_figure().unwrap();
+    assert!(!fixed.auto_range);
+    assert_eq!((fixed.from_nm, fixed.to_nm), (120., 200.));
+    let Link::Current(Some(warning)) = link(&app.tab.doc, fixed) else {
+        panic!("the strongest state is off the plot");
+    };
+    assert_eq!(
+        warning,
+        "The strongest state (248 nm) is outside 120–200 nm"
+    );
+    assert!(app.uv_figure_card().is_some());
+    uv(
+        &mut app,
+        Action::Figure(curve, FigureEdit::To("130".into())),
+    );
+    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
+    assert!(app.error);
+    let (curve, ..) = app.selected_uv_figure().unwrap();
+    uv(&mut app, Action::Figure(curve, FigureEdit::Fit));
+    let (_, fitted, _) = app.selected_uv_figure().unwrap();
+    assert!(fitted.auto_range);
+    assert!(matches!(link(&app.tab.doc, fitted), Link::Current(None)));
+}
+
+#[test]
+fn tiny_strengths_get_distinct_tick_labels_everywhere() {
+    let figure = UvFigure {
+        bands: vec![[4.0, 1e-7]],
+        from_nm: 250.,
+        to_nm: 400.,
+        ..UvFigure::default()
+    };
+    let plot = Plot::new(&figure, 100);
+    let labels: Vec<_> = plot
+        .f
+        .ticks
+        .iter()
+        .map(|&v| plot::tick_text(v, plot.f.step))
+        .collect();
+    assert_eq!(labels.first().map(String::as_str), Some("0"));
+    let unique: std::collections::HashSet<_> = labels.iter().collect();
+    assert_eq!(unique.len(), labels.len(), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("e−8")), "{labels:?}");
+    assert_eq!(plot::tick_text(0.25, 0.05), "0.25");
+    assert_eq!(plot::tick_text(2.5, 2.5), "2.5");
+    assert_eq!(plot::tick_text(300., 50.), "300");
+    // The placed figure uses the same labels.
+    let placed = figure::spectrum(&Document::default(), &figure, Point::default());
+    for label in &labels {
+        assert!(
+            placed.annotations.iter().any(|a| &a.text == label),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn states_off_the_plot_are_noted_and_marked_in_the_table() {
+    let mut app = opened();
+    uv(&mut app, Action::From("160".into()));
+    uv(&mut app, Action::To("400".into()));
+    let chart = chart_of(&app);
+    assert_eq!(chart.off_plot, 1, "S2 at 146 nm");
+    let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
+    let copied = table(&chart, &result.excited_states);
+    assert!(
+        copied
+            .lines()
+            .nth(2)
+            .unwrap()
+            .ends_with("\toutside the plot")
+    );
+    let _ = app.view();
+}
+
+#[test]
+fn clicking_a_degenerate_stick_again_steps_through_its_states() {
+    let mut app = opened();
+    let mut states = states();
+    states.push(state(3, 1, 8.5, Some(0.18), &[(3, 5, 0.9)]));
+    with_states(&mut app, states, "CAM-B3LYP");
+    let chart = chart_of(&app);
+    assert_eq!(chart.states, [1, 2, 3]);
+    assert_eq!(view::clicked(&chart, None, 1), Some(2));
+    assert_eq!(view::clicked(&chart, Some(2), 1), Some(3));
+    assert_eq!(view::clicked(&chart, Some(3), 2), Some(2));
+    assert_eq!(view::clicked(&chart, Some(1), 0), Some(1));
+}
+
+#[test]
+fn chemdraw_saves_name_the_lost_figure_settings() {
+    let mut app = opened();
+    placed(&mut app);
+    let lost: Vec<_> = crate::app::files::figure_settings_lost("cdxml", &app.tab.doc).collect();
+    assert_eq!(lost, ["UV-Vis figure settings"]);
+    assert_eq!(
+        crate::app::files::figure_settings_lost("mol", &app.tab.doc).count(),
+        0
+    );
+    assert_eq!(app.tab.doc.file_version(), reshiki::document::UV_FIGURES);
 }

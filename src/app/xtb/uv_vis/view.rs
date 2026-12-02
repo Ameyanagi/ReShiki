@@ -152,6 +152,20 @@ impl App {
         if let Some(error) = chart.range_error {
             controls = controls.push(line(error, Tone::Error));
         }
+        if chart.off_plot > 0 {
+            let states = if chart.off_plot == 1 {
+                "state"
+            } else {
+                "states"
+            };
+            controls = controls.push(line(
+                format!(
+                    "{} {states} outside the plotted range · listed in Copy",
+                    chart.off_plot
+                ),
+                Tone::Warning,
+            ));
+        }
         controls
             .push(
                 row![
@@ -192,21 +206,35 @@ impl App {
             .into()
     }
 
-    /// The selected placed figure's link, axis and band shape.
+    /// The selected placed figure's link, axis, band shape and range.
     pub(in crate::app) fn uv_figure_card(&self) -> Option<Element<'_, Message>> {
         let (id, figure, _) = self.selected_uv_figure()?;
         let edit = move |edit| send(Action::Figure(id, edit));
-        let link = match super::link(&self.tab.doc, figure) {
-            Link::Current => row![text("Linked to the calculation").size(11)],
-            Link::Outdated(why, newer) => row![
-                text(why).size(11).width(Length::Fill),
-                accessible_command("uv-figure-update", "Update from the calculation", "Update")
-                    .padding([3, 8])
-                    .on_press_maybe(newer.map(|_| edit(FigureEdit::Update))),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        };
+        let mut link = Column::new().spacing(4);
+        match super::link(&self.tab.doc, figure) {
+            Link::Current(warning) => {
+                link = link.push(text("Linked to the calculation").size(11));
+                if let Some(warning) = warning {
+                    link = link.push(line(warning, Tone::Warning));
+                }
+            }
+            Link::Outdated(why, newer) => {
+                link = link.push(
+                    row![
+                        text(why).size(11).width(Length::Fill),
+                        accessible_command(
+                            "uv-figure-update",
+                            "Update from the calculation",
+                            "Update"
+                        )
+                        .padding([3, 8])
+                        .on_press_maybe(newer.map(|_| edit(FigureEdit::Update))),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
         let segment = |id: &'static str, name: &'static str, active: bool, value| {
             reshiki::accessibility::button(id, name, text(name).size(12))
                 .padding([3, 8])
@@ -214,6 +242,39 @@ impl App {
                 .style(control(active))
                 .on_press(edit(value))
         };
+        let (from, to) = self.uv_card_fields(id, figure);
+        let field = |key: &'static str,
+                     name: &'static str,
+                     value: String,
+                     make: fn(String) -> FigureEdit| {
+            reshiki::accessibility::text_input(key, name, "", &value)
+                .on_input(move |v| edit(make(v)))
+                .on_submit(edit(FigureEdit::Range))
+                .size(12)
+                .padding(3)
+                .width(52)
+        };
+        let range = row![
+            text("From").size(11),
+            field(
+                "uv-figure-from",
+                "From wavelength (nm)",
+                from,
+                FigureEdit::From
+            ),
+            text("to").size(11),
+            field("uv-figure-to", "To wavelength (nm)", to, FigureEdit::To),
+            text("nm").size(11).style(muted_text),
+            accessible_command("uv-figure-apply", "Apply the range", "Apply")
+                .padding([3, 8])
+                .on_press(edit(FigureEdit::Range)),
+            accessible_command("uv-figure-fit", "Fit the range to the transitions", "Fit")
+                .padding([3, 8])
+                .on_press_maybe((!figure.auto_range).then(|| edit(FigureEdit::Fit))),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .wrap();
         Some(
             column![
                 section("UV-Vis spectrum"),
@@ -246,12 +307,10 @@ impl App {
                 ]
                 .spacing(4)
                 .wrap(),
-                text(format!(
-                    "{:.0}–{:.0} nm · width {:.2} eV",
-                    figure.from_nm, figure.to_nm, figure.width_ev
-                ))
-                .size(11)
-                .style(muted_text),
+                range,
+                text(format!("Width {:.2} eV", figure.width_ev))
+                    .size(11)
+                    .style(muted_text),
             ]
             .spacing(8)
             .into(),
@@ -365,17 +424,54 @@ impl ChartView {
         plot.x + plot.width * self.chart.plot.fraction(value) as f32
     }
 
-    /// The band nearest `point` horizontally, within the pick distance.
+    /// The band whose stick is nearest `point`: inside the plot, within the
+    /// pick distance of the stick and no higher than just above its tip.
     pub(super) fn stick_at(&self, bounds: Rectangle, point: Point) -> Option<usize> {
         let plot = Self::plot(bounds);
-        self.chart
-            .plot
-            .sticks
+        if !plot.contains(point) {
+            return None;
+        }
+        let data = &self.chart.plot;
+        let base = plot.y + plot.height;
+        data.sticks
             .iter()
+            .filter(|&&(_, f, _)| {
+                let tip = base - plot.height * data.f_fraction(f).clamp(0., 1.) as f32;
+                point.y >= tip - PICK_PX
+            })
             .map(|&(value, _, band)| ((self.x(value, plot) - point.x).abs(), band))
             .filter(|&(distance, _)| distance <= PICK_PX)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, band)| band)
+    }
+
+    /// The bands drawn at the same position as `band`, such as degenerate states.
+    fn stack(&self, band: usize) -> Vec<usize> {
+        let data = &self.chart.plot;
+        let Some(&(at, ..)) = data.sticks.iter().find(|s| s.2 == band) else {
+            return vec![];
+        };
+        let tolerance = (data.hi - data.lo) * 1e-3;
+        data.sticks
+            .iter()
+            .filter(|s| (s.0 - at).abs() <= tolerance)
+            .map(|s| s.2)
+            .collect()
+    }
+
+    /// The state a click on `band` chooses: the next of its stack after the
+    /// chosen one, so clicking again steps through degenerate states.
+    pub(super) fn clicked(&self, band: usize) -> Option<usize> {
+        let states: Vec<_> = self
+            .stack(band)
+            .into_iter()
+            .filter_map(|b| self.chart.states.get(b).copied())
+            .collect();
+        let next = self
+            .selected
+            .and_then(|chosen| states.iter().position(|&s| s == chosen))
+            .map_or(0, |i| (i + 1) % states.len());
+        states.get(next).copied()
     }
 }
 
@@ -404,7 +500,7 @@ impl canvas::Program<Message> for ChartView {
                 None
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                let state = *self.chart.states.get(band?)?;
+                let state = self.clicked(band?)?;
                 Some(canvas::Action::publish(send(Action::Select(state))).and_capture())
             }
             _ => None,
@@ -557,15 +653,23 @@ impl canvas::Program<Message> for ChartView {
             }),
             canvas::Stroke::default().with_color(ink).with_width(1.4),
         );
-        if let Some(summary) = hovered
-            .or(selected_band)
-            .and_then(|band| self.chart.summaries.get(band))
-        {
+        // Degenerate states share a stick: the hover lists each of them.
+        let shown = hovered.or(selected_band).map(|band| {
+            if hovered.is_some() {
+                self.stack(band)
+            } else {
+                vec![band]
+            }
+        });
+        for (line, band) in shown.into_iter().flatten().enumerate() {
+            let Some(summary) = self.chart.summaries.get(band) else {
+                continue;
+            };
             frame.fill_text(canvas::Text {
                 max_width: (plot.width - 8.).max(1.),
                 ..small(
                     summary.clone(),
-                    Point::new(plot.x + 4., plot.y + 8.),
+                    Point::new(plot.x + 4., plot.y + 8. + 12. * line as f32),
                     accent,
                     Align::Left,
                 )
@@ -576,27 +680,31 @@ impl canvas::Program<Message> for ChartView {
 }
 
 #[cfg(test)]
-pub(super) fn picked(chart: Arc<Chart>, bounds: Rectangle, point: Point) -> Option<usize> {
+pub(super) fn picked(chart: &Arc<Chart>, bounds: Rectangle, point: Point) -> Option<usize> {
     ChartView {
-        chart,
+        chart: Arc::clone(chart),
         selected: None,
     }
     .stick_at(bounds, point)
 }
 
 #[cfg(test)]
-pub(super) fn stick_point(chart: &Chart, band: usize, bounds: Rectangle) -> Point {
+pub(super) fn clicked(chart: &Arc<Chart>, selected: Option<usize>, band: usize) -> Option<usize> {
+    ChartView {
+        chart: Arc::clone(chart),
+        selected,
+    }
+    .clicked(band)
+}
+
+/// Just above the baseline at the stick, inside the plot.
+#[cfg(test)]
+pub(super) fn stick_point(chart: &Arc<Chart>, band: usize, bounds: Rectangle) -> Point {
     let view = ChartView {
-        chart: Arc::new(Chart {
-            figure: chart.figure.clone(),
-            plot: chart.plot.clone(),
-            states: chart.states.clone(),
-            summaries: chart.summaries.clone(),
-            range_error: None,
-        }),
+        chart: Arc::clone(chart),
         selected: None,
     };
     let plot = ChartView::plot(bounds);
     let value = chart.plot.sticks.iter().find(|s| s.2 == band).unwrap().0;
-    Point::new(view.x(value, plot), plot.center_y())
+    Point::new(view.x(value, plot), plot.y + plot.height - 2.)
 }

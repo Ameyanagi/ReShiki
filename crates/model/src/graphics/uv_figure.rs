@@ -15,6 +15,10 @@ pub struct UvFigure {
     pub method: String,
     /// The result key of the calculation, for the Outdated check.
     pub result: String,
+    /// The molecule's attachment the result belongs to: duplicated molecules
+    /// share result keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<u64>,
     /// Excitation energies in eV and oscillator strengths of the plotted transitions.
     pub bands: Vec<[f64; 2]>,
     pub shape: LineShape,
@@ -23,6 +27,9 @@ pub struct UvFigure {
     /// The short- and long-wavelength ends of the plot in nm.
     pub from_nm: f64,
     pub to_nm: f64,
+    /// The range was fitted to the transitions, so Update fits it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_range: bool,
     /// Energy (eV) on the x axis instead of wavelength.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub energy_axis: bool,
@@ -34,11 +41,13 @@ impl Default for UvFigure {
             name: String::new(),
             method: String::new(),
             result: String::new(),
+            attachment: None,
             bands: Vec::new(),
             shape: LineShape::Gaussian,
             width_ev: 0.4,
             from_nm: 200.,
             to_nm: 600.,
+            auto_range: true,
             energy_axis: false,
         }
     }
@@ -92,11 +101,13 @@ struct UvFigureFields {
     name: String,
     method: String,
     result: String,
+    attachment: Option<u64>,
     bands: Vec<[f64; 2]>,
     shape: LineShape,
     width_ev: f64,
     from_nm: f64,
     to_nm: f64,
+    auto_range: bool,
     energy_axis: bool,
 }
 
@@ -106,22 +117,27 @@ impl Default for UvFigureFields {
             name,
             method,
             result,
+            attachment,
             bands,
             shape,
             width_ev,
             from_nm,
             to_nm,
+            auto_range: _,
             energy_axis,
         } = UvFigure::default();
+        // A stored figure without the flag kept the range it was given.
         Self {
             name,
             method,
             result,
+            attachment,
             bands,
             shape,
             width_ev,
             from_nm,
             to_nm,
+            auto_range: false,
             energy_axis,
         }
     }
@@ -162,11 +178,13 @@ impl TryFrom<UvFigureFields> for UvFigure {
             name: fields.name,
             method: fields.method,
             result: fields.result,
+            attachment: fields.attachment,
             bands: fields.bands,
             shape: fields.shape,
             width_ev: fields.width_ev,
             from_nm: fields.from_nm,
             to_nm: fields.to_nm,
+            auto_range: fields.auto_range,
             energy_axis: fields.energy_axis,
         })
     }
@@ -195,10 +213,17 @@ mod tests {
             ..UvFigure::default()
         }));
         graphic.validate().unwrap();
+        let doc = crate::document::Document {
+            graphics: vec![graphic.clone()],
+            ..Default::default()
+        };
+        assert_eq!(doc.file_version(), crate::document::UV_FIGURES);
         let value = serde_json::to_value(&graphic).unwrap();
         assert_eq!(value["uv"]["bands"], serde_json::json!([[4.2, 0.12]]));
         assert_eq!(value["uv"]["shape"], "gaussian");
         assert!(value["uv"].get("energy_axis").is_none());
+        assert_eq!(value["uv"]["auto_range"], true);
+        assert!(value["uv"].get("attachment").is_none());
         assert_eq!(serde_json::from_value::<Graphic>(value).unwrap(), graphic);
         graphic.kind = GraphicKind::Line;
         assert_eq!(

@@ -385,6 +385,8 @@ pub const SCHEME_PROFILE_LINKS: u32 = 44;
 /// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
+/// UV–visible spectrum figures linked to their calculation.
+pub const UV_FIGURES: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -449,7 +451,8 @@ pub const MAP_PINS: u32 = 46;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-pub const VERSION: u32 = MAP_PINS;
+/// | 47 | UV–visible spectrum figures linked to their calculation. |
+pub const VERSION: u32 = UV_FIGURES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -815,7 +818,9 @@ impl Document {
     /// Use the newest feature floor needed by the drawing's saved fields.
     pub fn file_version(&self) -> u32 {
         use crate::graphics::{GraphicKind, LinePattern};
-        let pin_floor = if self
+        let pin_floor = if self.graphics.iter().any(|g| g.uv.is_some()) {
+            UV_FIGURES
+        } else if self
             .atoms
             .iter()
             .any(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)

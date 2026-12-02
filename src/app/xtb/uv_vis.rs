@@ -11,8 +11,8 @@ use reshiki::graphics::{GraphicKind, LineShape, UvFigure};
 use reshiki::orbital_levels::{self, Column};
 use reshiki::qcdata::uv_vis::{Broadening, HC_EV_NM};
 use reshiki::qcdata::{CalcResult, ExcitationConfiguration, ExcitationDirection, ExcitedState};
-use reshiki::qcdata::{OrbitalRef, Spin};
-use reshiki::science::{self, Freshness};
+use reshiki::qcdata::{OrbitalRef, Source, Spin};
+use reshiki::science::{self, Freshness, Stored};
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
@@ -57,12 +57,18 @@ pub(crate) enum Action {
     Figure(u64, FigureEdit),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FigureEdit {
     Energy(bool),
     Shape(LineShape),
     /// Rebuild from the newest calculation of the same molecule.
     Update,
+    /// The range fields, as typed, and Apply.
+    From(String),
+    To(String),
+    Range,
+    /// Fit the range to the transitions again.
+    Fit,
 }
 
 /// One document's chart settings and chosen state.
@@ -75,6 +81,8 @@ pub(crate) struct State {
     pub from: String,
     pub to: String,
     pub selected: Option<usize>,
+    /// A placed figure's range fields as typed: its curve ID, From and To.
+    pub card: (u64, String, String),
     chart: RefCell<Option<(Key, Arc<Chart>)>>,
 }
 
@@ -87,6 +95,7 @@ impl Default for State {
             from: String::new(),
             to: String::new(),
             selected: None,
+            card: (0, String::new(), String::new()),
             chart: RefCell::new(None),
         }
     }
@@ -122,6 +131,8 @@ pub(crate) struct Chart {
     pub summaries: Vec<String>,
     /// Why the typed range is not used, if it is not.
     pub range_error: Option<&'static str>,
+    /// Bands of at least 1% of the strongest that the range leaves out.
+    pub off_plot: usize,
 }
 
 const RANGE_ERROR: &str = "Use 50–2000 nm with To at least 20 nm above From.";
@@ -159,16 +170,17 @@ impl State {
         figure.width_ev = f64::from(self.width);
         figure.energy_axis = self.energy;
         let range = self.range();
-        (figure.from_nm, figure.to_nm) = range
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| auto_range(&figure.bands, figure.width_ev));
+        let typed = range.ok().flatten();
+        figure.auto_range = typed.is_none();
+        (figure.from_nm, figure.to_nm) =
+            typed.unwrap_or_else(|| auto_range(&figure.bands, figure.width_ev));
         let summaries = states
             .iter()
             .map(|&i| summary(&result.excited_states, i, columns))
             .collect();
         let chart = Arc::new(Chart {
             plot: Plot::new(&figure, CHART_SAMPLES),
+            off_plot: off_plot(&figure).count(),
             figure,
             states,
             summaries,
@@ -222,6 +234,34 @@ pub(crate) fn auto_range(bands: &[[f64; 2]], width_ev: f64) -> (f64, f64) {
     let from = ((short / step).floor() * step).clamp(*nm_range.start(), nm_range.end() - 20.);
     let to = ((long / step).ceil() * step).clamp(from + 20., *nm_range.end());
     (from, to)
+}
+
+/// The bands of at least 1% of the strongest outside the figure's range.
+fn off_plot(figure: &UvFigure) -> impl Iterator<Item = usize> + '_ {
+    let strongest = figure.bands.iter().map(|b| b[1]).fold(0., f64::max);
+    figure
+        .bands
+        .iter()
+        .enumerate()
+        .filter(move |(_, b)| b[1] >= strongest * 0.01 && !in_range(figure, b[0]))
+        .map(|(i, _)| i)
+}
+
+fn in_range(figure: &UvFigure, energy_ev: f64) -> bool {
+    (figure.from_nm..=figure.to_nm).contains(&(HC_EV_NM / energy_ev))
+}
+
+/// A warning when the strongest band is outside the figure's range.
+pub(crate) fn range_warning(figure: &UvFigure) -> Option<String> {
+    let strongest = figure.bands.iter().max_by(|a, b| a[1].total_cmp(&b[1]))?;
+    (!in_range(figure, strongest[0])).then(|| {
+        format!(
+            "The strongest state ({:.0} nm) is outside {:.0}–{:.0} nm",
+            HC_EV_NM / strongest[0],
+            figure.from_nm,
+            figure.to_nm
+        )
+    })
 }
 
 /// "S3", "T1" or "State 4": numbered within its multiplicity, in list order.
@@ -333,7 +373,7 @@ fn columns(result: &CalcResult) -> Vec<Column> {
 
 /// Tab-separated rows for spreadsheets: one per plotted transition, with ε at its center.
 pub(crate) fn table(chart: &Chart, states: &[ExcitedState]) -> String {
-    let mut text = String::from("State\tλ (nm)\tE (eV)\tε (M⁻¹ cm⁻¹)\tf\n");
+    let mut text = String::from("State\tλ (nm)\tE (eV)\tε (M⁻¹ cm⁻¹)\tf\tNote\n");
     if let Ok(spectrum) = chart.plot.spectrum(&chart.figure) {
         for stick in &spectrum.sticks {
             let state = chart
@@ -342,8 +382,13 @@ pub(crate) fn table(chart: &Chart, states: &[ExcitedState]) -> String {
                 .copied()
                 .unwrap_or(stick.state);
             let point = stick.point;
+            let note = if in_range(&chart.figure, point.energy_ev) {
+                ""
+            } else {
+                "outside the plot"
+            };
             text.push_str(&format!(
-                "{}\t{:.1}\t{:.3}\t{:.0}\t{}\n",
+                "{}\t{:.1}\t{:.3}\t{:.0}\t{}\t{note}\n",
                 state_name(states, state),
                 point.wavelength_nm,
                 point.energy_ev,
@@ -355,30 +400,71 @@ pub(crate) fn table(chart: &Chart, states: &[ExcitedState]) -> String {
     text
 }
 
-/// Whether a placed figure still shows its calculation, and the newer result to update from.
+/// A result to update a placed figure from, and its molecule's attachment.
+pub(crate) struct Update {
+    pub result: Arc<CalcResult>,
+    pub attachment: u64,
+}
+
+/// Whether a placed figure still shows its calculation (with a warning when
+/// its strongest state is off the plot), and the result to update from.
 pub(crate) enum Link {
-    Current,
-    Outdated(&'static str, Option<Arc<CalcResult>>),
+    Current(Option<String>),
+    Outdated(&'static str, Option<Update>),
+}
+
+/// The drawing atoms of an attachment.
+fn molecule(doc: &Document, attachment: u64) -> Vec<u64> {
+    doc.science
+        .attachment(attachment)
+        .map(|a| a.atoms.iter().flatten().copied().collect())
+        .unwrap_or_default()
+}
+
+/// The newest result with excited states on any attachment of these atoms,
+/// from position `after` on: a reopened output gets another attachment.
+fn newest_for<'a>(doc: &'a Document, atoms: &[u64], after: usize) -> Option<&'a Stored> {
+    doc.science.results.iter().skip(after).rev().find(|s| {
+        !s.result.excited_states.is_empty()
+            && molecule(doc, s.attachment)
+                .iter()
+                .any(|a| atoms.contains(a))
+    })
+}
+
+fn update(stored: &Stored) -> Update {
+    Update {
+        result: Arc::clone(&stored.result),
+        attachment: stored.attachment,
+    }
 }
 
 pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
     let results = &doc.science.results;
-    let Some((index, stored)) = results
+    let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
+    // Its own molecule first: duplicated molecules share result keys. Pasting
+    // renumbers attachments, so a key on another attachment still counts.
+    let own = results
         .iter()
         .enumerate()
-        .find(|(_, stored)| science::result_key(&stored.result) == figure.result)
-    else {
-        return Link::Outdated("Outdated · its calculation is not in this file", None);
-    };
-    if let Some(newer) = results
-        .iter()
-        .skip(index + 1)
         .rev()
-        .find(|s| s.attachment == stored.attachment && !s.result.excited_states.is_empty())
-    {
+        .find(|(_, s)| keyed(s) && figure.attachment.is_none_or(|a| s.attachment == a))
+        .or_else(|| results.iter().enumerate().rev().find(|(_, s)| keyed(s)));
+    let Some((index, stored)) = own else {
+        let atoms = figure
+            .attachment
+            .map(|a| molecule(doc, a))
+            .unwrap_or_default();
+        return Link::Outdated(
+            "Outdated · its calculation is not in this file",
+            newest_for(doc, &atoms, 0).map(update),
+        );
+    };
+    let atoms = molecule(doc, stored.attachment);
+    if let Some(newer) = newest_for(doc, &atoms, index + 1).filter(|s| !keyed(s)) {
         return Link::Outdated(
             "Outdated · the molecule has a newer calculation",
-            Some(Arc::clone(&newer.result)),
+            Some(update(newer)),
         );
     }
     if doc
@@ -392,12 +478,21 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
         );
     }
     if bands(&stored.result).0.bands != figure.bands {
-        return Link::Outdated(
-            "Outdated · the calculation changed",
-            Some(Arc::clone(&stored.result)),
-        );
+        return Link::Outdated("Outdated · the calculation changed", Some(update(stored)));
     }
-    Link::Current
+    Link::Current(range_warning(figure))
+}
+
+/// "water.out (CAM-B3LYP/def2-TZVP)" or "xTB (GFN2-xTB)".
+fn describe(result: &CalcResult) -> String {
+    let source = match &result.provenance.source {
+        Source::Imported { file_name, .. } => file_name.clone(),
+        Source::Calculated { .. } => result.provenance.program.clone(),
+    };
+    match method(result) {
+        level if level.is_empty() => source,
+        level => format!("{source} ({level})"),
+    }
 }
 
 impl App {
@@ -420,6 +515,7 @@ impl App {
                 .map_or(name.clone(), |stem| stem.to_string_lossy().into_owned())
         });
         figure.method = method(&shown.stored.result);
+        figure.attachment = Some(shown.stored.attachment);
         figure.trim_text();
         Some((shown, figure))
     }
@@ -626,7 +722,9 @@ impl App {
         );
     }
 
-    /// The selected placed figure: its curve ID, parameters and group members.
+    /// The selected placed figure: its curve ID, parameters and the members of
+    /// its own group. A group that also holds other kinds of objects (such as
+    /// the molecule) is not the figure's, so nothing outside it is rebuilt.
     pub(in crate::app) fn selected_uv_figure(&self) -> Option<(u64, &UvFigure, Vec<u64>)> {
         let doc = &self.tab.doc;
         doc.graphics.iter().find_map(|graphic| {
@@ -639,7 +737,26 @@ impl App {
                 .iter()
                 .filter(|group| group.members.contains(&graphic.id))
                 .min_by_key(|group| group.members.len())?;
-            Some((graphic.id, figure, group.members.clone()))
+            let owned = |id: &u64| {
+                doc.annotations.iter().any(|a| a.id == *id)
+                    || doc.graphics.iter().any(|g| {
+                        g.id == *id
+                            && matches!(g.kind, GraphicKind::Line | GraphicKind::Path)
+                            && (g.id == graphic.id || (g.uv.is_none() && g.ir.is_none()))
+                            && g.panel.is_none()
+                            && g.table.is_none()
+                            && g.tlc.is_none()
+                            && g.piece.is_none()
+                            && g.leader.is_none()
+                            && g.heads.is_none()
+                            && g.text.is_none()
+                    })
+            };
+            group
+                .members
+                .iter()
+                .all(owned)
+                .then(|| (graphic.id, figure, group.members.clone()))
         })
     }
 
@@ -650,30 +767,96 @@ impl App {
         if curve != id {
             return;
         }
+        let stored = stored.clone();
+        // Lines or text added to the figure's group would be lost in a rebuild.
+        if figure::spectrum(&self.tab.doc, &stored, Point::default())
+            .group
+            .members
+            .len()
+            != members.len()
+        {
+            self.status = "Ungroup what was added to the spectrum, then edit it".into();
+            self.error = true;
+            return;
+        }
         let mut figure = stored.clone();
+        let mut from = None;
         match edit {
             FigureEdit::Energy(on) => figure.energy_axis = on,
             FigureEdit::Shape(shape) => figure.shape = shape,
+            FigureEdit::From(text) => {
+                let to = self.uv_card_fields(id, &figure).1;
+                self.tab.xtb.uv_vis.card = (id, text, to);
+                return;
+            }
+            FigureEdit::To(text) => {
+                let from = self.uv_card_fields(id, &figure).0;
+                self.tab.xtb.uv_vis.card = (id, from, text);
+                return;
+            }
+            FigureEdit::Range => {
+                let (low, high) = self.uv_card_fields(id, &figure);
+                match (low.trim().parse(), high.trim().parse()) {
+                    (Ok(low), Ok(high)) if UvFigure::valid_range(low, high) => {
+                        (figure.from_nm, figure.to_nm) = (low, high);
+                        figure.auto_range = false;
+                    }
+                    _ => {
+                        self.status = RANGE_ERROR.into();
+                        self.error = true;
+                        return;
+                    }
+                }
+            }
+            FigureEdit::Fit => {
+                figure.auto_range = true;
+                (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
+            }
             FigureEdit::Update => {
-                let Link::Outdated(_, Some(result)) = link(&self.tab.doc, &figure) else {
+                let Link::Outdated(_, Some(newer)) = link(&self.tab.doc, &figure) else {
                     return;
                 };
-                let (fresh, _) = bands(&result);
+                let (fresh, _) = bands(&newer.result);
                 (figure.result, figure.bands) = (fresh.result, fresh.bands);
-                figure.method = method(&result);
+                figure.attachment = Some(newer.attachment);
+                figure.method = method(&newer.result);
                 figure.trim_text();
+                if figure.auto_range {
+                    (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
+                }
+                from = Some(describe(&newer.result));
             }
         }
-        if figure == *stored {
+        self.tab.xtb.uv_vis.card.0 = 0;
+        if figure == stored {
             return;
         }
         self.rebuild_uv_figure(&members, &figure);
-        if matches!(edit, FigureEdit::Update) && !self.error {
-            self.status = "Updated the UV-Vis spectrum · ⌘Z undoes".into();
+        if self.error {
+            return;
+        }
+        if let Some(from) = from {
+            self.status = format!("Updated the UV-Vis spectrum from {from} · ⌘Z undoes");
+        }
+        if let Some(warning) = range_warning(&figure) {
+            self.status = format!("{} · {warning}", self.status);
         }
     }
 
-    /// Replace the figure's objects in place, keeping its group and position.
+    /// The range fields as typed for this figure, or its stored range.
+    pub(in crate::app) fn uv_card_fields(&self, id: u64, figure: &UvFigure) -> (String, String) {
+        let (curve, from, to) = &self.tab.xtb.uv_vis.card;
+        if *curve == id {
+            (from.clone(), to.clone())
+        } else {
+            (
+                format!("{:.0}", figure.from_nm),
+                format!("{:.0}", figure.to_nm),
+            )
+        }
+    }
+
+    /// Replace the figure's own objects in place, keeping its groups and position.
     fn rebuild_uv_figure(&mut self, members: &[u64], figure: &UvFigure) {
         let doc = &self.tab.doc;
         let Some((at, _)) = reshiki::scene::selection_bounds(doc, members) else {
