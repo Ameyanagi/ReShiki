@@ -42,6 +42,7 @@ pub(crate) enum Action {
     Select(Option<usize>),
     /// Keep the selected track highlighted for comparison, or release the pin.
     Pin,
+    Unpin,
     Place,
     Export(&'static str),
 }
@@ -373,6 +374,8 @@ pub(crate) struct Chart {
     /// IRC frame coordinates a click can seek to; empty without frames.
     pub frames: Vec<f64>,
     pub stale: bool,
+    /// Whether the window is HOMO−4 … LUMO+4.
+    pub frontier: bool,
 }
 
 #[derive(Default)]
@@ -832,14 +835,18 @@ impl canvas::Program<Message> for Chart {
 }
 
 impl App {
-    /// The shown result and its path.
-    fn xtb_orbital_path(&self) -> Option<(Arc<CalcResult>, &IrcPath)> {
+    /// The shown result, its attachment and its path.
+    fn xtb_orbital_path(&self) -> Option<(Arc<CalcResult>, u64, &IrcPath)> {
         let stored = self.xtb_shown()?.stored;
-        Some((stored.result.clone(), irc::saved(&stored.result)?))
+        Some((
+            stored.result.clone(),
+            stored.attachment,
+            irc::saved(&stored.result)?,
+        ))
     }
 
     pub(super) fn xtb_orbital_diagram_action(&mut self, action: Action) -> Task {
-        let Some((result, path)) = self.xtb_orbital_path() else {
+        let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
         let Some(plot) = Plot::new(path) else {
@@ -864,9 +871,10 @@ impl App {
                     view.selected.take()
                 };
             }
+            Action::Unpin => {}
             Action::Place => {
                 self.tab.xtb.orbital_diagram = view.clone();
-                self.xtb_place_orbital_diagram(&result, &plot, &view);
+                self.xtb_place_orbital_diagram(&result, attachment, &plot, &view);
                 return iced::Task::none();
             }
             Action::Export(format) => {
@@ -902,6 +910,7 @@ impl App {
                 vec![]
             },
             stale,
+            frontier: view.range.is_some(),
             plot,
         };
         Some((chart, view))
@@ -1020,7 +1029,13 @@ impl App {
 type Task = iced::Task<Message>;
 
 impl App {
-    fn xtb_place_orbital_diagram(&mut self, result: &CalcResult, plot: &Plot, view: &View) {
+    fn xtb_place_orbital_diagram(
+        &mut self,
+        result: &CalcResult,
+        attachment: u64,
+        plot: &Plot,
+        view: &View,
+    ) {
         let doc = &self.tab.doc;
         // Below everything already drawn, aligned with its left edge.
         let at = reshiki::scene::selection_bounds(doc, &doc.all_ids()).map_or(
@@ -1029,7 +1044,13 @@ impl App {
                 reshiki::document::Point::new(lo.x, hi.y + doc.drawing_style.bond_length_world)
             },
         );
-        let figure = figure::build(doc, plot, view, reshiki::science::result_key(result), at);
+        let figure = figure::build(
+            doc,
+            plot,
+            view,
+            (reshiki::science::result_key(result), attachment),
+            at,
+        );
         let before = doc.clone();
         let members = figure.group.members.clone();
         figure.add_to(&mut self.tab.doc);
@@ -1070,7 +1091,7 @@ impl App {
             &doc,
             plot,
             view,
-            reshiki::science::result_key(result),
+            (reshiki::science::result_key(result), 0),
             reshiki::document::Point::default(),
         )
         .add_to(&mut doc);
@@ -1123,32 +1144,22 @@ impl App {
     }
 
     /// Placed diagrams whose path result is gone or no longer matches the drawing.
+    /// Only the result stored with the original attachment counts; a repeated
+    /// calculation elsewhere has the same key but describes other atoms.
     pub(in crate::app) fn outdated_orbital_diagrams(&self) -> Vec<u64> {
         let doc = &self.tab.doc;
-        let links: Vec<_> = doc
-            .graphics
+        doc.graphics
             .iter()
-            .filter_map(|g| Some((g.id, g.orbital_path.as_deref()?)))
-            .collect();
-        if links.is_empty() {
-            return vec![];
-        }
-        let current: Vec<_> =
-            doc.science
-                .results
-                .iter()
-                .filter(|s| {
-                    irc::saved(&s.result).is_some_and(|p| !p.orbitals.is_empty())
-                        && doc.science.attachment(s.attachment).is_some_and(|a| {
-                            a.freshness(doc) == reshiki::science::Freshness::Current
-                        })
-                })
-                .map(|s| reshiki::science::result_key(&s.result))
-                .collect();
-        links
-            .into_iter()
-            .filter(|(_, link)| !current.contains(&link.result))
-            .map(|(id, _)| id)
+            .filter_map(|g| {
+                let link = g.orbital_path.as_deref()?;
+                let current = doc.science.results.iter().enumerate().any(|(i, s)| {
+                    s.attachment == link.attachment
+                        && irc::saved(&s.result).is_some_and(|p| !p.orbitals.is_empty())
+                        && reshiki::science::result_key(&s.result) == link.result
+                        && self.xtb_stored_current((i, s))
+                });
+                (!current).then_some(g.id)
+            })
             .collect()
     }
 }

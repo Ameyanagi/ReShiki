@@ -131,7 +131,7 @@ fn labels_come_from_structured_character() {
     assert_eq!(path_plot.occupancy_word(HOMO + 1), "empty");
     assert_eq!(
         path_plot.crossing_text(0),
-        "Avoided crossing · π C1=C2 → σ C1–C6 ↔ LUMO · ΔE 0.80 eV"
+        "Possible avoided crossing · π C1=C2 → σ C1–C6 ↔ LUMO · ΔE 0.80 eV"
     );
 }
 
@@ -186,7 +186,7 @@ fn clicking_selects_lines_hover_names_crossings_and_pin_keeps_a_second_line() {
     assert_eq!(c.pick(&axes, at), Some(Hit::Crossing(0)));
     let hover = c.hover_text(&axes, at).unwrap();
     assert!(
-        hover.starts_with("Avoided crossing") && hover.contains("ΔE 0.80 eV"),
+        hover.starts_with("Possible avoided crossing") && hover.contains("ΔE 0.80 eV"),
         "{hover}"
     );
 
@@ -198,7 +198,7 @@ fn clicking_selects_lines_hover_names_crossings_and_pin_keeps_a_second_line() {
     act(&mut app, Action::Select(Some(HOMO + 1)));
     let c = chart(&app, &result);
     assert_eq!((c.selected, c.pinned), (Some(HOMO + 1), Some(HOMO)));
-    act(&mut app, Action::Pin);
+    act(&mut app, Action::Unpin);
     assert_eq!(chart(&app, &result).pinned, None);
     act(&mut app, Action::Select(None));
     assert_eq!(chart(&app, &result).selected, None);
@@ -283,7 +283,7 @@ fn export_snapshot() {
         &doc,
         &plot,
         &view,
-        "0123456789abcdef".into(),
+        ("0123456789abcdef".into(), 1),
         reshiki::document::Point::default(),
     );
     figure.add_to(&mut doc);
@@ -334,4 +334,419 @@ fn export_snapshot() {
     assert!(texts.contains(&"π C1=C2 → σ C1–C6 · occupied"), "{texts:?}");
     let svg = reshiki::scene::svg(&doc);
     assert!(svg.contains("<svg") && svg.contains("TS‡"));
+}
+
+fn place(app: &mut App) -> u64 {
+    let graphics = app.tab.doc.graphics.len();
+    act(app, Action::Place);
+    app.tab.doc.graphics[graphics..]
+        .iter()
+        .find(|g| g.orbital_path.is_some())
+        .unwrap()
+        .id
+}
+
+#[test]
+fn placed_diagram_follows_the_originating_attachment_and_reaction() {
+    let (mut app, result) = app_with_diagram();
+    let frame = place(&mut app);
+    let link = app.tab.doc.graphics.iter().find(|g| g.id == frame).unwrap();
+    assert_eq!(
+        link.orbital_path.as_ref().unwrap().attachment,
+        app.tab.doc.science.results[0].attachment
+    );
+    assert!(app.outdated_orbital_diagrams().is_empty());
+
+    // Only the product changes: the path no longer describes the reaction.
+    let before = app.tab.doc.clone();
+    let product = app.tab.doc.reactions[0].products[0].atoms[0];
+    app.tab.doc.atom_mut(product).unwrap().charge += 1;
+    app.changed(before);
+    assert_eq!(app.outdated_orbital_diagrams(), vec![frame]);
+    let _ = app.update(Message::Undo);
+    assert!(app.outdated_orbital_diagrams().is_empty());
+
+    // Deleting the arrow leaves no reaction for the path.
+    let arrow = app.tab.doc.reactions[0].arrow;
+    app.tab.selected = vec![arrow];
+    let _ = app.update(Message::Delete);
+    assert!(app.tab.doc.arrows.iter().all(|a| a.id != arrow));
+    assert_eq!(app.outdated_orbital_diagrams(), vec![frame]);
+    let _ = app.update(Message::Undo);
+    assert!(app.outdated_orbital_diagrams().is_empty());
+
+    // The same calculation on another attachment does not revive the figure.
+    let original = app.tab.doc.science.results.remove(0);
+    let mut attachment = app
+        .tab
+        .doc
+        .science
+        .attachment(original.attachment)
+        .unwrap()
+        .clone();
+    attachment.id = original.attachment + 1000;
+    app.tab.doc.science.attachments.push(attachment);
+    app.tab.doc.science.results.push(reshiki::science::Stored {
+        attachment: original.attachment + 1000,
+        ..original
+    });
+    assert_eq!(
+        reshiki::science::result_key(&app.tab.doc.science.results[0].result),
+        reshiki::science::result_key(&result)
+    );
+    assert_eq!(app.outdated_orbital_diagrams(), vec![frame]);
+}
+
+#[tokio::test]
+async fn an_unresolved_crossing_ring_exports_to_cdxml_and_back() {
+    let mut d = diagram(&[-2., 0., 2.]);
+    d.crossings[0].kind = CrossingKind::UnresolvedExchange;
+    let plot = Plot {
+        diagram: Arc::new(d),
+        ts: 1,
+        span: (-2., 2.),
+        ends: ["R", "P"],
+    };
+    let mut doc = reshiki::document::Document::default();
+    figure::build(
+        &doc,
+        &plot,
+        &View::default(),
+        ("0123456789abcdef".into(), 1),
+        reshiki::document::Point::default(),
+    )
+    .add_to(&mut doc);
+    let engine = reshiki::engine::LocalEngine::in_process();
+    let cdxml = reshiki::formats::write_with_engine(doc.clone(), "cdxml", &engine)
+        .await
+        .unwrap();
+    let (back, _) = reshiki::formats::read_with_warnings(cdxml, "cdxml", &engine)
+        .await
+        .unwrap();
+    assert!(back.graphics.len() >= doc.graphics.len() - 1);
+}
+
+fn big_axes(c: &Chart) -> Axes {
+    c.axes(Size::new(420., 800.))
+}
+
+#[test]
+fn clicks_pick_visible_energy_order_lines_too() {
+    let (app, result) = app_with_diagram();
+    let c = chart(&app, &result);
+    let axes = big_axes(&c);
+    let plot = &c.plot;
+    // A quarter of the way from the saddle to the product on the solid HOMO
+    // line, where both character tracks have already moved away.
+    let at = |rank: usize| {
+        let (x1, x2) = (axes.x(plot.coordinate(1)), axes.x(plot.coordinate(2)));
+        let (y1, y2) = (axes.y(plot.energy(1, rank)), axes.y(plot.energy(2, rank)));
+        Point::new(x1 + (x2 - x1) * 0.25, y1 + (y2 - y1) * 0.25)
+    };
+    assert_eq!(c.pick(&axes, at(HOMO)), Some(Hit::Track(HOMO)));
+    assert_eq!(c.pick(&axes, at(HOMO + 1)), Some(Hit::Track(HOMO + 1)));
+}
+
+fn event(
+    c: &Chart,
+    state: &mut ChartState,
+    size: Size,
+    event: mouse::Event,
+    at: Point,
+) -> Option<Message> {
+    use iced::widget::canvas::Program;
+    c.update(
+        state,
+        &iced::Event::Mouse(event),
+        Rectangle::with_size(size),
+        mouse::Cursor::Available(at),
+    )
+    .and_then(|action| action.into_inner().0)
+}
+
+fn diagram_action(message: Option<Message>) -> Option<Action> {
+    match message? {
+        Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(action))) => Some(action),
+        _ => None,
+    }
+}
+
+#[test]
+fn dragging_from_a_line_pans_and_a_click_selects_on_release() {
+    let (app, result) = app_with_diagram();
+    let c = chart(&app, &result);
+    let size = Size::new(420., 800.);
+    let axes = c.axes(size);
+    let plot = &c.plot;
+    let on = Point::new(
+        (axes.x(plot.coordinate(0)) + axes.x(plot.coordinate(1))) / 2.,
+        (axes.y(plot.energy(0, 0)) + axes.y(plot.energy(1, 0))) / 2.,
+    );
+    let mut state = ChartState::default();
+    assert!(
+        event(
+            &c,
+            &mut state,
+            size,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            on
+        )
+        .is_none()
+    );
+    let moved = on + iced::Vector::new(0., 30.);
+    let pan = event(
+        &c,
+        &mut state,
+        size,
+        mouse::Event::CursorMoved { position: moved },
+        moved,
+    );
+    assert!(matches!(diagram_action(pan), Some(Action::Range(Some(_)))));
+    let released = event(
+        &c,
+        &mut state,
+        size,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        moved,
+    );
+    assert!(diagram_action(released).is_none());
+
+    let mut state = ChartState::default();
+    event(
+        &c,
+        &mut state,
+        size,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        on,
+    );
+    let click = event(
+        &c,
+        &mut state,
+        size,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        on,
+    );
+    assert_eq!(diagram_action(click), Some(Action::Select(Some(0))));
+}
+
+#[test]
+fn moving_the_scrubber_keeps_the_cached_diagram() {
+    let (mut app, result) = app_with_diagram();
+    let theme = Theme::Light;
+    let size = Size::new(420., 220.);
+    let before = chart(&app, &result).key(size, &theme);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(2))));
+    let after = chart(&app, &result);
+    assert!(after.cursor.is_some());
+    assert!(before == after.key(size, &theme));
+    // Palettes with the same darkness still redraw in their own colours.
+    let palette = |primary| iced::theme::Palette {
+        primary,
+        ..iced::theme::Palette::LIGHT
+    };
+    let a = Theme::custom("A", palette(Color::from_rgb(0.1, 0.3, 0.9)));
+    let b = Theme::custom("B", palette(Color::from_rgb(0.8, 0.2, 0.1)));
+    assert!(after.key(size, &a) != after.key(size, &b));
+}
+
+#[test]
+fn placed_figure_names_the_spin_channel_and_clips_the_gap_band_at_the_window() {
+    let mut d = diagram(&[-2., 0., 2.]);
+    for frame in &mut d.frames {
+        let alpha = frame.channels[0].clone();
+        for c in &mut frame.channels {
+            c.occupations.iter_mut().for_each(|o| *o = o.min(1.));
+        }
+        frame.channels.push(alpha);
+        frame.channels[1]
+            .occupations
+            .iter_mut()
+            .for_each(|o| *o = o.min(1.));
+    }
+    let plot = Plot {
+        diagram: Arc::new(d),
+        ts: 1,
+        span: (-2., 2.),
+        ends: ["R", "P"],
+    };
+    // The window's top edge passes between the LUMO energies of two samples.
+    let lumo = |k| plot.energy(k, HOMO + 1);
+    let view = View {
+        range: Some((-14., (lumo(0) + lumo(1)) / 2.)),
+        ..View::default()
+    };
+    let mut doc = reshiki::document::Document::default();
+    figure::build(
+        &doc,
+        &plot,
+        &view,
+        ("0123456789abcdef".into(), 1),
+        reshiki::document::Point::default(),
+    )
+    .add_to(&mut doc);
+    assert!(doc.annotations.iter().any(|a| a.text == "E (eV), α"));
+    let band = doc
+        .graphics
+        .iter()
+        .find(|g| g.style.fill.is_some())
+        .unwrap();
+    let xs: Vec<_> = doc.graphics[0]
+        .path
+        .iter()
+        .flat_map(|c| c.points())
+        .map(|p| p.x)
+        .collect();
+    let (left, right) = (
+        xs.iter().copied().fold(f32::INFINITY, f32::min),
+        xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+    );
+    let sample_x: Vec<_> = (0..3)
+        .map(|k| left + (right - left) * k as f32 / 2.)
+        .collect();
+    assert!(
+        band.path
+            .iter()
+            .flat_map(|c| c.points())
+            .any(|p| sample_x.iter().all(|x| (p.x - x).abs() > 0.01)),
+        "the band needs a vertex where the LUMO meets the window"
+    );
+}
+
+#[tokio::test]
+async fn placing_returns_focus_to_the_drawing_and_pins_replace() {
+    use iced::advanced::widget::operation::Focusable;
+    use iced::futures::StreamExt;
+    struct Focus(bool);
+    impl Focusable for Focus {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let (mut app, result) = app_with_diagram();
+    let task = app.xtb_orbital_diagram_action(Action::Place);
+    let mut stream = iced_runtime::task::into_stream(task).expect("focus task");
+    let Some(iced_runtime::Action::Widget(mut operation)) = stream.next().await else {
+        panic!("placing must return focus to the drawing");
+    };
+    let mut timeline = Focus(true);
+    operation.focusable(None, Rectangle::default(), &mut timeline);
+    assert!(!timeline.is_focused(), "Left must reach the drawing");
+
+    act(&mut app, Action::Select(Some(HOMO)));
+    act(&mut app, Action::Pin);
+    act(&mut app, Action::Select(Some(HOMO + 1)));
+    act(&mut app, Action::Pin);
+    let c = chart(&app, &result);
+    assert_eq!((c.selected, c.pinned), (None, Some(HOMO + 1)));
+    act(&mut app, Action::Unpin);
+    assert_eq!(chart(&app, &result).pinned, None);
+
+    // Frontier is checked only while the window is the frontier window.
+    act(&mut app, Action::Frontier);
+    assert!(chart(&app, &result).frontier);
+    let c = chart(&app, &result);
+    act(&mut app, Action::Range(zoomed(c.range, c.full, -9., 0.5)));
+    assert!(!chart(&app, &result).frontier);
+    act(&mut app, Action::Frontier);
+    assert!(chart(&app, &result).frontier);
+    assert!(
+        chart(&app, &result)
+            .plot
+            .crossing_text(0)
+            .starts_with("Possible avoided crossing")
+    );
+}
+
+/// Scrubber frame cost at 120 levels and 30 samples on the headless renderer.
+#[tokio::test]
+#[ignore = "timing; prints median/p95 ms per cursor move"]
+async fn manual_orbital_scrub_timing() {
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas::Program;
+    let coordinates: Vec<_> = (0..30).map(|k| f64::from(k) - 14.5).collect();
+    let levels = 120;
+    let mut d = diagram(&coordinates[..3]);
+    d.crossings.clear();
+    d.frames = coordinates
+        .iter()
+        .enumerate()
+        .map(|(k, &coordinate)| reshiki::qcdata::walsh::OrbitalFrame {
+            path_index: k,
+            coordinate,
+            basis: None,
+            channels: vec![Spectrum {
+                energies_hartree: (0..levels)
+                    .map(|r| {
+                        (-40. + 0.4 * r as f64 + 0.05 * (k as f64 * 0.3 + r as f64).sin())
+                            / HARTREE_TO_EV
+                    })
+                    .collect(),
+                occupations: (0..levels).map(|r| if r < 60 { 2. } else { 0. }).collect(),
+                shared_beta: vec![],
+                coefficients: vec![],
+            }],
+        })
+        .collect();
+    d.tracks = (0..levels)
+        .map(|r| CharacterTrack {
+            channel: 0,
+            levels: vec![r as u32; 30],
+            character: None,
+            start_character: None,
+            end_character: None,
+        })
+        .collect();
+    let plot = Plot {
+        diagram: Arc::new(d),
+        ts: 15,
+        span: (coordinates[0], coordinates[29]),
+        ends: ["R", "P"],
+    };
+    let full = plot.all_range();
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let bounds = Rectangle::with_size(Size::new(560., 240.));
+    let state = ChartState::default();
+    let mut samples = vec![];
+    for i in 0..64 {
+        let chart = Chart {
+            plot: plot.clone(),
+            range: full,
+            full,
+            selected: Some(40),
+            pinned: None,
+            cursor: Some(coordinates[i % 30]),
+            frames: coordinates.clone(),
+            stale: false,
+            frontier: false,
+        };
+        let started = std::time::Instant::now();
+        std::hint::black_box(chart.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ));
+        if i >= 4 {
+            samples.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "SCRUB,{levels} levels,median_ms {:.3},p95_ms {:.3}",
+        samples[samples.len() / 2],
+        samples[samples.len() * 95 / 100]
+    );
 }

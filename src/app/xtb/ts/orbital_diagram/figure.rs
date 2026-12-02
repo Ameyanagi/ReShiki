@@ -56,7 +56,7 @@ pub(crate) fn build(
     doc: &Document,
     plot: &Plot,
     view: &View,
-    result_key: String,
+    (result, attachment): (String, u64),
     at: Point,
 ) -> Figure {
     let drawing = &doc.drawing_style;
@@ -156,7 +156,7 @@ pub(crate) fn build(
         ],
         style(Color::Ink, line_width, LinePattern::Solid),
     );
-    frame.orbital_path = Some(Box::new(OrbitalPathLink { result: result_key }));
+    frame.orbital_path = Some(Box::new(OrbitalPathLink { result, attachment }));
     graphics.push(frame);
 
     if let Some(homo) = plot.homo(0).filter(|&h| h + 1 < plot.levels()) {

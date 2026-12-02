@@ -363,6 +363,8 @@ fn zero_depth(value: &[f32; 3]) -> bool {
 pub struct OrbitalPathLink {
     /// [`crate::science::result_key`] of the reaction path result.
     pub result: String,
+    /// The science attachment the result was stored with.
+    pub attachment: u64,
 }
 
 /// An affine frame preserves rotated and reflected shapes without flattening them.

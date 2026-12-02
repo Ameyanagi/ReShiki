@@ -123,6 +123,7 @@ async fn manual_claisen_orbital_diagram_png() {
         cursor: Some(0.),
         frames: vec![],
         stale: false,
+        frontier: false,
         plot: plot.clone(),
     };
     let size = Size::new(560., 300.);
@@ -140,7 +141,7 @@ async fn manual_claisen_orbital_diagram_png() {
         &doc,
         &plot,
         &view,
-        "claisen-evidence".into(),
+        ("claisen-evidence".into(), 0),
         reshiki::document::Point::default(),
     )
     .add_to(&mut doc);
