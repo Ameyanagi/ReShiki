@@ -94,7 +94,7 @@ fn order(plot: &Plot, current: usize) -> Vec<usize> {
 }
 
 impl Surfaces {
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn path_surfaces_building(&self) -> Option<&String> {
         self.building.as_ref()
     }

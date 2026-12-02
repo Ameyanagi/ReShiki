@@ -363,7 +363,9 @@ fn zero_depth(value: &[f32; 3]) -> bool {
 pub struct OrbitalPathLink {
     /// [`crate::science::result_key`] of the reaction path result.
     pub result: String,
-    /// The science attachment the result was stored with.
+    /// The science attachment the result was stored with. Links written before
+    /// it was recorded read as 0, which no attachment uses: they show Outdated.
+    #[serde(default)]
     pub attachment: u64,
 }
 
