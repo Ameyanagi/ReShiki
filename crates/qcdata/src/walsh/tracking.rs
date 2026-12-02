@@ -60,6 +60,8 @@ impl WalshDiagram {
             frames,
             tracks: vec![],
             crossings: vec![],
+            ibos: vec![],
+            ibo_warning: None,
         }
     }
 
@@ -439,7 +441,7 @@ fn polar(m: &[f64], k: usize) -> Option<Vec<f64>> {
     )
 }
 
-fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
+pub(super) fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
     if canceled() {
         Err(Error::Invalid("Path orbital analysis canceled".into()))
     } else {
@@ -447,14 +449,14 @@ fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
     }
 }
 
-fn mo_overlaps(
+pub(super) fn mo_overlaps(
     n: usize,
     metric: &[f64],
     old: &[f32],
     new: &[f32],
     canceled: &impl Fn() -> bool,
 ) -> Result<Vec<f64>, Error> {
-    let mut result = Vec::with_capacity(n * n);
+    let mut result = Vec::with_capacity((old.len() / n) * (new.len() / n));
     let mut weighted = vec![0.; n];
     for orbital in old.chunks_exact(n) {
         stopped(canceled)?;
@@ -484,7 +486,7 @@ fn mo_overlaps(
 
 /// Shortest augmenting path Hungarian assignment, minimizing −|overlap|.
 /// Ascending order breaks exact ties reproducibly; signs never enter the cost.
-fn assignment(
+pub(super) fn assignment(
     overlap: &[f64],
     n: usize,
     canceled: &impl Fn() -> bool,

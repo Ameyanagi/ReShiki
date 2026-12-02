@@ -7,6 +7,8 @@ mod character;
 pub use character::{
     AtomPopulation, OrbitalCharacter, OrbitalKind, OrbitalLabel, PairPopulation, TrackPoint,
 };
+mod ibo;
+pub use ibo::{IboChange, IboCharacter, IboKind, IboPoint, IboTrack};
 mod overlap;
 mod tracking;
 pub use tracking::{CharacterTrack, Crossing, CrossingKind};
@@ -109,6 +111,11 @@ pub struct WalshDiagram {
     pub tracks: Vec<CharacterTrack>,
     #[serde(default)]
     pub crossings: Vec<Crossing>,
+    /// Occupied intrinsic bond orbitals, ranked by largest population transfer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ibos: Vec<IboTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ibo_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -198,6 +205,8 @@ impl WalshDiagram {
 
     pub fn light(&self) -> Self {
         Self {
+            ibos: self.ibos.iter().map(IboTrack::light).collect(),
+            ibo_warning: self.ibo_warning.clone(),
             tracks: self.tracks.clone(),
             crossings: self.crossings.clone(),
             frames: self
@@ -329,6 +338,7 @@ impl WalshDiagram {
                 return Err(invalid());
             }
         }
+        ibo::validate(self, path.trajectory.numbers.len())?;
         for event in &self.crossings {
             let Some(channel) = first.channels.get(event.channel) else {
                 return Err(invalid());
@@ -377,7 +387,9 @@ impl WalshDiagram {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        size_of_val(self.crossings.as_slice())
+        self.ibos.iter().map(IboTrack::heap_bytes).sum::<usize>()
+            + self.ibo_warning.as_ref().map_or(0, String::len)
+            + size_of_val(self.crossings.as_slice())
             + self
                 .tracks
                 .iter()

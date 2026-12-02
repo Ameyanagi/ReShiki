@@ -69,3 +69,74 @@ and their checked barrier data are retained. Unresolved curvature, extra flat
 fragment modes, or precision-limited matches remain explicit gaps. The
 regression does not claim that every molecular intermediate or conformational
 path will be found within these budgets.
+
+## Valence intrinsic bond orbitals
+
+`ibo-gfn2.json` contains complete restricted GFN2-xTB worker spectra and AO
+bases at the listed water, ethylene and benzene geometries. The engine revision
+was `648ca6fe`, with a single worker thread and default SCF settings. These
+single points make the molecular regression tests independent of the worker
+executable.
+
+For xTB the reference and working basis are identical. The IAO coefficients
+in the original AO basis are therefore the symmetric inverse square root of
+the overlap matrix. Restricted IBOs carry two valence electrons each. Open
+shells have separate one-electron alpha and beta IBOs, including when the
+worker shares spatial orbitals. Fourth-power Jacobi localization maximizes
+atomic population concentration within each occupied space. Benzene has
+three delocalized π IBOs centered on alternating carbons. [Knizia, JCTC
+2013](https://doi.org/10.1021/ct400687b)
+
+For the Claisen regression, 30 single points sample the 121 traced frames
+from `claisen-irc.json`. The worker single points, canonical tracking and
+IBO analysis together took 5.85 s in a debug build on Apple silicon. Atom numbers in the names are one-based. The IRC
+frame indices below are zero-based. Transferred charge is half the largest
+sum of absolute atomic population differences between any two samples of
+the same IBO. This counts each redistributed electron once.
+
+| Rank | Initial character | Final character | Transfer (e) | Frames |
+| ---: | ----------------- | --------------- | -----------: | ------ |
+|    1 | σ C5–C6           | π C4=C5         |       0.9925 | 0–120  |
+|    2 | π C1=C2           | σ C1–C6         |       0.9545 | 0–120  |
+|    3 | σ O3–C4           | π C2=O3         |       0.8051 | 0–120  |
+|    4 | n O3              | n O3            |       0.1756 | 64–108 |
+|    5 | σ C2–O3           | σ C2–O3         |       0.1115 | 0–120  |
+|    6 | σ C4–C5           | σ C4–C5         |       0.0909 | 64–120 |
+|    7 | π C5=C6           | σ C5–C6         |       0.0404 | 6–64   |
+|    8 | σ C5–H12          | σ C5–H12        |       0.0344 | 0–64   |
+|    9 | σ C6–H13          | σ C6–H13        |       0.0278 | 0–67   |
+|   10 | σ C1–H7           | σ C1–H7         |       0.0270 | 0–92   |
+|   11 | σ C4–H11          | σ C4–H11        |       0.0211 | 67–120 |
+|   12 | σ C1–C2           | σ C1–C2         |       0.0189 | 50–71  |
+|   13 | σ C2–H9           | σ C2–H9         |       0.0180 | 0–102  |
+|   14 | σ C1–H8           | σ C1–H8         |       0.0149 | 6–88   |
+|   15 | σ C4–H10          | σ C4–H10        |       0.0141 | 16–79  |
+|   16 | n O3              | n O3            |       0.0138 | 31–120 |
+|   17 | σ C6–H14          | σ C6–H14        |       0.0122 | 6–67   |
+
+The C1=C2 π orbital becomes the forming C1–C6 σ bond at frame 64, and
+the breaking O3–C4 σ orbital becomes the C2=O3 π bond at frame 71.
+The C5–C6 track has about 25% transverse p weight at each carbon in the
+first frame. Its label becomes π C5=C6 at frame 31 and π C4=C5 at frame
+75, with multicenter character in between. Its companion changes from π to
+σ on C5–C6 with only 0.0404 e redistributed. Thus the three largest changes
+identify the reacting centers, while assigning the initial allyl π pair from
+the two endpoint labels alone is ambiguous. The arrow is an inference from
+a continuous orbital track. [Knizia and Klein, Angew. Chem.
+2015](https://doi.org/10.1002/anie.201410637)
+
+`sn2-ibo-irc.json` contains the traced geometries from a GFN2-xTB search
+for chloride + methyl bromide. A 9-image climbing-image NEB and saddle
+refinement gave one imaginary frequency of −352.2 cm⁻¹ in both Hessian
+checks. The IRC reached both requested endpoints. The trace excludes
+the separately relaxed minima. The full search took 55.6 s in a debug
+build on Apple silicon. Sampling 30 frames through the orbital worker took
+6.77 s. The two proposed arrows were σ C2–Br3 → n Br3 (0.7518 e) and
+n Cl1 → σ Cl1–C2 (0.7277 e). Both maxima span traced frames 0–91.
+
+Run the two reaction checks and the full/light storage measurement with a
+built-in worker using the following command.
+
+```sh
+cargo test -p reshiki --features xtb --test it xtb::walsh:: -- --ignored --nocapture --test-threads=1
+```

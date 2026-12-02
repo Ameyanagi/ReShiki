@@ -1147,6 +1147,10 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/vibrational/symmetry.rs`
 - `crates/qcdata/src/walsh.rs`: Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.
 - `crates/qcdata/src/walsh/character.rs`: Qualitative endpoint and saddle orbital labels and saddle reaction-center participation.
+- `crates/qcdata/src/walsh/ibo.rs`: Occupied valence IBOs and their electron redistribution along a sampled path.
+- `crates/qcdata/src/walsh/ibo/character.rs`: Assign qualitative bond character from normalized IAO populations and local p directions.
+- `crates/qcdata/src/walsh/ibo/localize.rs`: Fourth-power intrinsic bond localization in the xTB valence space.
+- `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
 

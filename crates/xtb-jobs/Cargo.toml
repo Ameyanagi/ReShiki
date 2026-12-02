@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
+xtb = ["reshiki-qcdata/xtb"]
 test-fixtures = ["dep:serde_json"]
 
 [dependencies]

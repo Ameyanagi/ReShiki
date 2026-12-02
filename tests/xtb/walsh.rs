@@ -130,6 +130,62 @@ fn claisen_path_orbital_tracks() {
     // Allyl vinyl ether forms C1–C6 and breaks O3–C4.
     // Discovered segments need to infer these changes from their own endpoints.
     let d = calculate(&path, &[]);
+    eprintln!(
+        "Claisen worker + canonical + localized analysis {:?}",
+        start.elapsed()
+    );
+    assert_eq!(d.ibos.len(), 17, "{:?}", d.ibo_warning);
+    for (rank, t) in d.ibos.iter().enumerate() {
+        eprintln!(
+            "IBO {:2}: {} → {}, {:.4} e, frames {:?}, changes {:?}",
+            rank + 1,
+            t.changes[0].character.name,
+            t.changes.last().unwrap().character.name,
+            t.transferred_charge,
+            t.transfer_frames,
+            t.changes
+                .iter()
+                .map(|c| (c.frame, &c.character.name))
+                .collect::<Vec<_>>()
+        );
+    }
+    let arrows: Vec<_> = d.ibos.iter().filter_map(|t| t.curly_arrow(14)).collect();
+    assert_eq!(arrows.len(), 3);
+    assert!(
+        arrows
+            .iter()
+            .any(|(a, b)| a.name == "π C1=C2" && b.name == "σ C1–C6")
+    );
+    assert!(
+        arrows
+            .iter()
+            .any(|(a, b)| a.name == "σ O3–C4" && b.name == "π C2=O3")
+    );
+    assert!(
+        arrows
+            .iter()
+            .any(|(a, b)| a.atoms == [4, 5] && b.name == "π C4=C5")
+    );
+    assert!(d.ibos[2].transferred_charge > 0.75 && d.ibos[3].transferred_charge < 0.25);
+    // Light saves keep the same ranks and charge redistribution. Reopen a
+    // full path too, exercising document validation of every localized row.
+    path.orbitals.publish(std::sync::Arc::new(d.clone()));
+    for (saved, full) in [(&path, true), (&path.light(), false)] {
+        let encoded = serde_json::to_vec(saved).unwrap();
+        let restored: IrcPath = serde_json::from_slice(&encoded).unwrap();
+        restored.validate().unwrap();
+        let diagram = restored.orbitals.get().expect("valid localized cache");
+        for (rank, t) in d.ibos.iter().enumerate() {
+            let decoded = &diagram.ibos[rank];
+            assert_eq!(t.changes, decoded.changes);
+            assert_eq!(t.charges, decoded.charges);
+            assert_eq!(t.transferred_charge, decoded.transferred_charge);
+            assert_eq!(
+                diagram.ibo_point(rank, 0).unwrap().coefficients.is_some(),
+                full
+            );
+        }
+    }
     let mut tracks: Vec<_> = d.tracks.iter().collect();
     tracks.sort_by(|a, b| {
         b.character
@@ -193,4 +249,37 @@ fn claisen_path_orbital_tracks() {
             assert_eq!(d.point(t, k).unwrap().coefficients.unwrap().len(), 32);
         }
     }
+}
+
+#[test]
+#[ignore = "real GFN2 worker on the verified chloride + methyl bromide IRC"]
+fn sn2_path_intrinsic_bond_orbitals() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../crates/qcdata/tests/fixtures/sn2-ibo-irc.json"
+    ))
+    .unwrap();
+    let trajectory = serde_json::from_value(fixture["irc"].clone()).unwrap();
+    let path = path(trajectory, fixture["ts_index"].as_u64().unwrap() as usize);
+    let start = Instant::now();
+    let d = calculate(&path, &[[0, 1], [1, 2]]);
+    eprintln!(
+        "SN2 worker + canonical + localized analysis {:?} for {} samples",
+        start.elapsed(),
+        d.frames.len()
+    );
+    assert_eq!(d.ibos.len(), 11, "{:?}", d.ibo_warning);
+    let arrows: Vec<_> = d
+        .ibos
+        .iter()
+        .filter_map(|t| {
+            let (a, b) = t.curly_arrow(6)?;
+            eprintln!(
+                "SN2 {} → {}, {:.4} e, frames {:?}",
+                a.name, b.name, t.transferred_charge, t.transfer_frames
+            );
+            Some((a.name.as_str(), b.name.as_str()))
+        })
+        .collect();
+    assert!(arrows.contains(&("n Cl1", "σ Cl1–C2")), "{arrows:?}");
+    assert!(arrows.contains(&("σ C2–Br3", "n Br3")), "{arrows:?}");
 }

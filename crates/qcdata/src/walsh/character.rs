@@ -238,7 +238,8 @@ impl PopulationAnalysis<'_> {
             pair.filter(|p| p.population.abs() >= 0.06 && p.atoms.iter().all(|&a| gross[a] >= 0.10))
         {
             let [a, b] = pair.atoms;
-            let pi = self.transverse_p(row, a, b) && self.transverse_p(row, b, a);
+            let pi = transverse_p(self.basis, self.xyz, row, a, b)
+                && transverse_p(self.basis, self.xyz, row, b, a);
             let kind = match (pi, pair.population < 0.) {
                 (true, true) => OrbitalKind::PiStar,
                 (true, false) => OrbitalKind::Pi,
@@ -274,35 +275,41 @@ impl PopulationAnalysis<'_> {
             reacting_weight,
         ))
     }
+}
 
-    /// On each center, the transverse p component must dominate *all* local
-    /// AO coefficient weight. The projection follows the actual bond axis.
-    fn transverse_p(&self, row: &[f32], a: usize, b: usize) -> bool {
-        let axis: [f64; 3] = std::array::from_fn(|k| self.xyz[b][k] - self.xyz[a][k]);
-        let r2 = axis.iter().map(|x| x * x).sum::<f64>();
-        if r2 <= 1e-14 {
-            return false;
-        }
-        let mut total = 0.;
-        let mut transverse = 0.;
-        let mut start = 0;
-        for shell in &self.basis.shells {
-            let end = start + shell.n_functions();
-            let c = &row[start..end];
-            if shell.atom as usize == a {
-                let weight = c.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
-                total += weight;
-                if shell.l == 1 {
-                    let parallel = c
-                        .iter()
-                        .zip(axis)
-                        .map(|(&x, d)| f64::from(x) * d)
-                        .sum::<f64>();
-                    transverse += weight - parallel.powi(2) / r2;
-                }
-            }
-            start = end;
-        }
-        total > 0. && transverse > 0.6 * total
+/// On each center, the transverse p component must dominate *all* local
+/// AO coefficient weight. The projection follows the actual bond axis.
+pub(super) fn transverse_p(
+    basis: &BasisSet,
+    xyz: &[[f64; 3]],
+    row: &[f32],
+    a: usize,
+    b: usize,
+) -> bool {
+    let axis: [f64; 3] = std::array::from_fn(|k| xyz[b][k] - xyz[a][k]);
+    let r2 = axis.iter().map(|x| x * x).sum::<f64>();
+    if r2 <= 1e-14 {
+        return false;
     }
+    let mut total = 0.;
+    let mut transverse = 0.;
+    let mut start = 0;
+    for shell in &basis.shells {
+        let end = start + shell.n_functions();
+        let c = &row[start..end];
+        if shell.atom as usize == a {
+            let weight = c.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+            total += weight;
+            if shell.l == 1 {
+                let parallel = c
+                    .iter()
+                    .zip(axis)
+                    .map(|(&x, d)| f64::from(x) * d)
+                    .sum::<f64>();
+                transverse += weight - parallel.powi(2) / r2;
+            }
+        }
+        start = end;
+    }
+    total > 0. && transverse > 0.6 * total
 }
