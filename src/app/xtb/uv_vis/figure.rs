@@ -234,6 +234,12 @@ pub(crate) fn spectrum(doc: &Document, figure: &UvFigure, at: Point) -> Figure {
         annotation.position = annotation.position.offset(at.x, at.y);
     }
     let group_id = id();
+    if let Some(uv) = graphics
+        .first_mut()
+        .and_then(|curve| curve.uv.as_deref_mut())
+    {
+        uv.members = (first_id..group_id).collect();
+    }
     Figure {
         graphics,
         annotations,

@@ -40,21 +40,25 @@ pub(crate) fn nice_step(span: f64, count: usize) -> f64 {
         .unwrap_or(10. * power)
 }
 
-/// Tick text with as many decimals as the step needs, or scientific
-/// notation ("2e−8") for steps below 0.001, so tiny strengths stay distinct.
+/// Tick text with as many digits as the step needs, so neighbouring ticks
+/// always differ: fixed decimals for steps of 0.001 and up, else scientific
+/// notation ("1.5e−7") with enough mantissa digits to resolve the step.
 pub(crate) fn tick_text(value: f64, step: f64) -> String {
-    let exponent = step.log10().floor();
-    // A 1, 2, 2.5 or 5 step needs one more digit than its exponent for 2.5.
-    let mantissa = step / 10_f64.powf(exponent);
+    let step_exponent = step.log10().floor();
+    // A 2.5 step needs one digit more than its exponent.
+    let mantissa = step / 10_f64.powf(step_exponent);
     let extra = usize::from((mantissa - mantissa.round()).abs() > 0.01);
-    if exponent >= -3. {
-        let decimals = (-exponent).max(0.) as usize + extra;
-        format!("{value:.decimals$}")
-    } else if value == 0. {
-        "0".into()
-    } else {
-        format!("{value:.extra$e}").replace('-', "−")
+    if step_exponent >= -3. {
+        let decimals = (-step_exponent).max(0.) as usize + extra;
+        return format!("{value:.decimals$}");
     }
+    if value == 0. {
+        return "0".into();
+    }
+    // Round first so 9.999…e−8 reads as 1e−7 with the right exponent.
+    let value_exponent = (value.abs() * (1. + 1e-9)).log10().floor();
+    let digits = (value_exponent - step_exponent).max(0.) as usize + extra;
+    format!("{value:.digits$e}").replace('-', "−")
 }
 
 #[derive(Debug, Clone, PartialEq)]

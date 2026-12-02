@@ -767,6 +767,14 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
         if let Some(text) = &mut g.text {
             map(text)?;
         }
+        // A partial copy loses members, so the copy is no longer rebuilt.
+        if let Some(uv) = &mut g.uv {
+            uv.members = uv
+                .members
+                .iter()
+                .filter_map(|id| mapping.get(id).copied())
+                .collect();
+        }
     }
     for seat in seats {
         map(&mut seat.a.piece)?;

@@ -16,7 +16,7 @@ use reshiki::qcdata::{CalcResult, Settings};
 use std::sync::Arc;
 
 const CHART_HEIGHT: f32 = 190.;
-const DOCK_CHART_HEIGHT: f32 = 150.;
+const DOCK_CHART_HEIGHT: f32 = 140.;
 const CHART_WIDTH: f32 = 520.;
 const CONTROLS_WIDTH: f32 = 280.;
 const FONT_SIZE: f32 = 10.;
@@ -41,7 +41,7 @@ impl App {
         })
         .width(Length::Fill);
         let controls = self.xtb_uv_controls(&chart);
-        let transitions = transitions(result, selected);
+        let transitions = transitions(result, selected, self.xtb_uv_shape_hint(result));
         if inspector {
             column![plot.height(CHART_HEIGHT), controls, transitions]
                 .spacing(8)
@@ -308,6 +308,13 @@ impl App {
                 .spacing(4)
                 .wrap(),
                 range,
+                accessible_command(
+                    "uv-figure-from-file",
+                    "Update from a Gaussian or ORCA output",
+                    "Update from file…"
+                )
+                .padding([3, 8])
+                .on_press(send(Action::UpdateFromFile(id))),
                 text(format!("Width {:.2} eV", figure.width_ev))
                     .size(11)
                     .style(muted_text),
@@ -320,7 +327,7 @@ impl App {
 
 /// The chosen state's orbital pairs, with Show buttons when the result has
 /// orbital shapes, and a hint naming the file that would add them.
-fn transitions(result: &CalcResult, selected: Option<usize>) -> Element<'_, Message> {
+fn transitions(result: &CalcResult, selected: Option<usize>, hint: String) -> Element<'_, Message> {
     let states = &result.excited_states;
     let Some((index, state)) = selected.and_then(|i| Some((i, states.get(i)?))) else {
         return line("Click a stick to see its orbital pairs.", Tone::Muted);
@@ -378,14 +385,14 @@ fn transitions(result: &CalcResult, selected: Option<usize>) -> Element<'_, Mess
             Tone::Muted,
         ));
     }
-    if !shapes {
-        body = body.push(line(shape_hint(result), Tone::Muted));
+    if !hint.is_empty() {
+        body = body.push(line(hint, Tone::Muted));
     }
     body.into()
 }
 
 /// One line naming the file that adds orbital shapes for this program.
-fn shape_hint(result: &CalcResult) -> &'static str {
+pub(super) fn shape_hint(result: &CalcResult) -> &'static str {
     let program = result.provenance.program.to_ascii_lowercase();
     if program.contains("gaussian") {
         "For orbital pictures, put the .fchk file next to the .log and open it again."

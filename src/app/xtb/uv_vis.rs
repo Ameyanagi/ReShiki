@@ -55,6 +55,9 @@ pub(crate) enum Action {
     Export(&'static str),
     /// Edit a placed figure, by its curve's ID.
     Figure(u64, FigureEdit),
+    /// Choose a Gaussian or ORCA output to update a placed figure from.
+    UpdateFromFile(u64),
+    FileChosen(u64, Result<Option<(std::path::PathBuf, Vec<u8>)>, String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +86,8 @@ pub(crate) struct State {
     pub selected: Option<usize>,
     /// A placed figure's range fields as typed: its curve ID, From and To.
     pub card: (u64, String, String),
+    /// What an opened output said about its orbital companions, this session.
+    companions: Vec<(Weak<CalcResult>, Vec<String>)>,
     chart: RefCell<Option<(Key, Arc<Chart>)>>,
 }
 
@@ -96,6 +101,7 @@ impl Default for State {
             to: String::new(),
             selected: None,
             card: (0, String::new(), String::new()),
+            companions: Vec::new(),
             chart: RefCell::new(None),
         }
     }
@@ -135,9 +141,24 @@ pub(crate) struct Chart {
     pub off_plot: usize,
 }
 
+/// Its group gained or lost objects, which a rebuild would delete or miss.
+const OWNERSHIP_ERROR: &str = "Spectrum group changed · ungroup what you added";
 const RANGE_ERROR: &str = "Use 50–2000 nm with To at least 20 nm above From.";
 
 impl State {
+    /// Keep an opened output's companion notes for its result.
+    pub(crate) fn remember_companions(&mut self, result: &Arc<CalcResult>, warnings: &[String]) {
+        let notes: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.starts_with("Orbital companion "))
+            .cloned()
+            .collect();
+        self.companions.retain(|(weak, _)| weak.strong_count() > 0);
+        if !notes.is_empty() {
+            self.companions.push((Arc::downgrade(result), notes));
+        }
+    }
+
     /// The typed range in nm, `None` for blank fields, or an error.
     fn range(&self) -> Result<Option<(f64, f64)>, &'static str> {
         let (from, to) = (self.from.trim(), self.to.trim());
@@ -421,14 +442,32 @@ fn molecule(doc: &Document, attachment: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// The newest result with excited states on any attachment of these atoms,
-/// from position `after` on: a reopened output gets another attachment.
-fn newest_for<'a>(doc: &'a Document, atoms: &[u64], after: usize) -> Option<&'a Stored> {
+/// Whether an attachment's molecule, as drawn now, is the figure's molecule.
+fn same_molecule(doc: &Document, figure: &UvFigure, attachment: u64) -> bool {
+    let atoms = molecule(doc, attachment);
+    !figure.molecule.is_empty()
+        && !atoms.is_empty()
+        && science::molecule_key(doc, &atoms).as_deref() == Some(figure.molecule.as_str())
+}
+
+/// The newest result with excited states for the figure's molecule, from
+/// position `after` on: a reopened output gets another attachment. Near its
+/// own calculation, only attachments sharing its atoms count, so a duplicate
+/// of the molecule keeps its own results.
+fn newest_for<'a>(
+    doc: &'a Document,
+    figure: &UvFigure,
+    near: Option<&[u64]>,
+    after: usize,
+) -> Option<&'a Stored> {
     doc.science.results.iter().skip(after).rev().find(|s| {
         !s.result.excited_states.is_empty()
-            && molecule(doc, s.attachment)
-                .iter()
-                .any(|a| atoms.contains(a))
+            && near.is_none_or(|atoms| {
+                molecule(doc, s.attachment)
+                    .iter()
+                    .any(|a| atoms.contains(a))
+            })
+            && same_molecule(doc, figure, s.attachment)
     })
 }
 
@@ -443,25 +482,27 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
     let results = &doc.science.results;
     let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
     // Its own molecule first: duplicated molecules share result keys. Pasting
-    // renumbers attachments, so a key on another attachment still counts.
+    // renumbers attachments, so the same molecule on another attachment counts.
     let own = results
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, s)| keyed(s) && figure.attachment.is_none_or(|a| s.attachment == a))
-        .or_else(|| results.iter().enumerate().rev().find(|(_, s)| keyed(s)));
+        .find(|(_, s)| keyed(s) && figure.attachment == Some(s.attachment))
+        .or_else(|| {
+            results
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, s)| keyed(s) && same_molecule(doc, figure, s.attachment))
+        });
     let Some((index, stored)) = own else {
-        let atoms = figure
-            .attachment
-            .map(|a| molecule(doc, a))
-            .unwrap_or_default();
         return Link::Outdated(
             "Outdated · its calculation is not in this file",
-            newest_for(doc, &atoms, 0).map(update),
+            newest_for(doc, figure, None, 0).map(update),
         );
     };
     let atoms = molecule(doc, stored.attachment);
-    if let Some(newer) = newest_for(doc, &atoms, index + 1).filter(|s| !keyed(s)) {
+    if let Some(newer) = newest_for(doc, figure, Some(&atoms), index + 1).filter(|s| !keyed(s)) {
         return Link::Outdated(
             "Outdated · the molecule has a newer calculation",
             Some(update(newer)),
@@ -483,6 +524,15 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
     Link::Current(range_warning(figure))
 }
 
+/// The identity of a calculation's own geometry: its perceived graph with
+/// charges and isotopes, and its total charge and multiplicity.
+fn frame_key(frame: &reshiki::qcdata::Frame) -> Option<String> {
+    let (drawing, _) = crate::app::frames_import::drawing(frame).ok()?;
+    let atoms: Vec<_> = drawing.atoms.iter().map(|a| a.id).collect();
+    let graph = science::molecule_key(&drawing, &atoms)?;
+    Some(format!("{graph} {} {}", frame.charge, frame.multiplicity))
+}
+
 /// "water.out (CAM-B3LYP/def2-TZVP)" or "xTB (GFN2-xTB)".
 fn describe(result: &CalcResult) -> String {
     let source = match &result.provenance.source {
@@ -496,6 +546,25 @@ fn describe(result: &CalcResult) -> String {
 }
 
 impl App {
+    /// The note under the orbital pairs: what an orbital companion beside
+    /// the output did not match, or which file would add orbital pictures.
+    pub(in crate::app) fn xtb_uv_shape_hint(&self, result: &Arc<CalcResult>) -> String {
+        let notes = self
+            .tab
+            .xtb
+            .uv_vis
+            .companions
+            .iter()
+            .find(|(weak, _)| super::is(weak, result))
+            .map(|(_, notes)| notes.join(" · "));
+        let shapes = result.orbitals.as_ref().is_some_and(|o| o.basis.is_some());
+        match (shapes, notes) {
+            (true, notes) => notes.unwrap_or_default(),
+            (false, Some(notes)) => format!("No orbital pictures · {notes}"),
+            (false, None) => view::shape_hint(result).into(),
+        }
+    }
+
     pub(in crate::app::xtb) fn xtb_uv_chart(&self, result: &Arc<CalcResult>) -> Arc<Chart> {
         self.tab.xtb.uv_vis.chart(result, &columns(result))
     }
@@ -516,6 +585,8 @@ impl App {
         });
         figure.method = method(&shown.stored.result);
         figure.attachment = Some(shown.stored.attachment);
+        let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+        figure.molecule = science::molecule_key(&self.tab.doc, &atoms).unwrap_or_default();
         figure.trim_text();
         Some((shown, figure))
     }
@@ -561,6 +632,40 @@ impl App {
                 });
             }
             Action::Figure(id, edit) => self.uv_figure_edit(id, edit),
+            Action::UpdateFromFile(id) => {
+                return Task::perform(
+                    crate::app::files::pick(
+                        "Update the spectrum from a Gaussian or ORCA output",
+                        Some(("Gaussian or ORCA output", &["out", "log"])),
+                        false,
+                        crate::app::import::open_limit,
+                    ),
+                    move |picked| {
+                        send(Action::FileChosen(
+                            id,
+                            picked.map(|files| {
+                                files
+                                    .into_iter()
+                                    .next()
+                                    .map(|file| (file.path, file.contents))
+                            }),
+                        ))
+                    },
+                );
+            }
+            Action::FileChosen(id, picked) => match picked {
+                Ok(Some((path, contents))) => {
+                    if let Err(why) = self.uv_update_from_file(id, &path, &contents) {
+                        self.status = why;
+                        self.error = true;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = format!("Could not read the file\n{error}");
+                    self.error = true;
+                }
+            },
         }
         Task::none()
     }
@@ -722,9 +827,10 @@ impl App {
         );
     }
 
-    /// The selected placed figure: its curve ID, parameters and the members of
-    /// its own group. A group that also holds other kinds of objects (such as
-    /// the molecule) is not the figure's, so nothing outside it is rebuilt.
+    /// The selected placed figure: its curve ID, parameters and members. Only
+    /// a figure whose own group holds exactly the objects it was built from
+    /// (no other object, none missing) is edited, so a rebuild never deletes
+    /// anything else.
     pub(in crate::app) fn selected_uv_figure(&self) -> Option<(u64, &UvFigure, Vec<u64>)> {
         let doc = &self.tab.doc;
         doc.graphics.iter().find_map(|graphic| {
@@ -732,53 +838,34 @@ impl App {
             if !self.tab.selected.contains(&graphic.id) || graphic.kind != GraphicKind::Path {
                 return None;
             }
-            let group = doc
-                .groups
-                .iter()
-                .filter(|group| group.members.contains(&graphic.id))
-                .min_by_key(|group| group.members.len())?;
-            let owned = |id: &u64| {
-                doc.annotations.iter().any(|a| a.id == *id)
-                    || doc.graphics.iter().any(|g| {
-                        g.id == *id
-                            && matches!(g.kind, GraphicKind::Line | GraphicKind::Path)
-                            && (g.id == graphic.id || (g.uv.is_none() && g.ir.is_none()))
-                            && g.panel.is_none()
-                            && g.table.is_none()
-                            && g.tlc.is_none()
-                            && g.piece.is_none()
-                            && g.leader.is_none()
-                            && g.heads.is_none()
-                            && g.text.is_none()
-                    })
-            };
-            group
-                .members
-                .iter()
-                .all(owned)
-                .then(|| (graphic.id, figure, group.members.clone()))
+            let owned: std::collections::HashSet<_> = figure.members.iter().copied().collect();
+            let own_group = doc.groups.iter().any(|group| {
+                group.members.len() == owned.len()
+                    && group.members.iter().all(|id| owned.contains(id))
+            });
+            (own_group && owned.contains(&graphic.id))
+                .then(|| (graphic.id, figure, figure.members.clone()))
         })
     }
 
     fn uv_figure_edit(&mut self, id: u64, edit: FigureEdit) {
         let Some((curve, stored, members)) = self.selected_uv_figure() else {
+            if self
+                .tab
+                .doc
+                .graphics
+                .iter()
+                .any(|g| g.id == id && g.uv.is_some())
+            {
+                self.status = OWNERSHIP_ERROR.into();
+                self.error = true;
+            }
             return;
         };
         if curve != id {
             return;
         }
         let stored = stored.clone();
-        // Lines or text added to the figure's group would be lost in a rebuild.
-        if figure::spectrum(&self.tab.doc, &stored, Point::default())
-            .group
-            .members
-            .len()
-            != members.len()
-        {
-            self.status = "Ungroup what was added to the spectrum, then edit it".into();
-            self.error = true;
-            return;
-        }
         let mut figure = stored.clone();
         let mut from = None;
         match edit {
@@ -843,6 +930,108 @@ impl App {
         }
     }
 
+    /// Attach a rerun's output to the figure's molecule and redraw the figure
+    /// from it, as one Undo step. The file must hold excited states for the
+    /// same molecule, with its atoms in the order of the figure's calculation.
+    pub(in crate::app) fn uv_update_from_file(
+        &mut self,
+        id: u64,
+        path: &std::path::Path,
+        contents: &[u8],
+    ) -> Result<(), String> {
+        let Some((curve, stored, members)) = self.selected_uv_figure() else {
+            return Err(OWNERSHIP_ERROR.into());
+        };
+        if curve != id {
+            return Ok(());
+        }
+        let stored = stored.clone();
+        let name = crate::app::import::name(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let file = reshiki::qcread::read_with_companions(path, contents);
+        #[cfg(target_arch = "wasm32")]
+        let file = reshiki::qcread::read(&name, contents);
+        let file = file.map_err(|e| format!("Could not read {name}\n{e}"))?;
+        let job = file
+            .default_job()
+            .and_then(|index| file.jobs.get(index))
+            .ok_or_else(|| format!("{name} has no calculation"))?;
+        let result = job
+            .result
+            .clone()
+            .filter(|r| !r.excited_states.is_empty())
+            .ok_or_else(|| format!("{name} has no excited states"))?;
+        let frame = job
+            .steps
+            .iter()
+            .map(|step| &step.frame)
+            .find(|frame| frame.hash() == result.frame)
+            .ok_or_else(|| format!("{name} has no geometry for its excited states"))?;
+        let doc = &self.tab.doc;
+        let own = stored
+            .attachment
+            .filter(|&a| same_molecule(doc, &stored, a))
+            .and_then(|a| doc.science.attachment(a))
+            .ok_or("The spectrum's molecule is no longer in the drawing")?;
+        let own_frame = doc
+            .science
+            .frame(&own.frame)
+            .ok_or("The spectrum's molecule is no longer in the drawing")?;
+        if frame_key(frame).is_none() || frame_key(frame) != frame_key(own_frame) {
+            return Err(format!(
+                "{name} is for a different molecule than the spectrum"
+            ));
+        }
+        if frame.numbers != own_frame.numbers {
+            return Err(format!(
+                "{name} lists the atoms in another order than the spectrum's calculation"
+            ));
+        }
+        let atoms: Vec<_> = own.atoms.iter().flatten().copied().collect();
+        let launch = science::Launch {
+            frame: Arc::new(frame.clone()),
+            atoms: own.atoms.clone(),
+            baseline: science::baseline(doc, &atoms),
+        };
+        let others = job
+            .steps
+            .iter()
+            .map(|step| step.frame.clone())
+            .filter(|f| f.hash() != frame.hash())
+            .collect();
+        let before = doc.clone();
+        let attached = science::attach(&mut self.tab.doc, &launch, others, result)
+            .map_err(|e| format!("Could not attach {name}\n{e}"))?;
+        let newer = self
+            .tab
+            .doc
+            .science
+            .results
+            .last()
+            .map(|s| Arc::clone(&s.result))
+            .ok_or("Could not attach the file")?;
+        let mut figure = stored.clone();
+        let (fresh, _) = bands(&newer);
+        (figure.result, figure.bands) = (fresh.result, fresh.bands);
+        figure.attachment = Some(attached.attachment);
+        figure.method = method(&newer);
+        figure.trim_text();
+        if figure.auto_range {
+            (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
+        }
+        self.rebuild_uv_figure_from(before, &members, &figure);
+        if !self.error {
+            self.status = format!(
+                "Updated the UV-Vis spectrum from {} · ⌘Z undoes",
+                describe(&newer)
+            );
+            if let Some(warning) = range_warning(&figure) {
+                self.status = format!("{} · {warning}", self.status);
+            }
+        }
+        Ok(())
+    }
+
     /// The range fields as typed for this figure, or its stored range.
     pub(in crate::app) fn uv_card_fields(&self, id: u64, figure: &UvFigure) -> (String, String) {
         let (curve, from, to) = &self.tab.xtb.uv_vis.card;
@@ -858,6 +1047,12 @@ impl App {
 
     /// Replace the figure's own objects in place, keeping its groups and position.
     fn rebuild_uv_figure(&mut self, members: &[u64], figure: &UvFigure) {
+        let before = self.tab.doc.clone();
+        self.rebuild_uv_figure_from(before, members, figure);
+    }
+
+    /// The rebuild as one Undo step with the changes already made since `before`.
+    fn rebuild_uv_figure_from(&mut self, before: Document, members: &[u64], figure: &UvFigure) {
         let doc = &self.tab.doc;
         let Some((at, _)) = reshiki::scene::selection_bounds(doc, members) else {
             return;
@@ -865,7 +1060,6 @@ impl App {
         // Allocate IDs while the old objects are still in the drawing.
         let rebuilt = figure::spectrum(doc, figure, at);
         let ids = rebuilt.group.members.clone();
-        let before = doc.clone();
         let doc = &mut self.tab.doc;
         for group in &mut doc.groups {
             if members.iter().all(|id| group.members.contains(id)) {

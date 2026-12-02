@@ -1788,6 +1788,8 @@ fn frame_bytes(doc: &Document) -> usize {
                 + figure.name.len()
                 + figure.method.len()
                 + figure.result.len()
+                + figure.molecule.len()
+                + bytes(&figure.members[..])
                 + bytes(&figure.bands[..])
         })
         .sum();

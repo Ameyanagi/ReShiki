@@ -97,7 +97,10 @@ pub(super) fn pair(file: &mut super::QcFile, path: &std::path::Path, extensions:
                     &order,
                     &result.excited_states,
                 ) {
-                    Ok(()) => {
+                    Ok(note) => {
+                        if let Some(note) = note {
+                            file.warnings.push(companion_note(&candidate, note));
+                        }
                         order.assign(&mut result.excited_states);
                         result.orbitals = Some(orbitals);
                         break;
@@ -112,11 +115,12 @@ pub(super) fn pair(file: &mut super::QcFile, path: &std::path::Path, extensions:
 }
 
 fn warn_companion(warnings: &mut Vec<String>, path: &std::path::Path, error: &Error) {
+    warnings.push(companion_note(path, &error.to_string()));
+}
+
+fn companion_note(path: &std::path::Path, note: &str) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    warnings.push(format!(
-        "Orbital companion {}: {error}",
-        name.to_string_lossy()
-    ));
+    format!("Orbital companion {}: {note}", name.to_string_lossy())
 }
 
 fn companion(
@@ -191,18 +195,25 @@ fn beta_energies(orbitals: &Orbitals) -> Option<&[f64]> {
     }
 }
 
+/// Check a companion against the orbital energies the output printed. ORCA's
+/// default output prints the occupied levels and only the first ten virtuals,
+/// so the printed levels must match the companion's lowest ones. An output
+/// that printed none was matched by geometry, charge and multiplicity only:
+/// the companion is used, with that note.
 fn compare_orbitals(
     output: Option<&Orbitals>,
     companion: &Orbitals,
     order: &OrbitalOrder,
     states: &[ExcitedState],
-) -> Result<(), Error> {
+) -> Result<Option<&'static str>, Error> {
     // Gaussian prints five decimals in the log. ORCA's E(Eh) column prints six.
     const TOLERANCE_HARTREE: f64 = 1e-4;
     let close = |a: f64, b: f64| (a - b).abs() <= TOLERANCE_HARTREE;
-    let output = output.ok_or_else(|| {
-        Error::Invalid("The output has no orbital energies to verify this companion".into())
-    })?;
+    let Some(output) = output.filter(|o| !o.alpha.energies_hartree.is_empty()) else {
+        return Ok(Some(
+            "matched by geometry, charge and multiplicity only · the output prints no orbital energies",
+        ));
+    };
     for (spin, output, companion) in [
         (
             "alpha",
@@ -213,7 +224,7 @@ fn compare_orbitals(
     ] {
         match (output, companion) {
             (None, None) => {}
-            (Some(a), Some(b)) if a.len() == b.len() => {
+            (Some(a), Some(b)) if a.len() <= b.len() => {
                 if !a.iter().zip(b).all(|(&a, &b)| close(a, b)) {
                     return Err(Error::Invalid(format!(
                         "Its {spin} orbital energies differ from the output"
@@ -247,12 +258,18 @@ fn compare_orbitals(
         let paired = order
             .row(orbital)
             .and_then(|row| energy(companion, orbital.spin, row));
-        if !reported.zip(paired).is_some_and(|(a, b)| close(a, b)) {
+        // A virtual past the printed ones has nothing to compare with.
+        let matches = match (reported, paired) {
+            (Some(a), Some(b)) => close(a, b),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if !matches {
             return Err(Error::Invalid(
                 "Its orbital energies at the printed transition indices differ from the output"
                     .into(),
             ));
         }
     }
-    Ok(())
+    Ok(None)
 }

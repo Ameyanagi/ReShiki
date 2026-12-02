@@ -1253,6 +1253,18 @@ pub(crate) fn figure_result_for<'a>(
 /// Clipboard calculation data needed by the document's placed orbital figures.
 /// Only their linked molecules' referenced results survive, in light form with
 /// the figures' coefficient rows and basis. Other calculation data stays behind.
+/// A short key for the exact chemical identity of whole molecules `atoms`
+/// (canonical isomeric graph with charges and isotopes), independent of
+/// atom IDs and order; `None` when the chemistry has no canonical identity.
+pub fn molecule_key(doc: &Document, atoms: &[u64]) -> Option<String> {
+    let identity = crate::molecule_names::identity(doc, atoms).ok()?;
+    let digest = Sha256::digest(identity.as_bytes());
+    Some(format!(
+        "{:016x}",
+        u64::from_be_bytes(digest.first_chunk::<8>().copied().unwrap_or_default())
+    ))
+}
+
 pub fn for_figures(doc: &Document) -> Science {
     for_figures_from(doc, &doc.science, &[])
 }

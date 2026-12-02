@@ -19,6 +19,14 @@ pub struct UvFigure {
     /// share result keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<u64>,
+    /// The source molecule's identity (`science::molecule_key`): only a
+    /// result for the same molecule can update the figure.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub molecule: String,
+    /// The objects the figure was built from, this curve included. Paste
+    /// renumbers them; a rebuild replaces exactly these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<u64>,
     /// Excitation energies in eV and oscillator strengths of the plotted transitions.
     pub bands: Vec<[f64; 2]>,
     pub shape: LineShape,
@@ -42,6 +50,8 @@ impl Default for UvFigure {
             method: String::new(),
             result: String::new(),
             attachment: None,
+            molecule: String::new(),
+            members: Vec::new(),
             bands: Vec::new(),
             shape: LineShape::Gaussian,
             width_ev: 0.4,
@@ -102,6 +112,8 @@ struct UvFigureFields {
     method: String,
     result: String,
     attachment: Option<u64>,
+    molecule: String,
+    members: Vec<u64>,
     bands: Vec<[f64; 2]>,
     shape: LineShape,
     width_ev: f64,
@@ -118,6 +130,8 @@ impl Default for UvFigureFields {
             method,
             result,
             attachment,
+            molecule,
+            members,
             bands,
             shape,
             width_ev,
@@ -132,6 +146,8 @@ impl Default for UvFigureFields {
             method,
             result,
             attachment,
+            molecule,
+            members,
             bands,
             shape,
             width_ev,
@@ -156,6 +172,8 @@ impl TryFrom<UvFigureFields> for UvFigure {
         if fields.name.chars().count() > MAX_NAME_CHARS
             || fields.method.chars().count() > MAX_METHOD_CHARS
             || fields.result.chars().count() > 64
+            || fields.molecule.chars().count() > 64
+            || fields.members.len() > 4 * Self::MAX_BANDS + 200
         {
             return Err("UV–vis figure name, method or result key is too long".into());
         }
@@ -179,6 +197,8 @@ impl TryFrom<UvFigureFields> for UvFigure {
             method: fields.method,
             result: fields.result,
             attachment: fields.attachment,
+            molecule: fields.molecule,
+            members: fields.members,
             bands: fields.bands,
             shape: fields.shape,
             width_ev: fields.width_ev,
@@ -250,5 +270,34 @@ mod tests {
             let value = serde_json::to_value(&graphic).unwrap();
             assert!(serde_json::from_value::<Graphic>(value).is_err());
         }
+    }
+
+    #[test]
+    fn paste_renumbers_the_owned_members_and_drops_uncopied_ones() {
+        let mut graphic = Graphic::dragged(
+            1,
+            GraphicKind::Path,
+            Point::default(),
+            Point::new(100., 50.),
+            GraphicStyle::default(),
+            BracketSides::Both,
+            false,
+        );
+        graphic.uv = Some(Box::new(UvFigure {
+            members: vec![1, 2, 3],
+            molecule: "0123456789abcdef".into(),
+            ..UvFigure::default()
+        }));
+        let mut doc = crate::document::Document {
+            graphics: vec![graphic],
+            ..Default::default()
+        };
+        let mapping = std::collections::HashMap::from([(1, 11), (2, 12)]);
+        crate::editing::remap_ids(&mut doc, &mapping).unwrap();
+        let uv = doc.graphics[0].uv.as_deref().unwrap();
+        assert_eq!(uv.members, [11, 12]);
+        let value = serde_json::to_value(&doc.graphics[0]).unwrap();
+        assert_eq!(value["uv"]["members"], serde_json::json!([11, 12]));
+        assert_eq!(value["uv"]["molecule"], "0123456789abcdef");
     }
 }

@@ -1108,6 +1108,10 @@ impl super::App {
                     && (!calculation || has_calculated_results(&stored.result))
                 {
                     let result = stored.result.clone();
+                    self.tab
+                        .xtb
+                        .uv_vis
+                        .remember_companions(&result, &batch.warnings);
                     self.xtb_show_result(&result);
                 }
                 self.tab.untitled_name = Some(name);

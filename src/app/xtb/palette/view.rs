@@ -276,8 +276,9 @@ impl App {
             content =
                 content.push(text(results::headline(&shown.stored.result, shown.frame)).size(12));
         }
-        // The Conformers table lists every energy; its rows need the room.
-        if !matches!(view, View::Conformers | View::Path) {
+        // The Conformers table lists every energy; its rows need the room, as
+        // the docked UV-Vis chart needs it for its axes.
+        if !matches!(view, View::Conformers | View::Path) && (inspector || view != View::UvVis) {
             content = content.extend(key_tiles(&shown, inspector, false));
         }
         // The semi-empirical caveat is about xTB, not imported results.

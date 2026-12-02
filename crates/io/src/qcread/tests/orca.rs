@@ -1580,3 +1580,127 @@ CPCM MODEL
             .any(|warning| warning.contains("linear-response energies"))
     );
 }
+
+/// A formaldehyde TD output beside the Molden companion, printing `printed`
+/// of its orbital energies (ORCA's default prints the occupied levels and
+/// ten virtuals), with the first one shifted by `shift` hartree.
+fn default_print_pair(printed: Option<usize>, shift: f64) -> crate::qcread::QcFile {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formaldehyde.out");
+    let molden = fixture("orca/orca611_h2co_tddft.molden");
+    std::fs::write(path.with_extension("molden"), &molden).unwrap();
+    let companion = read("formaldehyde.molden", &molden).unwrap();
+    let frame = &companion.jobs[0].result_step().unwrap().frame;
+    let mut coordinates = String::new();
+    for (symbol, &[x, y, z]) in ["C", "O", "H", "H"]
+        .into_iter()
+        .zip(&frame.positions_angstrom)
+    {
+        writeln!(coordinates, "{symbol} {x:.6} {y:.6} {z:.6}").unwrap();
+    }
+    let alpha = &companion.jobs[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .orbitals
+        .as_ref()
+        .unwrap()
+        .alpha;
+    let mut spectrum = String::new();
+    if let Some(printed) = printed {
+        spectrum.push_str("ORBITAL ENERGIES\nNO OCC E(Eh) E(eV)\n");
+        for (i, (&eh, &occ)) in alpha
+            .energies_hartree
+            .iter()
+            .zip(&alpha.occupations)
+            .enumerate()
+            .take(printed)
+        {
+            let eh = if i == 0 { eh + shift } else { eh };
+            writeln!(spectrum, "{i} {occ:.4} {eh:.6} 0.0").unwrap();
+        }
+    }
+    let text = td_output(
+        &coordinates,
+        &format!(
+            "{spectrum}
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+ 7a -> 8a : 0.9824 (c= 0.99116)
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+ State Energy Wavelength fosc T2 TX TY TZ
+       (cm-1) (nm)           (au**2) (au) (au) (au)
+ 1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
+"
+        ),
+    );
+    crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_default_print_output_pairs_its_molden_by_the_printed_orbitals() {
+    // Eight occupied levels and ORCA's ten printed virtuals.
+    let file = default_print_pair(Some(18), 0.);
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let result = file.jobs[0].result.as_ref().unwrap();
+    let orbitals = result.orbitals.as_ref().unwrap();
+    assert!(orbitals.basis.is_some());
+    assert!(orbitals.alpha.energies_hartree.len() > 18);
+
+    // A printed level that differs still refuses the companion, saying so.
+    let file = default_print_pair(Some(18), 0.01);
+    assert!(
+        file.jobs[0]
+            .result
+            .as_ref()
+            .unwrap()
+            .orbitals
+            .as_ref()
+            .unwrap()
+            .basis
+            .is_none()
+    );
+    assert!(
+        file.warnings
+            .iter()
+            .any(|w| w.contains("Its alpha orbital energies differ from the output")),
+        "{:?}",
+        file.warnings
+    );
+}
+
+#[test]
+fn an_output_without_orbital_energies_pairs_by_geometry_with_a_note() {
+    let file = default_print_pair(None, 0.);
+    let result = file.jobs[0].result.as_ref().unwrap();
+    assert!(result.orbitals.as_ref().unwrap().basis.is_some());
+    assert!(
+        file.warnings.iter().any(|w| w
+            == "Orbital companion formaldehyde.molden: matched by geometry, charge and multiplicity only · the output prints no orbital energies"),
+        "{:?}",
+        file.warnings
+    );
+}
+
+#[test]
+fn range_separated_and_other_common_functionals_name_the_method() {
+    for (keyword, method) in [
+        ("CAM-B3LYP", "CAM-B3LYP"),
+        ("wB97X-D", "wB97X-D"),
+        ("LC-wPBE", "LC-wPBE"),
+        ("B3PW91", "B3PW91"),
+        ("M062X", "M062X"),
+        ("BHandHLYP", "BHandHLYP"),
+    ] {
+        let text = td_output("He 0.0 0.0 0.0", "").replace(
+            "! wB97X-D3 def2-TZVP",
+            &format!("! {keyword} def2-SVPD TightSCF"),
+        );
+        let file = parsed(&text);
+        let job = &file.jobs[0];
+        assert_eq!(job.method.as_deref(), Some(method), "{keyword}");
+        assert_eq!(job.basis.as_deref(), Some("def2-SVPD"), "{keyword}");
+    }
+}

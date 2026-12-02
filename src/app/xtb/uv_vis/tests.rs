@@ -506,10 +506,7 @@ fn a_line_added_to_the_spectrum_group_blocks_a_rebuild() {
     );
     assert_eq!(app.tab.doc, before);
     assert!(app.error);
-    assert_eq!(
-        app.status,
-        "Ungroup what was added to the spectrum, then edit it"
-    );
+    assert_eq!(app.status, OWNERSHIP_ERROR);
 }
 
 fn rerun(app: &mut App, attachment: u64, method: &str, f: f64) {
@@ -741,4 +738,249 @@ fn chemdraw_saves_name_the_lost_figure_settings() {
         0
     );
     assert_eq!(app.tab.doc.file_version(), reshiki::document::UV_FIGURES);
+}
+
+#[test]
+fn a_foreign_line_swapped_in_for_a_spectrum_line_survives_an_edit() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let (.., members) = app.selected_uv_figure().unwrap();
+    // Ungroup, delete one of the spectrum's lines, draw another line and regroup.
+    app.tab.doc.groups.retain(|g| g.members != members);
+    let removed = *members
+        .iter()
+        .find(|&&id| {
+            id != curve
+                && app
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .any(|g| g.id == id && g.kind == GraphicKind::Line)
+        })
+        .unwrap();
+    app.tab.doc.delete(&[removed]);
+    let foreign = app.tab.doc.next_id();
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            foreign,
+            GraphicKind::Line,
+            Point::new(0., -50.),
+            Point::new(40., -50.),
+            Default::default(),
+            reshiki::graphics::BracketSides::Both,
+            false,
+        ));
+    let mut regrouped: Vec<_> = members.into_iter().filter(|&id| id != removed).collect();
+    regrouped.push(foreign);
+    let group = app.tab.doc.next_id();
+    app.tab.doc.groups.push(reshiki::grouping::Group {
+        id: group,
+        members: regrouped.clone(),
+        integral: false,
+        layout: None,
+    });
+    app.set_selection(regrouped);
+    uv(&mut app, Action::Figure(curve, FigureEdit::Energy(true)));
+    assert!(
+        app.tab.doc.graphics.iter().any(|g| g.id == foreign),
+        "the foreign line is kept"
+    );
+    assert!(
+        !app.tab
+            .doc
+            .graphics
+            .iter()
+            .any(|g| g.uv.as_ref().is_some_and(|uv| uv.energy_axis)),
+        "the edit is refused"
+    );
+}
+
+#[test]
+fn a_new_molecule_on_a_reused_attachment_id_is_not_offered() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let own = figure.attachment.unwrap();
+    let mut source = (*app.tab.doc.science.results[0].result).clone();
+    // Delete the source molecule and its calculation; a new molecule's
+    // calculation gets the freed attachment ID.
+    let atoms: Vec<_> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    app.tab.doc.delete(&atoms);
+    app.tab.doc.science.results.clear();
+    let n = app.tab.doc.add_atom("N", Point::new(300., 0.));
+    let mut attachment = app.tab.doc.science.attachment(own).unwrap().clone();
+    attachment.atoms = vec![Some(n), None, None];
+    attachment.baseline = reshiki::science::baseline(&app.tab.doc, &[n]);
+    app.tab.doc.science.attachments.retain(|a| a.id != own);
+    app.tab.doc.science.attachments.push(attachment);
+    source.provenance.method = Some("ammonia".into());
+    app.tab.doc.science.results.push(reshiki::science::Stored {
+        attachment: own,
+        keep_full: false,
+        result: Arc::new(source),
+    });
+    let Link::Outdated(_, newer) = link(&app.tab.doc, &figure) else {
+        panic!("its calculation is gone");
+    };
+    assert!(newer.is_none(), "an unrelated molecule is not offered");
+}
+
+#[test]
+fn a_larger_complex_sharing_an_atom_is_not_offered() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let own = figure.attachment.unwrap();
+    // A complex of the water with a sodium ion, calculated later.
+    let na = app.tab.doc.add_atom("Na", Point::new(60., 0.));
+    let mut complex = app.tab.doc.science.attachment(own).unwrap().clone();
+    complex.id = 77;
+    complex.atoms.push(Some(na));
+    complex.baseline = reshiki::science::baseline(
+        &app.tab.doc,
+        &complex.atoms.iter().flatten().copied().collect::<Vec<_>>(),
+    );
+    app.tab.doc.science.attachments.push(complex);
+    rerun(&mut app, 77, "complex", 0.3);
+    assert!(
+        matches!(link(&app.tab.doc, &figure), Link::Current(None)),
+        "a complex that shares atoms is not a newer calculation of the molecule"
+    );
+}
+
+#[test]
+fn tick_labels_are_distinct_at_every_magnitude() {
+    for exponent in -9..=1 {
+        for mantissa in [1., 1.3, 2., 2.2, 3.7, 4.9, 7.5, 9.9] {
+            let f = mantissa * 10_f64.powi(exponent);
+            let figure = UvFigure {
+                bands: vec![[4.0, f]],
+                from_nm: 250.,
+                to_nm: 400.,
+                ..UvFigure::default()
+            };
+            let plot = Plot::new(&figure, 50);
+            let labels: Vec<_> = plot
+                .f
+                .ticks
+                .iter()
+                .map(|&v| plot::tick_text(v, plot.f.step))
+                .collect();
+            for pair in labels.windows(2) {
+                assert_ne!(pair[0], pair[1], "f {f:e}: {labels:?}");
+            }
+        }
+    }
+}
+
+/// An ORCA TD-DFT output for water with these coordinates and strengths.
+fn orca_water(coordinates: &str, f1: f64, f2: f64) -> String {
+    format!(
+        "                         * O   R   C   A *\nProgram Version 6.1.1\nINPUT FILE\n|  1> ! CAM-B3LYP def2-TZVP\n|  2> %tddft NRoots 2 end\n|  3> * xyz 0 1\n****END OF INPUT****\n\nCARTESIAN COORDINATES (ANGSTROEM)\n---------------------------------\n{coordinates}\n\n
+TD-DFT EXCITED STATES (SINGLETS)
+STATE  1: E= 0.257 au 7.000 eV  56459.0 cm**-1 <S**2> = 0.000000 Mult 1
+ 3a -> 4a : 0.9500 (c= -0.975)
+STATE  2: E= 0.312 au 8.500 eV  68557.4 cm**-1 <S**2> = 0.000000 Mult 1
+ 2a -> 4a : 0.8000
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+--------------------
+ Transition          Energy  Energy Wavelength fosc(D2) D2   DX    DY    DZ
+                     (eV)    (cm-1) (nm)                (au**2) (au) (au) (au)
+--------------------
+ 0-1A -> 1-1A         7.000000 56459.0 177.1 {f1} 0.2  0.2  0.4 0.1
+ 0-1A -> 2-1A         8.500000 68557.4 145.9 {f2} 0.9  0.7 -0.3 0.2
+
+FINAL SINGLE POINT ENERGY -76.400\n****ORCA TERMINATED NORMALLY****\n"
+    )
+}
+
+async fn update_from(app: &mut App, curve: u64, name: &str, text: &str) {
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    let picked = crate::app::files::read_paths(vec![path], crate::app::import::open_limit)
+        .await
+        .map(|files| files.into_iter().next().map(|f| (f.path, f.contents)));
+    uv(app, Action::FileChosen(curve, picked));
+}
+
+#[tokio::test]
+async fn update_from_file_attaches_a_rerun_of_the_same_molecule() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let results = app.tab.doc.science.results.len();
+
+    // Another molecule, or the same one with its atoms reordered, is refused.
+    let ammonia = "N 0.0 0.0 0.0\nH 1.01 0.0 0.0\nH -0.34 0.95 0.0\nH -0.34 -0.48 0.83";
+    update_from(
+        &mut app,
+        curve,
+        "ammonia.out",
+        &orca_water(ammonia, 0.06, 0.25),
+    )
+    .await;
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "ammonia.out is for a different molecule than the spectrum"
+    );
+    let reordered = "H 0.9572 0.0 0.0\nO 0.0 0.0 0.01\nH -0.24 0.9266 0.0";
+    update_from(
+        &mut app,
+        curve,
+        "reordered.out",
+        &orca_water(reordered, 0.06, 0.25),
+    )
+    .await;
+    assert_eq!(
+        app.status,
+        "reordered.out lists the atoms in another order than the spectrum's calculation"
+    );
+    assert_eq!(app.tab.doc.science.results.len(), results);
+
+    update_from(&mut app, curve, "rerun.out", &orca_water(water, 0.06, 0.25)).await;
+    assert!(!app.error, "{}", app.status);
+    assert!(
+        app.status
+            .starts_with("Updated the UV-Vis spectrum from rerun.out"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.doc.science.results.len(), results + 1);
+    let (_, updated, _) = app.selected_uv_figure().unwrap();
+    assert_eq!(updated.bands, [[7.0, 0.06], [8.5, 0.25]]);
+    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    // Attaching and redrawing are one Undo step.
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.science.results.len(), results);
+}
+
+#[tokio::test]
+async fn a_rejected_companion_names_what_did_not_match_instead_of_asking_for_it() {
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-companion-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("water.out");
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    // A Molden file of another calculation sits beside the output.
+    std::fs::write(
+        path.with_extension("molden"),
+        include_bytes!("../../../../tests/fixtures/qc/orca/orca611_h2co_tddft.molden"),
+    )
+    .unwrap();
+    let (mut app, _) = App::new();
+    let opened = crate::app::files::read(path).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    let result = Arc::clone(&app.tab.doc.science.results[0].result);
+    let hint = app.xtb_uv_shape_hint(&result);
+    assert!(
+        hint.contains("water.molden") && hint.contains("geometry differs"),
+        "{hint}"
+    );
+    assert!(!hint.contains("put the .molden"), "{hint}");
 }
