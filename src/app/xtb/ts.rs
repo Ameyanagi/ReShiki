@@ -10,7 +10,7 @@ use reshiki::qcdata::{
     CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
     TransitionStateRun, XtbMethod,
 };
-use reshiki::reactions::ts_plan::{self, TsPlan};
+use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::reactions::{Reaction, Role};
 use reshiki::science::ScienceError;
 use sha2::{Digest, Sha256};
@@ -75,6 +75,8 @@ pub(super) struct Request {
     pub method: XtbMethod,
     pub arrow: u64,
     pub free_energy: bool,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    endpoint_fallback: Option<Vec<energy::Species>>,
     bonds: card::BondChanges,
     pub context: TransitionStateContext,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -433,7 +435,7 @@ fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     let Ok(reaction) = reshiki::reaction_mapping::reaction(doc, arrow) else {
         return true;
     };
-    let Ok(plan) = ts_plan::plan_for_review(doc, arrow) else {
+    let Ok(plan) = review::current_plan(doc, arrow) else {
         return true;
     };
     let mut drawn = card::BondChanges::from_plan(doc, &plan).0;
@@ -528,7 +530,7 @@ pub(super) fn matching_plans<'a>(
             })
         })
         .filter_map(move |reaction| {
-            let plan = ts_plan::plan_for_review(doc, reaction.arrow).ok()?;
+            let plan = review::current_plan(doc, reaction.arrow).ok()?;
             (plan.start_atoms.len() == count
                 && plan.start_atoms.iter().all(|id| atoms.contains(&Some(*id))))
             .then_some((reaction.arrow, plan))
@@ -767,11 +769,11 @@ impl App {
         plan: TsPlan,
         images: usize,
         (charge, unpaired): (i32, u32),
-        free_energy: bool,
+        (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
         retry: Option<Retry>,
     ) -> Task<Message> {
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        let _ = images;
+        let _ = (images, endpoint_fallback);
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
@@ -835,6 +837,8 @@ impl App {
                 method,
                 arrow,
                 free_energy,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                endpoint_fallback,
                 bonds,
                 context,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -959,12 +963,12 @@ impl App {
         task
     }
 
-    pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) {
+    pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) -> Task<Message> {
         let Some(run) = self.tab.xtb.run.as_mut().filter(|run| run.serial == serial) else {
-            return;
+            return Task::none();
         };
         let Some(live) = run.ts.as_mut() else {
-            return;
+            return Task::none();
         };
         match event {
             Event::Stage(stage) => live.advance(stage, Instant::now()),
@@ -986,7 +990,7 @@ impl App {
                 let request = live.request.clone();
                 let attempt = run.attempt();
                 let Some(launch) = run.launch.take() else {
-                    return;
+                    return Task::none();
                 };
                 let path = scheme::run::DiscoveredPath::from_search(&report, &request);
                 let job::Report {
@@ -1054,14 +1058,44 @@ impl App {
                 };
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                return;
+                return Task::none();
             }
             Event::Done(Err(failure)) => {
+                let current = run.revision == (self.tab.file_epoch, self.tab.revision);
+                let request = &live.request;
+                let fallback = request
+                    .endpoint_fallback
+                    .as_ref()
+                    .filter(|_| current && !run.cancel.is_cancelled())
+                    .cloned()
+                    .map(|species| {
+                        (
+                            request.arrow,
+                            species,
+                            if request.free_energy {
+                                super::CalcTask::OptFreq
+                            } else {
+                                super::CalcTask::Optimize
+                            },
+                            request.method,
+                        )
+                    });
+                let reason = format!("Barrier search failed: {failure}");
                 self.xtb_fail(failure);
-                return;
+                if let Some((arrow, species, task, method)) = fallback {
+                    return self.xtb_reaction_energy_begin_at_method(
+                        arrow,
+                        species,
+                        task,
+                        Some(reason),
+                        method,
+                    );
+                }
+                return Task::none();
             }
         }
         self.status = run.status();
         self.error = false;
+        Task::none()
     }
 }

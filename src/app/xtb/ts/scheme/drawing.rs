@@ -88,6 +88,7 @@ fn finish_minimum(host: &Document, frame: &Frame, mut doc: Document) -> Result<D
     for (index, id) in physical.iter().enumerate() {
         if let Some(atom) = doc.atom_mut(*id) {
             atom.map_num = (index + 1) as u32;
+            atom.map_origin = reshiki::document::MapOrigin::Automatic;
         }
     }
     if let [id] = physical.as_slice() {

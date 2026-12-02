@@ -6,7 +6,7 @@ pub(in crate::app) fn finished() -> (App, u64) {
     let (mut doc, arrow) = card::tests::claisen();
     name_reactant(&mut doc, arrow, "Allyl vinyl ether");
     let mut app = reaction_app(doc, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let serial = run.serial;
@@ -467,7 +467,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture(
     };
     let mut app = reaction_app(doc, arrow);
     setup(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let serial = run.serial;

@@ -4,10 +4,7 @@ use iced::advanced::renderer::Headless;
 use iced::widget::canvas::Program;
 use std::{hint::black_box, time::Instant};
 
-fn measure(name: &str, count: usize, mut run: impl FnMut(usize)) {
-    for i in 0..3 {
-        run(i);
-    }
+fn sample_moves(count: usize, mut run: impl FnMut(usize)) -> Vec<f64> {
     let mut samples = Vec::new();
     for i in 0..count {
         let start = Instant::now();
@@ -15,6 +12,14 @@ fn measure(name: &str, count: usize, mut run: impl FnMut(usize)) {
         samples.push(start.elapsed().as_secs_f64() * 1_000.);
     }
     samples.sort_by(f64::total_cmp);
+    samples
+}
+
+fn measure(name: &str, count: usize, mut run: impl FnMut(usize)) {
+    for i in 0..3 {
+        run(i);
+    }
+    let samples = sample_moves(count, &mut run);
     println!(
         "PERF,{name},{count},{:.4},{:.4},{:.4}",
         samples[count / 2],
@@ -855,7 +860,6 @@ async fn manual_orbital_drag() {
 #[tokio::test]
 #[ignore = "Orbital drag pixel regression check; requires a headless renderer"]
 async fn rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles() {
-    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _};
     use reshiki::models3d::surface::draw::demo_on_this_thread;
 
     let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
@@ -890,29 +894,7 @@ async fn rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles() {
             clicked: ids.clone(),
         });
     };
-    let mut shot = |state: &State, split| {
-        paper::SPLIT.set(split);
-        renderer.reset(bounds);
-        let layers = canvas.draw(
-            state,
-            &renderer,
-            &Theme::Light,
-            bounds,
-            mouse::Cursor::Available(state.cursor.unwrap()),
-        );
-        let shifts = state.shifts();
-        for (i, layer) in layers.into_iter().enumerate() {
-            let shift = shifts
-                .iter()
-                .find(|(range, _)| range.contains(&i))
-                .map_or(Vector::ZERO, |(_, shift)| *shift);
-            renderer.with_layer(bounds, |renderer| {
-                renderer.with_translation(shift, |renderer| renderer.draw_geometry(layer));
-            });
-        }
-        paper::SPLIT.set(true);
-        Headless::screenshot(&mut renderer, size, 1., Color::WHITE)
-    };
+    let mut shot = |state: &State, split| drag_pixels(&canvas, state, &mut renderer, bounds, split);
     for opacity in [100, 50] {
         demo_on_this_thread(Some(&format!("pi,look=shaded,opacity={opacity}"))).unwrap();
         let mut state = State::default();
@@ -972,4 +954,477 @@ async fn rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles() {
         }
     }
     demo_on_this_thread(None).unwrap();
+}
+
+// Aspirin and its IR spectrum, linked and detached frontier-orbital plots, and
+// profiles with owned state pictures. The linked profile has a two-step drawn
+// scheme. The orbital plots have signed snapshots, so drawing needs no worker.
+fn placed_figures() -> Document {
+    let doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let scene = reshiki::scene::primitives(&doc);
+    assert_eq!(
+        scene
+            .iter()
+            .filter(|p| matches!(p, Primitive::Surface { groups }
+        if groups.iter().any(|g| g.fills.iter().any(|f| !f.region.is_empty()))))
+            .count(),
+        4,
+        "both frontier pictures in each diagram must paint without a worker"
+    );
+    doc
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FigureTarget {
+    Mo,
+    Profile,
+    LinkedMo,
+    LinkedProfile,
+    Ir,
+    Model,
+    Repeat,
+    Pan,
+}
+
+impl FigureTarget {
+    const FIGURES: [Self; 6] = [
+        Self::Mo,
+        Self::Profile,
+        Self::Ir,
+        Self::Model,
+        Self::LinkedMo,
+        Self::LinkedProfile,
+    ];
+
+    fn linked(self) -> bool {
+        matches!(self, Self::LinkedMo | Self::LinkedProfile)
+    }
+
+    fn is_plot(self, graphic: &reshiki::graphics::Graphic) -> bool {
+        match self {
+            Self::Mo | Self::Repeat | Self::LinkedMo => graphic
+                .mo
+                .as_ref()
+                .is_some_and(|mo| mo.linked == self.linked()),
+            Self::Profile | Self::LinkedProfile => graphic
+                .energy_profile
+                .as_ref()
+                .is_some_and(|profile| profile.linked == self.linked()),
+            _ => false,
+        }
+    }
+
+    fn start(self, doc: &Document) -> World {
+        match self {
+            Self::Mo | Self::Repeat | Self::Profile | Self::LinkedMo | Self::LinkedProfile => {
+                let g = doc.graphics.iter().find(|g| self.is_plot(g)).unwrap();
+                g.origin.offset(
+                    (g.axis_x.x + g.axis_y.x) * 0.5,
+                    (g.axis_x.y + g.axis_y.y) * 0.5,
+                )
+            }
+            Self::Ir => {
+                let a = doc
+                    .annotations
+                    .iter()
+                    .find(|a| doc.groups[0].members.contains(&a.id))
+                    .unwrap();
+                let corners = a.corners();
+                corners[0].lerp(corners[2], 0.5)
+            }
+            Self::Model => reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap(),
+            Self::Pan => World::new(490., 190.),
+        }
+    }
+
+    fn press(self, canvas: &MoleculeCanvas<'_>, state: &mut State, bounds: Rectangle) -> Point {
+        let at = canvas.camera.screen(self.start(canvas.doc), bounds);
+        figure_event(
+            canvas,
+            state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        let button = if self == Self::Pan {
+            mouse::Button::Middle
+        } else {
+            mouse::Button::Left
+        };
+        figure_event(
+            canvas,
+            state,
+            bounds,
+            mouse::Event::ButtonPressed(button),
+            at,
+        );
+        match (&state.gesture, self) {
+            (Some(Gesture::Pan { .. }), Self::Pan)
+            | (Some(Gesture::MoveModelView { .. }), Self::Model) => {}
+            (Some(Gesture::Move { ids, .. }), Self::Ir) => {
+                assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
+                assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
+            }
+            (
+                Some(Gesture::Move { ids, .. }),
+                Self::Mo | Self::Repeat | Self::Profile | Self::LinkedMo | Self::LinkedProfile,
+            ) => {
+                assert_eq!(ids.len(), 1);
+                let graphic = canvas
+                    .doc
+                    .graphics
+                    .iter()
+                    .find(|g| ids.contains(&g.id))
+                    .unwrap();
+                assert!(self.is_plot(graphic));
+            }
+            _ => panic!("press missed {self:?}"),
+        }
+        at
+    }
+}
+
+fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, Rectangle) {
+    let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera = Camera {
+        center: if target.linked() {
+            World::new(-250., -310.)
+        } else {
+            World::new(490., 245.)
+        },
+        zoom: 1.,
+    };
+    canvas.smart_guides = false;
+    (canvas, Rectangle::with_size(iced::Size::new(1480., 980.)))
+}
+
+fn figure_event(
+    canvas: &MoleculeCanvas<'_>,
+    state: &mut State,
+    bounds: Rectangle,
+    event: mouse::Event,
+    at: Point,
+) -> Option<Edit> {
+    canvas
+        .update(
+            state,
+            &iced::Event::Mouse(event),
+            bounds,
+            mouse::Cursor::Available(at),
+        )
+        .and_then(|action| action.into_inner().0)
+}
+
+fn take_figure_work() -> [usize; 4] {
+    [
+        reshiki::scene::SCENE_BUILDS.replace(0),
+        reshiki::graphics::mo_diagram::LAYOUTS.replace(0),
+        models3d::TILE_RENDERS.replace(0),
+        render::VECTOR_BUILDS.replace(0),
+    ]
+}
+
+/// CPU time through pointer update and canvas geometry preparation. Readback and
+/// presentation are separate from this measurement, as in manual_orbital_drag.
+#[tokio::test]
+#[ignore = "Placed figure drag timing on a headless renderer"]
+async fn manual_placed_figure_drag() {
+    use FigureTarget::*;
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = placed_figures();
+    println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
+    println!(
+        "PERF,workload,warm_moves,first_ms,median_ms,p95_ms,max_ms,scene_builds,mo_layouts,tile_renders,vector_primitives_built"
+    );
+    for target in FigureTarget::FIGURES.into_iter().chain([Repeat, Pan]) {
+        let (mut canvas, bounds) = figure_canvas(&doc, target);
+        let mut state = State::default();
+        // The user can already see the drawing when they press. This prepares
+        // the static paper and its tiles, but no gesture-scoped plan.
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ));
+        let origin = target.press(&canvas, &mut state, bounds);
+        let mut at = origin;
+        let mut move_and_draw = |step: f32| {
+            at = origin + Vector::new(12. + step, 8.);
+            if let Some(Edit::Pan(x, y)) = figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: at },
+                at,
+            ) {
+                canvas.camera.center = canvas.camera.center.offset(-x, -y);
+            }
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+        };
+        // The first move includes building the gesture plan. Keep it separate
+        // from the 60 warm frames and their work counters.
+        let started = Instant::now();
+        move_and_draw(0.);
+        let first_ms = started.elapsed().as_secs_f64() * 1_000.;
+        move_and_draw(if target == Repeat { 0. } else { 1. });
+        take_figure_work();
+        let samples = sample_moves(60, |i| {
+            move_and_draw(if target == Repeat { 0. } else { 2. + i as f32 })
+        });
+        let work = take_figure_work();
+        println!(
+            "PERF,{target:?},60,{first_ms:.4},{:.4},{:.4},{:.4},{},{},{},{}",
+            (samples[29] + samples[30]) * 0.5,
+            samples[56],
+            samples[59],
+            work[0],
+            work[1],
+            work[2],
+            work[3]
+        );
+        assert_eq!(work, [0; 4], "warm {target:?} rebuilt canvas ink");
+        let button = if target == Pan {
+            mouse::Button::Middle
+        } else {
+            mouse::Button::Left
+        };
+        let edit = figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::ButtonReleased(button),
+            at,
+        );
+        assert!(matches!(
+            (target, edit),
+            (Model, Some(Edit::MoveModelView(..)))
+                | (
+                    Mo | Ir | Profile | Repeat | LinkedMo | LinkedProfile,
+                    Some(Edit::Move(..))
+                )
+                | (Pan, _)
+        ));
+        assert!(state.gesture.is_none());
+        assert!(!state.scene.borrow().retains_figure());
+    }
+}
+
+pub(crate) fn placed_figure_releases(doc: &Document) -> Vec<Edit> {
+    FigureTarget::FIGURES
+        .map(|target| {
+            let (canvas, bounds) = figure_canvas(doc, target);
+            let mut state = State::default();
+            let start = target.press(&canvas, &mut state, bounds);
+            state.modifiers = iced::keyboard::Modifiers::SHIFT;
+            let at = start + Vector::new(24., 8.);
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: at },
+                at,
+            );
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                at,
+            )
+            .expect("Shift-drag releases a constrained move")
+        })
+        .into()
+}
+
+fn drag_pixels(
+    canvas: &MoleculeCanvas<'_>,
+    state: &State,
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    split: bool,
+) -> Vec<u8> {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _};
+    paper::SPLIT.set(split);
+    renderer.reset(bounds);
+    let layers = canvas.draw(
+        state,
+        renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Available(state.cursor.unwrap()),
+    );
+    let shifts = state.shifts();
+    for (i, layer) in layers.into_iter().enumerate() {
+        let shift = shifts
+            .iter()
+            .find(|(range, _)| range.contains(&i))
+            .map_or(Vector::ZERO, |(_, shift)| *shift);
+        renderer.with_layer(bounds, |renderer| {
+            renderer.with_translation(shift, |renderer| renderer.draw_geometry(layer));
+        });
+    }
+    paper::SPLIT.set(true);
+    Headless::screenshot(
+        renderer,
+        iced::Size::new(bounds.width as u32, bounds.height as u32),
+        1.,
+        Color::WHITE,
+    )
+}
+
+#[tokio::test]
+#[ignore = "Sampled placed figure pixels require a headless renderer"]
+async fn placed_figure_drag_matches_whole_preview() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = placed_figures();
+    for target in FigureTarget::FIGURES {
+        let (mut canvas, bounds) = figure_canvas(&doc, target);
+        canvas.smart_guides = target == FigureTarget::Mo;
+        if canvas.smart_guides {
+            // Keep the original plot-to-profile snap in view. The second MO
+            // plot, to the left, supplies a different vertical alignment.
+            canvas.camera.center.x = 610.;
+        }
+        let mut state = State::default();
+        let mut reference = State::default();
+        let from = target.press(&canvas, &mut state, bounds);
+        target.press(&canvas, &mut reference, bounds);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut first_batches = None;
+        for dx in [12., 24., 68.] {
+            let offset = if target.linked() && dx == 24. {
+                Vector::new(dx + 0.5, 8.5)
+            } else {
+                Vector::new(dx, 8.)
+            };
+            let at = from + offset;
+            for state in [&mut state, &mut reference] {
+                figure_event(
+                    &canvas,
+                    state,
+                    bounds,
+                    mouse::Event::CursorMoved { position: at },
+                    at,
+                );
+            }
+            if canvas.smart_guides && dx == 68. {
+                let Some(Gesture::Move { ids, .. }) = &state.gesture else {
+                    panic!("expected a plot move");
+                };
+                let (snapped, guides) = canvas.move_delta(&state, ids, World::new(dx, 8.), bounds);
+                assert!(
+                    !guides.is_empty() && snapped.x == 70.,
+                    "plot should snap to the profile edge"
+                );
+            }
+            let retained = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+            assert!(state.scene.borrow().retains_figure(), "{target:?}");
+            #[cfg(not(target_arch = "wasm32"))]
+            if renderer.name() == "wgpu" {
+                let cache = state.scene.borrow();
+                let batches = cache
+                    .moved_geometry
+                    .as_ref()
+                    .expect("retained figure")
+                    .gpu_batches();
+                assert!(
+                    !batches.is_empty(),
+                    "expected GPU vectors or selection handles for {target:?}"
+                );
+                assert_eq!(
+                    first_batches.get_or_insert_with(|| batches.clone()),
+                    &batches
+                );
+            }
+            let whole = drag_pixels(&canvas, &reference, &mut renderer, bounds, false);
+            let changed = retained
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(whole.as_chunks::<4>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+                .count();
+            let error: usize = retained
+                .iter()
+                .zip(&whole)
+                .map(|(a, b)| usize::from(a.abs_diff(*b)))
+                .sum();
+            assert!(
+                changed < 400 && (error as f64 / retained.len() as f64) < 0.1,
+                "{target:?} at {dx}: {changed} changed pixels, total error {error}"
+            );
+            if target == FigureTarget::LinkedProfile && dx == 68. {
+                // Install playback at the same cursor after the retained draw. These
+                // source highlights and replacement picture belong to the live overlay.
+                let g = doc.graphics.iter().find(|g| target.is_plot(g)).unwrap();
+                let atom = doc
+                    .atom(doc.reactions[0].reactants[0].atoms[0])
+                    .unwrap()
+                    .position;
+                let ink = [Primitive::Polygon(vec![
+                    atom,
+                    atom.offset(10., 0.),
+                    atom.offset(0., 10.),
+                ])];
+                let (mut playback, _) = figure_canvas(&doc, target);
+                playback.graphics.profile_animation = Some(ProfileAnimation {
+                    hidden_picture: Some((g.id, 0)),
+                    ink: &ink,
+                });
+                take_figure_work();
+                let fallback = drag_pixels(&playback, &state, &mut renderer, bounds, true);
+                assert!(
+                    take_figure_work()[0] > 0,
+                    "playback should use the complete preview"
+                );
+                let full = drag_pixels(&playback, &reference, &mut renderer, bounds, false);
+                assert!(
+                    fallback == full,
+                    "scheme playback fallback should match the full preview"
+                );
+            }
+        }
+        use iced::keyboard::{Event as KeyEvent, Location, Modifiers, key};
+        let escape = key::Key::Named(key::Named::Escape);
+        let event = iced::Event::Keyboard(KeyEvent::KeyPressed {
+            key: escape.clone(),
+            modified_key: escape,
+            physical_key: key::Physical::Code(key::Code::Escape),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        });
+        let cursor = mouse::Cursor::Available(state.cursor.unwrap());
+        let action = canvas.update(&mut state, &event, bounds, cursor);
+        assert!(!matches!(
+            action.and_then(|action| action.into_inner().0),
+            Some(Edit::Move(..) | Edit::MoveModelView(..))
+        ));
+        assert!(state.gesture.is_none() && !state.scene.borrow().retains_figure());
+    }
 }

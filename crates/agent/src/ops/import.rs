@@ -7,6 +7,7 @@ use super::{
     error::{ErrorKind, OpError},
     exec::Context,
     naming::{Hook, Resolved, hook},
+    policy::Access,
     result::ToolResult,
     store::Documents,
     wire::{AnalysisJson, DocHandle, Principal, Revision, warnings},
@@ -323,7 +324,8 @@ pub(crate) async fn import_document(
         Err(rejection) => return Ok(ToolResult::rejected(rejection, messages, &versions)),
     };
     let counts = Counts::of(&doc);
-    let created = ctx.effect(move || store.create(&who, doc)).await?;
+    let req = ctx.request(who, Access::Edit);
+    let created = ctx.effect(move || store.create(&req, doc)).await?;
     Ok(ToolResult::valid(
         Imported {
             document: created.handle,

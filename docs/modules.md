@@ -325,7 +325,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper.rs`: The drawing paper, layer by layer
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
 - `src/canvas/paper/draft.rs`: Previews of drags that edit the draft document directly (tilts, pointer edits, transforms and moves) or select a region.
-- `src/canvas/paper/fragment.rs`: Redraw only the molecules a preview changes, over the cached rest of the drawing.
+- `src/canvas/paper/fragment.rs`: Render independent preview ink over the cached rest of the drawing.
 - `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
@@ -482,7 +482,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/export.rs`: The `export` tool
 - `crates/agent/src/ops/export_input.rs`: The `export_input` tool
 - `crates/agent/src/ops/files.rs`: The `file_open` and `file_save` tools
-- `crates/agent/src/ops/headless.rs`: The tool host for a process without the app
+- `crates/agent/src/ops/headless.rs`: The operation tool host, backed by a document store.
 - `crates/agent/src/ops/host.rs`: The transport-facing side of the operation API.
 - `crates/agent/src/ops/ids.rs`: Object IDs from a request
 - `crates/agent/src/ops/import.rs`: The `import` tool
@@ -765,6 +765,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/hess.rs`: Read and write Cartesian Hessians in ORCA `.hess` files.
 - `crates/io/src/qc_input/orca.rs`: ORCA 6 input
 - `crates/io/src/qc_input/sdf.rs`: SDF records with V3000 3D connection tables.
+- `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
@@ -994,10 +995,14 @@ explains how the crates and modules fit together.
 - `crates/model/src/reaction_cleanup.rs`: Clean up reaction
 - `crates/model/src/reaction_colors.rs`: Color a reaction by origin
 - `crates/model/src/reaction_mapping.rs`: Chemical atom correspondence, independent of printed custom atom numbers.
+- `crates/model/src/reaction_mapping/remapping.rs`: Propagate a corrected map along the existing pairs in neighboring steps.
 - `crates/model/src/reaction_mapping/search.rs`: Bounded maximum-cardinality graph matching.
+- `crates/model/src/reaction_mapping/search/six_center_cycle.rs`: Recognition of a single six-electron redistribution in a complete atom map.
+- `crates/model/src/reaction_mapping/search/six_center_cycle/aromatic.rs`: Valence-preserving Kekulé forms of the aromatic systems involved in a map.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
+- `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/rear_opacity.rs`: Transparency for view-occluded cage/atom/bond ink, independent of RGB.
 - `crates/model/src/rear_opacity/clip.rs`: Clipping and tessellation for rear-opacity paint in drawing coordinates.
 - `crates/model/src/rear_opacity/ink.rs`: Resolve alpha-affected ink once

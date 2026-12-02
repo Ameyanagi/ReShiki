@@ -864,6 +864,15 @@ fn reconstruct_atoms(
                 aromatic: a.aromatic,
                 map_num: u32::try_from(metadata.map_number)
                     .map_err(|_| invalid("Negative atom map"))?,
+                map_origin: if metadata.map_number == 0 {
+                    Default::default()
+                } else if let Some(previous) =
+                    old.filter(|a| i64::from(a.map_num) == i64::from(metadata.map_number))
+                {
+                    previous.map_origin
+                } else {
+                    crate::document::MapOrigin::Imported
+                },
                 stereo: None,
                 label_h: 0,
                 cip_label: None,

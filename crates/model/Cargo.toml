@@ -8,6 +8,7 @@ description = "Documents, scenes, styles and editing for ReShiki"
 
 [features]
 default = []
+canvas-metrics = []
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = ["reshiki-chemistry/rdkit-reference"]
 

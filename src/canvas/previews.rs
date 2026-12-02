@@ -1,7 +1,9 @@
 //! Thumbnail, inspector, palette and proposal canvas programs; they render through the same scene path as the paper.
 
+#[cfg(test)]
+use super::BondChangeKind;
 use super::render::{draw_document, draw_document_with_minimum_stroke};
-use super::{BondChangeKind, BondChangeMark, Camera, Document, World, draw_bond_changes, layered};
+use super::{BondChangeMark, Camera, Document, World, draw_bond_changes, layered};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -16,6 +18,16 @@ fn thumbnail_camera(
     bounds: Rectangle,
     margin: f32,
 ) -> Camera {
+    fit_camera(document, focus, bounds, margin, 0.85)
+}
+
+fn fit_camera(
+    document: &Document,
+    focus: Option<(World, World)>,
+    bounds: Rectangle,
+    margin: f32,
+    max_zoom: f32,
+) -> Camera {
     let (lo, hi) = focus.unwrap_or_else(|| {
         reshiki::scene::selection_bounds(document, &document.all_ids())
             .unwrap_or_else(|| document.bounds())
@@ -26,7 +38,7 @@ fn thumbnail_camera(
         center: World::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
         zoom: (width.max(1.) / (hi.x - lo.x).max(60.0))
             .min(height.max(1.) / (hi.y - lo.y).max(50.0))
-            .min(0.85),
+            .min(max_zoom),
     }
 }
 
@@ -63,30 +75,178 @@ impl<Message> canvas::Program<Message> for TemplateThumbnail<'_> {
     }
 }
 
-/// Temporary reaction changes over the same cached drawing as other thumbnails.
-/// Marks are drawn separately so changing a proposal cannot reuse old marks.
-pub(crate) struct BondChangeThumbnail<'a> {
+/// A numbered map chip beside an atom: accent when pinned, muted when automatic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MapChip {
+    pub atom: u64,
+    pub number: u32,
+    pub pinned: bool,
+}
+
+const CHIP_OFFSET: iced::Vector = iced::Vector::new(9., -9.);
+
+/// Where a chip is drawn, which is also where it is clicked.
+fn chip_rect(atom: Point, number: u32) -> Rectangle {
+    let digits = number.checked_ilog10().unwrap_or(0) + 1;
+    let width = (digits as f32 * 5.6 + 7.).max(14.);
+    let center = atom + CHIP_OFFSET;
+    Rectangle::new(
+        Point::new(center.x - width * 0.5, center.y - 7.),
+        iced::Size::new(width, 14.),
+    )
+}
+
+/// One reaction side whose atoms can be clicked to pin map pairs. The drawing
+/// carries no map numbers, so its cached geometry survives every pin change.
+/// Marks, chips and rings are cached separately and rebuilt only when they,
+/// the size or the drawing change.
+pub(crate) struct PinPicker<'a> {
     pub document: &'a Document,
     pub focus: Option<(World, World)>,
     pub marks: &'a [BondChangeMark],
+    pub chips: &'a [MapChip],
+    /// Atoms ringed in the accent (a pending pick) or red (a refused pin).
+    pub rings: &'a [(u64, bool)],
+    pub on_pick: Option<fn(u64) -> crate::app::Message>,
 }
 
-impl BondChangeThumbnail<'_> {
-    fn margin(&self) -> f32 {
-        if self
-            .marks
-            .iter()
-            .any(|mark| mark.kind == BondChangeKind::Form)
-        {
-            BondChangeMark::FORMING_ARC_MARGIN
-        } else {
-            0.
+type OverlayKey = (
+    Vec<BondChangeMark>,
+    Vec<MapChip>,
+    Vec<(u64, bool)>,
+    iced::Size,
+);
+
+#[derive(Default)]
+pub(crate) struct PinState {
+    drawing: PreviewState,
+    overlay: std::cell::RefCell<Option<(OverlayKey, Vec<CachedGeometry>)>>,
+}
+
+type CachedGeometry = <Geometry as iced::advanced::graphics::cache::Cached>::Cache;
+
+#[cfg(test)]
+thread_local! {
+    /// Pin overlays built rather than served from their cache.
+    static OVERLAYS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl PinPicker<'_> {
+    fn camera(&self, bounds: Rectangle) -> Camera {
+        fit_camera(
+            self.document,
+            self.focus,
+            bounds,
+            BondChangeMark::FORMING_ARC_MARGIN,
+            1.6,
+        )
+    }
+
+    /// The pointer inside a chip picks that chip's atom; otherwise the
+    /// nearest atom centre within reach. Ties go to the lower atom ID.
+    fn hit(&self, p: Point, bounds: Rectangle) -> Option<u64> {
+        let camera = self.camera(bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        let nearest = |hits: &mut dyn Iterator<Item = (u64, f32)>| {
+            hits.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+                .map(|(id, _)| id)
+        };
+        nearest(&mut self.chips.iter().filter_map(|chip| {
+            let rect = chip_rect(screen(chip.atom)?, chip.number);
+            rect.contains(p)
+                .then(|| (chip.atom, rect.center().distance(p)))
+        }))
+        .or_else(|| {
+            nearest(&mut self.document.atoms.iter().filter_map(|atom| {
+                let distance = camera.screen(atom.position, bounds).distance(p);
+                (distance < 13.).then_some((atom.id, distance))
+            }))
+        })
+    }
+
+    fn overlay(&self, renderer: &Renderer, bounds: Rectangle, camera: Camera) -> Vec<Geometry> {
+        let mut frame =
+            layered::Frame::new(renderer, bounds.size()).with_canvas(self.document.canvas_theme);
+        draw_bond_changes(&mut frame, self.document, self.marks, camera, bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        for &(atom, refused) in self.rings {
+            if let Some(at) = screen(atom) {
+                let color = if refused {
+                    super::overlay::PROBLEM
+                } else {
+                    super::overlay::ACCENT
+                };
+                frame.stroke(
+                    &Path::circle(at, 11.),
+                    Stroke::default().with_color(color).with_width(2.5),
+                );
+            }
         }
+        let muted = Color::from_rgb8(160, 166, 170);
+        for chip in self.chips {
+            let Some(at) = screen(chip.atom) else {
+                continue;
+            };
+            let rect = chip_rect(at, chip.number);
+            let body = Path::rounded_rectangle(rect.position(), rect.size(), 7.0.into());
+            let (fill, edge, ink) = if chip.pinned {
+                (super::overlay::ACCENT, super::overlay::ACCENT, Color::WHITE)
+            } else {
+                (Color::WHITE, muted, Color::from_rgb8(104, 110, 114))
+            };
+            frame.fill(&body, fill);
+            frame.stroke(&body, Stroke::default().with_color(edge).with_width(1.));
+            frame.fill_text(canvas::Text {
+                content: chip.number.to_string(),
+                position: rect.center(),
+                size: 9.5.into(),
+                color: ink,
+                align_x: iced::advanced::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
+        frame.finish()
     }
 }
 
-impl<Message> canvas::Program<Message> for BondChangeThumbnail<'_> {
-    type State = PreviewState;
+impl canvas::Program<crate::app::Message> for PinPicker<'_> {
+    type State = PinState;
+
+    fn update(
+        &self,
+        _: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<crate::app::Message>> {
+        let on_pick = self.on_pick?;
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let atom = self.hit(cursor.position_in(bounds)?, bounds)?;
+                Some(Action::publish(on_pick(atom)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.on_pick.is_some()
+            && cursor
+                .position_in(bounds)
+                .and_then(|p| self.hit(p, bounds))
+                .is_some()
+        {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 
     fn draw(
         &self,
@@ -96,26 +256,46 @@ impl<Message> canvas::Program<Message> for BondChangeThumbnail<'_> {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let margin = self.margin();
-        let mut geometry = TemplateThumbnail(self.document, self.focus)
-            .draw_with_margin(state, renderer, bounds, margin);
-        let mut frame =
-            layered::Frame::new(renderer, bounds.size()).with_canvas(self.document.canvas_theme);
-        draw_bond_changes(
-            &mut frame,
-            self.document,
-            self.marks,
-            thumbnail_camera(self.document, self.focus, bounds, margin),
-            bounds,
+        use iced::advanced::graphics::cache::{Cached, Group};
+        let camera = self.camera(bounds);
+        let margin = BondChangeMark::FORMING_ARC_MARGIN;
+        let (mut geometry, redrawn) =
+            state
+                .drawing
+                .draw_tracked(self.document, self.focus, bounds.size(), margin, || {
+                    let mut frame = layered::Frame::new(renderer, bounds.size())
+                        .with_canvas(self.document.canvas_theme);
+                    frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
+                    draw_document(&mut frame, self.document, camera, bounds);
+                    frame.finish()
+                });
+        let key = (
+            self.marks.to_vec(),
+            self.chips.to_vec(),
+            self.rings.to_vec(),
+            bounds.size(),
         );
-        geometry.extend(frame.finish());
+        let mut overlay = state.overlay.borrow_mut();
+        if redrawn || overlay.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            #[cfg(test)]
+            OVERLAYS_BUILT.with(|built| built.set(built.get() + 1));
+            let built = self
+                .overlay(renderer, bounds, camera)
+                .into_iter()
+                .map(|g| g.cache(Group::unique(), None))
+                .collect();
+            *overlay = Some((key, built));
+        }
+        if let Some((_, cached)) = overlay.as_ref() {
+            geometry.extend(cached.iter().map(Cached::load));
+        }
         geometry
     }
 }
 
 #[cfg(test)]
 #[test]
-fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
+fn tall_u_shaped_pin_picture_keeps_the_forming_arc_inside() {
     let mut doc = Document::default();
     doc.atom_labels.maps = true;
     let positions = [
@@ -136,7 +316,7 @@ fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
         doc.add_bond(pair[0], pair[1], order, "plain");
     }
     let [a, b] = [atoms[0], atoms[5]];
-    let thumbnail = BondChangeThumbnail {
+    let picker = PinPicker {
         document: &doc,
         focus: None,
         marks: &[BondChangeMark {
@@ -144,15 +324,162 @@ fn tall_u_shaped_thumbnail_keeps_the_forming_arc_inside() {
             atoms: [a, b],
             highlighted: false,
         }],
+        chips: &[],
+        rings: &[],
+        on_pick: None,
     };
     let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 160.));
-    let arc_top = |margin| {
-        let camera = thumbnail_camera(&doc, thumbnail.focus, bounds, margin);
+    let arc_top = |camera: Camera| {
         let [from, to] = [a, b].map(|id| camera.screen(doc.atom(id).unwrap().position, bounds));
         from.y - BondChangeMark::forming_arc_height(from.distance(to))
     };
-    assert!(arc_top(0.) < 0.);
-    assert!(arc_top(thumbnail.margin()) >= 1.);
+    assert!(arc_top(fit_camera(&doc, None, bounds, 0., 1.6)) < 0.);
+    assert!(arc_top(picker.camera(bounds)) >= 1.);
+}
+
+/// One side of a Claisen review: six atoms, chips on each, a pending pick and
+/// both kinds of bond mark.
+#[cfg(test)]
+fn claisen_pin_side() -> (Document, Vec<MapChip>, Vec<BondChangeMark>) {
+    let mut doc = Document::default();
+    let atoms: Vec<_> = (0..6)
+        .map(|i| {
+            let y = if i % 2 == 0 { 0. } else { 15. };
+            doc.add_atom(
+                if i == 2 { "O" } else { "C" },
+                World::new(i as f32 * 26., y),
+            )
+        })
+        .collect();
+    for (pair, order) in atoms.windows(2).zip([2, 1, 1, 1, 2]) {
+        doc.add_bond(pair[0], pair[1], order, "plain");
+    }
+    let chips = atoms
+        .iter()
+        .enumerate()
+        .map(|(i, &atom)| MapChip {
+            atom,
+            number: i as u32 + 1,
+            pinned: i == 0,
+        })
+        .collect();
+    let marks = vec![
+        BondChangeMark {
+            kind: BondChangeKind::Form,
+            atoms: [atoms[0], atoms[5]],
+            highlighted: false,
+        },
+        BondChangeMark {
+            kind: BondChangeKind::Break,
+            atoms: [atoms[2], atoms[3]],
+            highlighted: false,
+        },
+    ];
+    (doc, chips, marks)
+}
+
+#[cfg(test)]
+#[test]
+fn a_click_inside_a_chip_picks_its_atom_and_elsewhere_the_nearest_atom() {
+    let (mut doc, chips, _) = claisen_pin_side();
+    let focus = reshiki::scene::selection_bounds(&doc, &doc.all_ids());
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 230.));
+    let (a, b) = (chips[0].atom, chips[1].atom);
+    let camera = fit_camera(&doc, focus, bounds, BondChangeMark::FORMING_ARC_MARGIN, 1.6);
+    let chip = chip_rect(camera.screen(doc.atom(a).unwrap().position, bounds), 1);
+    // Atom B sits just inside A's chip, nearer the pointer than A's chip centre.
+    let pointer = Point::new(chip.x + chip.width - 2., chip.center_y());
+    doc.atom_mut(b).unwrap().position = camera.world(Point::new(pointer.x + 1., pointer.y), bounds);
+    let picker = PinPicker {
+        document: &doc,
+        focus,
+        marks: &[],
+        chips: &chips[..1],
+        rings: &[],
+        on_pick: None,
+    };
+    assert_eq!(
+        picker.hit(pointer, bounds),
+        Some(a),
+        "inside the drawn chip"
+    );
+    let outside = Point::new(chip.x + chip.width + 3., chip.center_y());
+    assert_eq!(picker.hit(outside, bounds), Some(b), "the nearest atom");
+}
+
+/// Prints the cost of a steady frame and of a pointer move over the sheet.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "Opt-in renderer timing of the review pin picture"]
+async fn pin_picture_frame_and_pointer_timing() {
+    use iced::advanced::renderer::Headless;
+    use std::time::Instant;
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let (doc, chips, marks) = claisen_pin_side();
+    let rings = [(doc.atoms[1].id, false)];
+    let picker = PinPicker {
+        document: &doc,
+        focus: reshiki::scene::selection_bounds(&doc, &doc.all_ids()),
+        marks: &marks,
+        chips: &chips,
+        rings: &rings,
+        on_pick: Some(|_| crate::app::Message::Undo),
+    };
+    use canvas::Program;
+    type Picker<'a> = PinPicker<'a>;
+    let program = &picker;
+    let mut state = <Picker<'_> as Program<crate::app::Message>>::State::default();
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 230.));
+    let theme = Theme::Light;
+    let still = mouse::Cursor::Unavailable;
+    let _ = Program::<crate::app::Message>::draw(program, &state, &renderer, &theme, bounds, still);
+    let rounds = 2000u32;
+    OVERLAYS_BUILT.set(0);
+    PREVIEWS_BUILT.set(0);
+    let start = Instant::now();
+    for _ in 0..rounds {
+        let _ =
+            Program::<crate::app::Message>::draw(program, &state, &renderer, &theme, bounds, still);
+    }
+    let frame = start.elapsed() / rounds;
+    let start = Instant::now();
+    for i in 0..rounds {
+        let position = Point::new((i % 300) as f32, 60. + (i % 110) as f32);
+        let cursor = mouse::Cursor::Available(position);
+        let _ = Program::<crate::app::Message>::update(
+            program,
+            &mut state,
+            &Event::Mouse(mouse::Event::CursorMoved { position }),
+            bounds,
+            cursor,
+        );
+        let _ = Program::<crate::app::Message>::mouse_interaction(program, &state, bounds, cursor);
+    }
+    let pointer = start.elapsed() / rounds;
+    eprintln!("pin picture: steady frame {frame:?}, pointer move {pointer:?}");
+    assert_eq!(
+        (OVERLAYS_BUILT.get(), PREVIEWS_BUILT.get()),
+        (0, 0),
+        "steady frames and pointer moves rebuild nothing"
+    );
+    let mut moved = chips.clone();
+    moved[1].pinned = true;
+    let pinned = PinPicker {
+        chips: &moved,
+        ..picker
+    };
+    let _ = Program::<crate::app::Message>::draw(&pinned, &state, &renderer, &theme, bounds, still);
+    assert_eq!(
+        (OVERLAYS_BUILT.get(), PREVIEWS_BUILT.get()),
+        (1, 0),
+        "a pin change redraws only the overlay"
+    );
 }
 
 /// Owns a temporary diagram for a tool inspector preview.
@@ -463,6 +790,18 @@ impl PreviewState {
         margin: f32,
         build: impl FnOnce() -> Vec<Geometry>,
     ) -> Vec<Geometry> {
+        self.draw_tracked(document, focus, size, margin, build).0
+    }
+
+    /// The geometry, and whether it was built again for this frame.
+    fn draw_tracked(
+        &self,
+        document: &Document,
+        focus: Option<(World, World)>,
+        size: iced::Size,
+        margin: f32,
+        build: impl FnOnce() -> Vec<Geometry>,
+    ) -> (Vec<Geometry>, bool) {
         use iced::advanced::graphics::cache::Cached;
         let fonts = reshiki::style::font_generation();
         let mut cache = self.0.borrow_mut();
@@ -473,7 +812,7 @@ impl PreviewState {
             && cached.focus == focus
             && &cached.document == document
         {
-            return cached.geometry.iter().map(Cached::load).collect();
+            return (cached.geometry.iter().map(Cached::load).collect(), false);
         }
         #[cfg(test)]
         PREVIEWS_BUILT.with(|built| built.set(built.get() + 1));
@@ -490,7 +829,7 @@ impl PreviewState {
             fonts,
             geometry,
         });
-        result
+        (result, true)
     }
 }
 #[cfg(test)]

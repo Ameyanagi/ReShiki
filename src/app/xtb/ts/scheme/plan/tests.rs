@@ -135,6 +135,25 @@ fn order_comes_from_shared_drawn_species_and_balance_is_calculation_only() {
 }
 
 #[test]
+fn detached_step_preserves_shared_atom_provenance() {
+    let (mut doc, initial) = two_step();
+    let shared = doc.reactions[0].products[0].atoms.clone();
+    for (&id, n) in shared.iter().zip([41, 42]) {
+        doc.atom_mut(id).unwrap().map_num = n;
+    }
+    doc.atom_mut(shared[0]).unwrap().map_origin = reshiki::document::MapOrigin::User;
+    let plan = Plan::read(&doc, &initial.arrows).unwrap();
+    for index in 0..plan.arrows.len() {
+        let detached = plan.review_document(index, &doc).unwrap();
+        for &id in &shared {
+            let atom = detached.atom(id).unwrap();
+            assert_eq!(atom.map_origin, doc.atom(id).unwrap().map_origin);
+            assert_eq!(atom.map_num, doc.atom(id).unwrap().map_num);
+        }
+    }
+}
+
+#[test]
 fn document_arrow_order_does_not_override_open_path_order() {
     let (mut doc, original) = two_step();
     doc.arrows.reverse();

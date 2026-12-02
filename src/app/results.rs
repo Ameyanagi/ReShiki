@@ -782,7 +782,8 @@ fn completion(message: &Message) -> Option<Completion> {
                     super::xtb::ts::scheme::Action::Next(_),
                 )) => Some(Completion::Mapping),
                 Action::Ts(super::xtb::ts::Action::ReviewSheet(
-                    super::xtb::ts::review::Action::Ready(..),
+                    super::xtb::ts::review::Action::Ready(..)
+                    | super::xtb::ts::review::Action::Remapped(..),
                 )) => Some(Completion::Mapping),
                 Action::Page(..)
                 | Action::Task(..)

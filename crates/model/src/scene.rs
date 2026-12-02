@@ -16,7 +16,7 @@ pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::ModelScene;
+pub use model_preview::{FigureTarget, ModelScene};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;
@@ -2454,6 +2454,11 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
     let opacity = crate::rear_opacity::Paint::new(&flat);
     primitives_with_opacity(doc, &flat, &opacity)
 }
+#[cfg(feature = "canvas-metrics")]
+thread_local! {
+    /// Complete scene builds, including builds of a retained subdocument.
+    pub static SCENE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 /// [`primitives`] for SVG, PDF and EMF: opaque plain bonds are stroked
 /// [`Primitive::Polyline`]s with the same ink, so an editor that changes the
 /// stroke width changes every bond, not only the lines drawn as strokes.
@@ -2542,7 +2547,19 @@ fn primitives_in_cell(
 struct SceneGraphics<'a> {
     tables: Option<&'a std::collections::HashMap<u64, Vec<Primitive>>>,
     hidden_picture: Option<(u64, usize)>,
+    figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
     model_range: Option<&'a std::cell::Cell<(usize, usize)>>,
+}
+
+impl SceneGraphics<'_> {
+    // Record an object's paint at its usual position within the moving band.
+    fn paint(self, id: u64, out: &mut Vec<Primitive>, draw: impl FnOnce(&mut Vec<Primitive>)) {
+        if let Some((_, moving)) = self.figure.filter(|(ids, _)| ids.contains(&id)) {
+            draw(&mut moving.borrow_mut());
+        } else {
+            draw(out);
+        }
+    }
 }
 
 fn primitives_with_tables(
@@ -2554,6 +2571,8 @@ fn primitives_with_tables(
     resolve: Resolve<'_>,
     lines: bool,
 ) -> Vec<Primitive> {
+    #[cfg(feature = "canvas-metrics")]
+    SCENE_BUILDS.update(|n| n + 1);
     let cell_text = matches!(&resolve, Resolve::SceneOn(_));
     let inputs = BondInputs::prepare(flat, opacity, resolve);
     let doc = inputs.doc();
@@ -2621,7 +2640,7 @@ fn primitives_with_tables(
     if let Some(range) = options.model_range {
         range.set((model_start, out.len()));
     }
-    push_arrows_and_annotations(&mut out, doc, cell_text);
+    push_arrows_and_annotations(&mut out, doc, cell_text, options);
     let held: std::collections::HashMap<_, _> = doc
         .graphics
         .iter()
@@ -2634,9 +2653,11 @@ fn primitives_with_tables(
         })
         .collect();
     for graphic in graphics.iter().filter(|g| g.layer >= 0) {
-        out.extend(table_graphic_primitive(
-            graphic, doc, source, shaded, options,
-        ));
+        options.paint(graphic.id, &mut out, |out| {
+            out.extend(table_graphic_primitive(
+                graphic, doc, source, shaded, options,
+            ));
+        });
         if let Some(text) = graphic.text.and_then(|t| held.get(&t)) {
             push_annotation(&mut out, text, cell_text);
         }
@@ -3088,12 +3109,13 @@ fn push_underlays(
     opacity: &crate::rear_opacity::Paint,
     options: SceneGraphics<'_>,
 ) {
-    out.extend(
-        graphics
-            .iter()
-            .filter(|g| g.layer < 0)
-            .flat_map(|g| table_graphic_primitive(g, doc, source, shaded, options)),
-    );
+    for graphic in graphics.iter().filter(|g| g.layer < 0) {
+        options.paint(graphic.id, out, |out| {
+            out.extend(table_graphic_primitive(
+                graphic, doc, source, shaded, options,
+            ));
+        });
+    }
     for fill in &doc.ring_fills {
         out.extend(opacity.owned_parts(
             doc,
@@ -3454,7 +3476,12 @@ fn atom_label_parts(
     opacity.atom_parts(a.id, parts)
 }
 
-fn push_arrows_and_annotations(out: &mut Vec<Primitive>, doc: &Document, cell_text: bool) {
+fn push_arrows_and_annotations(
+    out: &mut Vec<Primitive>,
+    doc: &Document,
+    cell_text: bool,
+    options: SceneGraphics<'_>,
+) {
     for unit in &doc.generic.repeats {
         if let Some(position) = unit.label_position(doc) {
             let style = doc.drawing_style.text_style();
@@ -3491,7 +3518,7 @@ fn push_arrows_and_annotations(out: &mut Vec<Primitive>, doc: &Document, cell_te
         .filter_map(|g| g.text)
         .collect();
     for a in doc.annotations.iter().filter(|a| !front.contains(&a.id)) {
-        push_annotation(out, a, cell_text);
+        options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
     }
 }
 fn push_annotation(out: &mut Vec<Primitive>, a: &crate::document::Annotation, cell_text: bool) {

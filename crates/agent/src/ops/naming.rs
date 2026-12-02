@@ -138,9 +138,10 @@ pub(crate) async fn name(
     name: Name,
 ) -> Result<ToolResult, OpError> {
     let naming = Arc::clone(hook(&naming)?);
+    let req = ctx.request(who, Access::Read);
     let doc = ctx
         .blocking(move || {
-            let snapshot = store.snapshot(&who, &name.document, Access::Read)?;
+            let snapshot = store.snapshot(&req, &name.document)?;
             Ok(Arc::unwrap_or_clone(snapshot.doc))
         })
         .await?;

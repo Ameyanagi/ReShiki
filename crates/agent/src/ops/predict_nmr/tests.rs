@@ -4,6 +4,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::RequestId,
     },
 };
@@ -18,7 +19,10 @@ fn ethyl_acetate() -> Document {
 /// A host holding `doc` as a session document, and its handle.
 fn hosting(doc: Document) -> (HeadlessHost, DocHandle) {
     let host = HeadlessHost::new("9.8.7", Budgets::default());
-    let created = host.store().create(&Principal::local(), doc).unwrap();
+    let created = host
+        .store()
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
+        .unwrap();
     (host, created.handle)
 }
 
@@ -85,7 +89,7 @@ async fn the_value_is_the_scripting_prediction_at_the_document_revision() {
     }
     let after = host
         .store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap();
     assert_eq!(*after.doc, doc);
     assert_eq!(after.revision, Revision(0));
@@ -140,7 +144,7 @@ async fn the_revision_is_the_predicted_snapshot_after_an_edit() {
     let carbon = methane.add_atom("C", Point::default());
     let source = host
         .store()
-        .create(&Principal::local(), methane)
+        .create(&Req::detached(Principal::local(), Access::Edit), methane)
         .unwrap()
         .handle;
     let applied = host

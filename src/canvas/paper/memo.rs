@@ -21,6 +21,7 @@ enum GestureKey<'a> {
     Hose(World),
     Bond(World, World, Option<u64>, Option<u64>),
     Move(World, Cow<'a, [u64]>),
+    ModelView(World, u64),
 }
 
 #[derive(PartialEq)]
@@ -81,6 +82,9 @@ impl<'a> Inputs<'a> {
             (tool, Some(Gesture::Move { start, ids, .. })) if tool.selects() => {
                 GestureKey::Move(*start, Cow::Borrowed(ids))
             }
+            (tool, Some(Gesture::MoveModelView { start, id })) if tool.selects() => {
+                GestureKey::ModelView(*start, *id)
+            }
             _ => return None,
         };
         Some(Self {
@@ -114,6 +118,7 @@ impl<'a> Inputs<'a> {
             GestureKey::Bond(start, pressed, id, text) => {
                 GestureKey::Bond(start, pressed, id, text)
             }
+            GestureKey::ModelView(start, id) => GestureKey::ModelView(start, id),
             GestureKey::Move(start, ids) => GestureKey::Move(start, Cow::Owned(ids.into_owned())),
         };
         Inputs {

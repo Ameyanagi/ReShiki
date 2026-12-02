@@ -7,10 +7,22 @@ use crate::app::xtb::{
 use reshiki::document::Document;
 use reshiki::geometry::Point3;
 use reshiki::qcdata::{Endpoints, Status, Trajectory, Vibrations};
+use reshiki::reactions::ts_plan;
 use reshiki::science::Launch;
 
 fn send(app: &mut App, action: XtbAction) {
     let _ = app.update(Message::Xtb(action));
+}
+
+/// Calculate as a user does: the first run of a map stops at its review.
+fn calculate(app: &mut App, arrow: u64) {
+    send(app, XtbAction::Ts(Action::Calculate(arrow)));
+    if app.ts_review_visible() {
+        send(
+            app,
+            XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+        );
+    }
 }
 
 fn reaction_app(doc: Document, arrow: u64) -> App {
@@ -60,7 +72,7 @@ fn append_reaction(doc: &mut Document, name: &str) -> u64 {
 fn start() -> (App, u64) {
     let (doc, arrow) = card::tests::claisen();
     let mut app = reaction_app(doc, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     let plan = ts_plan::plan(&app.tab.doc, arrow).unwrap();
     assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, plan.start_atoms);
     assert!(app.tab.model_job.is_some());
@@ -113,6 +125,73 @@ fn finish_model(app: &mut App) {
 }
 
 #[test]
+fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
+    let (mut app, arrow) = start();
+    assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    finish_model(&mut app);
+    complete(&mut app);
+    rerun_with_failed_barrier(&mut app, arrow);
+}
+
+#[test]
+fn place_uses_the_new_endpoint_energy_after_a_discovered_path_and_a_failed_rerun() {
+    let (mut app, arrow, _) = irc_profile::canceled_path_fixture(|_, _| {});
+    rerun_with_failed_barrier(&mut app, arrow);
+    app.xtb_place_energy_profile(Some(arrow));
+    let profile = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(profile.steps.len(), 1);
+    assert!(profile.steps[0].transition.is_none());
+    assert_eq!(profile.states.last().unwrap().energy_kcal, 0.);
+    let path = app.xtb_path_profile(scheme::PathSource::Single).unwrap();
+    assert_eq!(path.steps.len(), 2);
+}
+
+fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
+    let previous = Arc::clone(&app.xtb_shown().unwrap().stored.result);
+    calculate(app, arrow);
+    let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    send(
+        app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into()))),
+        ),
+    );
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let refusal = Some("Barrier search failed: test TS worker failed");
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+    for _ in 0..2 {
+        if app.tab.model_job.is_some() {
+            finish_model(app);
+        }
+        let positions = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .unwrap()
+            .launch
+            .as_ref()
+            .unwrap()
+            .frame
+            .positions_angstrom
+            .clone();
+        app.xtb_test_finish_optimization(&positions, &positions);
+    }
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+}
+
+#[test]
 fn barrier_result_places_the_start_model_under_its_species() {
     let (mut doc, arrow) = card::tests::claisen();
     let product = doc.reactions[0].products[0].atoms[2];
@@ -145,7 +224,7 @@ fn barrier_result_places_the_start_model_under_its_species() {
         .collect::<Vec<_>>();
     let bounds = reshiki::scene::selections_bounds(&doc, &objects);
     let mut app = reaction_app(doc, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     assert!(app.tab.doc.models.is_empty());
     let start = app.xtb_live_ts().unwrap().request.plan.start_atoms[0];
@@ -369,7 +448,7 @@ fn selecting_reactions_switches_the_palette_and_restores_its_path_preview() {
 
     select(&mut app, b);
     assert!(app.xtb_inspector_palette().is_none());
-    send(&mut app, XtbAction::Ts(Action::Calculate(b)));
+    calculate(&mut app, b);
     finish_model(&mut app);
     complete(&mut app);
     let b_result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
@@ -480,7 +559,8 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
         let mut candidate = app.tab.doc.clone();
         let other = append_reaction(&mut candidate, "Unrelated reactant");
         app.try_replace_document(candidate, vec![arrow]).unwrap();
-        send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+        app.tab.xtb.ts_card.reaction_energy = false;
+        calculate(&mut app, arrow);
         let run = app.tab.xtb.run.as_ref().unwrap();
         let serial = run.serial;
         if storage_failure {
@@ -554,7 +634,8 @@ async fn deselecting_keeps_the_failed_rerun_on_the_shown_reaction() {
     let (mut app, arrow) = start();
     finish_model(&mut app);
     complete(&mut app);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    app.tab.xtb.ts_card.reaction_energy = false;
+    calculate(&mut app, arrow);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     send(
         &mut app,
@@ -734,7 +815,7 @@ fn stale_result_keeps_its_saved_title_and_export_name() {
     let (mut doc, arrow) = card::tests::claisen();
     name_reactant(&mut doc, arrow, "allyl vinyl ether");
     let mut app = reaction_app(doc, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     complete(&mut app);
     let mut doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
@@ -829,7 +910,7 @@ fn candidate_retry_times_refinement_and_marks_an_untraced_irc_skipped() {
             Todo
         ]
     );
-    app.xtb_ts_event(serial, Event::IrcSkipped);
+    let _ = app.xtb_ts_event(serial, Event::IrcSkipped);
     let live = app.tab.xtb.run.as_mut().unwrap().ts.as_mut().unwrap();
     live.advance(Stage::Thermochemistry, start + Duration::from_millis(70));
     assert_eq!(
@@ -872,7 +953,7 @@ fn a_search_retains_an_unrelated_result_and_molecule_selection_leaves_the_live_p
     let (mut app, molecule, result) = molecule_summary();
     let arrow = append_reaction(&mut app.tab.doc, "Allyl vinyl ether");
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     assert!(app.xtb_live_ts().is_some());
     assert!(app.xtb_palette_live_ts().is_none());
     assert_eq!(app.tab.xtb.palette.view, results::View::Summary);
@@ -922,7 +1003,7 @@ fn a_search_completion_keeps_an_unrelated_dock_when_the_live_path_was_not_chosen
     let (mut app, _, result) = molecule_summary();
     let arrow = append_reaction(&mut app.tab.doc, "Allyl vinyl ether");
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     app.tab.xtb.palette.collapsed = true;
     complete(&mut app);
@@ -946,7 +1027,25 @@ fn starting_a_different_reaction_keeps_the_saved_path_point_in_the_dock() {
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
     let other = append_reaction(&mut app.tab.doc, "Other reaction");
     send(&mut app, XtbAction::Ts(Action::Image(1)));
+    // Its first run stops at the review. Until Run, the selection and the
+    // dock stay on the saved result, and Cancel leaves them there.
+    let selected = app.tab.selected.clone();
     send(&mut app, XtbAction::Ts(Action::Calculate(other)));
+    assert!(app.ts_review_visible());
+    for close in [false, true] {
+        assert_eq!(app.tab.selected, selected);
+        assert!(Arc::ptr_eq(
+            &app.xtb_shown().unwrap().stored.result,
+            &result
+        ));
+        if !close {
+            send(
+                &mut app,
+                XtbAction::Ts(Action::ReviewSheet(review::Action::Cancel)),
+            );
+        }
+    }
+    calculate(&mut app, other);
     assert_eq!(app.xtb_live_ts().unwrap().request.arrow, other);
     assert!(app.xtb_palette_live_ts().is_none());
     assert_eq!(app.xtb_step(), Some(1));
@@ -968,7 +1067,7 @@ fn a_search_opens_its_live_path_for_a_closed_empty_or_matching_dock() {
     send(&mut app, XtbAction::Palette(palette::Action::Close));
     let arrow = append_reaction(&mut app.tab.doc, "Allyl vinyl ether");
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     assert!(app.tab.xtb.palette.open);
     assert!(
         app.xtb_palette_live_ts().is_some(),
@@ -986,7 +1085,7 @@ fn a_search_opens_its_live_path_for_a_closed_empty_or_matching_dock() {
         &mut app,
         XtbAction::Palette(palette::Action::View(results::View::Log)),
     );
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     assert!(
         app.xtb_palette_live_ts().is_some(),
         "this reaction's dock opens live"
@@ -1001,7 +1100,7 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
     let (mut app, _, result) = molecule_summary();
     let arrow = append_reaction(&mut app.tab.doc, "Allyl vinyl ether");
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     assert!(Arc::ptr_eq(
         &app.xtb_shown().unwrap().stored.result,
         &result
@@ -2401,7 +2500,7 @@ fn cancel_drops_generation_and_a_late_finish_cannot_attach() {
     assert!(app.tab.model_job.is_none());
     assert!(!app.xtb_running());
     assert!(app.tab.doc.models.is_empty());
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let serial = run.serial;

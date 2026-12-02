@@ -513,7 +513,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Action::Search(serial, event) => self.xtb_search_event(serial, event),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            Action::TsEvent(serial, event) => self.xtb_ts_event(serial, event),
+            Action::TsEvent(serial, event) => return self.xtb_ts_event(serial, event),
             Action::Orbitals(action) => return self.xtb_orbitals(action),
             setting => {
                 let target = self.xtb_key();
@@ -805,6 +805,10 @@ impl App {
 
     /// Start `request`; its run replaces the card's last outcome.
     fn xtb_begin(&mut self, request: Request) -> Task<Message> {
+        self.xtb_begin_from(request, None)
+    }
+
+    fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
         let limit = request.config.task.limit();
         if request.atoms.len() > limit {
             self.xtb_fail(state::Failure::TooMany {
@@ -853,7 +857,10 @@ impl App {
         });
         self.xtb_ts_palette_started();
         self.xtb_vibrations_sync();
-        self.xtb_launch()
+        match launch {
+            Some(launch) => self.xtb_start(launch),
+            None => self.xtb_launch(),
+        }
     }
 
     /// Start the worker, or make the 3D model first.
@@ -1181,6 +1188,9 @@ impl App {
             run::Event::Done(result) => match result.and_then(|report| pending(run, &report)) {
                 Ok(pending) => {
                     self.tab.xtb.run = None;
+                    if reaction_energy && pending.launch.atoms.iter().all(Option::is_none) {
+                        return self.xtb_complete_added_hydrogen(serial, pending);
+                    }
                     self.xtb_store(pending, false);
                     if reaction_energy {
                         return self.xtb_reaction_energy_continue();
@@ -1212,7 +1222,10 @@ impl App {
             .and_then(|run| run.launch.as_ref())
             .map(|launch| launch.frame.numbers.clone())
             .unwrap_or_default();
-        let attempt = run.as_ref().map(Run::attempt);
+        let attempt = run
+            .as_ref()
+            .filter(|run| !run.atoms.is_empty())
+            .map(Run::attempt);
         self.xtb_record_failure(failure, attempt, atoms, numbers);
     }
 

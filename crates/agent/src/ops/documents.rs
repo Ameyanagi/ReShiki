@@ -5,6 +5,7 @@ use super::{
     catalog::arguments,
     error::OpError,
     exec::Context,
+    policy::Access,
     result::ToolResult,
     store::Documents,
     wire::{DocHandle, Principal, handle_schema},
@@ -204,8 +205,9 @@ pub(crate) async fn document_new(
     who: Principal,
     versions: Versions,
 ) -> Result<ToolResult, OpError> {
+    let req = ctx.request(who, Access::Edit);
     let created = ctx
-        .effect(move || store.create(&who, Document::default()))
+        .effect(move || store.create(&req, Document::default()))
         .await?;
     Ok(ok(
         [
@@ -224,7 +226,8 @@ pub(crate) async fn document_list(
     who: Principal,
     versions: Versions,
 ) -> Result<ToolResult, OpError> {
-    let listed = ctx.blocking(move || Ok(store.list(&who))).await?;
+    let req = ctx.request(who, Access::Read);
+    let listed = ctx.blocking(move || store.list(&req)).await?;
     let documents = listed
         .iter()
         .map(|listed| {
@@ -248,7 +251,8 @@ pub(crate) async fn document_close(
     args: Close,
 ) -> Result<ToolResult, OpError> {
     let handle = args.document.clone();
-    ctx.effect(move || store.close(&who, &handle)).await?;
+    let req = ctx.request(who, Access::Edit);
+    ctx.effect(move || store.close(&req, &handle)).await?;
     Ok(ok(
         [
             ("document", Value::from(args.document.as_str())),

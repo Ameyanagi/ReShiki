@@ -258,6 +258,7 @@ fn request() -> crate::app::xtb::ts::Request {
         arrow: 1,
         free_energy: false,
         drawings: Default::default(),
+        endpoint_fallback: None,
         bonds: crate::app::xtb::ts::card::BondChanges(qcdata::TransitionStateMapping {
             formed: Vec::new(),
             broken: Vec::new(),
@@ -276,6 +277,7 @@ fn request() -> crate::app::xtb::ts::Request {
             start_atoms: vec![20, 90],
             mapped: Vec::new(),
             mapped_hydrogens: Vec::new(),
+            dihydrogen: None,
             form: Vec::new(),
             break_: Vec::new(),
             hydrogen_moves: Vec::new(),

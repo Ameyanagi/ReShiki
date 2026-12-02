@@ -12,7 +12,7 @@ use reshiki_agent::{
         host::{Call, ToolHost},
         policy::Access,
         result::ToolResult,
-        store::Documents,
+        store::Req,
         wire::{DocHandle, Principal, RequestId},
     },
     stability::STABILITY,
@@ -167,9 +167,10 @@ impl Session {
 
     /// Stores an in-memory document and returns its handle for tool calls.
     pub(crate) fn store_document(&self, doc: crate::document::Document) -> Result<Value, CliError> {
+        let req = Req::detached(self.principal.clone(), Access::Edit);
         self.host
             .store()
-            .create(&self.principal, doc)
+            .create(&req, doc)
             .map(|created| json!(created.handle))
             .map_err(|error| CliError::Tool {
                 code: error.kind.code().into(),
@@ -185,9 +186,10 @@ impl Session {
         let handle: DocHandle = serde_json::from_value(handle).map_err(|error| {
             CliError::Failed(format!("internal error: invalid document handle: {error}"))
         })?;
+        let req = Req::detached(self.principal.clone(), Access::Read);
         self.host
             .store()
-            .snapshot(&self.principal, &handle, Access::Read)
+            .snapshot(&req, &handle)
             .map(|snapshot| snapshot.doc)
             .map_err(|error| CliError::Failed(error.message))
     }

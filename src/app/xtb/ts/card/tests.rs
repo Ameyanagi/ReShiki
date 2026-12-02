@@ -88,7 +88,7 @@ impl ViewHarness {
     }
 }
 
-fn molecule(
+pub(in crate::app::xtb::ts) fn molecule(
     doc: &mut Document,
     atoms: &[(&str, u32)],
     bonds: &[(u32, u32, u8)],
@@ -107,7 +107,7 @@ fn molecule(
     map
 }
 
-fn assign(
+pub(in crate::app::xtb::ts) fn assign(
     doc: &mut Document,
     reactants: &[&BTreeMap<u32, u64>],
     products: &[&BTreeMap<u32, u64>],
@@ -383,7 +383,6 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
 fn reaction_names_wait_for_the_review_sheet_to_close() {
     let (doc, arrow) = hydrogen_transfer();
     let mut app = app(doc, arrow);
-    app.tab.selected.clear();
     app.inspector_open = false;
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Review(
         review::Mode::Energy,

@@ -370,23 +370,30 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
                 (fresh.is_some() || !steps.is_empty())
                     .then(|| scene.file_objects(prepared))
                     .transpose()
+                    .map(|objects| (objects, scene.map_origins.clone()))
             };
-            let restore = |document: &mut Document, objects: Option<_>, scale: f64| {
-                let mut notices = Vec::new();
-                if let (Some(payload), Some(objects)) = (&fresh, &objects)
-                    && cycles::restore(document, payload, objects, scale as f32)
-                        < payload.cycles.len()
-                {
-                    notices.push(cycles::EDITED_NOTICE.to_owned());
-                }
-                let restored = objects.filter(|_| !steps.is_empty()).map_or(0, |objects| {
-                    restore_reactions(document, &objects, &steps).len()
-                });
-                if restored < step_count {
-                    notices.push(cdxml::schemes::NOTICE.to_owned());
-                }
-                notices
-            };
+            let restore =
+                |document: &mut Document, (objects, origins): (Option<_>, Vec<_>), scale: f64| {
+                    let mut notices = Vec::new();
+                    if let (Some(payload), Some(objects)) = (&fresh, &objects)
+                        && cycles::restore(document, payload, objects, scale as f32)
+                            < payload.cycles.len()
+                    {
+                        notices.push(cycles::EDITED_NOTICE.to_owned());
+                    }
+                    let restored = objects.filter(|_| !steps.is_empty()).map_or(0, |objects| {
+                        restore_reactions(document, &objects, &steps).len()
+                    });
+                    for (id, origin) in origins {
+                        if let Some(atom) = document.atom_mut(id).filter(|a| a.map_num != 0) {
+                            atom.map_origin = origin;
+                        }
+                    }
+                    if restored < step_count {
+                        notices.push(cdxml::schemes::NOTICE.to_owned());
+                    }
+                    notices
+                };
             if !variables.is_empty() {
                 let prepared = cdxml::prepare_drawing(&xml)?;
                 let scene = cdxml::assemble_cdxml(&prepared)?;
@@ -752,6 +759,7 @@ fn restore_reaction_maps(
             && atom.map_num == 0
         {
             atom.map_num = number;
+            atom.map_origin = crate::document::MapOrigin::Imported;
         }
     }
 }

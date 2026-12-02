@@ -5,6 +5,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::{RequestId, versions_json},
     },
 };
@@ -24,7 +25,10 @@ fn call(tool: &str, arguments: Value) -> Call {
 /// A host holding `doc` as a session document, and its handle.
 fn hosting(doc: Document) -> (HeadlessHost, DocHandle) {
     let host = HeadlessHost::new("9.8.7", Budgets::default());
-    let created = host.store().create(&Principal::local(), doc).unwrap();
+    let created = host
+        .store()
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
+        .unwrap();
     (host, created.handle)
 }
 
@@ -116,7 +120,7 @@ async fn the_whole_drawing_is_analyzed_without_changing_it() {
     let (host, handle) = hosting(doc.clone());
     let before = host
         .store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap();
     let result = analyze_ok(&host, &handle, Value::Null).await;
     assert_eq!(result["value"]["analysis"]["formula"], "C2H6O");
@@ -133,7 +137,7 @@ async fn the_whole_drawing_is_analyzed_without_changing_it() {
     // Read-only: the stored document, its revision and its labels stay.
     let after = host
         .store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap();
     assert_eq!(after.revision, before.revision);
     assert!(Arc::ptr_eq(&after.doc, &before.doc));

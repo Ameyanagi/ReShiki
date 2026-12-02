@@ -66,6 +66,8 @@ pub(crate) mod label_click_tests;
 #[cfg(test)]
 mod performance;
 #[cfg(test)]
+pub(crate) use performance::placed_figure_releases;
+#[cfg(test)]
 mod render_parity_tests;
 #[cfg(test)]
 pub(crate) mod rotation_gesture_tests;
@@ -88,13 +90,13 @@ use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 pub(crate) use paper::HINT_STRIP_HEIGHT_PX;
 pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
-pub(crate) use previews::BondChangeThumbnail;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
     ArrowPreview, DrawingThumbnail, OwnedDrawingPreview, PalettePreview, ScientificPreview,
     TemplateAnchorPreview, TemplateThumbnail,
 };
+pub(crate) use previews::{MapChip, PinPicker};
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},
@@ -545,7 +547,10 @@ impl State {
         let scene = self.scene.get_mut();
         scene.release_copy();
         let gesture = self.gesture.take();
-        if matches!(gesture, Some(Gesture::Move { .. })) {
+        if matches!(
+            gesture,
+            Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+        ) {
             scene.release_move();
         }
         self.bond_text_hover = None;

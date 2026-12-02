@@ -94,7 +94,7 @@ fn rerun_updates_the_profile_with_one_undo_and_keeps_its_frame_and_style() {
     app.changed(before);
     select(&mut app, arrow);
     let before = app.tab.doc.clone();
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }
@@ -133,7 +133,7 @@ fn reassigned_reactant_keeps_the_finished_rerun_off_the_card_and_profile() {
     let id = place(&mut app, arrow);
     let placed = app.tab.doc.graphics.last().unwrap().clone();
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }
@@ -185,7 +185,7 @@ fn equivalent_map_relabeling_keeps_the_link_but_changed_pairs_do_not() {
     ));
     assert_eq!(place(&mut app, arrow), id);
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let serial = run.serial;
     let mut report = Arc::unwrap_or_clone(example_report(run.launch.as_ref().unwrap()));
@@ -320,7 +320,7 @@ fn units_follow_the_live_link_and_source_changes_leave_the_snapshot() {
     assert!(!frozen.energy_profile.as_ref().unwrap().linked);
     app.update_energy_profile_units(EnergyUnit::Ev);
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }

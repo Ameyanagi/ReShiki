@@ -857,6 +857,7 @@ impl Backend for Native {
         };
         let request = transition::Request {
             drawings,
+            endpoint_fallback: None,
             method,
             arrow,
             free_energy: free,

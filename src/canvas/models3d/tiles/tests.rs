@@ -4,6 +4,18 @@ use reshiki::models3d::{Display, ForceField, Model3d, Placed, Style, set_display
 use std::collections::HashMap;
 
 #[test]
+fn software_tile_drag_rounds_half_samples_consistently_across_the_viewport_edge() {
+    let delta = Vector::new(0.25, -0.25);
+    for origin in [Point::new(-128., -128.), Point::new(128., 128.)] {
+        assert_eq!(
+            tile_anchor(origin, delta, 2., true) - origin,
+            Vector::new(0.5, -0.5)
+        );
+        assert_eq!(tile_anchor(origin, delta, 2., false), origin + delta);
+    }
+}
+
+#[test]
 fn turning_tile_keeps_paint_order_and_the_upload_budget() {
     let first = Tile {
         key: 1,

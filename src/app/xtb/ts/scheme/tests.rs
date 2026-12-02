@@ -248,8 +248,7 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     assert_eq!(launch(state).frame.hash(), current.frame.hash());
 }
 
-#[test]
-fn completion_counts_requested_barriers_and_explains_each_skip() {
+fn finish_scheme_with_skips(reasons: [&str; 2]) -> App {
     let (doc, plan) = Plan::example();
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -257,11 +256,8 @@ fn completion_counts_requested_barriers_and_explains_each_skip() {
     app.tab.selected = plan.arrows;
     let _ = app.update(send(Action::Open));
     let _ = app.update(send(Action::Run));
-    for index in 0..2 {
-        let _ = app.xtb_scheme_skip_barrier_with_note(
-            index,
-            Some("Barrier skipped: no bond change".into()),
-        );
+    for (index, reason) in reasons.into_iter().enumerate() {
+        let _ = app.xtb_scheme_reviewed(index, Err(reason.into()));
         app.tab.xtb.ts_review = None;
         let id = app
             .tab
@@ -279,6 +275,13 @@ fn completion_counts_requested_barriers_and_explains_each_skip() {
     state.work.steps.fill(run::StepStatus::Done);
     let finish = state.work.completion_event();
     let _ = app.update(send(Action::Event(Box::new(finish))));
+    app
+}
+
+#[test]
+fn completion_counts_requested_barriers_and_explains_each_skip() {
+    let no_change = reshiki::reactions::ts_plan::TsPlanError::NoChange.to_string();
+    let app = finish_scheme_with_skips([&no_change, review::NO_CHANGE_NOTE]);
     assert_eq!(
         app.status,
         "Scheme complete · 0 of 2 barriers · 2 skipped (no bond change)"
@@ -290,6 +293,26 @@ fn completion_counts_requested_barriers_and_explains_each_skip() {
             .iter()
             .any(|note| note == "Barrier skipped: no bond change")
     }));
+}
+
+#[test]
+fn hydrogenation_skips_keep_their_specific_reasons_when_the_scheme_finishes() {
+    for (reason, detail) in [
+        (CATALYST_NOTE, "needs the catalyst in the drawing"),
+        (ELEMENTARY_STEPS_NOTE, "needs explicit elementary steps"),
+    ] {
+        // In the example scheme the second step requires an added H₂.
+        let app = finish_scheme_with_skips([reason, reason]);
+        assert_eq!(
+            app.status,
+            format!("Scheme complete · 0 of 2 barriers · 2 skipped ({detail})")
+        );
+        let state = app.tab.xtb.scheme.as_ref().unwrap();
+        assert!(state.options.iter().all(|options| options.barrier));
+        for step in &state.plan.steps {
+            assert_eq!(step.skipped_barrier(), Some(detail));
+        }
+    }
 }
 
 fn finish_two_arrow_scheme(app: &mut App, first: u64) {

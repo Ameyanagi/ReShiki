@@ -81,10 +81,12 @@ impl ErrorKind {
                 "The document's revision is not the one the call was based on; nothing changed."
             }
             Self::Busy => {
-                "The server is stopping, the request ID is in flight or the queue is full."
+                "The server is stopping, the request ID is in flight, the queue is full or the document store is temporarily unavailable."
             }
             Self::Budget => "The call would exceed a budget.",
-            Self::Timeout => "The call passed its deadline before it committed any change.",
+            Self::Timeout => {
+                "The call passed its deadline before committing a change. A live store may time out before it claims the edit."
+            }
             Self::Rejected => "Validation or the document's edit policy refused the change.",
             Self::Unsupported => {
                 "The host cannot do this, such as chemical naming in a host without it."
@@ -97,7 +99,9 @@ impl ErrorKind {
                 "The operation failed, for example on unreadable chemistry, a missing or \
                  existing file, an I/O error or an internal error."
             }
-            Self::Cancelled => "The caller cancelled the request; no response is sent.",
+            Self::Cancelled => {
+                "The caller cancelled the request. A live store may abandon an edit before claiming it. No response is sent."
+            }
         }
     }
 

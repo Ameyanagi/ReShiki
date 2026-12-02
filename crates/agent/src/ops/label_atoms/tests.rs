@@ -4,6 +4,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        policy::Access,
         wire::RequestId,
     },
 };
@@ -20,7 +21,10 @@ fn hosting() -> (HeadlessHost, DocHandle) {
     let host = HeadlessHost::new("9.8.7", Budgets::default());
     let created = host
         .store()
-        .create(&Principal::local(), ethyl_acetate())
+        .create(
+            &Req::detached(Principal::local(), Access::Edit),
+            ethyl_acetate(),
+        )
         .unwrap();
     (host, created.handle)
 }
@@ -61,11 +65,7 @@ fn label(handle: &DocHandle, rows: &Value, base: &Value, key: Value) -> Value {
 fn stored(host: &HeadlessHost, handle: &DocHandle) -> (Document, Revision) {
     let snapshot = host
         .store()
-        .snapshot(
-            &Principal::local(),
-            handle,
-            crate::ops::policy::Access::Read,
-        )
+        .snapshot(&Req::detached(Principal::local(), Access::Read), handle)
         .unwrap();
     ((*snapshot.doc).clone(), snapshot.revision)
 }
@@ -287,7 +287,7 @@ async fn a_call_that_writes_nothing_changes_nothing_and_binds_its_key() {
     .unwrap();
     let handle = host
         .store()
-        .create(&Principal::local(), unsettled)
+        .create(&Req::detached(Principal::local(), Access::Edit), unsettled)
         .unwrap()
         .handle;
     let before = stored(&host, &handle);

@@ -1052,14 +1052,14 @@ Default operation budgets, as reported by `info`.
 | `unknown_document` | The document handle is unknown, closed, expired or not the caller's. |
 | `unknown_object` | An object ID is not in the document. |
 | `stale` | The document's revision is not the one the call was based on; nothing changed. |
-| `busy` | The server is stopping, the request ID is in flight or the queue is full. |
+| `busy` | The server is stopping, the request ID is in flight, the queue is full or the document store is temporarily unavailable. |
 | `budget` | The call would exceed a budget. |
-| `timeout` | The call passed its deadline before it committed any change. |
+| `timeout` | The call passed its deadline before committing a change. A live store may time out before it claims the edit. |
 | `rejected` | Validation or the document's edit policy refused the change. |
 | `unsupported` | The host cannot do this, such as chemical naming in a host without it. |
 | `access_denied` | The file is outside the granted folders, has an extension the tool does not accept, or the operating system denied access. |
 | `failed` | The operation failed, for example on unreadable chemistry, a missing or existing file, an I/O error or an internal error. |
-| `cancelled` | The caller cancelled the request; no response is sent. |
+| `cancelled` | The caller cancelled the request. A live store may abandon an edit before claiming it. No response is sent. |
 
 ## File-error reasons
 
@@ -1107,7 +1107,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 45 |
+| `document` | 46 |
 
 ## Proposal
 

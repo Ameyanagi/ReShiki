@@ -2,22 +2,59 @@
 //! live.
 //!
 //! [`SessionStore`](super::session::SessionStore) implements it over session
-//! documents. In P2 an app host implements it over live tabs, with
-//! [`Documents::snapshot`] limited to [`Access::Read`]; in P3 its commit
-//! proposes the change for review instead of applying it.
+//! documents. A live store can implement it over open app tabs.
 //!
 //! Every method is synchronous and may block on the store's lock, so
 //! operations call them only inside
 //! [`Context::blocking`](super::exec::Context::blocking), or
 //! [`Context::effect`](super::exec::Context::effect) for mutations.
 use super::{
-    error::OpError,
+    error::{ErrorKind, OpError},
+    exec::CancelToken,
     policy::{Access, HandleKind},
     result::ToolResult,
     wire::{DocHandle, Principal, Revision},
 };
-use crate::{atom_labels::refresh::Refresh, document::Document, transaction::Reconciled};
-use std::sync::Arc;
+pub use crate::document::Document;
+use crate::{atom_labels::refresh::Refresh, transaction::Reconciled};
+use std::{sync::Arc, time::Instant};
+
+/// The caller and constraints for one document store call.
+///
+/// A live store may return [`ErrorKind::Busy`], [`ErrorKind::Timeout`] or
+/// [`ErrorKind::Cancelled`] from commit before claiming the edit. Once it
+/// claims the edit, it finishes and returns the outcome of that edit.
+#[derive(Clone)]
+pub struct Req {
+    pub who: Principal,
+    /// The requested level for snapshots. Edit-only calls require
+    /// [`Access::Edit`] regardless of this field.
+    pub access: Access,
+    /// The executor's cancellation signal, including during an effect.
+    pub cancel: CancelToken,
+    /// The executor's absolute deadline, when representable.
+    pub deadline: Option<Instant>,
+}
+
+impl Req {
+    /// Context for a direct store call with no deadline or cancellation.
+    pub fn detached(who: Principal, access: Access) -> Self {
+        Self {
+            who,
+            access,
+            cancel: CancelToken::default(),
+            deadline: None,
+        }
+    }
+
+    pub(super) fn require_edit(&self) -> Result<(), OpError> {
+        if self.access == Access::Edit {
+            Ok(())
+        } else {
+            Err(OpError::new(ErrorKind::Rejected, "Edit access is required"))
+        }
+    }
+}
 
 /// Identifies one exact request, so a retry replays its receipt instead of
 /// applying the edit again.
@@ -75,9 +112,9 @@ pub struct Listed {
     reason = "one Edit is built per commit and moved into it once"
 )]
 pub enum Edit {
-    /// Replaces the document with `doc`, already reconciled by
-    /// [`transaction::reconcile`](crate::transaction::reconcile) against the
-    /// snapshot at [`Change::base`]. The commit records one history step.
+    /// Replaces the document with `doc`, already prepared by
+    /// [`transaction::prepare_edit`](crate::transaction::prepare_edit) from
+    /// the edit snapshot. The commit records one history step.
     Replace {
         doc: Document,
         reconciled: Reconciled,
@@ -121,40 +158,34 @@ pub struct Applied {
     pub label_notice: Option<String>,
 }
 
-/// Where documents live. Each call resolves `handle` for the principal `who`
-/// and checks [`policy::check`](super::policy::check).
+/// Where documents live. Resolve handles for the principal in [`Req`] under
+/// [`policy::check`](super::policy::check). Only [`Documents::snapshot`]
+/// uses [`Req::access`] to select the required access level. Edit-only
+/// methods enforce edit policy and reject read requests.
 ///
 /// The handle is not a capability: an unknown, expired or foreign handle is
 /// the same [`UnknownDocument`](super::error::ErrorKind::UnknownDocument)
 /// error.
 pub trait Documents: Send + Sync {
-    /// Stores `doc` as a new document owned by `who`, within the
-    /// principal's document, object, weight and picture budgets.
-    fn create(&self, who: &Principal, doc: Document) -> Result<Created, OpError>;
+    /// Stores `doc` as a new document owned by the caller, within their
+    /// document, object, weight and picture budgets. Needs [`Access::Edit`].
+    fn create(&self, req: &Req, doc: Document) -> Result<Created, OpError>;
 
-    /// The current document, for `access`.
-    fn snapshot(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        access: Access,
-    ) -> Result<Snapshot, OpError>;
+    /// The current document, for the requested access.
+    fn snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError>;
 
     /// What an undo, or with `redo` a redo, would restore. Needs
     /// [`Access::Edit`].
-    fn step_target(
-        &self,
-        who: &Principal,
-        handle: &DocHandle,
-        redo: bool,
-    ) -> Result<StepTarget, OpError>;
+    fn step_target(&self, req: &Req, handle: &DocHandle, redo: bool)
+    -> Result<StepTarget, OpError>;
 
     /// The stored receipt for `key`, if any; the same key with a different
     /// digest is [`InvalidArguments`](super::error::ErrorKind::InvalidArguments).
-    /// This is a fast path only: [`Documents::commit`] checks again.
+    /// This is a fast path only: [`Documents::commit`] checks again. Needs
+    /// [`Access::Edit`].
     fn receipt(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         key: &IdempotencyKey,
     ) -> Result<Option<Arc<ToolResult>>, OpError>;
@@ -164,26 +195,31 @@ pub trait Documents: Send + Sync {
     /// before its reconciliation and label work. It counts what
     /// [`Documents::commit`] counts for an edit that records a step: `doc`,
     /// `before` as the new undo frame, and the history that is kept. An
-    /// edit that changes nothing always fits. The commit checks again.
+    /// edit that changes nothing always fits. The commit checks again. Needs
+    /// [`Access::Edit`].
     fn fits(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         before: &Document,
         doc: &Document,
     ) -> Result<(), OpError>;
 
-    /// Applies `change` atomically and returns its receipt.
+    /// Applies `change` atomically and returns its receipt. Needs [`Access::Edit`].
+    /// A live store can refuse or abandon an edit before it claims it.
     fn commit(
         &self,
-        who: &Principal,
+        req: &Req,
         handle: &DocHandle,
         change: Change,
     ) -> Result<Arc<ToolResult>, OpError>;
 
-    /// Discards the document and its history.
-    fn close(&self, who: &Principal, handle: &DocHandle) -> Result<(), OpError>;
+    /// Discards the document and its history. Needs [`Access::Edit`].
+    fn close(&self, req: &Req, handle: &DocHandle) -> Result<(), OpError>;
 
-    /// The principal's live documents, in creation order.
-    fn list(&self, who: &Principal) -> Vec<Listed>;
+    /// The principal's live documents, in creation order. Needs [`Access::Read`].
+    fn list(&self, req: &Req) -> Result<Vec<Listed>, OpError>;
 }
+
+#[cfg(test)]
+pub(super) mod tests;

@@ -51,6 +51,7 @@ pub fn chemistry_changed(before: &Document, after: &Document) -> bool {
 /// decision. Borrowed views avoid cloning strings and presentation payloads.
 fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
     let Atom {
+        map_origin: _,
         display: _,
         cip_label: _,
         steroid_label: _,
@@ -316,6 +317,17 @@ pub struct Committed {
     pub chemistry_changed: bool,
     /// The drawing style differs from the pre-edit snapshot.
     pub drawing_style_changed: bool,
+}
+
+/// Refresh edited hydrogen labels before reconciling, so arrows, captions and
+/// layouts see the label ink that the edit will draw.
+pub fn prepare_edit(
+    doc: &mut Document,
+    before: Document,
+    reconcile: impl FnOnce(&mut Document, Document) -> Result<Reconciled, Rejection>,
+) -> Result<Reconciled, Rejection> {
+    crate::atom_labels::refresh::refresh_edited(&before, doc);
+    reconcile(doc, before)
 }
 
 /// Reconciles `doc` after an edit from `before`, or rolls it back to `before`.

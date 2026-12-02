@@ -13,8 +13,8 @@ pub(super) use chemistry::calculation;
 #[cfg(test)]
 mod tests;
 
-use chemistry::Composition;
-use chemistry::molecule;
+use chemistry::{Composition, molecule};
+pub(in crate::app::xtb::ts) use chemistry::{HYDROGEN, addition_note, hydrogen_drawing};
 
 #[derive(Clone, Debug)]
 pub(in crate::app::xtb::ts) struct Species {
@@ -381,7 +381,7 @@ impl Plan {
             .collect::<Vec<_>>()
             .join(", ");
         if note.added {
-            format!("Balanced by adding {names} to step {}.", note.step + 1)
+            format!("{} to step {}.", addition_note(&names, 1), note.step + 1)
         } else {
             format!(
                 "More than one molecule balances step {} ({names}); continuing as drawn.",
@@ -737,6 +737,7 @@ impl Plan {
         let mut copy = species.calculation.clone();
         for atom in &mut copy.atoms {
             atom.map_num = 0;
+            atom.map_origin = Default::default();
         }
         *copy_number = copy_number
             .checked_add(1)
