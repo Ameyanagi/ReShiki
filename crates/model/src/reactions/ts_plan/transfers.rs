@@ -444,16 +444,21 @@ impl Symmetry {
         }
         // Each pair's bond on the start side and on the other side: order,
         // style and, for a wedge or hash, its stereo atom, the narrow end.
-        // A plain bond has no direction.
         type Drawn = Option<(u8, String, Option<usize>)>;
         let mut bonds = BTreeMap::<(usize, usize), [Drawn; 2]>::new();
         for bond in &doc.bonds {
             for (side, ids) in [(0, &index), (1, &other)] {
                 if let (Some(&a), Some(&b)) = (ids.get(&bond.a), ids.get(&bond.b)) {
-                    let plain = bond.display.is_empty() || bond.display == "plain";
+                    // Only a wedge or hash single bond points; wavy, crossed
+                    // and plain bonds read the same from either end.
+                    let directional = bond.order == 1
+                        && matches!(
+                            bond.display.as_str(),
+                            "wedge" | "hollow_wedge" | "bold" | "hash" | "hashed"
+                        );
                     let entry = bonds.entry((a.min(b), a.max(b))).or_default();
                     if let Some(slot) = entry.get_mut(side) {
-                        *slot = Some((bond.order, bond.display.clone(), (!plain).then_some(a)));
+                        *slot = Some((bond.order, bond.display.clone(), directional.then_some(a)));
                     }
                 }
             }
@@ -484,7 +489,27 @@ impl Symmetry {
                     .filter(|&other| other != not)
                     .collect()
             };
+            // A double bond in a ring of under eight atoms, or in a
+            // cumulene, has no E or Z here, whatever a stored tag says.
+            let small_ring = |a: usize, b: usize| {
+                prepared
+                    .state
+                    .rings
+                    .atoms
+                    .iter()
+                    .any(|ring| ring.len() < 8 && ring.contains(&a) && ring.contains(&b))
+            };
+            let doubles = |atom: usize| {
+                graph
+                    .bonds
+                    .iter()
+                    .filter(|bond| bond.order == 2 && (bond.a == atom || bond.b == atom))
+                    .count()
+            };
             for (bond, meta) in graph.bonds.iter().zip(&prepared.state.metadata.bonds) {
+                if small_ring(bond.a, bond.b) || doubles(bond.a) > 1 || doubles(bond.b) > 1 {
+                    continue;
+                }
                 // Z and cis put the two carriers on one side; E and trans apart.
                 let cis = match meta.stereo {
                     2 | 4 => true,

@@ -1163,3 +1163,107 @@ fn a_hundred_and_twenty_transfers_are_solved_fast_or_declined() {
         solved.ambiguous
     );
 }
+
+#[test]
+fn crossed_double_bonds_drawn_from_either_end_tell_routes_nothing() {
+    let (mut doc, arrow, _, right) = four_arms();
+    draw_z_e_arms(&mut doc, &right);
+    for (index, double) in [(2, 3), (5, 6), (8, 9), (11, 12)].into_iter().enumerate() {
+        let (bond, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        let bond = &mut doc.bonds[bond];
+        bond.display = "wavy".into();
+        // One donor arm and one acceptor arm stored from the other end.
+        if index % 2 == 0 {
+            std::mem::swap(&mut bond.a, &mut bond.b);
+        }
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None);
+}
+
+/// Like [`four_arms`], but each arm's double bond is in a cyclopropene
+/// (`ring`) or is the first bond of an allene; each double bond in the
+/// product is labelled Z, E, Z, E in turn.
+fn labelled_arms(ring: bool) -> (Document, u64) {
+    let mut doc = Document::default();
+    // Per arm: its first atom's map, the atoms after the centre, and bonds.
+    let mut atoms = vec![("C", 1)];
+    let mut bonds = Vec::new();
+    let mut labels = Vec::new();
+    for arm in 0..4u32 {
+        let base = 2 + 4 * arm;
+        let end = if arm < 2 { "N" } else { "O" };
+        let (first, second, third, fourth) = (base, base + 1, base + 2, base + 3);
+        if ring {
+            // C1–Ca=Cb–X with Cr closing Ca, Cb into a three-ring.
+            atoms.extend([("C", first), ("C", second), (end, third), ("C", fourth)]);
+            bonds.extend([
+                (1, first, 1),
+                (first, second, 2),
+                (second, third, 1),
+                (first, fourth, 1),
+                (second, fourth, 1),
+            ]);
+            labels.push(((first, second), (1, third)));
+        } else {
+            // C1–Ca=Cb=Cc–X.
+            atoms.extend([("C", first), ("C", second), ("C", third), (end, fourth)]);
+            bonds.extend([
+                (1, first, 1),
+                (first, second, 2),
+                (second, third, 2),
+                (third, fourth, 1),
+            ]);
+            labels.push(((first, second), (1, third)));
+        }
+    }
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    let ends: Vec<u32> = (0..4u32)
+        .map(|arm| 2 + 4 * arm + if ring { 2 } else { 3 })
+        .collect();
+    for (arm, &end) in ends.iter().enumerate() {
+        doc.atom_mut(left[&end]).unwrap().charge = if arm < 2 { 1 } else { -1 };
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    // Reactant arms point along the four axes, each the same drawing turned.
+    for (arm, (dx, dy)) in [(-1., 0.), (1., 0.), (0., 1.), (0., -1.)]
+        .into_iter()
+        .enumerate()
+    {
+        let base = 2 + 4 * arm as u32;
+        let along = if ring {
+            [10., 25., 40., 0.]
+        } else {
+            [10., 20., 30., 40.]
+        };
+        for (offset, distance) in along.into_iter().enumerate() {
+            let (mut x, mut y) = (dx * distance, dy * distance);
+            if ring && offset == 3 {
+                // The ring atom sits beside the double bond.
+                (x, y) = (dx * 17. - dy * 8., dy * 17. + dx * 8.);
+            }
+            doc.atom_mut(left[&(base + offset as u32)])
+                .unwrap()
+                .position = Point::new(x, y);
+        }
+    }
+    doc.atom_mut(left[&1]).unwrap().position = Point::new(0., 0.);
+    for (((a, b), (x, y)), label) in labels.into_iter().zip(["z", "e", "z", "e"]) {
+        let (index, _) = doc.bond_between(right[&a], right[&b]).unwrap();
+        let bond = &mut doc.bonds[index];
+        bond.stereo = Some(label.into());
+        bond.stereo_atoms = vec![right[&x], right[&y]];
+        bond.stereo_authoritative = true;
+    }
+    (doc, arrow)
+}
+
+#[test]
+fn e_z_labels_on_small_ring_or_cumulene_bonds_tell_routes_nothing() {
+    for ring in [true, false] {
+        let (doc, arrow) = labelled_arms(ring);
+        assert_eq!(four_arm_ambiguity(&doc, arrow), None, "ring: {ring}");
+    }
+}
