@@ -262,13 +262,13 @@ fn restore_translation(
                 (Some(new), Some(prior)) => {
                     // Validated bond targets have distinct atoms, and the
                     // injective mapping above keeps their remapped IDs distinct.
-                    let mut target = prior.target.clone();
-                    if !target.remap(mapping) {
+                    let mut expected = prior.clone();
+                    if !expected.remap(mapping) {
                         return Err("Missing anchor remap".into());
                     }
-                    if new.target != target
+                    if new.target != expected.target
                         || new.offset != prior.offset
-                        || new.direction != prior.direction
+                        || new.direction != expected.direction
                         || new.gap != prior.gap
                     {
                         return Err("Prepared tile changed stable arrow attachment metadata".into());

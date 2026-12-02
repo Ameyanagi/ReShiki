@@ -2214,3 +2214,67 @@ fn a_pair_too_short_for_an_axis_keeps_its_last_one() {
     reconcile(&mut d);
     assert_eq!(d, once);
 }
+#[test]
+fn curve_edits_on_a_pair_arrow_stick_through_reconciliation() {
+    fn insert_node(a: &mut Arrow) {
+        let mid = a.start.lerp(a.end, 0.5);
+        a.insert_node(mid).unwrap();
+    }
+    let edits = [
+        ("flip", Arrow::flip_bend as fn(&mut Arrow)),
+        ("straighten", Arrow::straighten),
+        ("insert node", insert_node),
+    ];
+    for (name, edit) in edits {
+        let (mut d, _) = pair_fixture();
+        edit(&mut d.arrows[0]);
+        let edited = d.arrows[0].clone();
+        reconcile(&mut d);
+        let arrow = &d.arrows[0];
+        assert_eq!(arrow.nodes.len(), edited.nodes.len(), "{name}");
+        let [x, y] = arrow.bezier_controls().unwrap();
+        let [u, v] = edited.bezier_controls().unwrap();
+        near(x, u);
+        near(y, v);
+        near(arrow.end, edited.end);
+    }
+}
+#[test]
+fn a_remap_that_reverses_the_pair_keeps_the_arrival_side() {
+    let (d, [_, _, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // Paste from storage in reversed atom order: the pair's IDs swap order.
+    let mut reversed = d.clone();
+    reversed.atoms.reverse();
+    let all = editing::selection(&reversed, &reversed.all_ids());
+    let mut pasted = Document::default();
+    editing::append(&mut pasted, &all, Point::new(8., 9.));
+    pasted.validate().unwrap();
+    let Target::Pair { a: x, b: y } = pasted.arrows[0].end_anchor.as_ref().unwrap().target else {
+        panic!("pair");
+    };
+    let arrow = &pasted.arrows[0];
+    near(delta(arrow.cubic.unwrap()[1], arrow.end), before);
+    let mut again = pasted.clone();
+    reconcile(&mut again);
+    near(pair_end(&again, [x, y]).1, before);
+    // Merge `c` into a later atom at the same spot: the pair becomes (e, g).
+    let mut d = d;
+    let g = d.add_atom("C", d.atom(c).unwrap().position);
+    let atoms = d.atoms.clone();
+    let mapping: HashMap<u64, u64> = d
+        .atoms
+        .iter()
+        .map(|a| (a.id, if a.id == c { g } else { a.id }))
+        .collect();
+    remap_for_join(&mut d, &atoms, &mapping);
+    d.atoms.retain(|a| a.id != c);
+    reconcile(&mut d);
+    assert_eq!(
+        d.arrows[0].end_anchor.as_ref().unwrap().target,
+        Target::Pair { a: e, b: g }
+    );
+    let (midpoint, after) = pair_end(&d, [e, g]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
+}
