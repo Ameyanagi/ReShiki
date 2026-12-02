@@ -11,6 +11,9 @@ type Builtin = (
     &'static [(usize, usize, u8)],
 );
 
+pub(in crate::app::xtb::ts) const HYDROGEN: &str = "H₂";
+const DIHYDROGEN: Builtin = (HYDROGEN, "hydrogen", &["H", "H"], &[(0, 1, 1)]);
+
 const BUILTINS: &[Builtin] = &[
     ("H₂O", "water", &["O"], &[]),
     ("HCl", "hydrogen chloride", &["Cl"], &[]),
@@ -24,8 +27,16 @@ const BUILTINS: &[Builtin] = &[
         &["O", "C", "O"],
         &[(0, 1, 2), (1, 2, 2)],
     ),
-    ("H₂", "hydrogen", &["H", "H"], &[(0, 1, 1)]),
+    DIHYDROGEN,
 ];
+
+pub(in crate::app::xtb::ts) fn addition_note(label: &str, coefficient: u32) -> String {
+    if coefficient == 1 {
+        format!("Balanced by adding {label}")
+    } else {
+        format!("Balanced by adding {coefficient} {label}")
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Composition {
@@ -181,17 +192,9 @@ fn molecular_identity(state: &chemistry::stereo::perception::State) -> Option<St
 
 pub(super) fn candidates() -> Result<Vec<Species>, String> {
     let mut candidates = Vec::new();
-    for &(label, name, elements, bonds) in BUILTINS {
+    for &builtin @ (label, name, ..) in BUILTINS {
         let mut doc = Document::default();
-        let mut ids = Vec::new();
-        for (index, element) in elements.iter().enumerate() {
-            ids.push(doc.add_atom(element, Point::new(index as f32 * 42., 0.)));
-        }
-        for &(a, b, order) in bonds {
-            let a = *ids.get(a).ok_or("Missing balancing molecule atom")?;
-            let b = *ids.get(b).ok_or("Missing balancing molecule atom")?;
-            doc.add_bond(a, b, order, "plain");
-        }
+        let ids = add_builtin(&mut doc, builtin)?;
         let mut species = molecule(&doc, &ids)?;
         species.atoms.clear();
         species.instances.clear();
@@ -201,6 +204,23 @@ pub(super) fn candidates() -> Result<Vec<Species>, String> {
         candidates.push(species);
     }
     Ok(candidates)
+}
+
+pub(in crate::app::xtb::ts) fn hydrogen_drawing(doc: &mut Document) -> Result<Vec<u64>, String> {
+    add_builtin(doc, DIHYDROGEN)
+}
+
+fn add_builtin(doc: &mut Document, (_, _, elements, bonds): Builtin) -> Result<Vec<u64>, String> {
+    let mut ids = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        ids.push(doc.add_atom(element, Point::new(index as f32 * 42., 0.)));
+    }
+    for &(a, b, order) in bonds {
+        let a = *ids.get(a).ok_or("Missing balancing molecule atom")?;
+        let b = *ids.get(b).ok_or("Missing balancing molecule atom")?;
+        doc.add_bond(a, b, order, "plain");
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]

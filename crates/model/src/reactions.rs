@@ -212,6 +212,38 @@ pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
     Ok(reaction)
 }
 
+/// Condition annotations assigned to the reaction or placed directly above
+/// its arrow. Unlinked text is inferred only on a single-arrow drawing.
+pub fn condition_text<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a str> {
+    let mut arrows = doc
+        .arrows
+        .iter()
+        .filter(|arrow| arrow.purpose.is_chemistry());
+    let single = arrows
+        .next()
+        .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
+    let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
+    doc.annotations.iter().filter_map(move |text| {
+        (Some(text.id) != legend
+            && (reaction.annotations.contains(&text.id)
+                || crate::arrow_labels::of(doc, reaction.arrow)
+                    .any(|label| label.annotation == text.id)
+                || single.is_some_and(|arrow| {
+                    doc.arrow_labels
+                        .iter()
+                        .all(|label| label.annotation != text.id)
+                        && matches!(
+                            crate::arrow_labels::slot(doc, arrow, text),
+                            Some((crate::arrow_labels::Side::Above, _))
+                        )
+                })))
+        .then_some(text.text.as_str())
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Participant {

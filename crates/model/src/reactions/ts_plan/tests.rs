@@ -71,6 +71,88 @@ fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
 }
 
 #[test]
+fn drawn_dihydrogen_maps_to_new_product_hydrogens_in_a_copy() {
+    for other in ["C", "O", "N"] {
+        let mut doc = Document::default();
+        let heavy = [("C", 1), (other, 2)];
+        let left = molecule(&mut doc, &heavy, &[(1, 2, 2)]);
+        let hydrogen = molecule(&mut doc, &[("H", 3), ("H", 4)], &[(3, 4, 1)]);
+        for id in hydrogen.values() {
+            doc.atom_mut(*id).unwrap().map_num = 0;
+        }
+        let right = molecule(&mut doc, &heavy, &[(1, 2, 1)]);
+        let arrow = assign(&mut doc, &[&left, &hydrogen], &[&right]);
+        let before = doc.clone();
+        let result = plan(&doc, arrow).unwrap();
+        assert_eq!(result.start, Side::Product);
+        assert_eq!(
+            result.start_atoms,
+            right.values().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(result.form.len(), 1);
+        assert_eq!(result.break_.len(), 2);
+        assert_eq!(result.mapped_hydrogens.len(), 2);
+        let mapping = result.dihydrogen.unwrap();
+        assert!(
+            !mapping.ambiguous,
+            "the two H from one H₂ are interchangeable"
+        );
+        assert!(
+            mapping
+                .assignments
+                .iter()
+                .all(|assignment| assignment.implicit_product)
+        );
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
+fn two_dihydrogen_molecules_are_ambiguous_when_the_site_pairs_can_change() {
+    for (other, ambiguous) in [("C", false), ("O", true)] {
+        let mut doc = Document::default();
+        let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+        let second = molecule(&mut doc, &[("C", 3), (other, 4)], &[(3, 4, 2)]);
+        let h1 = molecule(&mut doc, &[("H", 5), ("H", 6)], &[(5, 6, 1)]);
+        let h2 = molecule(&mut doc, &[("H", 7), ("H", 8)], &[(7, 8, 1)]);
+        for id in h1.values().chain(h2.values()) {
+            doc.atom_mut(*id).unwrap().map_num = 0;
+        }
+        let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 1)]);
+        let second_product = molecule(&mut doc, &[("C", 3), (other, 4)], &[(3, 4, 1)]);
+        let arrow = assign(
+            &mut doc,
+            &[&left, &second, &h1, &h2],
+            &[&right, &second_product],
+        );
+        let (_, mapping) = map_dihydrogen(&doc, arrow).unwrap().unwrap();
+        assert_eq!(mapping.assignments.len(), 4);
+        assert_eq!(mapping.ambiguous, ambiguous);
+        if ambiguous {
+            // Pin both H from the first molecule. The remaining two H share
+            // one donor, even though their destination sites differ.
+            for ((&map, &reactant_atom), &site) in h1.iter().zip(right.values()) {
+                doc.atom_mut(reactant_atom).unwrap().map_num = map;
+                let product_atom = doc.add_atom("H", Point::default());
+                doc.atom_mut(product_atom).unwrap().map_num = map;
+                doc.add_bond(site, product_atom, 1, "plain");
+                doc.reactions[0].products[0].atoms.push(product_atom);
+            }
+            let (_, mapping) = map_dihydrogen(&doc, arrow).unwrap().unwrap();
+            assert!(!mapping.ambiguous);
+            assert!(
+                mapping
+                    .assignments
+                    .iter()
+                    .filter(|item| !item.implicit_product)
+                    .count()
+                    == 2
+            );
+        }
+    }
+}
+
+#[test]
 fn claisen_starts_on_reactants_and_ignores_order_changes_and_agents() {
     let (mut doc, arrow, left) = claisen();
     let agent = doc.add_atom("*", Point::new(50., -50.));
@@ -88,6 +170,7 @@ fn claisen_starts_on_reactants_and_ignores_order_changes_and_agents() {
             start_atoms: left.values().copied().collect(),
             mapped: vec![1, 2, 3, 4, 5, 6],
             mapped_hydrogens: vec![],
+            dihydrogen: None,
             form: vec![(left[&1], left[&6])],
             break_: vec![(left[&3], left[&4])],
             hydrogen_moves: vec![],

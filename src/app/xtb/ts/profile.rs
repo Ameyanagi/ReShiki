@@ -78,10 +78,12 @@ pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String 
         .filter_map(|(map, atoms)| Some((atoms, products.remove(&map)?)))
         .collect();
     pairs.sort_unstable();
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(roles, pairs)).unwrap_or_default())
-    )
+    let chemistry = if let Some(hydrogen) = super::review::balanced_hydrogen(doc, reaction) {
+        serde_json::to_vec(&(roles, pairs, hydrogen))
+    } else {
+        serde_json::to_vec(&(roles, pairs))
+    };
+    format!("{:x}", Sha256::digest(chemistry.unwrap_or_default()))
 }
 
 pub(crate) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
@@ -397,7 +399,7 @@ impl App {
         &self,
         doc: &Document,
         reaction: &Reaction,
-        EndpointResult { totals, frames }: EndpointResult<'_>,
+        EndpointResult { totals, frames }: EndpointResult,
     ) -> EnergyProfile {
         let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
         let mut states = vec![
@@ -405,6 +407,7 @@ impl App {
             state(Kind::Product, product, totals.energy),
         ];
         for (state, frames) in states.iter_mut().zip(frames) {
+            let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
             state.geometry = super::thumbnails::profile_side(&frames);
         }
         self.make_energy_profile(doc, reaction, totals.method.label().into(), states, vec![])

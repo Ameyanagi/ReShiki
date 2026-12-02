@@ -23,7 +23,7 @@ use reshiki_xtb_worker::{
 };
 use std::{
     borrow::Borrow,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::ControlFlow,
     sync::Arc,
     time::{Duration, Instant},
@@ -547,15 +547,53 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
             "The 3D model's atom mapping is incomplete".into(),
         ));
     }
-    let index = |id: u64| {
-        launch
-            .atoms
+    let bonds = ts::bonds(&frame.numbers, &bohr(&frame.positions_angstrom)).map_err(failed)?;
+    let mut indices: BTreeMap<_, _> = launch
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, atom)| atom.map(|id| (id, index)))
+        .collect();
+    let missing = |id| Failure::Other(format!("Reaction atom {id} is missing from the 3D model"));
+    if plan.start == Side::Product
+        && let Some(mapping) = &plan.dihydrogen
+    {
+        let mut reserved = BTreeSet::new();
+        for assignment in mapping
+            .assignments
             .iter()
-            .position(|&atom| atom == Some(id))
-            .ok_or_else(|| {
-                Failure::Other(format!("Reaction atom {id} is missing from the 3D model"))
-            })
-    };
+            .filter(|item| item.implicit_product)
+        {
+            let parent = *indices
+                .get(&assignment.product_site)
+                .ok_or_else(|| missing(assignment.product_site))?;
+            let hydrogen = launch
+                .atoms
+                .iter()
+                .zip(&frame.numbers)
+                .enumerate()
+                .find(|(index, (source, z))| {
+                    source.is_none()
+                        && **z == 1
+                        && frame
+                            .isotopes
+                            .get(*index)
+                            .is_none_or(|isotope| *isotope == 0)
+                        && !reserved.contains(index)
+                        && bonds.contains(&pair(parent, *index))
+                })
+                .map(|(index, _)| index)
+                .ok_or_else(|| {
+                    Failure::Other(format!(
+                        "Reaction atom {} has no available bonded hydrogen in the 3D model",
+                        parent + 1
+                    ))
+                })?;
+            reserved.insert(hydrogen);
+            indices.insert(assignment.product_atom, hydrogen);
+        }
+    }
+    let index = |id: u64| indices.get(&id).copied().ok_or_else(|| missing(id));
     let pairs = |pairs: &[(u64, u64)]| -> Result<Vec<_>, Failure> {
         pairs
             .iter()
@@ -564,7 +602,6 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
     };
     let mut form = pairs(&plan.form)?;
     let mut break_ = pairs(&plan.break_)?;
-    let bonds = ts::bonds(&frame.numbers, &bohr(&frame.positions_angstrom)).map_err(failed)?;
     // Mapped hydrogens have a prescribed identity even when their bonds stay
     // the same. Reserve them along with every H used in an explicit change.
     let mut used: BTreeSet<_> = form

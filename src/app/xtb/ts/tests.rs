@@ -7,6 +7,7 @@ use crate::app::xtb::{
 use reshiki::document::Document;
 use reshiki::geometry::Point3;
 use reshiki::qcdata::{Endpoints, Status, Trajectory, Vibrations};
+use reshiki::reactions::ts_plan;
 use reshiki::science::Launch;
 
 fn send(app: &mut App, action: XtbAction) {
@@ -121,6 +122,51 @@ fn finish_model(app: &mut App) {
         assert_eq!(launch.frame.numbers.len(), ts.request.plan.atoms);
     }
     assert_eq!(launch.frame.numbers.iter().filter(|&&z| z == 1).count(), 8);
+}
+
+#[test]
+fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
+    let (mut app, arrow) = start();
+    assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    finish_model(&mut app);
+    complete(&mut app);
+    let previous = Arc::clone(&app.xtb_shown().unwrap().stored.result);
+    calculate(&mut app, arrow);
+    let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into()))),
+        ),
+    );
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let refusal = Some("Barrier search failed: test TS worker failed");
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+    for _ in 0..2 {
+        if app.tab.model_job.is_some() {
+            finish_model(&mut app);
+        }
+        let positions = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .unwrap()
+            .launch
+            .as_ref()
+            .unwrap()
+            .frame
+            .positions_angstrom
+            .clone();
+        app.xtb_test_finish_optimization(&positions, &positions);
+    }
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
 }
 
 #[test]
@@ -490,6 +536,7 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
         let mut candidate = app.tab.doc.clone();
         let other = append_reaction(&mut candidate, "Unrelated reactant");
         app.try_replace_document(candidate, vec![arrow]).unwrap();
+        app.tab.xtb.ts_card.reaction_energy = false;
         calculate(&mut app, arrow);
         let run = app.tab.xtb.run.as_ref().unwrap();
         let serial = run.serial;
@@ -564,6 +611,7 @@ async fn deselecting_keeps_the_failed_rerun_on_the_shown_reaction() {
     let (mut app, arrow) = start();
     finish_model(&mut app);
     complete(&mut app);
+    app.tab.xtb.ts_card.reaction_energy = false;
     calculate(&mut app, arrow);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     send(
@@ -839,7 +887,7 @@ fn candidate_retry_times_refinement_and_marks_an_untraced_irc_skipped() {
             Todo
         ]
     );
-    app.xtb_ts_event(serial, Event::IrcSkipped);
+    let _ = app.xtb_ts_event(serial, Event::IrcSkipped);
     let live = app.tab.xtb.run.as_mut().unwrap().ts.as_mut().unwrap();
     live.advance(Stage::Thermochemistry, start + Duration::from_millis(70));
     assert_eq!(

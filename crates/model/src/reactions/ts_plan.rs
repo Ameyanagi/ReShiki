@@ -7,6 +7,9 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod dihydrogen;
+pub use dihydrogen::{DihydrogenMapping, HydrogenAssignment, is_dihydrogen, map_dihydrogen};
+
 /// Maximum number of atoms in the search, including hydrogens.
 pub const MAX_TS_ATOMS: usize = reshiki_qcdata::MAX_TS_ATOMS;
 
@@ -24,8 +27,9 @@ pub struct TsPlan {
     pub start_atoms: Vec<u64>,
     /// Map numbers in use, sorted.
     pub mapped: Vec<u32>,
-    /// Start-side drawing IDs of all mapped hydrogens, in map order.
+    /// Start-side IDs of all mapped hydrogens, including calculation-only H.
     pub mapped_hydrogens: Vec<u64>,
+    pub dihydrogen: Option<DihydrogenMapping>,
     /// Bonds formed in the search direction, by start-side drawing atom IDs.
     pub form: Vec<(u64, u64)>,
     /// Bonds broken in the search direction, by start-side drawing atom IDs.
@@ -66,15 +70,18 @@ pub enum TsPlanError {
     Unsupported(String),
 }
 
-/// Changes in the arrow direction, identified by reactant-side drawing IDs.
+/// Changes in the arrow direction, identified by reactant-side atom IDs.
 pub struct MapReview {
     pub form: Vec<(u64, u64)>,
     pub break_: Vec<(u64, u64)>,
     pub hydrogen_moves: Vec<(u64, u64)>,
+    pub dihydrogen: Option<DihydrogenMapping>,
 }
 
 /// Read a drawing's atom correspondence regardless of its reaction shape.
 pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> {
+    let mapped = map_dihydrogen(doc, arrow)?;
+    let doc = mapped.as_ref().map_or(doc, |(copy, _)| copy);
     let reaction = reaction_mapping::reaction(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
     if !reaction.ready() {
         return Err(TsPlanError::NotReaction);
@@ -91,7 +98,9 @@ pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> 
     let from = MappedSide::new(&reactants, &prepare(&reactants)?)?;
     let to = MappedSide::new(&products, &prepare(&products)?)?;
     compatible_maps(&from, &to)?;
-    mapped_changes(&from, &to)
+    let mut changes = mapped_changes(&from, &to)?;
+    changes.dihydrogen = mapped.map(|(_, mapping)| mapping);
+    Ok(changes)
 }
 
 /// Read the explicitly assigned reaction and plan changes away from its
@@ -131,8 +140,17 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
             "Expand reaction coefficients before searching for a transition state".into(),
         ));
     }
+    let mapped = map_dihydrogen(doc, arrow)?;
+    let doc = mapped.as_ref().map_or(doc, |(copy, _)| copy);
     let reactant_ids: Vec<_> = reactant_molecules.into_iter().flatten().collect();
-    let product_ids: Vec<_> = product_molecules.into_iter().flatten().collect();
+    let mut product_ids: Vec<_> = product_molecules.into_iter().flatten().collect();
+    let virtual_hydrogens: Vec<_> = mapped
+        .iter()
+        .flat_map(|(_, mapping)| &mapping.assignments)
+        .filter(|assignment| assignment.implicit_product)
+        .map(|assignment| assignment.product_atom)
+        .collect();
+    product_ids.extend(&virtual_hydrogens);
     let (start_atoms, other_atoms) = match start {
         Side::Reactant => (reactant_ids, product_ids),
         Side::Product => (product_ids, reactant_ids),
@@ -167,13 +185,17 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
         form,
         break_,
         hydrogen_moves,
+        ..
     } = mapped_changes(&from, &to)?;
     if form.is_empty() && break_.is_empty() && hydrogen_moves.is_empty() {
         return Err(TsPlanError::NoChange);
     }
     Ok(TsPlan {
         start,
-        start_atoms,
+        start_atoms: start_atoms
+            .into_iter()
+            .filter(|id| !virtual_hydrogens.contains(id))
+            .collect(),
         mapped: from.atoms.keys().copied().collect(),
         mapped_hydrogens: from
             .atoms
@@ -181,6 +203,7 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
             .filter(|a| a.drawing.element == "H")
             .map(|a| a.drawing.id)
             .collect(),
+        dihydrogen: mapped.as_ref().map(|(_, mapping)| mapping.clone()),
         form,
         break_,
         hydrogen_moves,
@@ -223,6 +246,7 @@ fn mapped_changes(from: &MappedSide<'_>, to: &MappedSide<'_>) -> Result<MapRevie
         form: from.drawing_bonds(to.bonds.difference(&from.bonds))?,
         break_: from.drawing_bonds(from.bonds.difference(&to.bonds))?,
         hydrogen_moves: hydrogen_moves(from, to)?,
+        dihydrogen: None,
     })
 }
 

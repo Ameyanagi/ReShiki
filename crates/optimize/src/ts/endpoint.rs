@@ -1,7 +1,8 @@
 //! Distance-restrained endpoint construction and covalent connectivity.
 //!
 //! Covalent radii are Pyykkö and Atsumi, Chem. Eur. J. 15, 186 (2009) \[Pyykko2009Radii\],
-//! as tabulated by the crate's model Hessian. The TS graph uses a 1.2 cutoff.
+//! as tabulated by the crate's model Hessian. The TS graph uses a 1.2 cutoff
+//! with a separate cutoff for H–H.
 //! Staged harmonic distance restraints preserve rigid-motion invariance and
 //! use the existing molecular minimizer (Wang and Song, J. Chem. Phys. 144,
 //! 214108, 2016 \[Wang2016TRIC\], and Banerjee et al., J. Phys. Chem. 89, 52,
@@ -18,6 +19,10 @@ use crate::{
 use super::{Minimum, TsError, mapping, minimize_with_options, validate_geometry};
 
 const TS_BOND_FACTOR: f64 = 1.2;
+// GFN2-xTB relaxes H₂ to 0.7767 Å. Allow for that geometry and small
+// relaxation differences while keeping the cutoff well below a broken bond.
+// Metal dihydrogen complexes with H–H distances of 0.80–0.90 Å are borderline.
+const H_H_CUTOFF: f64 = 0.82 / ANGSTROM_PER_BOHR;
 const RESTRAINT_STIFFNESS: f64 = 0.5; // Eh/bohr², E = k (r - r_target)² / 2.
 const STAGES: usize = 5;
 const BREAK_DISTANCE: f64 = 3.0 / ANGSTROM_PER_BOHR; // bohr.
@@ -26,7 +31,7 @@ const LINEAR_TOLERANCE: f64 = 1e-3; // Maximum distance from the best-fit line, 
 const TRANSVERSE_SEED: f64 = 0.1; // Relative transverse displacement, bohr.
 
 /// Return bonded pairs in index order. Two atoms bond at or below 1.2 times
-/// their covalent-radius sum. Reject invalid atomic numbers, a coordinate count
+/// their covalent-radius sum (0.82 Å for H–H). Reject invalid atomic numbers, a coordinate count
 /// other than 3N, and nonfinite coordinates. Empty and single-atom graphs are valid.
 pub fn bonds(numbers: &[u8], positions: &[f64]) -> Result<Vec<(usize, usize)>, TsError> {
     if numbers.iter().any(|z| !(1..=118).contains(z)) {
@@ -47,8 +52,11 @@ pub(super) fn bonds_prevalidated(numbers: &[u8], positions: &[f64]) -> Vec<(usiz
     let mut result = Vec::new();
     for a in 0..numbers.len() {
         for b in a + 1..numbers.len() {
-            let cutoff =
-                TS_BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b]));
+            let cutoff = if numbers[a] == 1 && numbers[b] == 1 {
+                H_H_CUTOFF
+            } else {
+                TS_BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b]))
+            };
             if distance(positions, a, b) <= cutoff {
                 result.push((a, b));
             }
@@ -428,7 +436,7 @@ mod tests {
     fn graph_uses_the_ts_cutoff_and_sorted_pairs() {
         assert_eq!(bonds(&[], &[]).unwrap(), []);
         assert_eq!(bonds(&[1], &[0.0; 3]).unwrap(), []);
-        let cutoff = TS_BOND_FACTOR * (covalent_radius(1) + covalent_radius(1));
+        let cutoff = H_H_CUTOFF;
         for (r, expected) in [(cutoff, vec![(0, 1)]), (cutoff + 1e-8, vec![])] {
             assert_eq!(
                 bonds(&[1, 1], &[0.0, 0.0, 0.0, r, 0.0, 0.0]).unwrap(),
@@ -689,6 +697,24 @@ mod tests {
                 ),
                 Err(TsError::Invalid(_))
             ));
+        }
+    }
+
+    #[test]
+    fn bonds_recognizes_optimized_dihydrogen() {
+        let at = |angstrom| [0.0, 0.0, 0.0, angstrom / ANGSTROM_PER_BOHR, 0.0, 0.0];
+        assert_eq!(bonds(&[1, 1], &at(0.7767)).unwrap(), [(0, 1)]);
+        assert!(bonds(&[1, 1], &at(0.85)).unwrap().is_empty());
+        for a in 1..=118 {
+            for b in a..=118 {
+                if [a, b] == [1, 1] {
+                    continue;
+                }
+                let cutoff = TS_BOND_FACTOR * (covalent_radius(a) + covalent_radius(b));
+                let near = |scale| at(cutoff * scale * ANGSTROM_PER_BOHR);
+                assert_eq!(bonds(&[a, b], &near(0.999)).unwrap(), [(0, 1)]);
+                assert!(bonds(&[a, b], &near(1.001)).unwrap().is_empty());
+            }
         }
     }
 

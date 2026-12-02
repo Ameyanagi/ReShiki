@@ -14,6 +14,534 @@ fn app(doc: Document, arrow: u64) -> App {
     app
 }
 
+fn hydrogenation(oxygen: bool, condition: Option<&str>, drawn_hydrogen: bool) -> (Document, u64) {
+    let mut doc = Document::default();
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(0., 0.),
+        Point::new(100., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    for product in [false, true] {
+        let x = if product { 150. } else { -150. };
+        let carbon = doc.add_atom("C", Point::new(x, 0.));
+        let other = doc.add_atom(if oxygen { "O" } else { "C" }, Point::new(x + 40., 0.));
+        doc.atom_mut(carbon).unwrap().map_num = 1;
+        doc.atom_mut(other).unwrap().map_num = 2;
+        doc.add_bond(carbon, other, if product { 1 } else { 2 }, "plain");
+        let mut atoms = vec![carbon, other];
+        if oxygen {
+            for (i, y) in [-40., 40.].into_iter().enumerate() {
+                let methyl = doc.add_atom("C", Point::new(x - 30., y));
+                doc.atom_mut(methyl).unwrap().map_num = 3 + i as u32;
+                doc.add_bond(carbon, methyl, 1, "plain");
+                atoms.push(methyl);
+            }
+        }
+        reaction
+            .participants_mut(if product {
+                reactions::Role::Product
+            } else {
+                reactions::Role::Reactant
+            })
+            .push(Participant {
+                atoms,
+                coefficient: 1,
+            });
+    }
+    if drawn_hydrogen {
+        let a = doc.add_atom("H", Point::new(-100., 80.));
+        let b = doc.add_atom("H", Point::new(-60., 80.));
+        doc.add_bond(a, b, 1, "plain");
+        reaction.reactants.push(Participant {
+            atoms: vec![a, b],
+            coefficient: 1,
+        });
+    }
+    if let Some(condition) = condition {
+        reaction
+            .annotations
+            .push(condition_text(&mut doc, condition));
+    }
+    doc.reactions.push(reaction);
+    (doc, arrow)
+}
+
+fn condition_text(doc: &mut Document, text: &str) -> u64 {
+    let id = doc.next_id();
+    doc.annotations.push(reshiki::document::Annotation {
+        id,
+        position: Point::new(35., -20.),
+        text: text.into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    id
+}
+
+#[test]
+fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
+    for (text, expected, catalyst) in [
+        ("H2", vec![None], None),
+        ("H2 (1 atm), Pd/C", vec![None], Some("Pd/C")),
+        ("H2/Pd-C", vec![None], Some("Pd-C")),
+        ("Pd-C/H2", vec![None], Some("Pd-C")),
+        ("H₂ (balloon)", vec![None], None),
+        ("3H2", vec![Some(3)], None),
+        ("3 H₂", vec![Some(3)], None),
+        ("H2 1 atm", vec![None], None),
+        ("1 atm H2", vec![None], None),
+        ("10 bar H2", vec![None], None),
+        ("H2 gas", vec![None], None),
+        ("H2 balloon", vec![None], None),
+        ("H2O", vec![], None),
+        ("H2SO4", vec![], None),
+        ("NaBH4", vec![], None),
+        ("NaH2", vec![], None),
+        ("D2", vec![], None),
+        ("H23", vec![], None),
+        ("H₂+", vec![], None),
+        ("1 atm H2SO4", vec![], None),
+        ("10 bar D2", vec![], None),
+    ] {
+        let (doc, _) = hydrogenation(false, Some(text), false);
+        let reaction = &doc.reactions[0];
+        assert_eq!(
+            species::hydrogen_conditions(&doc, reaction).collect::<Vec<_>>(),
+            expected,
+            "{text}"
+        );
+        if let Some(catalyst) = catalyst {
+            assert_eq!(
+                species::ignored(&doc, reaction, Some(1)).unwrap(),
+                format!("Balanced by adding H₂\nIgnored: reagents and conditions · {catalyst}"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hydrogenation_review_labels_calculation_only_hydrogens() {
+    for (element, drawn) in [("N", true), ("O", false)] {
+        let (mut doc, arrow) = hydrogenation(true, (!drawn).then_some("H₂"), drawn);
+        for atom in &mut doc.atoms {
+            if atom.map_num == 2 {
+                atom.element = element.into();
+            }
+        }
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        let plan = species::review_plan(&doc, arrow, &inputs).unwrap();
+        let expected = format!("forms C1–H, {element}2–H · breaks H–H");
+        let changes = Changes::read(&doc, arrow, Some(&plan)).unwrap();
+        assert_eq!(changes.bonds, expected);
+        assert_eq!(changes.hydrogens, ["H (mapped)"]);
+        if drawn {
+            let review_only = Changes::read(&doc, arrow, None).unwrap();
+            assert_eq!(review_only.bonds, expected);
+            assert_eq!(review_only.hydrogens, ["H (mapped)"]);
+        }
+    }
+}
+
+fn nitro_reduction(text: &str, water: bool) -> (Document, u64) {
+    let (mut doc, arrow) = hydrogenation(false, None, false);
+    doc.atoms.clear();
+    doc.bonds.clear();
+    let mut reaction = Reaction::new(arrow);
+    for product in [false, true] {
+        let x = if product { 200. } else { -200. };
+        let mut ring = Vec::new();
+        for i in 0..6 {
+            let angle = std::f32::consts::TAU * i as f32 / 6.;
+            let atom = doc.add_atom("C", Point::new(x + 40. * angle.cos(), 40. * angle.sin()));
+            doc.atom_mut(atom).unwrap().map_num = i + 1;
+            ring.push(atom);
+        }
+        for (i, (&a, &b)) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
+            doc.add_bond(a, b, if i % 2 == 0 { 2 } else { 1 }, "plain");
+        }
+        let n = doc.add_atom("N", Point::new(x + 80., 0.));
+        doc.atom_mut(n).unwrap().map_num = 7;
+        doc.add_bond(ring[0], n, 1, "plain");
+        ring.push(n);
+        if !product {
+            doc.atom_mut(n).unwrap().charge = 1;
+        }
+        for (index, y) in [-30., 30.].into_iter().enumerate() {
+            if !product || water {
+                let o = doc.add_atom("O", Point::new(x + 115., y));
+                doc.atom_mut(o).unwrap().map_num = 8 + index as u32;
+                if product {
+                    reaction.products.push(Participant {
+                        atoms: vec![o],
+                        coefficient: 1,
+                    });
+                } else {
+                    doc.atom_mut(o).unwrap().charge = if index == 0 { 0 } else { -1 };
+                    doc.add_bond(n, o, if index == 0 { 2 } else { 1 }, "plain");
+                    ring.push(o);
+                }
+            }
+        }
+        let side = if product {
+            &mut reaction.products
+        } else {
+            &mut reaction.reactants
+        };
+        side.insert(
+            0,
+            Participant {
+                atoms: ring,
+                coefficient: 1,
+            },
+        );
+    }
+    reaction.annotations.push(condition_text(&mut doc, text));
+    doc.reactions = vec![reaction];
+    (doc, arrow)
+}
+
+#[test]
+fn hydrogen_balance_checks_count_elements_isotopes_and_charge() {
+    for text in ["H2, Pd/C", "3 H₂, Pd/C", "3 H2"] {
+        let (doc, _) = nitro_reduction(text, true);
+        let (inputs, shape) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        assert_eq!(shape, (2, 3));
+        assert_eq!(species::added_hydrogen(&inputs), Some(3));
+        assert!(species::validate(&inputs).is_ok());
+        let note = species::ignored(&doc, &doc.reactions[0], Some(3)).unwrap();
+        assert!(note.starts_with("Balanced by adding 3 H₂"));
+        assert_eq!(note.contains("Pd/C"), text.contains("Pd/C"));
+    }
+    for text in ["2 H₂", "H2O", "NaH2", "H₂+", "0 H₂"] {
+        let (doc, _) = nitro_reduction(text, true);
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        assert!(species::added_hydrogen(&inputs).is_none());
+        assert!(species::validate(&inputs).unwrap_err().contains("6 more H"));
+    }
+    for isotope in [false, true] {
+        let (mut doc, _) = hydrogenation(false, Some("H₂"), false);
+        let atom = &mut doc.atoms[2];
+        if isotope {
+            atom.isotope = 13;
+        } else {
+            atom.charge = 1;
+        }
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        assert!(species::added_hydrogen(&inputs).is_none());
+        assert!(species::validate(&inputs).is_err());
+    }
+}
+
+#[test]
+fn catalyst_requirement_only_applies_to_a_simple_carbon_double_bond_reduction() {
+    let (mut doc, arrow) = hydrogenation(false, None, true);
+    for element in ["C", "N"] {
+        let reactant = doc.reactions[0].reactants[0].atoms[1];
+        let product = doc.reactions[0].products[0].atoms[1];
+        for id in [reactant, product] {
+            doc.atom_mut(id).unwrap().element = element.into();
+        }
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        let plan = species::review_plan(&doc, arrow, &inputs);
+        assert!(plan.is_ok(), "{plan:?}");
+        assert_eq!(
+            species::barrier_note(&doc, &inputs, &plan),
+            (element == "C").then_some(species::CATALYST_NOTE)
+        );
+    }
+}
+
+#[test]
+fn an_explicit_metal_in_both_endpoints_leaves_the_barrier_eligible() {
+    let (mut doc, arrow) = hydrogenation(false, None, true);
+    for role in [reactions::Role::Reactant, reactions::Role::Product] {
+        let carbon = doc.reactions[0].participants(role)[0].atoms[0];
+        let position = doc.atom(carbon).unwrap().position.offset(0., -35.);
+        let metal = doc.add_atom("Pd", position);
+        let atom = doc.atom_mut(metal).unwrap();
+        atom.map_num = 3;
+        atom.no_implicit = true;
+        doc.add_bond(metal, carbon, 1, "plain");
+        doc.reactions[0].participants_mut(role)[0].atoms.push(metal);
+    }
+    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+    let plan = species::review_plan(&doc, arrow, &inputs);
+    assert!(plan.is_ok(), "{plan:?}");
+    assert_eq!(species::barrier_note(&doc, &inputs, &plan), None);
+}
+
+#[test]
+fn the_profile_source_depends_on_the_added_hydrogen() {
+    let (mut doc, arrow) = hydrogenation(false, Some("H₂, Pd/C"), false);
+    let source = |doc: &Document| {
+        super::super::profile::source_key(doc, &reactions::preview(doc, arrow).unwrap())
+    };
+    let original = source(&doc);
+    doc.annotations[0].text = "1 H₂".into();
+    assert_eq!(source(&doc), original);
+    doc.annotations[0].text = "Pd/C".into();
+    assert_ne!(source(&doc), original);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn calculate_hydrogenation(app: &mut App, arrow: u64) {
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    if let Some(dialog) = &app.tab.xtb.ts_review
+        && matches!(dialog.mapping, Mapping::Finding)
+    {
+        let source = with_roles(&app.tab.doc, arrow).unwrap();
+        let proposal =
+            reshiki::reaction_mapping::propose(&source, arrow, Default::default()).map(Arc::new);
+        let _ = app.update(send(Action::Ready(dialog.id, proposal)));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn finish_fake_energy_term(app: &mut App) {
+    use reshiki::geometry::Point3;
+
+    if let Some(job) = &app.tab.model_job {
+        let state = &job.prepared.molecule().state;
+        let mut positions: Vec<_> = (0..state.graph.atoms.len())
+            .map(|index| Point3 {
+                x: 1.5 * index as f64,
+                y: 0.,
+                z: 0.,
+            })
+            .collect();
+        let mut parents = vec![];
+        for (i, (atom, valence)) in state.graph.atoms.iter().zip(&state.valences).enumerate() {
+            for j in 0..(u32::from(atom.explicit_hydrogens) + valence.implicit_hydrogens) {
+                positions.push(Point3 {
+                    x: positions[i].x,
+                    y: (j as f64 * 2.).cos(),
+                    z: (j as f64 * 2.).sin(),
+                });
+                parents.push(i);
+            }
+        }
+        let _ = app.finish_model(positions, parents);
+    }
+    let run = app.tab.xtb.run.as_ref().expect(&app.status);
+    assert!(run.ts.is_none(), "the gas-phase barrier must not run");
+    let positions = run
+        .launch
+        .as_ref()
+        .expect(&app.status)
+        .frame
+        .positions_angstrom
+        .clone();
+    app.xtb_test_finish_optimization(&positions, &positions);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn calculate_hydrogenation_returns_energy_and_explains_the_barrier() {
+    for (mut doc, arrow, terms, added_note, barrier_note) in [
+        {
+            let (doc, arrow) = hydrogenation(false, Some("H2"), false);
+            (
+                doc,
+                arrow,
+                3,
+                Some("Balanced by adding H₂"),
+                species::CATALYST_NOTE,
+            )
+        },
+        {
+            let (doc, arrow) = hydrogenation(false, None, true);
+            (doc, arrow, 3, None, species::CATALYST_NOTE)
+        },
+        {
+            let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
+            (
+                doc,
+                arrow,
+                3,
+                Some("Balanced by adding H₂"),
+                species::CATALYST_NOTE,
+            )
+        },
+        {
+            let (doc, arrow) = nitro_reduction("H2, Pd/C", true);
+            (
+                doc,
+                arrow,
+                5,
+                Some("Balanced by adding 3 H₂"),
+                species::ELEMENTARY_STEPS_NOTE,
+            )
+        },
+    ] {
+        if doc
+            .annotations
+            .first()
+            .is_some_and(|note| note.text == "H2")
+        {
+            // Also exercise inferred roles and a free text box over the arrow.
+            doc.reactions.clear();
+            doc.atoms.iter_mut().for_each(|atom| atom.map_num = 0);
+        }
+        let ids: Vec<_> = doc.atoms.iter().map(|atom| atom.id).collect();
+        let drawn_terms = terms - usize::from(added_note.is_some());
+        let mut app = app(doc, arrow);
+        calculate_hydrogenation(&mut app, arrow);
+        if terms == 3 {
+            assert!(
+                !app.ts_review_open(),
+                "one molecule of H₂ needs no energy review"
+            );
+        }
+        if let Some(dialog) = &app.tab.xtb.ts_review {
+            assert_eq!(dialog.mode, Mode::Energy);
+            assert!(dialog.validate().is_ok());
+            let _ = app.update(send(Action::Accept));
+        }
+        for _ in 0..terms {
+            finish_fake_energy_term(&mut app);
+        }
+        assert!(!app.xtb_running(), "{}", app.status);
+        assert_eq!(app.tab.doc.science.results.len(), drawn_terms);
+        assert!(app.tab.doc.atoms.iter().map(|atom| atom.id).eq(ids));
+        let (total, note) = app.xtb_energy_result(arrow, None);
+        let energy = total.expect(&app.status).energy;
+        assert!((energy - 5.070176 * reshiki::qcdata::KCAL_PER_HARTREE).abs() < 1e-8);
+        assert_eq!(note, Some(barrier_note));
+        if let Some(added_note) = added_note {
+            assert!(app.status.contains(added_note), "{}", app.status);
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn carbonyl_hydrogenation_with_barrier_off_also_starts_without_a_sheet() {
+    let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
+    let mut app = app(doc, arrow);
+    app.tab.xtb.ts_card.barrier = false;
+    calculate_hydrogenation(&mut app, arrow);
+    assert!(!app.ts_review_open());
+    assert!(app.tab.xtb.energy_state.in_progress());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn balanced_nitro_reduction_calculates_energy_without_a_sheet_on_both_runs() {
+    let (doc, arrow) = nitro_reduction("H2, Pd/C", true);
+    let mut app = app(doc, arrow);
+    for run in 1..=2 {
+        calculate_hydrogenation(&mut app, arrow);
+        assert!(
+            !app.ts_review_open(),
+            "Calculate {run} opened the review sheet"
+        );
+        assert!(app.tab.xtb.energy_state.in_progress());
+        for _ in 0..5 {
+            if !app.xtb_running() {
+                break;
+            }
+            finish_fake_energy_term(&mut app);
+        }
+        assert!(!app.xtb_running(), "{}", app.status);
+        let (energy, note) = app.xtb_energy_result(arrow, None);
+        assert!(
+            (energy.unwrap().energy - 5.070176 * reshiki::qcdata::KCAL_PER_HARTREE).abs() < 1e-8
+        );
+        assert_eq!(note, Some(species::ELEMENTARY_STEPS_NOTE));
+        assert!(app.status.contains("Balanced by adding 3 H₂"));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn calculate_nitro_reduction_reports_missing_water_oxygen() {
+    let (doc, arrow) = nitro_reduction("H2, Pd/C", false);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    let error = dialog.validate().unwrap_err();
+    assert!(error.contains("2 fewer O"), "{error}");
+    assert_eq!(species::added_hydrogen(&dialog.inputs), None);
+    let _ = app.update(send(Action::Accept));
+    assert!(!app.xtb_running());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Needs the desktop helper binary in RESHIKI_INCHI_HELPER for its GFN2-xTB worker"]
+async fn calculate_ethylene_hydrogenation_with_real_gfn2() {
+    use crate::app::xtb::{job, run, tests::event};
+    use reshiki::geometry::Client;
+
+    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_INCHI_HELPER").unwrap());
+    let client = Client::new(exe.clone(), Default::default()).unwrap();
+    let (doc, arrow) = hydrogenation(false, Some("H2"), false);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    for _ in 0..3 {
+        if let Some(job) = &app.tab.model_job {
+            let generation = client
+                .generate(&job.prepared, job.force_field)
+                .await
+                .unwrap();
+            let _ = app.finish_model(
+                generation.conformer.positions,
+                generation.conformer.hydrogen_parents,
+            );
+        }
+        let run = app.tab.xtb.run.as_ref().expect(&app.status);
+        assert!(run.ts.is_none());
+        let launch = run.launch.as_ref().expect(&app.status);
+        let report = reshiki_xtb_jobs::run::run(
+            &exe,
+            job(&run.config, &launch.frame, vec![]),
+            &Default::default(),
+            |_| {},
+        )
+        .unwrap();
+        event(&mut app, run::Event::Done(Ok(Arc::new(report))));
+    }
+    let (total, note) = app.xtb_energy_result(arrow, None);
+    let energy = total.expect(&app.status).energy;
+    eprintln!("Ethylene + H₂ → ethane, GFN2-xTB ΔE = {energy:.4} kcal/mol");
+    assert!((energy + 51.7).abs() < 0.5, "{energy}");
+    assert_eq!(note, Some(species::CATALYST_NOTE));
+}
+
+#[test]
+fn annotated_hydrogen_balances_review_inputs() {
+    for condition in ["H2", "H₂", "1 H₂", "H₂, Pd/C"] {
+        let (doc, _) = hydrogenation(false, Some(condition), false);
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        let checked = species::validate(&inputs).unwrap();
+        assert_eq!(checked.len(), 3);
+        assert_eq!(
+            checked.iter().filter(|item| item.atoms.is_empty()).count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn annotated_hydrogen_has_a_calculation_only_atom_map() {
+    let (doc, arrow) = hydrogenation(false, Some("H₂"), false);
+    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+    let plan = species::review_plan(&doc, arrow, &inputs).unwrap();
+    let mapping = plan.dihydrogen.unwrap();
+    assert!(!mapping.ambiguous);
+    assert_eq!(mapping.assignments.len(), 2);
+    for assignment in mapping.assignments {
+        assert!(doc.atom(assignment.product_site).is_some());
+        assert!(doc.atom(assignment.reactant_atom).is_none());
+        assert!(doc.atom(assignment.product_atom).is_none());
+    }
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 fn open(app: &mut App, mode: Mode) {
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Review(mode, None))));
@@ -639,7 +1167,7 @@ async fn next_scheme_review(task: Task<Message>) -> Message {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[tokio::test]
-async fn an_unbuildable_added_hydrogen_map_keeps_energy_and_queues_the_next_step() {
+async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
     for free_energy in [false, true] {
         let (doc, plan) = scheme::plan::Plan::example();
         let before = doc.clone();
@@ -672,7 +1200,8 @@ async fn an_unbuildable_added_hydrogen_map_keeps_energy_and_queues_the_next_step
             reshiki::reaction_mapping::propose(&source, second, Default::default()).unwrap();
         assert_eq!(proposal.unmatched_reactants, 2);
         let candidate = proposal.apply(&source, true).unwrap();
-        assert!(ts_plan::plan_for_review(&candidate, second).is_err());
+        let plan = ts_plan::plan_for_review(&candidate, second).unwrap();
+        assert_eq!(plan.dihydrogen.unwrap().assignments.len(), 2);
         let task = app.update(send(Action::Ready(id, Ok(Arc::new(proposal)))));
         assert!(!app.ts_review_open());
         assert!(app.xtb_scheme_running());
@@ -688,9 +1217,9 @@ async fn an_unbuildable_added_hydrogen_map_keeps_energy_and_queues_the_next_step
             }
         );
         assert!(
-            notes.iter().any(|note| {
-                note == "Barrier skipped: the map could not include the added H₂"
-            })
+            notes
+                .iter()
+                .any(|note| note == "Barrier skipped: needs the catalyst in the drawing")
         );
         let _ = next_scheme_review(task).await;
         // The next event starts native work. This test stops at its boundary.
@@ -1954,6 +2483,32 @@ fn rerouted_hydrogen_transfers_need_a_new_review() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
+fn reviewed_barrier_map_depends_on_hydrogen_supplied_by_the_arrow() {
+    let (mut doc, arrow) = hydrogenation(true, Some("H2"), false);
+    for atom in &mut doc.atoms {
+        if atom.map_num == 2 {
+            atom.element = "N".into();
+        }
+    }
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.tab.xtb.run.as_ref().is_some_and(|run| run.ts.is_some()));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+
+    // The same hydrogen supply keeps the map reviewed even if virtual atom
+    // IDs would differ because the drawing gained another object.
+    app.tab.doc.annotations[0].text = "H₂ (balloon)".into();
+    app.tab.doc.add_atom("He", Point::new(500., 100.));
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+    app.tab.doc.annotations[0].text = "Pd/C".into();
+    assert!(!app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
 fn only_a_barrier_run_counts_as_reviewing_its_map() {
     let (doc, arrow) = hydrogen_transfer();
     let mut app = app(doc, arrow);
@@ -2021,7 +2576,10 @@ fn renumbering_a_map_consistently_keeps_it_reviewed() {
 #[test]
 fn reviewed_maps_keep_the_most_recent_64_per_file() {
     let mut card = crate::app::xtb::ts::card::State::default();
-    let key = |i: u64| -> MapKey { (vec![(i, i + 1)], vec![], [String::new(), String::new()]) };
+    let key = |i: u64| MapKey {
+        pairs: vec![(i, i + 1)],
+        ..Default::default()
+    };
     for i in 0..65 {
         card.accept_reviewed_map((0, 1), key(i), false);
     }
@@ -2196,7 +2754,10 @@ fn a_silent_rerun_keeps_its_map_among_the_most_recent() {
     let _ = app.update(send(Action::Accept));
     let _ = app.update(Message::Xtb(XtbAction::Cancel));
     let scope = (app.tab.file_epoch, arrow);
-    let other = |i: u64| -> MapKey { (vec![(i, i)], vec![], [String::new(), String::new()]) };
+    let other = |i: u64| MapKey {
+        pairs: vec![(i, i)],
+        ..Default::default()
+    };
     for i in 0..63 {
         app.tab
             .xtb
@@ -2290,7 +2851,10 @@ fn a_silent_rerun_found_by_the_mapper_keeps_its_map_among_the_most_recent() {
     let _ = app.update(send(Action::Accept));
     let _ = app.update(Message::Xtb(XtbAction::Cancel));
     let scope = (app.tab.file_epoch, arrow);
-    let other = |i: u64| -> MapKey { (vec![(i, i)], vec![], [String::new(), String::new()]) };
+    let other = |i: u64| MapKey {
+        pairs: vec![(i, i)],
+        ..Default::default()
+    };
     for i in 0..63 {
         app.tab
             .xtb

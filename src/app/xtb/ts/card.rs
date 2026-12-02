@@ -17,7 +17,7 @@ use reshiki::qcdata::{
     CalcResult, MappedAtom, TransitionStateMapping, TransitionStateRun, XtbMethod,
 };
 use reshiki::reactions::Reaction;
-use reshiki::reactions::ts_plan::{Side, TsPlan, TsPlanError};
+use reshiki::reactions::ts_plan::{DihydrogenMapping, Side, TsPlan, TsPlanError};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -237,6 +237,30 @@ fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
 
+pub(super) fn mapped_atom(
+    doc: &Document,
+    id: u64,
+    mapping: Option<&DihydrogenMapping>,
+    side: Side,
+) -> Option<MappedAtom> {
+    if let Some(assignment) = mapping.and_then(|mapping| {
+        mapping.assignments.iter().find(|assignment| match side {
+            Side::Reactant => assignment.reactant_atom == id,
+            Side::Product => assignment.product_atom == id,
+        })
+    }) {
+        return Some(MappedAtom {
+            element: "H".into(),
+            number: assignment.map,
+        });
+    }
+    let atom = doc.atom(id)?;
+    Some(MappedAtom {
+        element: atom.element.clone(),
+        number: atom.map_num,
+    })
+}
+
 fn mapped_label_color(doc: &Document, reaction: &Reaction, atom: &MappedAtom, side: Side) -> Color {
     let (preferred, fallback) = match side {
         Side::Reactant => (&reaction.reactants, &reaction.products),
@@ -257,17 +281,11 @@ impl BondChanges {
             Side::Reactant => (&plan.form, &plan.break_),
             Side::Product => (&plan.break_, &plan.form),
         };
+        let atom = |id| mapped_atom(doc, id, plan.dihydrogen.as_ref(), plan.start);
         let labels = |bonds: &[(u64, u64)], reverse| {
             bonds
                 .iter()
                 .filter_map(|&(a, b)| {
-                    let atom = |id| {
-                        let atom = doc.atom(id)?;
-                        Some(MappedAtom {
-                            element: atom.element.clone(),
-                            number: atom.map_num,
-                        })
-                    };
                     if reverse {
                         Some([atom(b)?, atom(a)?])
                     } else {
@@ -412,7 +430,7 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) stale: bool,
     pub(super) presentation: Option<view::Presentation>,
     pub(super) endpoint_energy: Option<f64>,
-    pub(super) batch: Option<EndpointResult<'a>>,
+    pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
 }
@@ -957,7 +975,12 @@ impl App {
             content.push(
                 row![
                     container(if let Some(reason) = &barrier_refusal {
-                        line(format!("Barrier not available: {reason}"), Tone::Muted)
+                        let reason = if reason.starts_with("Barrier ") {
+                            reason.clone()
+                        } else {
+                            format!("Barrier not available: {reason}")
+                        };
+                        line(reason, Tone::Muted)
                     } else {
                         energy_number(
                             unit,
