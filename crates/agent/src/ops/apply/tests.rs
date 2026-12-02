@@ -155,6 +155,161 @@ fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_ligand_preserves_only_valid_neighbor_configurations() {
+    use crate::{
+        atom_text,
+        chemistry::{document::prepare, smiles::write},
+        document::AtomStereo,
+    };
+
+    let host = host();
+    let mut doc = Document::default();
+    let center = doc.add_atom("C", Point::default());
+    let fluorine = doc.add_atom("F", Point::new(-42., 0.));
+    let chlorine = doc.add_atom("Cl", Point::new(21., -36.));
+    let oxygen = doc.add_atom("O", Point::new(21., 36.));
+    for neighbor in [fluorine, chlorine, oxygen] {
+        doc.add_bond(center, neighbor, 1, "plain");
+    }
+    doc.atom_mut(center).unwrap().stereo = Some(AtomStereo {
+        winding: "cw".into(),
+        neighbors: vec![fluorine, chlorine, oxygen],
+    });
+
+    let oxygen_id = oxygen.to_string();
+    for (target, label, stays_chiral) in [
+        (
+            json!({"kind": "atom", "id": oxygen_id, "element": "Br"}),
+            "Br",
+            true,
+        ),
+        (
+            json!({"kind": "atom", "id": oxygen_id, "charge": -1}),
+            "O-",
+            true,
+        ),
+        (
+            json!({"kind": "atom", "id": oxygen_id, "element": "F"}),
+            "F",
+            false,
+        ),
+    ] {
+        let expected = atom_text::apply(&doc, oxygen, label, atom_text::Mode::Auto).unwrap();
+        assert_eq!(
+            expected.atom(center).unwrap().stereo.is_some(),
+            stays_chiral
+        );
+        let id = create(&host, doc.clone());
+        apply_ok(&host, set(&id, 0, target)).await;
+        let edited = stored(&host, &id);
+        assert_eq!(
+            edited.atom(center).unwrap().stereo,
+            expected.atom(center).unwrap().stereo,
+            "{label}"
+        );
+        let prepared = prepare(&edited).unwrap();
+        let smiles = write::write(&prepared.state, Default::default()).unwrap();
+        assert_eq!(smiles.text.contains('@'), stays_chiral, "{label}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_element_clears_old_radical_and_spin_state() {
+    use crate::atom_text;
+
+    let host = host();
+    for (radical, singlet, hydrogens) in [(1, false, 3), (2, true, 2)] {
+        let mut doc = chain(&["C"], 0.);
+        let atom = doc.atom_mut(1).unwrap();
+        atom.radical_electrons = radical;
+        atom.singlet = singlet;
+        atom.explicit_h = hydrogens;
+        atom.no_implicit = true;
+        let expected = atom_text::apply(&doc, 1, "O", atom_text::Mode::Auto).unwrap();
+        let id = create(&host, doc.clone());
+        apply_ok(
+            &host,
+            set(&id, 0, json!({"kind": "atom", "id": "1", "element": "O"})),
+        )
+        .await;
+        let edited = stored(&host, &id);
+        let atom = edited.atom(1).unwrap();
+        let canvas = expected.atom(1).unwrap();
+        assert_eq!(
+            (atom.radical_electrons, atom.singlet),
+            (canvas.radical_electrons, canvas.singlet)
+        );
+        assert_eq!(undo_all(&host, &id).await, 1);
+        let restored = stored(&host, &id);
+        let atom = restored.atom(1).unwrap();
+        assert_eq!((atom.radical_electrons, atom.singlet), (radical, singlet));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_map_numbers_are_pinned_through_remap_and_clearing_releases_them() {
+    use crate::{
+        document::MapOrigin,
+        reaction_mapping::{Budget, remap, set_map},
+    };
+
+    let host = host();
+    let mut doc = Document::default();
+    let reactant = doc.add_atom("C", Point::new(0., 0.));
+    let unmatched = doc.add_atom("Cl", Point::new(0., 60.));
+    let product = doc.add_atom("C", Point::new(240., 0.));
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(60., 0.),
+        Point::new(180., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    doc.reactions.push(Reaction {
+        arrow,
+        reactants: [reactant, unmatched]
+            .map(|id| Participant {
+                atoms: vec![id],
+                coefficient: 1,
+            })
+            .into(),
+        products: vec![Participant {
+            atoms: vec![product],
+            coefficient: 1,
+        }],
+        agents: Vec::new(),
+        annotations: Vec::new(),
+        colors: None,
+    });
+    // A former counterpart was removed, leaving an unpinned number on Cl.
+    let atom = doc.atom_mut(unmatched).unwrap();
+    (atom.map_num, atom.map_origin) = (17, MapOrigin::Automatic);
+    for number in [71, 17] {
+        let expected = set_map(&doc, unmatched, number).unwrap();
+        let id = create(&host, doc.clone());
+        let target =
+            |number| json!({"kind": "atom", "id": unmatched.to_string(), "map_num": number});
+        apply_ok(&host, set(&id, 0, target(number))).await;
+        let edited = stored(&host, &id);
+        let remapped = remap(&edited, arrow, &[], Budget::default())
+            .unwrap()
+            .apply(&edited, false)
+            .unwrap();
+        assert_eq!(remapped.atom(unmatched).unwrap().map_num, number);
+        assert_eq!(
+            edited.atom(unmatched).unwrap().map_origin,
+            expected.atom(unmatched).unwrap().map_origin
+        );
+
+        apply_ok(&host, set(&id, 1, target(0))).await;
+        let cleared = stored(&host, &id);
+        let atom = cleared.atom(unmatched).unwrap();
+        assert_eq!((atom.map_num, atom.map_origin), (0, MapOrigin::Unspecified));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_order_resets_the_old_bond_appearance() {
     let host = host();
     for (order, display, secondary, next) in [

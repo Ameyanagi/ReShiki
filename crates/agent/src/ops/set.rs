@@ -6,12 +6,12 @@ use super::{
     wire::{ObjectId, described, nullable, object_id_schema},
 };
 use crate::{
-    atom_text::{MAX_ENTERED_CHARGE, charge_kept_status},
+    atom_text::{MAX_ENTERED_CHARGE, charge_kept_status, invalidate_ligand_edits},
     bonds::{BondPreset, dative_projects, finish_triple_edit},
     chemistry::isotopes::{MAX_MASS_NUMBER, nuclide_warning},
     document::{Annotation, Atom, Bond, Document, Point},
     editing::ELEMENTS,
-    reaction_mapping::{MAX_MAP, validate_edited_atoms},
+    reaction_mapping::{MAX_MAP, assign_user_map, validate_edited_atoms},
     typography::normalize_subscript_digits,
 };
 use serde::Deserialize;
@@ -213,8 +213,8 @@ impl Target {
         Ok(())
     }
 
-    /// Resolve each target's index and collect edits that invalidate captured stereo.
-    fn check(&self, doc: &Document, affected: &mut Vec<u64>) -> Result<usize, OpError> {
+    /// Resolve each target's index and collect bonds whose edit invalidates stereo.
+    fn check(&self, doc: &Document, bond_changes: &mut Vec<u64>) -> Result<usize, OpError> {
         match self {
             Self::Bond {
                 a,
@@ -240,7 +240,7 @@ impl Target {
                             })
                     });
                 if changes_chemistry {
-                    affected.extend([a.0, b.0]);
+                    bond_changes.extend([a.0, b.0]);
                 }
                 if let Some(stereo) = stereo {
                     stereo.check(doc, *a, *b, order.unwrap_or(bond.order))?;
@@ -248,18 +248,9 @@ impl Target {
                 Ok(index)
             }
             Self::Atom {
-                id,
-                element,
-                charge,
-                label,
-                ..
+                id, element, label, ..
             } => {
                 let (index, atom) = editable_atom(doc, *id, "set.id")?;
-                if element.as_ref().is_some_and(|e| *e != atom.element)
-                    || charge.is_some_and(|charge| charge != atom.charge)
-                {
-                    affected.push(id.0);
-                }
                 if label.as_ref().is_some_and(|s| !s.is_empty())
                     && element.as_deref().unwrap_or(&atom.element) != "*"
                 {
@@ -379,18 +370,18 @@ impl Notices {
 
 impl Set {
     pub(super) fn edit(self, base: &Document) -> Result<(Document, Notices), OpError> {
-        let mut affected = Vec::new();
+        let mut bond_changes = Vec::new();
         let indices = self
             .0
             .iter()
-            .map(|target| target.check(base, &mut affected))
+            .map(|target| target.check(base, &mut bond_changes))
             .collect::<Result<Vec<_>, _>>()?;
         let mut doc = base.clone();
-        if !affected.is_empty() {
-            // Invalidate old chemistry once, before any of this batch's captured stereo is written.
-            doc.invalidate_chemistry(&affected);
+        if !bond_changes.is_empty() {
+            doc.invalidate_chemistry(&bond_changes);
         }
         let mut notices = Notices::default();
+        let mut atom_changes = Vec::new();
         let mut mapped = Vec::new();
         let mut deleted = Vec::new();
         let mut triples = Vec::new();
@@ -446,6 +437,8 @@ impl Set {
                         atom.element = element;
                         atom.display.set_variable(None);
                         atom.isotope = 0;
+                        atom.radical_electrons = 0;
+                        atom.singlet = false;
                         if !crystal {
                             atom.charge = 0;
                         } else if charge.is_none() && atom.charge != 0 {
@@ -453,6 +446,7 @@ impl Set {
                         }
                     }
                     if element_changed || charge_changed {
+                        atom_changes.push(id.0);
                         atom.explicit_h = 0;
                         atom.no_implicit = crystal || atom.element == "*";
                     }
@@ -474,8 +468,8 @@ impl Set {
                             atom.display.set_variable(label);
                         }
                     }
-                    if let Some(number) = map_num.filter(|&number| number != atom.map_num) {
-                        atom.map_num = number;
+                    if let Some(number) = map_num {
+                        assign_user_map(atom, number);
                         if number != 0 {
                             mapped.push(id.0);
                         }
@@ -512,8 +506,12 @@ impl Set {
             finish_triple_edit(&mut doc, a, b)
                 .map_err(|error| OpError::invalid(error).param("set.order"))?;
         }
-        // Straightening an alkyne clears stereo across moved bonds, so write
-        // the requested stereo only after all geometry changes.
+        if !atom_changes.is_empty() {
+            invalidate_ligand_edits(base, &mut doc, &atom_changes)
+                .map_err(|error| OpError::invalid(error).param("set"))?;
+        }
+        // Bond geometry and ligand edits can invalidate stereo. Apply the
+        // explicitly requested configurations after both are finished.
         for (a, b, stereo) in stereos {
             let bond = doc
                 .bonds

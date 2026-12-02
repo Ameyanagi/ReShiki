@@ -1,7 +1,7 @@
 //! Chemical atom correspondence, independent of printed custom atom numbers.
 //! Automatic proposals are detached, bounded, and require explicit acceptance.
 use crate::{
-    document::{Document, Point},
+    document::{Atom, Document, MapOrigin, Point},
     reactions::{Reaction, Role},
 };
 use std::{
@@ -172,6 +172,17 @@ pub fn validate_edited_atoms(
 fn check_edit(doc: &Document, atom: u64, before: &Document) -> Result<(), String> {
     validate_edited_atoms(doc, &[atom], before)
 }
+
+/// Write an authored map to a draft atom. The caller validates the final drawing.
+pub fn assign_user_map(atom: &mut Atom, number: u32) {
+    atom.map_num = number;
+    atom.map_origin = if number == 0 {
+        MapOrigin::Unspecified
+    } else {
+        MapOrigin::User
+    };
+}
+
 /// Return a validated replacement; errors leave the caller's document untouched.
 pub fn set_map(doc: &Document, atom: u64, number: u32) -> Result<Document, String> {
     if number > MAX_MAP {
@@ -181,12 +192,7 @@ pub fn set_map(doc: &Document, atom: u64, number: u32) -> Result<Document, Strin
     let edited = candidate
         .atom_mut(atom)
         .ok_or("Select one atom to edit its map")?;
-    edited.map_num = number;
-    edited.map_origin = if number == 0 {
-        Default::default()
-    } else {
-        crate::document::MapOrigin::User
-    };
+    assign_user_map(edited, number);
     if number != 0 {
         check_edit(&candidate, atom, doc)?;
     }

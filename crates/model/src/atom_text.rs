@@ -73,6 +73,7 @@ fn catalog_text(text: &str) -> bool {
 mod hydride;
 mod stereo;
 pub use hydride::entry;
+pub use stereo::invalidate_ligand_edits;
 mod from_text;
 pub use from_text::{
     TEXT_TOO_LONG, text_atom_position, text_atom_refusal, text_first_glyph_center, text_ink_bounds,
@@ -440,7 +441,7 @@ fn apply_entry(
         {
             group.alignment = alignment;
         }
-        stereo::invalidate(doc, &mut result, &selected)?;
+        invalidate_ligand_edits(doc, &mut result, &selected)?;
         result.validate()?;
         return Ok(result);
     }
@@ -543,7 +544,7 @@ fn apply_entry(
             )
     {
         let affected = replaced_group.map_or(std::slice::from_ref(&id), |g| g.members.as_slice());
-        stereo::invalidate(doc, &mut result, affected)?;
+        invalidate_ligand_edits(doc, &mut result, affected)?;
     }
     result.validate()?;
     Ok(result)
