@@ -368,7 +368,7 @@ pub(in crate::app::xtb) enum ArrowResult<'a> {
 }
 
 impl<'a> ArrowResult<'a> {
-    fn found(self) -> Option<&'a Arc<CalcResult>> {
+    pub(super) fn found(self) -> Option<&'a Arc<CalcResult>> {
         match self {
             Self::Found(result) => Some(result),
             _ => None,
@@ -990,6 +990,8 @@ impl App {
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
+        } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
+            content = content.push(line(summary.clone(), Tone::Muted));
         } else if let Some(view) = &presentation
             && let Some(reason) = &view.reason
         {

@@ -200,3 +200,80 @@ fn canonicalization_checks_cancellation_before_any_worker_evaluation() {
         Err(ts::TsError::Cancelled)
     );
 }
+
+#[test]
+fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
+    struct Engine(TsReport);
+    impl discovery::Backend for Engine {
+        type Verification = ();
+        fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
+            Ok(Some(seed.clone()))
+        }
+        fn canonicalize(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
+            Ok(Some(seed.clone()))
+        }
+        fn search(
+            &mut self,
+            left: &ts::Minimum,
+            right: &ts::Minimum,
+        ) -> Result<(TsReport, ()), ts::TsError> {
+            let mut report = self.0.clone();
+            report.reactant = left.clone();
+            report.product = right.clone();
+            for (branch, end) in report.irc.as_mut().unwrap().iter_mut().zip([left, right]) {
+                branch.end = end.clone();
+                branch.path = vec![end.clone()];
+            }
+            Ok((report, ()))
+        }
+    }
+    for (limit, expected) in [
+        (2, "Found an intermediate · path has 2 steps"),
+        (
+            1,
+            "1 verified step · unresolved gap: discovery search limit reached",
+        ),
+    ] {
+        let (launch, mut done) = completion();
+        let mut intermediate = done.report.product.clone();
+        intermediate.positions[5] =
+            (done.report.reactant.positions[5] + done.report.product.positions[5]) / 2.;
+        intermediate.energy -= 0.01;
+        let branches = done.report.irc.as_mut().unwrap();
+        branches[1].end = intermediate;
+        branches[1].reached = ts::Reached::Other;
+        for branch in branches {
+            branch.path = vec![branch.end.clone()];
+        }
+        done.report.connects = false;
+        assert!(super::super::follows_irc(&done.report));
+        let mut engine = Engine(done.report.clone());
+        let found = discovery::discover(
+            &launch.frame.numbers,
+            (done.report.clone(), ()),
+            &discovery::Options {
+                max_searches: limit,
+                ..Default::default()
+            },
+            &mut engine,
+        )
+        .unwrap();
+        assert_eq!(found.order, [0, 2, 1]);
+        assert_eq!(found.edges.len(), limit);
+        let mut report = complete(&launch, done).unwrap();
+        apply_discovery_verification(&mut report, &found);
+        let session = super::super::super::Session {
+            arrow: 1,
+            freshness: Default::default(),
+            extras: report.extras,
+        };
+        let view = super::super::super::view::presentation(&report.result, Some(&session));
+        assert!(
+            view.status_line(reshiki::graphics::EnergyUnit::KcalPerMol)
+                .contains(expected),
+            "{:?}",
+            view
+        );
+        assert!(!view.reliable());
+    }
+}

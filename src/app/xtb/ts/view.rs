@@ -12,6 +12,7 @@ use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Status, XtbMethod};
 
 const IMAGINARY_CM1: f64 = 50.;
 pub(super) const THERMO_IMAGINARY_CM1: f64 = 20.;
+pub(super) const DISCOVERED_PATH: &str = "Discovered path";
 pub(super) const OPTIMIZED_COMPLEX: &str = "optimized complex";
 const RELOAD_NOTE: &str = "Run the search again to inspect structures along the saved path.";
 pub(super) const IRC_RETURNS_TO_REACTANT: &str = "IRC reaches the reactant on both sides";
@@ -95,6 +96,7 @@ pub(in crate::app::xtb) struct Presentation {
     pub(super) recovery: Recovery,
     pub highest_path_kcal: Option<f64>,
     pub verification: String,
+    pub path_summary: Option<String>,
 }
 
 impl Presentation {
@@ -103,6 +105,9 @@ impl Presentation {
     }
 
     pub fn status_line(&self, unit: EnergyUnit) -> String {
+        if let Some(summary) = &self.path_summary {
+            return format!("{} · {summary}", self.method);
+        }
         match self.barrier_line(unit) {
             Some(barrier) => format!("Transition state · {} · {barrier}", self.method),
             None => format!("{} · No reliable transition state found.", self.method),
@@ -274,7 +279,13 @@ pub(in crate::app::xtb) fn presentation(
     } else {
         frequency_check
     };
+    let path_summary = saved
+        .map(|r| &r.diagnostics)
+        .or_else(|| session.map(|s| &s.extras.diagnostics))
+        .and_then(|rows| rows.iter().find(|(label, _)| label == DISCOVERED_PATH))
+        .map(|(_, summary)| summary.clone());
     Presentation {
+        path_summary,
         method: method_name(result).to_owned(),
         refined_kcal,
         reason,
@@ -1025,11 +1036,17 @@ impl App {
         }
 
         let mut details = column![
-            text(if presentation.reliable() {
-                "Transition state"
-            } else {
-                "No reliable transition state found."
-            })
+            text(
+                presentation
+                    .path_summary
+                    .as_deref()
+                    .unwrap_or(if presentation.reliable() {
+                        "Transition state"
+                    } else {
+                        "No reliable transition state found."
+                    })
+                    .to_owned()
+            )
             .size(14),
             line(method_name(result).to_owned(), Tone::Muted),
         ]

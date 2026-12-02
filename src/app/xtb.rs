@@ -1264,6 +1264,18 @@ impl App {
             return Task::none();
         }
         let reaction_energy = self.tab.xtb.energy_state.stop("Reaction energy canceled");
+        #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+        if let Some(run) = self
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .filter(|r| r.ts.as_ref().is_some_and(|ts| ts.discovery.is_some()))
+        {
+            run.cancel.cancel();
+            self.status = "Stopping path search · keeping verified steps".into();
+            return Task::none();
+        }
         let Some(run) = self.tab.xtb.run.take() else {
             if reaction_energy {
                 self.status = "Reaction energy canceled".into();
@@ -1317,6 +1329,13 @@ impl App {
         let show_result =
             reaction_arrow.is_none_or(|arrow| self.xtb_palette_follows_live_ts(arrow));
         let mut doc = self.tab.doc.clone();
+        let mut notes = pending.notes.clone();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if pending.source_epoch == Some(self.tab.file_epoch)
+            && let Some(session) = &ts
+        {
+            notes.extend(session.store_segments(&mut doc, &pending.launch));
+        }
         let attached = match science::attach(
             &mut doc,
             &pending.launch,
@@ -1333,7 +1352,6 @@ impl App {
             pending.result.task,
             qcdata::Task::Optimize | qcdata::Task::Conformers
         );
-        let mut notes = pending.notes.clone();
         let same_file = pending.source_epoch == Some(self.tab.file_epoch);
         let moved = pending.generated.as_ref().is_some_and(|model| {
             !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
@@ -1455,6 +1473,7 @@ impl App {
             self.tab.xtb.remember(&result, Arc::new(pending.info));
             if let Some(ts) = ts {
                 self.tab.xtb.ts_sessions.remember(&result, ts);
+                self.xtb_restore_single_path(&result);
                 if show_result && self.tabs.temporary_depth == 0 {
                     self.tab.xtb.palette.collapsed = false;
                 }

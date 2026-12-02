@@ -102,6 +102,7 @@ impl State {
         figure: &reshiki::graphics::EnergyProfile,
     ) -> bool {
         figure.linked
+            && (self.plan.arrows.len() > 1 || figure.steps.len() > 1)
             && figure.source == self.plan.arrows.first().copied()
             && super::profile::source_reactions(doc, figure).is_some_and(|steps| {
                 let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
@@ -194,6 +195,83 @@ impl State {
 }
 
 impl App {
+    pub(in crate::app::xtb) fn xtb_restore_single_path(
+        &mut self,
+        result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
+    ) {
+        if self.xtb_single_path_for(result) || self.xtb_scheme_running() {
+            return;
+        }
+        let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
+            return;
+        };
+        let Some(path) = session.extras.discovered_path.as_deref() else {
+            return;
+        };
+        let arrow = session.arrow;
+        let Some(search) = super::saved_search(result) else {
+            return;
+        };
+        if super::saved_search_stale(&self.tab.doc, search) {
+            return;
+        }
+        let path = path.clone();
+        let free = search.free_energy;
+        let Ok(mut plan) = Plan::single(&self.tab.doc, arrow) else {
+            return;
+        };
+        plan.resolve_names(&self.tab.doc, |atoms| {
+            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
+        });
+        let mut value = run::StepValue::empty(arrow, search.method);
+        value.ts = Some(result.clone());
+        value.energy = super::view::reaction_energy_kcal(result);
+        value.gibbs = super::view::reaction_gibbs_kcal(result);
+        value.transition_state_requested = true;
+        value.discovered = Some(path);
+        let mut work = run::State::default();
+        work.report.steps.push(Some(value));
+        work.steps.push(run::StepStatus::Done);
+        self.tab.xtb.scheme = Some(State {
+            options: vec![StepOptions {
+                free_energy: free,
+                free_barrier: free,
+                ..Default::default()
+            }],
+            plan,
+            name_requests: vec![],
+            refresh_names: false,
+            method: search.method,
+            sheet: false,
+            original: None,
+            reviews: None,
+            work,
+            epoch: self.tab.file_epoch,
+            revision: self.tab.revision,
+            checked: Cell::default(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            pending_save: None,
+        });
+    }
+
+    pub(in crate::app) fn xtb_single_path_for(&self, result: &reshiki::qcdata::CalcResult) -> bool {
+        let Some(state) = &self.tab.xtb.scheme else {
+            return false;
+        };
+        state.epoch == self.tab.file_epoch
+            && state.plan.steps.len() == 1
+            && super::saved_search(result).and_then(|s| s.arrow)
+                == state.plan.arrows.first().copied()
+            && state
+                .work
+                .step(0)
+                .and_then(|step| step.ts.as_ref())
+                .is_some_and(|ts| {
+                    ts.transition_state_id()
+                        .is_some_and(|id| Some(id) == result.transition_state_id())
+                })
+    }
+
     pub(in crate::app) fn xtb_scheme_current(&self) -> bool {
         let Some(state) = &self.tab.xtb.scheme else {
             return false;
@@ -235,7 +313,7 @@ impl App {
         let Some(state) = &self.tab.xtb.scheme else {
             return false;
         };
-        if state.epoch != self.tab.file_epoch {
+        if state.epoch != self.tab.file_epoch || state.plan.arrows.len() < 2 {
             return false;
         }
         let mut selected_arrows = self

@@ -220,7 +220,13 @@ impl App {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
-        if arrow.is_none() && self.xtb_scheme_selected() && self.xtb_scheme_profile_available() {
+        let single = arrow
+            .or_else(|| self.xtb_selected_reaction())
+            .and_then(|arrow| self.xtb_ts_card_result(arrow).found())
+            .is_some_and(|result| self.xtb_single_path_for(result));
+        if (single || (arrow.is_none() && self.xtb_scheme_selected()))
+            && self.xtb_scheme_profile_available()
+        {
             self.xtb_place_scheme_profile();
             return;
         }

@@ -485,6 +485,7 @@ impl App {
     }
 
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
+        self.xtb_restore_single_path(result);
         self.xtb_clear_palette_status(Some(StatusKind::Mode));
         if self.tab.xtb.palette.show(result)
             && let Some(point) = self.xtb_current_step().map(|step| step.point)

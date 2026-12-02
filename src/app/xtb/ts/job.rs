@@ -38,6 +38,7 @@ const THERMO_TEMPERATURE_K: f64 = 298.15;
 pub(crate) enum Event {
     Stage(Stage),
     IrcSkipped,
+    Discovery(String),
     Neb {
         iteration: usize,
         energies: Vec<f64>,
@@ -349,12 +350,17 @@ fn run(
         seconds: started.elapsed().as_secs_f64(),
         trace,
     };
-    match thermo {
-        ThermoScope::Endpoints => complete(launch, done),
-        ThermoScope::SaddleOnly => {
-            discovery::complete_scheme(launch, request, done, &mut workers, cancel, tx)
-        }
+    if thermo == ThermoScope::SaddleOnly || follows_irc(&done.report) {
+        discovery::complete_scheme(launch, request, done, &mut workers, cancel, tx)
+    } else {
+        complete(launch, done)
     }
+}
+
+fn follows_irc(report: &TsReport) -> bool {
+    // The initial IRC classifier can accept a different conformer with the
+    // same bond graph. Verify both ends against the strict minimum registry.
+    report.irc.is_some()
 }
 
 struct WorkerCheck<'a> {
@@ -659,6 +665,7 @@ struct Completion<C = Computed> {
     trace: SearchTrace,
 }
 
+#[derive(Clone)]
 struct EndpointThermo {
     corrections: [Option<qcdata::Thermo>; 2],
     diagnostics: Vec<(String, String)>,
@@ -955,6 +962,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
             .collect();
     }
     let extras = Extras {
+        discovered_path: None,
         endpoint_energies_hartree: [report.reactant.energy, report.product.energy],
         endpoint_thermo: endpoint_corrections,
         saddle_converged: report.saddle_converged,

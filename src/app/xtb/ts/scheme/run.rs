@@ -109,6 +109,19 @@ pub(in crate::app) struct DiscoveredMinimum {
     pub gibbs_correction_hartree: Option<f64>,
 }
 
+impl DiscoveredMinimum {
+    pub(super) fn energy(&self, gibbs: bool) -> Option<f64> {
+        Some(
+            self.energy_hartree
+                + if gibbs {
+                    self.gibbs_correction_hartree?
+                } else {
+                    0.
+                },
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::app) struct DiscoveredSegment {
     pub reactant: usize,
@@ -169,7 +182,7 @@ pub(in crate::app) struct StepValue {
 }
 
 impl StepValue {
-    fn empty(arrow: u64, method: XtbMethod) -> Self {
+    pub(super) fn empty(arrow: u64, method: XtbMethod) -> Self {
         Self {
             arrow,
             method,

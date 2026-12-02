@@ -199,10 +199,15 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
             let unit = if kept == 1 { "conformer" } else { "conformers" };
             format!("{kept} {unit} kept")
         }
-        Task::TransitionState if super::ts::view::presentation(result, None).reliable() => {
-            "Transition state found".into()
+        Task::TransitionState => {
+            let view = super::ts::view::presentation(result, None);
+            if view.reliable() {
+                "Transition state found".into()
+            } else {
+                view.path_summary
+                    .unwrap_or_else(|| "Transition-state search · no reliable saddle".into())
+            }
         }
-        Task::TransitionState => "Transition-state search · no reliable saddle".into(),
     };
     let (method, medium) = match &result.settings {
         Settings::Xtb(settings) => (

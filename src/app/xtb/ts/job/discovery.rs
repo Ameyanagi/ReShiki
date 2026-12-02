@@ -1,4 +1,4 @@
-//! Scheme-only discovery on the geometries evaluated by the native TS search.
+//! Elementary-step discovery on the geometries evaluated by the native TS search.
 
 use super::*;
 use reshiki_optimize::{
@@ -52,7 +52,7 @@ pub(super) fn complete_scheme(
     let Completion {
         report,
         checked,
-        endpoint_thermo: _,
+        endpoint_thermo,
         method,
         engine,
         changes,
@@ -67,13 +67,19 @@ pub(super) fn complete_scheme(
         evaluations,
         seconds,
     };
+    let drawn_ends = [report.reactant.clone(), report.product.clone()];
     let complete = |report: TsReport, analysis: Analysis, changes: Changes| {
+        let endpoint_thermo = if [&report.reactant, &report.product] == drawn_ends.each_ref() {
+            endpoint_thermo.clone()
+        } else {
+            None
+        };
         complete_with_thermo(
             launch,
             Completion {
                 report,
                 checked: analysis.checked,
-                endpoint_thermo: None,
+                endpoint_thermo,
                 method,
                 engine: engine.clone(),
                 changes,
@@ -152,6 +158,17 @@ pub(super) fn complete_scheme(
                 .find_map(|(positions, correction)| {
                     (positions == &minimum.positions).then_some(*correction)
                 })
+                .or_else(|| {
+                    let index = drawn_ends.iter().position(|end| end == minimum)?;
+                    Some(
+                        endpoint_thermo
+                            .as_ref()?
+                            .corrections
+                            .get(index)?
+                            .as_ref()?
+                            .gibbs_correction_hartree,
+                    )
+                })
         })
         .collect();
     let mut attempts: Vec<_> = found.attempts.into_iter().map(Some).collect();
@@ -227,6 +244,27 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
             format!("Path discovery gap {}", index + 1),
             gap.reason.clone(),
         ));
+    }
+    if found.minima.len() > 2 || !found.gaps.is_empty() {
+        let steps = found.edges.len();
+        let summary = if let Some(gap) = found.gaps.first() {
+            format!(
+                "{steps} verified step{} · unresolved gap: {}",
+                if steps == 1 { "" } else { "s" },
+                gap.reason
+            )
+        } else if found.minima.len() == 3 {
+            format!("Found an intermediate · path has {steps} steps")
+        } else {
+            format!(
+                "Found {} intermediates · path has {steps} steps",
+                found.order.len().saturating_sub(2)
+            )
+        };
+        original
+            .extras
+            .diagnostics
+            .push((super::super::view::DISCOVERED_PATH.into(), summary));
     }
     let reason = if let Some(error) = &found.error {
         original
@@ -464,8 +502,15 @@ impl discovery::Backend for Native<'_> {
     }
 
     fn on_event(&mut self, event: discovery::Event) -> ControlFlow<()> {
-        if let discovery::Event::Relaxing { .. } = event
-            && send(self.tx, self.cancel, Event::Stage(Stage::Endpoints)).is_err()
+        let label = match event {
+            discovery::Event::Relaxing { .. } => Some("Checking a possible intermediate".into()),
+            discovery::Event::Searching { attempt, .. } => {
+                Some(format!("Following the path · search {attempt}"))
+            }
+            _ => None,
+        };
+        if let Some(label) = label
+            && send(self.tx, self.cancel, Event::Discovery(label)).is_err()
         {
             return ControlFlow::Break(());
         }

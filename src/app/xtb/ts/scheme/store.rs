@@ -70,6 +70,27 @@ fn save(
     .map_err(|error| error.to_string())
 }
 
+impl crate::app::xtb::ts::Session {
+    /// A placed elementary-step profile can bind its IRC to these local
+    /// results after reopening the drawing. Keep the arrow result last.
+    pub(in crate::app::xtb) fn store_segments(
+        &self,
+        doc: &mut Document,
+        launch: &Launch,
+    ) -> Vec<String> {
+        let atoms: Vec<_> = launch.atoms.iter().flatten().copied().collect();
+        self.extras
+            .discovered_path
+            .iter()
+            .flat_map(|path| &path.segments)
+            .filter_map(|segment| {
+                save(doc, &atoms, Some(launch), &segment.ts, &segment.frames).err()
+            })
+            .map(|reason| format!("Could not save a path step: {reason}"))
+            .collect()
+    }
+}
+
 impl App {
     pub(in crate::app) fn xtb_finish_pending_scheme(&mut self) {
         if !self.tab.drawing_edit_active()

@@ -187,6 +187,14 @@ impl Plan {
     }
 
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
+        Self::read_path(doc, selected, false)
+    }
+
+    pub(super) fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
+        Self::read_path(doc, &[arrow], true)
+    }
+
+    fn read_path(doc: &Document, selected: &[u64], single: bool) -> Result<Self, String> {
         let selected: HashSet<_> = selected.iter().copied().collect();
         let mut plan = Self {
             arrows: Vec::new(),
@@ -228,7 +236,7 @@ impl Plan {
                 drawn_products,
             });
         }
-        if plan.steps.len() < 2 {
+        if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
         }
         let (order, cyclic) = order(&plan.steps)?;
@@ -253,10 +261,12 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
-        let drawn_candidates = plan.species.len();
-        let candidates = chemistry::candidates()?;
-        for index in 0..plan.steps.len() {
-            plan.balance(doc, index, drawn_candidates, &candidates)?;
+        if !single {
+            let drawn_candidates = plan.species.len();
+            let candidates = chemistry::candidates()?;
+            for index in 0..plan.steps.len() {
+                plan.balance(doc, index, drawn_candidates, &candidates)?;
+            }
         }
         for step in &plan.steps {
             plan.notes.extend(step.notes.iter().cloned());

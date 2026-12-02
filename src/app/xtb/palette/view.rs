@@ -305,6 +305,9 @@ impl App {
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
+            View::Path if self.xtb_single_path_for(&shown.stored.result) => {
+                self.xtb_scheme_path(inspector)
+            }
             View::Path => self.xtb_ts_path(&shown, inspector),
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
         };

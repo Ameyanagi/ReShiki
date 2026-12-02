@@ -496,6 +496,7 @@ fn calculate(
                             job::Event::Neb { iteration, .. } => {
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
+                            job::Event::Discovery(label) => progress.label = label,
                             job::Event::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
@@ -883,60 +884,7 @@ impl Backend for Native {
                     job::Event::Done(result) => {
                         let report = result.map_err(|failure| failure.to_string())?;
                         let result = transition_result(&report, &request, false);
-                        let template = report
-                            .frames
-                            .first()
-                            .ok_or("The transition-state worker returned no geometry")?;
-                        let discovered = report.discovered.as_ref().map(|path| DiscoveredPath {
-                            minima: path
-                                .minima
-                                .iter()
-                                .zip(&path.minimum_gibbs_corrections_hartree)
-                                .map(|(minimum, &gibbs_correction_hartree)| DiscoveredMinimum {
-                                    frame: Arc::new(Frame {
-                                        positions_angstrom: minimum
-                                            .positions
-                                            .as_chunks::<3>()
-                                            .0
-                                            .iter()
-                                            .map(|xyz| {
-                                                xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR)
-                                            })
-                                            .collect(),
-                                        ..template.clone()
-                                    }),
-                                    energy_hartree: minimum.energy,
-                                    gibbs_correction_hartree,
-                                })
-                                .collect(),
-                            order: path.order.clone(),
-                            segments: path
-                                .edges
-                                .iter()
-                                .map(|edge| DiscoveredSegment {
-                                    reactant: edge.reactant,
-                                    product: edge.product,
-                                    ts: Arc::new(transition_result(&edge.report, &request, true)),
-                                    frames: edge
-                                        .report
-                                        .frames
-                                        .iter()
-                                        .cloned()
-                                        .map(Arc::new)
-                                        .collect(),
-                                })
-                                .collect(),
-                            gaps: path
-                                .gaps
-                                .iter()
-                                .map(|gap| DiscoveredGap {
-                                    reactant: gap.reactant,
-                                    product: gap.product,
-                                    reason: gap.reason.clone(),
-                                })
-                                .collect(),
-                            diagnostics: path.diagnostics.clone(),
-                        });
+                        let discovered = DiscoveredPath::from_search(&report, &request);
                         return Ok(TransitionComputed {
                             result: Arc::new(result),
                             frames: report.frames.iter().cloned().map(Arc::new).collect(),
@@ -948,6 +896,57 @@ impl Backend for Native {
                 }
             }
             Err("The transition-state worker ended before returning a result".into())
+        })
+    }
+}
+
+impl DiscoveredPath {
+    pub(in crate::app::xtb::ts) fn from_search(
+        report: &job::Report,
+        request: &transition::Request,
+    ) -> Option<Self> {
+        let template = report.frames.first()?;
+        report.discovered.as_ref().map(|path| DiscoveredPath {
+            minima: path
+                .minima
+                .iter()
+                .zip(&path.minimum_gibbs_corrections_hartree)
+                .map(|(minimum, &gibbs_correction_hartree)| DiscoveredMinimum {
+                    frame: Arc::new(Frame {
+                        positions_angstrom: minimum
+                            .positions
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|xyz| xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR))
+                            .collect(),
+                        ..template.clone()
+                    }),
+                    energy_hartree: minimum.energy,
+                    gibbs_correction_hartree,
+                })
+                .collect(),
+            order: path.order.clone(),
+            segments: path
+                .edges
+                .iter()
+                .map(|edge| DiscoveredSegment {
+                    reactant: edge.reactant,
+                    product: edge.product,
+                    ts: Arc::new(transition_result(&edge.report, request, true)),
+                    frames: edge.report.frames.iter().cloned().map(Arc::new).collect(),
+                })
+                .collect(),
+            gaps: path
+                .gaps
+                .iter()
+                .map(|gap| DiscoveredGap {
+                    reactant: gap.reactant,
+                    product: gap.product,
+                    reason: gap.reason.clone(),
+                })
+                .collect(),
+            diagnostics: path.diagnostics.clone(),
         })
     }
 }

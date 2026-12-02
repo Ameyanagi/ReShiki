@@ -508,3 +508,28 @@ fn no_discovery_and_busy_or_stale_source_cannot_place_a_scheme() {
     app.xtb_place_discovered_scheme();
     assert_eq!(app.tab.doc, original);
 }
+
+#[test]
+fn single_arrow_path_plots_its_complexes_and_keeps_a_gap_without_placing_anything() {
+    let (doc, arrow) = crate::app::xtb::ts::card::tests::hydrogen_transfer();
+    let plan = Plan::single(&doc, arrow).unwrap();
+    let mut path = path(3);
+    path.segments.pop();
+    path.gaps.push(DiscoveredGap {
+        reactant: 1,
+        product: 2,
+        reason: "discovery search limit reached".into(),
+    });
+    let original = doc.clone();
+    let profile =
+        super::super::profile::build(&doc, &plan, &report(path, arrow), false, Default::default())
+            .unwrap();
+    assert_eq!(profile.steps.len(), 2);
+    assert!(profile.steps[0].transition.is_some());
+    assert!(profile.steps[1].unresolved && profile.steps[1].transition.is_none());
+    assert_eq!(profile.states[2].label, "I1.1");
+    assert!(
+        (profile.states[2].energy_kcal + 0.01 * reshiki::qcdata::KCAL_PER_HARTREE).abs() < 1e-8
+    );
+    assert_eq!(doc, original);
+}

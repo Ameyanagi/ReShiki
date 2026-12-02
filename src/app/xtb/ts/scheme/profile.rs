@@ -27,11 +27,15 @@ pub(super) fn build(
     unit: EnergyUnit,
 ) -> Option<EnergyProfile> {
     let levels = profile_levels(plan, report, gibbs)?;
+    let ends = single_ends(plan, report);
     let first = plan.steps.first()?;
     let reaction = preview(doc, first.arrow).ok()?;
     let (initial, _) = levels.first()?;
     let mut reactant = profile::state(Kind::Reactant, initial.label(), 0.);
-    reactant.geometry = side_geometry(plan, report, initial.terms(), None);
+    reactant.geometry = match ends {
+        Some([start, _]) => thumbnails::profile_side(&[&start.frame]),
+        None => side_geometry(plan, report, initial.terms(), None),
+    };
     let mut states = vec![reactant];
     let mut steps = Vec::new();
     let mut rotation = None;
@@ -46,13 +50,21 @@ pub(super) fn build(
             Kind::Intermediate
         };
         let mut state = profile::state(kind, minimum.label(), next_level);
-        state.geometry = side_geometry(plan, report, minimum.terms(), None);
+        state.geometry = match ends {
+            Some([_, end]) => thumbnails::profile_side(&[&end.frame]),
+            None => side_geometry(plan, report, minimum.terms(), None),
+        };
         if let Some(path) = &value.discovered {
             let spectators = inventory.spectators(&step.reactants)?;
             // Use exactly the same separated-species reference as the ordinary scheme barrier.
-            let reference = sum_energy(step.reactants.iter().copied(), |index| {
-                super::run::species_energy(report.species(index)?, gibbs)
-            })? - level / KCAL_PER_HARTREE;
+            let reference = match ends {
+                Some([start, _]) => start.energy(gibbs)?,
+                None => {
+                    sum_energy(step.reactants.iter().copied(), |index| {
+                        super::run::species_energy(report.species(index)?, gibbs)
+                    })? - level / KCAL_PER_HARTREE
+                }
+            };
             let reaction = preview(doc, step.arrow).ok()?;
             let source_key = profile::source_key(doc, &reaction);
             let mut product = Some(state);
@@ -208,7 +220,7 @@ pub(super) fn build(
             irc: samples,
         });
     }
-    let method = report.species.first()?.method.label().into();
+    let method = report.steps.first()?.as_ref()?.method.label().into();
     let mut figure = EnergyProfile::new(
         first.arrow,
         profile::source_key(doc, &reaction),
@@ -248,6 +260,21 @@ fn saddle_geometry(
     Some((ts, view))
 }
 
+/// A single-arrow search uses its optimized endpoint complexes as the energy reference.
+fn single_ends<'a>(
+    plan: &Plan,
+    report: &'a Report,
+) -> Option<[&'a super::run::DiscoveredMinimum; 2]> {
+    if plan.steps.len() != 1 {
+        return None;
+    }
+    let path = report.steps.first()?.as_ref()?.discovered.as_ref()?;
+    Some([
+        path.minima.get(*path.order.first()?)?,
+        path.minima.get(*path.order.last()?)?,
+    ])
+}
+
 fn profile_levels(plan: &Plan, report: &Report, gibbs: bool) -> Option<Vec<(Level, f64)>> {
     // The intermediate geometries carry electronic energies. A Gibbs profile
     // requires a thermal correction for every minimum on the expanded path.
@@ -260,6 +287,12 @@ fn profile_levels(plan: &Plan, report: &Report, gibbs: bool) -> Option<Vec<(Leve
             .any(|path| !path.has_gibbs())
     {
         return None;
+    }
+    if let Some([start, end]) = single_ends(plan, report) {
+        let delta = (end.energy(gibbs)? - start.energy(gibbs)?) * KCAL_PER_HARTREE;
+        return energy_levels(plan, report, |_, incoming| {
+            Some(if incoming.is_some() { delta } else { 0. })
+        });
     }
     let mut reference = None;
     energy_levels(plan, report, |level, _| {

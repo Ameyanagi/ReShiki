@@ -553,7 +553,9 @@ impl App {
                             && let Some(minimum) = path.minima.get(pair[0])
                         {
                             let reference = |free| {
-                                if Some(&pair[0]) == path.order.first() {
+                                if state.plan.steps.len() > 1
+                                    && Some(&pair[0]) == path.order.first()
+                                {
                                     let reactants = &state.plan.steps.get(index)?.reactants;
                                     super::plan::sum_energy(reactants.iter().copied(), |id| {
                                         super::run::species_energy(
