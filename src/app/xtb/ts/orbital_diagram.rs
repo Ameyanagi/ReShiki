@@ -397,6 +397,49 @@ fn distance_to_segment(p: Point, a: Point, b: Point) -> f32 {
     p.distance(a + ab * t)
 }
 
+const TIP_LINE: f32 = 14.;
+/// Conservative width of one character of the 10 px UI font.
+const TIP_CHAR: f32 = FONT * 0.62;
+
+/// Wrap a tooltip at spaces to the panel width; return its box and lines.
+pub(crate) fn tooltip_layout(content: &str, width: f32) -> (Size, Vec<String>) {
+    let columns = (((width - 14.) / TIP_CHAR).floor() as usize).max(8);
+    let mut lines: Vec<String> = vec![];
+    for word in content.split(' ') {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= columns => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let size = Size::new(
+        (longest as f32 * TIP_CHAR + 10.).min(width - 4.),
+        TIP_LINE * lines.len() as f32 + 4.,
+    );
+    (size, lines)
+}
+
+/// Above and right of the pointer, flipped and clamped to stay inside the canvas.
+pub(crate) fn tooltip_origin(point: Point, size: Size, bounds: Size) -> Point {
+    let x = if point.x + 10. + size.width <= bounds.width - 2. {
+        point.x + 10.
+    } else {
+        point.x - 10. - size.width
+    };
+    let y = if point.y - 8. - size.height >= 2. {
+        point.y - 8. - size.height
+    } else {
+        point.y + 16.
+    };
+    Point::new(
+        x.clamp(2., (bounds.width - size.width - 2.).max(2.)),
+        y.clamp(2., (bounds.height - size.height - 2.).max(2.)),
+    )
+}
+
 /// The canvas and everything it needs, rebuilt with each view.
 pub(crate) struct Chart {
     pub plot: Plot,
@@ -416,6 +459,8 @@ pub(crate) struct Chart {
 #[derive(Default)]
 pub(crate) struct ChartState {
     drag: Option<Drag>,
+    /// Plain scrolling scrolls the panel; ⌘ or Ctrl zooms the plot.
+    modifiers: iced::keyboard::Modifiers,
     cache: canvas::Cache,
     key: std::cell::Cell<Option<Key>>,
 }
@@ -759,12 +804,8 @@ impl Chart {
         let Some(content) = self.hover_text(&axes, point) else {
             return;
         };
-        let width = (content.chars().count() as f32 * FONT * 0.62 + 10.).min(frame.width() - 4.);
-        let size = Size::new(width, 18.);
-        let origin = Point::new(
-            (point.x + 10.).min(frame.width() - width - 2.).max(2.),
-            (point.y - 26.).max(2.),
-        );
+        let (size, lines) = tooltip_layout(&content, frame.width());
+        let origin = tooltip_origin(point, size, frame.size());
         frame.fill_rectangle(origin, size, theme.palette().background);
         frame.stroke(
             &Path::rectangle(origin, size),
@@ -772,14 +813,16 @@ impl Chart {
                 .with_color(crate::appearance::muted(theme))
                 .with_width(0.8),
         );
-        frame.fill_text(Text {
-            content,
-            position: origin + iced::Vector::new(5., 9.),
-            color: theme.palette().text,
-            size: FONT.into(),
-            align_y: iced::alignment::Vertical::Center,
-            ..Text::default()
-        });
+        for (i, line) in lines.into_iter().enumerate() {
+            frame.fill_text(Text {
+                content: line,
+                position: origin + iced::Vector::new(5., 9. + TIP_LINE * i as f32),
+                color: theme.palette().text,
+                size: FONT.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
     }
 }
 
@@ -794,6 +837,10 @@ impl canvas::Program<Message> for Chart {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let axes = self.axes(bounds.size());
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) = event {
+            state.modifiers = *modifiers;
+            return None;
+        }
         let iced::Event::Mouse(event) = event else {
             return None;
         };
@@ -814,6 +861,9 @@ impl canvas::Program<Message> for Chart {
             }
             mouse::Event::CursorLeft => Some(canvas::Action::request_redraw()),
             mouse::Event::WheelScrolled { delta } => {
+                if !(state.modifiers.command() || state.modifiers.control()) {
+                    return None;
+                }
                 let at = cursor.position_in(bounds)?;
                 let lines = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => f64::from(*y),
@@ -1018,42 +1068,50 @@ impl App {
                 .style(crate::app::workspace::control(false))
                 .on_press_maybe(interactive.then(|| send(action)))
         };
-        let mut title = String::from("Orbitals along the path");
+        let mut title = String::from("Orbitals");
         if chart.plot.unrestricted() {
             title.push_str(" (α)");
         }
-        let header = row![
-            text(title).size(12).width(Length::Fill),
-            accessible_command(
-                "xtb-orbitals-frontier",
-                "Zoom to HOMO−4 … LUMO+4",
-                "Frontier"
-            )
-            .padding([2, 6])
-            .checked(frontier)
-            .style(crate::app::workspace::control(frontier))
-            .on_press(send(Action::Frontier)),
-            command(
-                "xtb-orbitals-place",
-                "Place the orbital diagram in the drawing",
-                "Place in drawing",
-                Action::Place
-            ),
-            command(
-                "xtb-orbitals-export-svg",
-                "Export the orbital diagram as SVG",
-                "SVG…",
-                Action::Export("svg")
-            ),
-            command(
-                "xtb-orbitals-export-png",
-                "Export the orbital diagram as PNG",
-                "PNG…",
-                Action::Export("png")
-            ),
+        // Two short rows fit the 320 pt inspector.
+        let header = column![
+            row![
+                text(title).size(12).width(Length::Fill),
+                accessible_command(
+                    "xtb-orbitals-frontier",
+                    "Zoom to HOMO−4 … LUMO+4",
+                    "Frontier"
+                )
+                .padding([2, 6])
+                .checked(frontier)
+                .style(crate::app::workspace::control(frontier))
+                .on_press(send(Action::Frontier)),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+            row![
+                command(
+                    "xtb-orbitals-place",
+                    "Place the orbital diagram in the drawing",
+                    "Place in drawing",
+                    Action::Place
+                ),
+                command(
+                    "xtb-orbitals-export-svg",
+                    "Export the orbital diagram as SVG",
+                    "SVG…",
+                    Action::Export("svg")
+                ),
+                command(
+                    "xtb-orbitals-export-png",
+                    "Export the orbital diagram as PNG",
+                    "PNG…",
+                    Action::Export("png")
+                ),
+            ]
+            .spacing(4)
+            .wrap(),
         ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center);
+        .spacing(4);
         let ends = chart.plot.ends;
         let mut thumbnails = view.selected.and_then(|track| {
             self.tab.xtb.path_surfaces.thumbnails(
@@ -1126,9 +1184,13 @@ impl App {
         }
         if hint {
             section = section.push(
-                text("Click a line to see its orbital. Scroll to zoom, drag to pan.")
-                    .size(11)
-                    .style(crate::app::workspace::muted_text),
+                text(if cfg!(target_os = "macos") {
+                    "Click a line to see its orbital. Drag to pan, ⌘-scroll to zoom."
+                } else {
+                    "Click a line to see its orbital. Drag to pan, Ctrl-scroll to zoom."
+                })
+                .size(11)
+                .style(crate::app::workspace::muted_text),
             );
         }
         Some(section.into())

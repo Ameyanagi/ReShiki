@@ -1029,3 +1029,131 @@ fn inserting_a_drawing_with_a_placed_diagram_remaps_its_attachment() {
         .unwrap();
     assert_eq!(link.attachment, results[1].attachment);
 }
+
+#[test]
+fn tooltips_wrap_and_stay_inside_a_narrow_panel() {
+    let text = "Possible avoided crossing · σ* C5–C6 → σ* C2–O3 ↔ σ* C1–C2 → σ* C4–C5 · ΔE 0.09 eV";
+    let bounds = Size::new(288., 200.);
+    let (size, lines) = tooltip_layout(text, bounds.width);
+    assert!(lines.len() > 1 && size.width <= bounds.width - 4.);
+    assert_eq!(lines.join(" "), text);
+    for point in [
+        Point::new(286., 10.),
+        Point::new(2., 198.),
+        Point::new(144., 100.),
+    ] {
+        let at = tooltip_origin(point, size, bounds);
+        assert!(
+            at.x >= 2. && at.x + size.width <= bounds.width - 2.,
+            "{at:?}"
+        );
+        assert!(
+            at.y >= 2. && at.y + size.height <= bounds.height - 2.,
+            "{at:?}"
+        );
+    }
+}
+
+#[test]
+fn plain_wheel_scrolls_the_panel_and_command_wheel_zooms() {
+    let (app, result) = app_with_diagram();
+    let c = chart(&app, &result);
+    let size = Size::new(288., 200.);
+    let at = Point::new(150., 100.);
+    let wheel = mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0., y: 1. },
+    };
+    let mut state = ChartState::default();
+    assert!(event(&c, &mut state, size, wheel, at).is_none());
+    for modifiers in [
+        iced::keyboard::Modifiers::COMMAND,
+        iced::keyboard::Modifiers::CTRL,
+    ] {
+        let mut state = ChartState::default();
+        use iced::widget::canvas::Program;
+        let _ = c.update(
+            &mut state,
+            &iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)),
+            Rectangle::with_size(size),
+            mouse::Cursor::Available(at),
+        );
+        assert!(matches!(
+            diagram_action(event(&c, &mut state, size, wheel, at)),
+            Some(Action::Range(Some(_)))
+        ));
+    }
+}
+
+/// The section in the default 320 pt inspector: 288 pt of content.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter; set RESHIKI_ORBITAL_EVIDENCE_DIR for a PNG"]
+async fn the_section_fits_the_default_inspector() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    let (mut app, result) = app_with_diagram();
+    act(&mut app, Action::Select(Some(HOMO)));
+    let width = 288.;
+    let mut view: Element<'_, Message> = iced::widget::container(
+        app.xtb_orbital_diagram(&result, Some(1), 200., true, false)
+            .unwrap(),
+    )
+    .width(width)
+    .into();
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tree = Tree::new(view.as_widget());
+    let limits = layout::Limits::new(Size::ZERO, Size::new(width, 2000.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+            self.0.push((content.to_owned(), bounds));
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    let find = |name: &str| {
+        texts
+            .0
+            .iter()
+            .find(|(t, _)| t == name)
+            .map(|(_, b)| *b)
+            .unwrap_or_else(|| panic!("{name}: {:?}", texts.0))
+    };
+    let title = find("Orbitals");
+    assert!(title.height < 20., "the title stays on one line: {title:?}");
+    assert!(!title.intersects(&find("Frontier")));
+    assert!(find("PNG…").y < 70., "both header rows sit above the plot");
+    for (text, bounds) in &texts.0 {
+        assert!(bounds.x + bounds.width <= width + 0.5, "{text}: {bounds:?}");
+    }
+    if let Some(dir) = std::env::var_os("RESHIKI_ORBITAL_EVIDENCE_DIR") {
+        let size = node.size();
+        renderer.reset(Rectangle::with_size(size));
+        view.as_widget().draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &Rectangle::with_size(size),
+        );
+        let physical = iced::Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+        let pixels = Headless::screenshot(&mut renderer, physical, 2., Color::WHITE);
+        image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+            .unwrap()
+            .save(std::path::Path::new(&dir).join("inspector-320.png"))
+            .unwrap();
+    }
+}
