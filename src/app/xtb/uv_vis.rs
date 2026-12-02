@@ -59,7 +59,7 @@ pub(crate) enum Action {
     UpdateFromFile(u64),
     /// A chosen output, read and checked off the UI thread; routed to the
     /// drawing whose figure asked.
-    FileChosen(u64, Result<Option<Box<FileUpdate>>, String>),
+    FileChosen(Box<Request>, Result<Option<Box<FileUpdate>>, String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -620,6 +620,15 @@ pub(crate) struct FileUpdate {
     checked: Option<reshiki::qcdata::FrameHash>,
 }
 
+/// The figure an Update from file was chosen for, as it was then.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    id: u64,
+    /// The tab's file epoch: a replaced drawing drops the reply.
+    epoch: u64,
+    figure: UvFigure,
+}
+
 /// Parse an output and check it against the figure: excited states for the
 /// same molecule and, when the figure shows a geometry, the same element,
 /// bonds and shape at every position of the result's final geometry.
@@ -800,9 +809,11 @@ impl App {
                     ),
                 );
             }
-            Action::FileChosen(id, update) => match update {
+            // The tab's drawing was replaced while the file was read.
+            Action::FileChosen(request, _) if request.epoch != self.tab.file_epoch => {}
+            Action::FileChosen(request, update) => match update {
                 Ok(Some(update)) => {
-                    if let Err(why) = self.uv_update_from_file(id, *update) {
+                    if let Err(why) = self.uv_update_from_file(&request, *update) {
                         self.status = why;
                         self.error = true;
                     }
@@ -1097,6 +1108,11 @@ impl App {
             .and_then(|(_, stored)| doc.science.frame(&stored.result.frame))
             .cloned();
         let tab = self.tab.id;
+        let request = Box::new(Request {
+            id,
+            epoch: self.tab.file_epoch,
+            figure: figure.clone(),
+        });
         Task::perform(
             async move {
                 let Some(file) = picked.await?.into_iter().next() else {
@@ -1110,18 +1126,23 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .map(|update| Some(Box::new(update)))
             },
-            move |update| Message::Tab(tab, Box::new(send(Action::FileChosen(id, update)))),
+            move |update| Message::Tab(tab, Box::new(send(Action::FileChosen(request, update)))),
         )
     }
 
     /// Attach a checked rerun to the figure's molecule and redraw the figure
     /// from it, as one Undo step; a detached figure only takes its states.
-    fn uv_update_from_file(&mut self, id: u64, update: FileUpdate) -> Result<(), String> {
+    fn uv_update_from_file(&mut self, request: &Request, update: FileUpdate) -> Result<(), String> {
         let Some((curve, stored, members)) = self.selected_uv_figure() else {
             return Err(OWNERSHIP_ERROR.into());
         };
-        if curve != id {
+        if curve != request.id {
             return Ok(());
+        }
+        // A figure edited, or deleted and replaced under the same ID, while
+        // the file was read is not the one the file was chosen for.
+        if *stored != request.figure {
+            return Err("The spectrum changed while the file was read · choose it again".into());
         }
         let stored = stored.clone();
         let FileUpdate {

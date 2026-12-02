@@ -1510,6 +1510,90 @@ async fn update_from_file_takes_a_rerun_that_optimized_its_geometry() {
 }
 
 #[tokio::test]
+async fn a_file_read_for_a_replaced_drawing_is_dropped() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let (doc, selected) = (app.tab.doc.clone(), app.tab.selected.clone());
+    let bands = |app: &App| {
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .find_map(|g| g.uv.as_deref())
+            .unwrap()
+            .bands
+            .clone()
+    };
+    let before = bands(&app);
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-epoch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rerun-epoch.out");
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    let task = app.uv_file_task(
+        curve,
+        crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
+    );
+    // The tab's drawing is replaced while the file is read, here by an
+    // identical one: same figure ID, same molecule, still selected.
+    app.reset_tab();
+    app.tab.doc = doc;
+    app.tab.selected = selected;
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    assert_eq!(bands(&app), before, "the replacement drawing is untouched");
+}
+
+#[tokio::test]
+async fn a_file_read_for_a_spectrum_replaced_under_its_id_is_refused() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-same-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rerun-same-id.out");
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    let task = app.uv_file_task(
+        curve,
+        crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
+    );
+    // Meanwhile the spectrum is deleted and another one is pasted under the
+    // same curve ID (here: its bands differ, as another molecule's would).
+    let other = vec![[5.0, 0.1]];
+    app.tab
+        .doc
+        .graphics
+        .iter_mut()
+        .find_map(|g| g.uv.as_deref_mut())
+        .unwrap()
+        .bands
+        .clone_from(&other);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    let figure = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    assert_eq!(figure.bands, other, "the replacement keeps its own bands");
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "The spectrum changed while the file was read · choose it again"
+    );
+}
+
+#[tokio::test]
 async fn a_file_read_while_another_drawing_is_in_front_updates_its_own_figure() {
     let mut app = opened();
     let (curve, _) = placed(&mut app);
