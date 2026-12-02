@@ -14,7 +14,9 @@ use reshiki_agent::{
             CalcFuture, CalcRequest, CalcTask, CalcValue, Calculated, Calculations, Engine,
             EngineIdentity,
         },
-        catalog::{BASE_SPECS, RESULTS, SPECS, catalog_json, decode_check},
+        catalog::{
+            ATTACH_RESULTS, ATTACH_SPECS, BASE_SPECS, RESULTS, SPECS, catalog_json, decode_check,
+        },
         compose::SKETCH_PLACEHOLDER,
         error::ErrorKind,
         headless::HeadlessHost,
@@ -421,8 +423,8 @@ fn the_operation_catalog_bytes_are_pinned() {
 
 /// The leading `{...}` lists only the keys of the envelope's `value`; the
 /// prose after it documents nested fields and their meanings.
-fn result_keys(tool: &str) -> BTreeSet<&'static str> {
-    let description = RESULTS
+fn result_keys(tool: &str, descriptions: &[(&str, &'static str)]) -> BTreeSet<&'static str> {
+    let description = descriptions
         .iter()
         .find(|(name, _)| *name == tool)
         .unwrap_or_else(|| panic!("no result documentation for {tool}"))
@@ -447,9 +449,27 @@ fn every_operation_has_exactly_one_result_description() {
     let mut names = BTreeSet::new();
     for (name, _) in RESULTS {
         assert!(names.insert(*name), "duplicate result documentation {name}");
-        let _ = result_keys(name);
+        let _ = result_keys(name, RESULTS);
     }
     assert_eq!(names, SPECS.iter().map(|spec| spec.name).collect());
+
+    let attached: BTreeSet<_> = ATTACH_SPECS.iter().map(|spec| spec.name).collect();
+    assert_eq!(attached.len(), ATTACH_SPECS.len(), "duplicate attach tool");
+    let mut overrides = BTreeSet::new();
+    for (name, _) in ATTACH_RESULTS {
+        assert!(
+            attached.contains(name),
+            "{name} is absent from the attach catalog"
+        );
+        assert!(
+            overrides.insert(*name),
+            "duplicate attach result documentation {name}"
+        );
+        let _ = result_keys(name, ATTACH_RESULTS);
+    }
+    for name in attached.difference(&overrides) {
+        let _ = result_keys(name, RESULTS);
+    }
 }
 
 /// Match real request IDs to successful structured results in every tools
@@ -540,7 +560,10 @@ fn assert_result_keys(tool: &str, result: &Value, source: &str) {
             .into(),
         "{source}: {tool}"
     );
-    let documented: BTreeSet<String> = result_keys(tool).into_iter().map(str::to_owned).collect();
+    let documented: BTreeSet<String> = result_keys(tool, RESULTS)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     assert_eq!(documented, keys(&result["value"]), "{source}: {tool}");
 }
 

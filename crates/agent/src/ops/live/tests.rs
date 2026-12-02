@@ -4,6 +4,7 @@ use crate::{
     envelope::Versions,
     ops::{
         calculate::{CalcFuture, CalcRequest, Calculations, Engine},
+        catalog::ATTACH_RESULTS,
         headless::HeadlessHost,
         host::{Call, ToolHost},
         naming::{Named, Naming, NamingFuture, Resolved},
@@ -14,9 +15,12 @@ use crate::{
     transaction,
 };
 use serde_json::{Value, json};
-use std::sync::{
-    Weak,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const FIRST: TabKey = TabKey { id: 10, epoch: 2 };
@@ -161,7 +165,9 @@ async fn invoke(host: &HeadlessHost, who: &Principal, tool: &str, args: Value) -
 
 fn ok(result: ToolResult) -> Value {
     assert!(!result.is_error, "{:?}", result.value);
-    result.value["value"].clone()
+    let envelope = Value::Object(result.value);
+    assert_fields(&envelope, "{validation, value, versions, warnings}");
+    envelope["value"].clone()
 }
 
 fn error(result: &ToolResult, expected: ErrorKind) {
@@ -174,11 +180,40 @@ fn error(result: &ToolResult, expected: ErrorKind) {
     );
 }
 
-async fn list(host: &HeadlessHost, who: &Principal) -> Vec<Value> {
-    ok(invoke(host, who, "document_list", json!({})).await)["documents"]
-        .as_array()
+fn assert_fields(value: &Value, description: &'static str) -> &'static str {
+    let (keys, prose) = description
+        .strip_prefix('{')
         .unwrap()
-        .clone()
+        .split_once('}')
+        .unwrap();
+    let documented: BTreeSet<_> = keys.split(',').map(str::trim).collect();
+    let actual: BTreeSet<_> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(documented, actual, "{description}");
+    prose
+}
+
+fn assert_attach_result(tool: &str, value: &Value) -> &'static str {
+    let (_, description) = ATTACH_RESULTS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .unwrap();
+    assert_fields(value, description)
+}
+
+async fn list(host: &HeadlessHost, who: &Principal) -> Vec<Value> {
+    let value = ok(invoke(host, who, "document_list", json!({})).await);
+    let prose = assert_attach_result("document_list", &value);
+    let (_, row) = prose.split_once("documents is [").unwrap();
+    let documents = value["documents"].as_array().unwrap();
+    for document in documents {
+        assert_fields(document, row);
+    }
+    documents.clone()
 }
 
 async fn allow(
@@ -258,6 +293,7 @@ async fn catalogs_and_dispatch_are_distinct_and_consent_is_explicit() {
     );
 
     let info = ok(invoke(&host, &who, "info", json!({})).await);
+    assert_attach_result("info", &info);
     assert_eq!(info["budgets"]["max_request_bytes"], 4 * 1024 * 1024);
     assert_eq!(info["budgets"]["max_retained_bytes"], 8 * 1024 * 1024);
     for budget in ["max_connection_tickets", "max_app_tickets"] {
@@ -665,7 +701,11 @@ async fn selection_includes_abbreviation_members_and_the_selected_bond() {
     allow(&host, &who, &store, &[FIRST], Access::Read).await;
     let id = handle(&list(&host, &who).await[0]);
     let selection = ok(invoke(&host, &who, "selection", json!({"handle": id})).await);
-    assert_eq!(selection.as_object().unwrap().len(), 4);
+    let prose = assert_attach_result("selection", &selection);
+    let (_, bond) = prose.split_once("selected_bond is ").unwrap();
+    let (_, objects) = prose.split_once("objects is ").unwrap();
+    assert_fields(&selection["selected_bond"], bond);
+    assert_fields(&selection["objects"], objects);
     assert_eq!(selection["revision"], "3");
     assert_eq!(selection["selected_bond"], json!({"a": "1", "b": "2"}));
     assert_eq!(selection["selected_ids"], json!(["1", "2", "3"]));

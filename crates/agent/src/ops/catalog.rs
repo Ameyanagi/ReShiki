@@ -55,7 +55,7 @@ pub const BASE_SPECS: &[ToolSpec] = SPECS.split_at(SPECS.len() - 1).0;
 
 /// The attach catalog is also the dispatch allowlist. File tools are only
 /// present in the headless catalog.
-const ATTACH_SPECS: &[ToolSpec] = &[
+pub const ATTACH_SPECS: &[ToolSpec] = &[
     documents::ATTACH_INFO,
     documents::NEW,
     documents::ATTACH_LIST,
@@ -331,6 +331,46 @@ pub const RESULTS: &[(&str, &str)] = &[
             "gibbs_hartree are absolute energies (electronic energy plus correction). ",
             "Charges are rounded to four decimal places and frequencies to two. ",
             "The hook's messages become warnings.",
+        ),
+    ),
+];
+
+/// Successful result descriptions for tools whose results are specific to
+/// attach mode. All other entries in [`ATTACH_SPECS`] use [`RESULTS`].
+/// [`RESULT_CONVENTIONS`] applies to both tables.
+pub const ATTACH_RESULTS: &[(&str, &str)] = &[
+    (
+        "info",
+        concat!(
+            "{operation_api, stability, budgets, formats, calculations} ",
+            "operation_api is the operation API version and stability is \"experimental\". ",
+            "budgets lists the attach limits, including max_retained_bytes, with preview ",
+            "limits nested under render. formats is {import, export}. calculations is null ",
+            "without an xTB hook or {engine, methods, max_atoms, max_frequency_atoms}.",
+        ),
+    ),
+    (
+        "document_list",
+        concat!(
+            "{documents} documents is ",
+            "[{document, revision, objects, title, active, dirty, access, selected, kind}]. ",
+            "Each entry includes the handle, revision and object count. Shared tabs come ",
+            "first with kind tab and access read or edit. The booleans active, dirty and ",
+            "selected report the current tab, unsaved changes and whether the tab has a ",
+            "selection. Scratch drawings follow in creation order with kind scratch, title ",
+            "\"Scratch drawing\", access edit and all three booleans false.",
+        ),
+    ),
+    (
+        "selection",
+        concat!(
+            "{revision, selected_ids, selected_bond, objects} revision is the document ",
+            "revision. selected_ids includes the selected bond's endpoints and expands ",
+            "attachment points and abbreviations. selected_bond is {a, b} with the endpoint ",
+            "IDs, or null. objects is {counts, truncated, atoms, bonds, annotations, arrows, ",
+            "graphics, abbreviations, reactions, groups, note}, with the same fields and ",
+            "limits as inspect. note marks text, labels and captions as untrusted drawing ",
+            "content.",
         ),
     ),
 ];
