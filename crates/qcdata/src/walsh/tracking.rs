@@ -3,7 +3,8 @@ use super::{OrbitalFrame, Spectrum, WalshDiagram, overlap};
 use crate::Error;
 use serde::{Deserialize, Serialize};
 
-const DEGENERATE_GAP_HARTREE: f64 = 1e-7;
+// Geometry/SCF noise can split symmetry partners by several microhartrees.
+const DEGENERATE_GAP_HARTREE: f64 = 3e-5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterTrack {
@@ -13,6 +14,10 @@ pub struct CharacterTrack {
     pub levels: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<super::OrbitalCharacter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_character: Option<super::OrbitalLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_character: Option<super::OrbitalLabel>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,10 +35,23 @@ pub enum CrossingKind {
 pub struct Crossing {
     pub channel: usize,
     pub lower_level: u32,
+    /// Position in WalshDiagram::frames at the minimum gap.
+    #[serde(default = "missing_sample")]
+    pub sample: usize,
+    /// Indices in WalshDiagram::tracks, in ascending track id order.
+    #[serde(default = "missing_tracks")]
+    pub tracks: [usize; 2],
     /// IRC trajectory index of the smallest sampled gap around this encounter.
     pub frame_index: usize,
     pub gap_hartree: f64,
     pub kind: CrossingKind,
+}
+
+fn missing_sample() -> usize {
+    usize::MAX
+}
+fn missing_tracks() -> [usize; 2] {
+    [usize::MAX; 2]
 }
 
 impl WalshDiagram {
@@ -106,10 +124,13 @@ impl WalshDiagram {
                     channel,
                     levels: vec![i as u32],
                     character: None,
+                    start_character: None,
+                    end_character: None,
                 })
             })
             .collect();
         let mut encounters = vec![];
+        let mut contacts = std::collections::BTreeMap::<[usize; 2], Vec<(usize, f64)>>::new();
         let mut xyz = geometry(first.path_index).ok_or_else(invalid)?;
         for k in 1..self.frames.len() {
             let (before, after) = self.frames.split_at_mut(k);
@@ -124,31 +145,43 @@ impl WalshDiagram {
                 &canceled,
             )?;
             for (channel, (a, b)) in old.channels.iter().zip(&mut new.channels).enumerate() {
-                let overlaps = mo_overlaps(n, &s, &a.coefficients, &b.coefficients, &canceled)?;
-                let assigned = assignment(&overlaps, n, &canceled)?;
-                for lower in 0..n - 1 {
-                    let upper = lower + 1;
-                    let pair = [
-                        overlaps[lower * n + lower].abs(),
-                        overlaps[lower * n + upper].abs(),
-                        overlaps[upper * n + lower].abs(),
-                        overlaps[upper * n + upper].abs(),
-                    ];
-                    let swapped = assigned[lower] == upper && assigned[upper] == lower;
-                    let kept = assigned[lower] == lower && assigned[upper] == upper;
-                    // A pair must compete for the same two levels. Two nearly
-                    // zero overlaps to unrelated orbitals are not ambiguity.
-                    let ambiguous =
-                        pair.as_chunks::<2>().0.iter().all(|r| {
-                            r[0].min(r[1]) >= 0.8 * r[0].max(r[1]) && r[0].max(r[1]) > 0.45
+                let mut overlaps = mo_overlaps(n, &s, &a.coefficients, &b.coefficients, &canceled)?;
+                let mut assigned = assignment(&overlaps, n, &canceled)?;
+                align_blocks(a, b, &mut overlaps, &mut assigned, &canceled)?;
+                let mut ids = vec![0; n];
+                for (offset, track) in tracks[channel * n..(channel + 1) * n].iter().enumerate() {
+                    ids[track.levels[k - 1] as usize] = channel * n + offset;
+                }
+                for i in 0..n {
+                    for j in i + 1..n {
+                        let (x, y) = (assigned[i], assigned[j]);
+                        let inverted = x > y;
+                        if !inverted && (j != i + 1 || y != x + 1) {
+                            continue;
+                        }
+                        let previous_gap = a.energies_hartree[j] - a.energies_hartree[i];
+                        let next_gap = (b.energies_hartree[y] - b.energies_hartree[x]).abs();
+                        if previous_gap <= DEGENERATE_GAP_HARTREE
+                            && next_gap <= DEGENERATE_GAP_HARTREE
+                        {
+                            continue;
+                        }
+                        let direct = [overlaps[i * n + x].abs(), overlaps[j * n + y].abs()];
+                        let other = [overlaps[i * n + y].abs(), overlaps[j * n + x].abs()];
+                        let ambiguous = (0..2).all(|r| {
+                            let hi = direct[r].max(other[r]);
+                            hi > 0.45 && direct[r].min(other[r]) >= 0.8 * hi
                         });
-                    if swapped || (kept && ambiguous) {
-                        let kind = if swapped && pair[0].max(pair[3]) < 0.02 {
-                            CrossingKind::UnresolvedExchange
-                        } else {
-                            CrossingKind::AvoidedCandidate
-                        };
-                        encounters.push((channel, lower, k, kind));
+                        if inverted || ambiguous {
+                            let kind = if inverted && other[0].max(other[1]) < 0.02 {
+                                CrossingKind::UnresolvedExchange
+                            } else {
+                                CrossingKind::AvoidedCandidate
+                            };
+                            let mut pair = [ids[i], ids[j]];
+                            pair.sort_unstable();
+                            encounters.push((pair, k, kind));
+                        }
                     }
                 }
                 for track in &mut tracks[channel * n..(channel + 1) * n] {
@@ -164,58 +197,71 @@ impl WalshDiagram {
             }
             xyz = next;
         }
+        // Track identities, rather than fixed ranks, determine both the gap and
+        // the encounter. Distinct inversions may share a sample and a lower rank.
+        let gap = |pair: [usize; 2], k: usize| {
+            let [i, j] = pair.map(|t| tracks[t].levels[k] as usize);
+            let e = &self.frames[k].channels[tracks[pair[0]].channel].energies_hartree;
+            (e[i] - e[j]).abs()
+        };
+        let event = |pair: [usize; 2], sample: usize, kind| Crossing {
+            channel: tracks[pair[0]].channel,
+            lower_level: pair
+                .map(|t| tracks[t].levels[sample])
+                .into_iter()
+                .min()
+                .unwrap(),
+            sample,
+            tracks: pair,
+            frame_index: self.frames[sample].path_index,
+            gap_hartree: gap(pair, sample),
+            kind,
+        };
         let mut crossings = Vec::new();
-        for (channel, lower, k, kind) in encounters {
-            let gap = |i: usize| self.gap(i, channel, lower);
-            let mut m = if gap(k) < gap(k - 1) { k } else { k - 1 };
-            // Descend to the adjacent minimum, never past an intervening maximum.
-            while m > 0 && gap(m - 1) < gap(m) {
+        for (pair, k, kind) in encounters {
+            let mut m = if gap(pair, k) < gap(pair, k - 1) {
+                k
+            } else {
+                k - 1
+            };
+            while m > 0 && gap(pair, m - 1) < gap(pair, m) {
                 m -= 1;
             }
-            while m + 1 < self.frames.len() && gap(m + 1) < gap(m) {
+            while m + 1 < self.frames.len() && gap(pair, m + 1) < gap(pair, m) {
                 m += 1;
             }
-            // Resolve a numerically degenerate interval once, below.
-            if gap(m) <= DEGENERATE_GAP_HARTREE {
-                continue;
+            if gap(pair, m) > DEGENERATE_GAP_HARTREE {
+                crossings.push(event(pair, m, kind));
             }
-            crossings.push(Crossing {
-                channel,
-                lower_level: lower as u32,
-                frame_index: self.frames[m].path_index,
-                gap_hartree: gap(m),
-                kind,
-            });
         }
-        // An exact sampled contact can occur with independent, perfectly
-        // trackable characters. Record the contact even without any rank swap.
-        for channel in 0..spins {
-            for lower in 0..n - 1 {
-                let gaps: Vec<_> = (0..self.frames.len())
-                    .map(|k| (k, self.gap(k, channel, lower)))
-                    .collect();
-                for interval in gaps.chunk_by(|a, b| {
-                    (a.1 <= DEGENERATE_GAP_HARTREE) == (b.1 <= DEGENERATE_GAP_HARTREE)
-                }) {
-                    if interval[0].1 > DEGENERATE_GAP_HARTREE || interval.len() == gaps.len() {
-                        continue;
+        for (k, frame) in self.frames.iter().enumerate() {
+            for (channel, spectrum) in frame.channels.iter().enumerate() {
+                let mut ids = vec![0; n];
+                for (offset, t) in tracks[channel * n..(channel + 1) * n].iter().enumerate() {
+                    ids[t.levels[k] as usize] = channel * n + offset;
+                }
+                for (i, e) in spectrum.energies_hartree.windows(2).enumerate() {
+                    if e[1] - e[0] <= DEGENERATE_GAP_HARTREE {
+                        let mut pair = [ids[i], ids[i + 1]];
+                        pair.sort_unstable();
+                        contacts.entry(pair).or_default().push((k, e[1] - e[0]));
                     }
-                    let &(k, gap) = interval.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-                    crossings.push(Crossing {
-                        channel,
-                        lower_level: lower as u32,
-                        frame_index: self.frames[k].path_index,
-                        gap_hartree: gap,
-                        kind: CrossingKind::Degenerate,
-                    });
+                }
+            }
+        }
+        for (pair, samples) in contacts {
+            for run in samples.chunk_by(|a, b| b.0 == a.0 + 1) {
+                if run.len() != self.frames.len() {
+                    let (m, _) = run.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                    crossings.push(event(pair, *m, CrossingKind::Degenerate));
                 }
             }
         }
         crossings.sort_by_key(|e| {
             (
-                e.frame_index,
+                e.sample,
                 e.channel,
-                e.lower_level,
+                e.tracks,
                 match e.kind {
                     CrossingKind::Degenerate => 0,
                     CrossingKind::AvoidedCandidate => 1,
@@ -223,16 +269,73 @@ impl WalshDiagram {
                 },
             )
         });
-        crossings.dedup_by_key(|e| (e.frame_index, e.channel, e.lower_level));
+        crossings.dedup_by_key(|e| (e.sample, e.tracks));
         self.tracks = tracks;
         self.crossings = crossings;
         Ok(())
     }
+}
 
-    fn gap(&self, k: usize, channel: usize, lower: usize) -> f64 {
-        let e = &self.frames[k].channels[channel].energies_hartree;
-        e[lower + 1] - e[lower]
+// Within a degenerate eigenspace individual eigenvectors have arbitrary
+// orientation. For M = Cold S Cnewᵀ = U Σ Vᵀ, R = U Vᵀ maximizes
+// tr(M Rᵀ). Apply R to the new rows and the same change of basis to overlaps.
+fn align_blocks(
+    old: &Spectrum,
+    new: &mut Spectrum,
+    overlaps: &mut [f64],
+    assigned: &mut [usize],
+    canceled: &impl Fn() -> bool,
+) -> Result<(), Error> {
+    let n = assigned.len();
+    // Intersect the old and new energy blocks by the preliminary assignment:
+    // a doublet can survive even when a third member joins or leaves.
+    let blocks = |energies: &[f64]| {
+        let mut start = 0;
+        energies
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                if e - energies[start] > DEGENERATE_GAP_HARTREE {
+                    start = i;
+                }
+                start
+            })
+            .collect::<Vec<_>>()
+    };
+    let old_blocks = blocks(&old.energies_hartree);
+    let new_blocks = blocks(&new.energies_hartree);
+    let mut groups = std::collections::BTreeMap::<(usize, usize), Vec<usize>>::new();
+    for (i, &j) in assigned.iter().enumerate() {
+        groups
+            .entry((old_blocks[i], new_blocks[j]))
+            .or_default()
+            .push(i);
     }
+    for source in groups.values().filter(|g| g.len() > 1) {
+        stopped(canceled)?;
+        let size = source.len();
+        let mut target: Vec<_> = source.iter().map(|&i| assigned[i]).collect();
+        target.sort_unstable();
+        let m = faer::Mat::from_fn(size, size, |i, j| overlaps[source[i] * n + target[j]]);
+        let svd = m
+            .svd()
+            .map_err(|_| Error::Invalid("Degenerate orbital alignment failed".into()))?;
+        let rotation = svd.U() * svd.V().transpose();
+        let rows = faer::Mat::from_fn(size, n, |i, j| {
+            f64::from(new.coefficients[target[i] * n + j])
+        });
+        let aligned = &rotation * rows;
+        let columns = faer::Mat::from_fn(n, size, |i, j| overlaps[i * n + target[j]]);
+        let aligned_overlaps = columns * rotation.transpose();
+        for i in 0..size {
+            assigned[source[i]] = target[i];
+            for j in 0..n {
+                new.coefficients[target[i] * n + j] = aligned[(i, j)] as f32;
+                overlaps[j * n + target[i]] = aligned_overlaps[(j, i)];
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {

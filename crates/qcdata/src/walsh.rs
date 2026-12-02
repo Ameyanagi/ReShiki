@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 
 mod character;
-pub use character::{AtomPopulation, OrbitalCharacter, PairPopulation, TrackPoint};
+pub use character::{
+    AtomPopulation, OrbitalCharacter, OrbitalKind, OrbitalLabel, PairPopulation, TrackPoint,
+};
 mod overlap;
 mod tracking;
 pub use tracking::{CharacterTrack, Crossing, CrossingKind};
@@ -13,31 +15,82 @@ pub const MAX_SAMPLES: usize = 30;
 
 /// Shared by the live path, its scheme step and document snapshots. A complete
 /// calculation is published atomically; a canceled retry keeps the old diagram.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct OrbitalCache(Arc<RwLock<Option<Arc<WalshDiagram>>>>);
+#[derive(Clone, Debug, Default)]
+pub struct OrbitalCache(Arc<RwLock<CacheEntry>>);
+
+#[derive(Debug, Default)]
+struct CacheEntry {
+    diagram: Option<Arc<WalshDiagram>>,
+    warning: Option<String>,
+}
+
+impl Serialize for OrbitalCache {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.get().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for OrbitalCache {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Consume the optional field completely even when a compact row or its
+        // schema is corrupt. Other calculation fields must still be decoded.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let cache = Self::default();
+        match serde_json::from_value::<Option<WalshDiagram>>(value) {
+            Ok(Some(mut diagram)) => {
+                diagram.restore_crossing_ids();
+                cache.publish(Arc::new(diagram));
+            }
+            Ok(None) => (),
+            Err(error) => {
+                cache.0.write().expect("orbital cache lock").warning =
+                    Some(format!("Discarded invalid path orbital diagram: {error}"))
+            }
+        }
+        Ok(cache)
+    }
+}
 
 impl PartialEq for OrbitalCache {
     fn eq(&self, other: &Self) -> bool {
-        self.shares(other) || self.get() == other.get()
+        self.shares(other)
+            || match (self.get(), other.get()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
+                _ => false,
+            }
     }
 }
 
 impl OrbitalCache {
     pub fn get(&self) -> Option<Arc<WalshDiagram>> {
-        self.0.read().expect("orbital cache lock").clone()
+        self.0.read().expect("orbital cache lock").diagram.clone()
     }
-
+    pub fn warning(&self) -> Option<String> {
+        self.0.read().expect("orbital cache lock").warning.clone()
+    }
     pub fn shares(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-
     pub fn is_empty(&self) -> bool {
         self.get().is_none()
     }
-
     pub fn publish(&self, diagram: Arc<WalshDiagram>) {
-        *self.0.write().expect("orbital cache lock") = Some(diagram);
+        *self.0.write().expect("orbital cache lock") = CacheEntry {
+            diagram: Some(diagram),
+            warning: None,
+        };
+    }
+    pub(crate) fn validate_for(&self, path: &IrcPath) {
+        if let Some(d) = self.get()
+            && let Err(error) = d.validate(path)
+        {
+            let mut entry = self.0.write().expect("orbital cache lock");
+            if entry.diagram.as_ref().is_some_and(|v| Arc::ptr_eq(v, &d)) {
+                entry.diagram = None;
+                entry.warning = Some(format!("Discarded invalid path orbital diagram: {error}"));
+            }
+        }
     }
 
     pub(crate) fn light(&self) -> Self {
@@ -83,7 +136,8 @@ pub struct Spectrum {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub shared_beta: Vec<f64>,
-    /// Energy-ordered MO rows in canonical AO order.
+    /// Energy-ordered MO rows in canonical AO order. Near-degenerate rows
+    /// share an aligned subspace basis while the energies keep their xTB order.
     #[serde(
         default,
         with = "crate::compact::single",
@@ -171,12 +225,11 @@ impl WalshDiagram {
     pub(crate) fn validate(&self, path: &IrcPath) -> Result<(), Error> {
         let invalid = || Error::Invalid("Invalid path orbital spectrum".into());
         let first = self.frames.first().ok_or_else(invalid)?;
-        if self.frames.len() != path.steps().min(MAX_SAMPLES)
-            || first.path_index != 0
+        if first.path_index != 0
             || self
                 .frames
                 .last()
-                .is_none_or(|f| f.path_index != path.steps() - 1)
+                .is_none_or(|f| Some(f.path_index) != path.steps().checked_sub(1))
             || !self
                 .frames
                 .iter()
@@ -216,6 +269,11 @@ impl WalshDiagram {
             }
             for (s, reference) in sample.channels.iter().zip(&first.channels) {
                 let n = s.energies_hartree.len();
+                let max_occupation = if sample.channels.len() == 2 || !s.shared_beta.is_empty() {
+                    1.
+                } else {
+                    2.
+                };
                 if n == 0
                     || n > crate::MAX_BASIS_FUNCTIONS
                     || n != reference.energies_hartree.len()
@@ -229,31 +287,41 @@ impl WalshDiagram {
                     || s.occupations
                         .iter()
                         .chain(&s.shared_beta)
-                        .any(|o| !(0.0..=2.0).contains(o))
+                        .any(|o| !(-1e-6..=max_occupation + 1e-6).contains(o))
                 {
                     return Err(invalid());
                 }
             }
         }
         for track in &self.tracks {
-            if let Some(c) = &track.character {
-                let count = path.trajectory.numbers.len();
-                if c.atoms.is_empty()
-                    || c.atoms.len() > 3
-                    || c.atoms
+            let count = path.trajectory.numbers.len();
+            for label in track
+                .start_character
+                .iter()
+                .chain(track.character.iter().map(|c| &c.label))
+                .chain(&track.end_character)
+            {
+                if label.atoms.is_empty()
+                    || label.atoms.len() > 3
+                    || label
+                        .atoms
                         .iter()
                         .any(|a| a.atom >= count || !a.population.is_finite())
-                    || c.pair.is_some_and(|p| {
+                    || label.pair.is_some_and(|p| {
                         p.atoms[0] >= p.atoms[1] || p.atoms[1] >= count || !p.population.is_finite()
                     })
-                    || !(0.0..=1.0).contains(&c.reacting_weight)
-                    || !c.energy_span_hartree.is_finite()
-                    || c.energy_span_hartree < 0.
-                    || !c.score_hartree.is_finite()
-                    || c.score_hartree < 0.
                 {
                     return Err(invalid());
                 }
+            }
+            if let Some(c) = &track.character
+                && (!(0.0..=1.0).contains(&c.reacting_weight)
+                    || !c.energy_span_hartree.is_finite()
+                    || c.energy_span_hartree < 0.
+                    || !c.score_hartree.is_finite()
+                    || c.score_hartree < 0.)
+            {
+                return Err(invalid());
             }
             if track.levels.len() != self.frames.len()
                 || (0..self.frames.len()).any(|i| self.spectrum(track, i).is_none())
@@ -265,10 +333,16 @@ impl WalshDiagram {
             let Some(channel) = first.channels.get(event.channel) else {
                 return Err(invalid());
             };
-            if !self
+            if self
                 .frames
-                .iter()
-                .any(|s| s.path_index == event.frame_index)
+                .get(event.sample)
+                .is_none_or(|f| f.path_index != event.frame_index)
+                || event.tracks[0] >= event.tracks[1]
+                || event.tracks.iter().any(|&id| {
+                    self.tracks
+                        .get(id)
+                        .is_none_or(|t| t.channel != event.channel)
+                })
                 || !event.gap_hartree.is_finite()
                 || event.gap_hartree < 0.
                 || event.lower_level as usize >= channel.energies_hartree.len().saturating_sub(1)
@@ -279,6 +353,29 @@ impl WalshDiagram {
         Ok(())
     }
 
+    fn restore_crossing_ids(&mut self) {
+        for e in &mut self.crossings {
+            if e.sample == usize::MAX
+                && e.tracks == [usize::MAX; 2]
+                && let Some(k) = self
+                    .frames
+                    .iter()
+                    .position(|f| f.path_index == e.frame_index)
+                && let Some(upper) = e.lower_level.checked_add(1)
+            {
+                let ids = [e.lower_level, upper].map(|rank| {
+                    self.tracks
+                        .iter()
+                        .position(|t| t.channel == e.channel && t.levels.get(k) == Some(&rank))
+                });
+                if let [Some(a), Some(b)] = ids {
+                    e.sample = k;
+                    e.tracks = [a.min(b), a.max(b)];
+                }
+            }
+        }
+    }
+
     pub fn heap_bytes(&self) -> usize {
         size_of_val(self.crossings.as_slice())
             + self
@@ -287,9 +384,12 @@ impl WalshDiagram {
                 .map(|t| {
                     size_of_val(t)
                         + size_of_val(t.levels.as_slice())
-                        + t.character
-                            .as_ref()
-                            .map_or(0, |c| c.name.len() + size_of_val(c.atoms.as_slice()))
+                        + t.start_character
+                            .iter()
+                            .chain(t.character.iter().map(|c| &c.label))
+                            .chain(&t.end_character)
+                            .map(|label| label.name.len() + size_of_val(label.atoms.as_slice()))
+                            .sum::<usize>()
                 })
                 .sum::<usize>()
             + self

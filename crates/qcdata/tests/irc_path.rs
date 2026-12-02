@@ -455,3 +455,63 @@ fn orbital_targets_follow_arc_length_and_concentrate_near_the_saddle() {
         "the saddle's two intervals {near} vs the end's {far}"
     );
 }
+
+#[test]
+fn older_sample_counts_and_scf_noise_survive_and_only_bad_orbitals_are_dropped() {
+    use reshiki_qcdata::walsh::{OrbitalFrame, Spectrum, WalshDiagram};
+    let (_, mut result) = fixture();
+    let path = details(&mut result).irc.as_ref().unwrap();
+    let mut diagram = WalshDiagram::new(
+        [0, path.ts_index, path.steps() - 1]
+            .map(|path_index| OrbitalFrame {
+                path_index,
+                coordinate: path.arc_lengths_sqrt_amu_bohr[path_index],
+                basis: None,
+                channels: vec![Spectrum {
+                    energies_hartree: vec![0., 1.],
+                    occupations: vec![2.0000008, -0.0000006],
+                    shared_beta: vec![],
+                    coefficients: vec![],
+                }],
+            })
+            .into(),
+    );
+    path.orbitals.publish(std::sync::Arc::new(diagram.clone()));
+    path.validate().unwrap();
+    assert!(path.orbitals.get().is_some());
+    diagram.frames[0].channels[0].occupations[0] = 3.;
+    path.orbitals.publish(std::sync::Arc::new(diagram));
+    path.validate().unwrap();
+    assert!(path.orbitals.is_empty());
+    assert!(path.orbitals.warning().is_some());
+    let mut json = serde_json::to_value(path).unwrap();
+    json["orbitals"] = serde_json::json!({"frames":false});
+    let recovered: IrcPath = serde_json::from_value(json).unwrap();
+    recovered.validate().unwrap();
+    assert!(recovered.orbitals.is_empty());
+    assert!(recovered.orbitals.warning().is_some());
+    assert_eq!(recovered.steps(), path.steps());
+    let mut wire = serde_json::to_value(&result).unwrap();
+    wire["run"]["transition_state"]["irc"]["orbitals"] = serde_json::json!({"frames":false});
+    let mut reopened: CalcResult = serde_json::from_value(wire).unwrap();
+    let search = details(&mut reopened);
+    assert!(search.irc.as_ref().unwrap().orbitals.is_empty());
+    assert!(
+        search
+            .diagnostics
+            .iter()
+            .any(|(_, message)| message.contains("Discarded invalid path orbital diagram"))
+    );
+}
+
+#[test]
+fn equal_spectra_with_distinct_cache_publications_have_different_identity() {
+    use reshiki_qcdata::walsh::{OrbitalCache, WalshDiagram};
+    let a = OrbitalCache::default();
+    let b = OrbitalCache::default();
+    for c in [&a, &b] {
+        c.publish(std::sync::Arc::new(WalshDiagram::new(vec![])));
+    }
+    assert_eq!(a, a.clone());
+    assert_ne!(a, b);
+}

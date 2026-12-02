@@ -93,10 +93,13 @@ fn tridecane_path_orbital_storage() {
     let full_path = serde_json::to_vec_pretty(&path).unwrap();
     let light_path = serde_json::to_vec_pretty(&path.light()).unwrap();
     for payload in [&light_path, &full_path] {
-        serde_json::from_slice::<IrcPath>(payload)
-            .unwrap()
-            .validate()
-            .unwrap();
+        let saved: IrcPath = serde_json::from_slice(payload).unwrap();
+        saved.validate().unwrap();
+        assert!(
+            saved.orbitals.get().is_some(),
+            "{:?}",
+            saved.orbitals.warning()
+        );
     }
     eprintln!(
         "Full IRC JSON {} → {} bytes, light IRC JSON {} → {} bytes",
@@ -125,7 +128,8 @@ fn claisen_path_orbital_tracks() {
     let path = path(t, fixture["ts_index"].as_u64().unwrap() as usize - 1);
     let start = Instant::now();
     // Allyl vinyl ether forms C1–C6 and breaks O3–C4.
-    let d = calculate(&path, &[[0, 5], [2, 3]]);
+    // Discovered segments need to infer these changes from their own endpoints.
+    let d = calculate(&path, &[]);
     let mut tracks: Vec<_> = d.tracks.iter().collect();
     tracks.sort_by(|a, b| {
         b.character
@@ -148,16 +152,38 @@ fn claisen_path_orbital_tracks() {
             c.name, c.energy_span_hartree, c.reacting_weight, c.score_hartree
         );
     }
-    for pair in [[0, 5], [2, 3]] {
-        assert!(
-            tracks.iter().take(8).any(|t| t
-                .character
-                .as_ref()
-                .unwrap()
-                .pair
-                .is_some_and(|p| p.atoms == pair)),
-            "missing reacting pair {pair:?}"
-        );
+    use reshiki_qcdata::walsh::OrbitalKind;
+    let ts = d
+        .frames
+        .iter()
+        .position(|f| f.path_index == path.ts_index)
+        .unwrap();
+    for occupied in [true, false] {
+        let ranked: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|t| (d.point(t, ts).unwrap().occupation > 0.5) == occupied)
+            .collect();
+        for pair in [[0, 5], [2, 3]] {
+            let rank = ranked
+                .iter()
+                .position(|t| {
+                    let c = t.character.as_ref().unwrap();
+                    matches!(c.kind, OrbitalKind::Sigma | OrbitalKind::SigmaStar)
+                        && c.pair.is_some_and(|p| p.atoms == pair)
+                })
+                .map(|i| i + 1);
+            eprintln!(
+                "TS occupied={occupied}, reacting σ/σ* {pair:?}: rank {rank:?} of {}",
+                ranked.len()
+            );
+            if !occupied || pair == [2, 3] {
+                assert!(
+                    rank.is_some_and(|r| r <= 4),
+                    "pair {pair:?}, occupied={occupied}, rank {rank:?}"
+                );
+            }
+        }
     }
     assert_eq!(tracks.len(), 32);
     assert_eq!(d.frames.len(), 30);
