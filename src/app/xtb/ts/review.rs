@@ -244,29 +244,52 @@ struct Pins {
     rings: Vec<(u64, bool)>,
 }
 
-/// What a run from the sheet accepted: each reactant atom's product
-/// partner, and the chemistry of both sides.
-pub(super) type MapKey = (Vec<(u64, u64)>, [String; 2]);
+/// What a barrier run from the sheet accepted: each reactant atom's product
+/// partner, the hydrogens the search would move, and both sides' chemistry.
+pub(super) type MapKey = (Vec<(u64, u64)>, Vec<(u64, u64)>, [String; 2]);
 
 fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
-    let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
+    use sha2::{Digest, Sha256};
     let [left, right] = sides(doc, arrow);
     let partners: BTreeMap<u32, u64> = right
         .iter()
         .filter_map(|&id| Some((doc.atom(id).filter(|a| a.map_num != 0)?.map_num, id)))
         .collect();
-    let pairs: Vec<_> = left
+    let mut pairs: Vec<_> = left
         .iter()
         .filter_map(|&id| {
             let number = doc.atom(id).filter(|a| a.map_num != 0)?.map_num;
             Some((id, *partners.get(&number)?))
         })
         .collect();
-    (!pairs.is_empty()).then(|| {
-        let chemistry = [reactions::Role::Reactant, reactions::Role::Product]
-            .map(|role| super::endpoint_chemistry(doc, reaction, role));
-        (pairs, chemistry)
-    })
+    if pairs.is_empty() {
+        return None;
+    }
+    pairs.sort_unstable();
+    // Each side in pair order, not map-number order, so renumbering the
+    // same pairs keeps the key.
+    let digest = |side: &[u64], paired: Vec<u64>| {
+        let mut ids = paired;
+        let mut rest: Vec<_> = side
+            .iter()
+            .filter(|id| !ids.contains(id))
+            .copied()
+            .collect();
+        rest.sort_unstable();
+        ids.extend(rest);
+        format!(
+            "{:x}",
+            Sha256::digest(reshiki::science::baseline(doc, &ids))
+        )
+    };
+    let chemistry = [
+        digest(&left, pairs.iter().map(|p| p.0).collect()),
+        digest(&right, pairs.iter().map(|p| p.1).collect()),
+    ];
+    let moves = ts_plan::plan_for_review(doc, arrow)
+        .map(|plan| plan.hydrogen_moves)
+        .unwrap_or_default();
+    Some((pairs, moves, chemistry))
 }
 
 #[derive(Debug, PartialEq)]
@@ -1011,14 +1034,9 @@ impl App {
             free_energy: self.tab.xtb.ts_card.free_energy,
         };
         match self.prepare_review(&self.tab.doc, arrow, options) {
-            Ok((dialog, task)) => {
-                // A review leaves the selection, and so the results dock,
-                // alone until Run.
-                if !dialog.needs_review() {
-                    self.tab.selected = vec![arrow];
-                }
-                self.show_prepared_review(dialog, task)
-            }
+            // A review leaves the selection, and so the results dock, alone
+            // until Run selects the reaction.
+            Ok((dialog, task)) => self.show_prepared_review(dialog, task),
             Err(reason) => self.review_error(reason),
         }
     }
@@ -1363,8 +1381,11 @@ impl App {
             })();
             return self.xtb_scheme_reviewed(*index, input);
         }
+        // Energy alone needs no map, so it writes none.
+        let energy_only = dialog.energy_only();
+        let proposal = dialog.mapping.proposal().filter(|_| !energy_only);
         let result = dialog.detached(&self.tab.doc).and_then(|source| {
-            if let Some(proposal) = dialog.mapping.proposal() {
+            if let Some(proposal) = proposal {
                 proposal.apply(&source, true).map(Some)
             } else {
                 Ok(match source {
@@ -1378,31 +1399,28 @@ impl App {
             Err(error) => return self.review_error(error),
         };
         if let Some(candidate) = candidate {
-            let selection = if dialog.needs_review() {
-                vec![arrow]
-            } else {
-                self.tab.selected.clone()
-            };
-            if let Err(error) = self.try_replace_document(candidate, selection) {
+            if let Err(error) = self.try_replace_document(candidate, vec![arrow]) {
                 return self.review_error(error);
             }
         } else {
             self.tab.selected = vec![arrow];
         }
         let scope = (self.tab.file_epoch, arrow);
-        if dialog.mapping.proposal().is_some()
+        if proposal.is_some()
             && let Ok(plan) = &dialog.plan
         {
             self.tab.xtb.ts_card.accept_automatic_map(scope, plan);
         }
+        // Only a barrier run reviews the bonds a search would change.
         if dialog.needs_review()
+            && dialog.mode == Mode::TransitionState
+            && !energy_only
             && let Some(key) = with_roles(&self.tab.doc, arrow)
                 .ok()
                 .and_then(|doc| map_key(&doc, arrow))
         {
             self.tab.xtb.ts_card.accept_reviewed_map(scope, key);
         }
-        let energy_only = dialog.energy_only();
         match dialog.mode {
             Mode::TransitionState if !energy_only => {
                 let Ok(images) = dialog.images() else {

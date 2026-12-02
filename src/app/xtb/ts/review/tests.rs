@@ -1880,3 +1880,204 @@ fn a_map_with_no_bond_changes_runs_energy_only_in_one_click() {
         );
     }
 }
+
+/// Two enols tautomerize at once: each O–H hydrogen moves to a terminal
+/// carbon, and the drawing decides which carbon by least motion.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn double_enol() -> (Document, u64, std::collections::BTreeMap<u32, u64>) {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let atoms = [
+        ("C", 1),
+        ("C", 2),
+        ("O", 3),
+        ("C", 4),
+        ("C", 5),
+        ("O", 6),
+        ("C", 7),
+    ];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 2),
+            (2, 3, 1),
+            (2, 4, 1),
+            (4, 5, 1),
+            (5, 6, 1),
+            (5, 7, 2),
+        ],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 1),
+            (2, 3, 2),
+            (2, 4, 1),
+            (4, 5, 1),
+            (5, 6, 2),
+            (5, 7, 1),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    (doc, arrow, left)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn rerouted_hydrogen_transfers_need_a_new_review() {
+    let (doc, arrow, left) = double_enol();
+    let mut app = app(doc, arrow);
+    let moves = |app: &App| {
+        ts_plan::plan_for_review(&app.tab.doc, arrow)
+            .unwrap()
+            .hydrogen_moves
+    };
+    let planned = moves(&app);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.xtb_running());
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    // O3 drawn beside C7: its hydrogen now goes to C7, and O6's to C1.
+    app.tab.doc.atom_mut(left[&3]).unwrap().position = Point::new(168., 10.);
+    app.tab.revision += 1;
+    assert_ne!(moves(&app), planned);
+    open(&mut app, Mode::TransitionState);
+    assert!(
+        app.ts_review_visible(),
+        "the search would move other hydrogens"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn only_a_barrier_run_counts_as_reviewing_its_map() {
+    let (doc, arrow) = hydrogen_transfer();
+    let mut app = app(doc, arrow);
+    app.tab.xtb.ts_card.barrier = false;
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    assert!(app.ts_review_visible());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.tab.xtb.energy_state.in_progress());
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    app.tab.xtb.ts_card.barrier = true;
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    assert!(
+        app.ts_review_visible(),
+        "the first barrier run shows its map"
+    );
+    assert!(!app.xtb_running());
+
+    // Run energy only leaves the map unreviewed too.
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let mut app = self::app(doc, arrow);
+    for _ in 0..2 {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+        assert!(app.ts_review_visible());
+        assert_eq!(sheet(&app).run_label(), "Run energy only");
+        let _ = app.update(send(Action::Accept));
+        assert!(app.tab.xtb.energy_state.in_progress());
+        let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_silent_rerun_of_an_accepted_automatic_map_selects_its_reaction() {
+    let (doc, arrow) = drawn_claisen();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    finish_mapping(&mut app);
+    let _ = app.update(send(Action::Accept));
+    assert!(app.xtb_running());
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.reactions.is_empty());
+    app.tab.selected.clear();
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    assert!(!app.ts_review_visible());
+    finish_mapping(&mut app);
+    assert!(
+        app.xtb_running(),
+        "the accepted map starts without the sheet"
+    );
+    assert!(!app.tab.doc.reactions.is_empty());
+    assert_eq!(app.tab.selected, [arrow]);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn renumbering_a_map_consistently_keeps_it_reviewed() {
+    let (doc, arrow) = claisen();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    for atom in &mut app.tab.doc.atoms {
+        atom.map_num = match atom.map_num {
+            1 => 2,
+            2 => 1,
+            other => other,
+        };
+    }
+    app.tab.revision += 1;
+    open(&mut app, Mode::TransitionState);
+    assert!(!app.ts_review_open(), "the same atoms pair up");
+    assert!(app.xtb_running());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn reviewed_maps_keep_the_most_recent_64_per_file() {
+    let mut card = crate::app::xtb::ts::card::State::default();
+    let key = |i: u64| -> MapKey { (vec![(i, i + 1)], vec![], [String::new(), String::new()]) };
+    for i in 0..65 {
+        card.accept_reviewed_map((0, 1), key(i));
+    }
+    assert!(!card.reviewed_map((0, 1), &key(0)));
+    assert!((1..65).all(|i| card.reviewed_map((0, 1), &key(i))));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_no_change_note_outlives_energy_results_until_the_chemistry_changes() {
+    use crate::app::xtb::tests::{MOVED, START, event, optimized};
+    use reshiki::geometry::Point3;
+
+    let (mut doc, arrow) = ions(false);
+    doc.atoms.retain(|atom| atom.map_num == 1);
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.charge = 0;
+        atom.element = "O".into();
+    }
+    doc.reactions[0].reactants.truncate(1);
+    doc.reactions[0].products.truncate(1);
+    let mut app = app(doc, arrow);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    finish_mapping(&mut app);
+    assert_eq!(sheet(&app).run_label(), "Run energy only");
+    let _ = app.update(send(Action::Accept));
+    let note = "The atom map shows no bonds forming or breaking and no hydrogen moves";
+    assert_eq!(app.xtb_energy_result(arrow, None).1, Some(note));
+    assert!(
+        app.tab.doc.atoms.iter().all(|atom| atom.map_num == 0),
+        "energy alone writes no map"
+    );
+    for _ in 0..2 {
+        let positions = START.iter().map(|&[x, y, z]| Point3 { x, y, z }).collect();
+        let _ = app.finish_model(positions, vec![0, 0]);
+        event(&mut app, optimized(&START, &MOVED));
+        assert_eq!(app.xtb_energy_result(arrow, None).1, Some(note));
+    }
+    assert_eq!(app.tab.doc.science.results.len(), 2);
+    assert!(app.xtb_energy_result(arrow, None).0.is_some());
+    app.tab.doc.atoms[0].isotope = 18;
+    assert_eq!(app.xtb_energy_result(arrow, None).1, None);
+}

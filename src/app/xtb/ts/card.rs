@@ -70,10 +70,13 @@ impl State {
             .any(|(at, mapped)| *at == scope && mapped == plan)
     }
 
+    /// Keeps the 64 most recently run maps of the open file.
     pub(super) fn accept_reviewed_map(&mut self, scope: Scope, key: super::review::MapKey) {
-        self.reviewed_maps.retain(|(at, _)| at.0 == scope.0);
-        if !self.reviewed_map(scope, &key) {
-            self.reviewed_maps.push((scope, key));
+        self.reviewed_maps
+            .retain(|(at, kept)| at.0 == scope.0 && (*at != scope || *kept != key));
+        self.reviewed_maps.push((scope, key));
+        if self.reviewed_maps.len() > 64 {
+            self.reviewed_maps.remove(0);
         }
     }
 
