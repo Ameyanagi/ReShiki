@@ -1,5 +1,5 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{Action, Mapping, Mode, Notice, Tone, line, send, species};
+use super::{Action, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species};
 use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
@@ -99,6 +99,9 @@ impl App {
                     ..Default::default()
                 },
             ));
+        }
+        if dialog.energy_only() {
+            content = content.push(line(NO_CHANGE_NOTE, Tone::Muted));
         }
         if let Mapping::Proposed(proposal) = &dialog.mapping {
             if !proposal.complete {

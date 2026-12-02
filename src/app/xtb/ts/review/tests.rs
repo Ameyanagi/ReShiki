@@ -279,9 +279,10 @@ fn refused_barrier_runs_the_energy_batch_from_calculate_and_rerun() {
             let mut app = app(doc.clone(), arrow);
             let _ = app.update(Message::Xtb(action));
             if carbons == 2 {
-                // No bond changes: a pin may still set the reaction.
+                // No bond changes: a pin may still set the reaction, or
+                // Run gives ΔE alone.
                 assert!(app.ts_review_visible());
-                assert_eq!(sheet(&app).validate().unwrap_err(), NO_CHANGE_NOTE);
+                assert_eq!(sheet(&app).run_label(), "Run energy only");
                 assert!(!app.xtb_running());
                 continue;
             }
@@ -339,7 +340,7 @@ fn failed_automatic_mapping_falls_back_only_when_reaction_energy_is_selected() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn an_automatic_map_with_no_bond_changes_waits_for_a_pin_instead_of_running_energy() {
+fn an_automatic_map_with_no_bond_changes_waits_for_a_pin_or_energy_only() {
     let (mut doc, arrow) = ions(false);
     doc.atoms.retain(|atom| atom.map_num == 1);
     for atom in &mut doc.atoms {
@@ -357,7 +358,7 @@ fn an_automatic_map_with_no_bond_changes_waits_for_a_pin_instead_of_running_ener
     assert!(app.ts_review_visible());
     let dialog = sheet(&app);
     assert_eq!(dialog.mode, Mode::TransitionState);
-    assert_eq!(dialog.validate().unwrap_err(), NO_CHANGE_NOTE);
+    assert!(dialog.energy_only() && dialog.validate().is_ok());
     assert!(!app.xtb_running());
     let _ = app.update(send(Action::Cancel));
     assert!(!app.xtb_running() && !app.tab.xtb.energy_state.in_progress());
@@ -1772,17 +1773,17 @@ async fn a_map_with_no_bond_changes_opens_the_sheet_for_pinning() {
         let dialog = sheet(&app);
         assert_eq!(dialog.mode, Mode::TransitionState);
         assert!(dialog.pinnable());
-        assert_eq!(
-            dialog.validate().unwrap_err(),
-            "No bond changes found. Pin a pair to set the map."
-        );
+        assert!(dialog.energy_only());
+        assert_eq!(dialog.run_label(), "Run energy only");
         // C1 becomes the product's C3: the [3,3] shift.
         click(&mut app, Action::Pin(left[0])).await;
         click(&mut app, Action::Pin(right[2])).await;
         assert_eq!(bonds(&app), "forms C1–C6 · breaks C3–C4");
-        assert!(sheet(&app).validate().is_ok());
+        let dialog = sheet(&app);
+        assert!(dialog.validate().is_ok() && !dialog.energy_only());
+        assert!(dialog.run_label().starts_with("Run: "));
         let _ = app.update(send(Action::Accept));
-        assert!(app.xtb_running());
+        assert!(app.xtb_live_ts().is_some(), "the barrier search starts");
     }
 }
 
@@ -1841,4 +1842,41 @@ fn the_old_numbers_note_reads_only_the_reviewed_step() {
     let mut app = self::app(doc, arrow);
     let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
     assert!(sheet(&app).legacy);
+}
+
+/// Ethylene mapped onto itself stands in for an E/Z isomerization or a
+/// conformer comparison: no bond changes, but ΔE is still wanted.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_map_with_no_bond_changes_runs_energy_only_in_one_click() {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    for energy in [true, false] {
+        let mut doc = Document::default();
+        let atoms = [("C", 1), ("C", 2)];
+        let left = molecule(&mut doc, &atoms, &[(1, 2, 2)]);
+        let right = molecule(&mut doc, &atoms, &[(1, 2, 2)]);
+        let arrow = assign(&mut doc, &[&left], &[&right]);
+        let mut app = app(doc, arrow);
+        app.tab.xtb.ts_card.reaction_energy = energy;
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+        assert!(app.ts_review_visible(), "{}", app.status);
+        let dialog = sheet(&app);
+        assert!(dialog.energy_only());
+        assert_eq!(dialog.run_label(), "Run energy only");
+        assert!(dialog.validate().is_ok(), "Run energy only is enabled");
+        let _ = app.update(send(Action::Accept));
+        assert!(!app.ts_review_open());
+        assert!(app.tab.xtb.energy_state.in_progress());
+        assert!(app.xtb_live_ts().is_none(), "no barrier is queued");
+        assert!(
+            app.tab.xtb.run.as_ref().is_some_and(|run| run.ts.is_none()),
+            "only the energy batch runs"
+        );
+        assert!(
+            app.xtb_energy_result(arrow, None)
+                .1
+                .unwrap()
+                .contains("no bonds forming or breaking")
+        );
+    }
 }

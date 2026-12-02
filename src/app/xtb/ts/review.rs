@@ -388,9 +388,22 @@ impl Dialog {
             }))
     }
 
+    /// A barrier was asked for, but the map keeps every bond, as in an E/Z
+    /// isomerization or a conformer comparison. Run gives ΔE alone until a
+    /// pin sets a reaction.
+    fn energy_only(&self) -> bool {
+        self.mode == Mode::TransitionState
+            && self.scheme.is_none()
+            && !matches!(self.mapping, Mapping::Failed(_))
+            && self.plan == Err(TsPlanError::NoChange)
+    }
+
     fn run_label(&self) -> String {
         if self.scheme.is_some() {
             return "Accept atom map".into();
+        }
+        if self.energy_only() {
+            return "Run energy only".into();
         }
         if self.mode == Mode::Energy {
             return self.heading().into();
@@ -529,6 +542,9 @@ impl Dialog {
         if self.mode == Mode::TransitionState {
             if let Mapping::Failed(error) = &self.mapping {
                 return Err(error.clone());
+            }
+            if self.energy_only() {
+                return Ok(());
             }
             let plan = self.plan.as_ref().map_err(|error| match error {
                 TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
@@ -1386,8 +1402,9 @@ impl App {
         {
             self.tab.xtb.ts_card.accept_reviewed_map(scope, key);
         }
+        let energy_only = dialog.energy_only();
         match dialog.mode {
-            Mode::TransitionState => {
+            Mode::TransitionState if !energy_only => {
                 let Ok(images) = dialog.images() else {
                     return Task::none();
                 };
@@ -1408,8 +1425,12 @@ impl App {
                     dialog.retry,
                 )
             }
-            Mode::Energy => {
-                let refusal = dialog.barrier_refusal();
+            Mode::TransitionState | Mode::Energy => {
+                let refusal = if energy_only {
+                    dialog.plan.as_ref().err().map(ToString::to_string)
+                } else {
+                    dialog.barrier_refusal()
+                };
                 self.xtb_reaction_energy_begin(arrow, species, dialog.task, refusal)
             }
         }
