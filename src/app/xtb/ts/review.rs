@@ -136,6 +136,10 @@ impl Changes {
                 |atom| {
                     if atom.element == "H" && doc.atom(id).is_none_or(|drawn| drawn.map_num == 0) {
                         atom.element
+                    } else if atom.element == "H" {
+                        // A mapped D or T reads the same in every line.
+                        let isotope = doc.atom(id).map_or(0, |drawn| drawn.isotope);
+                        format!("{}{}", isotope_label(isotope), atom.number)
                     } else {
                         format!("{}{}", atom.element, atom.number)
                     }

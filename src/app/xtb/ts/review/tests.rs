@@ -3452,6 +3452,10 @@ fn a_mapped_deuterium_transfer_has_its_own_chip_and_line() {
     open(&mut app, Mode::TransitionState);
     assert!(app.ts_review_visible());
     assert_eq!(hydrogen_summary(&app), "D moves: C2 → O3");
+    // The bond line and Run name the deuterium as D, like the move line.
+    let changes = sheet(&app).changes.as_ref().unwrap();
+    assert_eq!(changes.bonds, "forms O3–D5 · breaks C2–D5");
+    assert_eq!(sheet(&app).run_label(), "Run: form O3–D5, break C2–D5");
     let fixed = |from: u64, to: u64| HydrogenChip {
         label: "D".into(),
         pick: None,
