@@ -343,22 +343,23 @@ impl EnergyProfile {
     pub fn relink(&mut self, mut fresh: Self) -> bool {
         fresh.models = self.models;
         fresh.rotation = self.rotation;
-        let reset = if fresh
+        let reset = if let Some(index) = self
             .reference
             .as_ref()
-            .is_none_or(|reference| reference.state.is_none())
-            && let Some(index) = self
-                .reference
-                .as_ref()
-                .and_then(|reference| reference.state)
+            .and_then(|reference| reference.state)
         {
-            self.states.len() != fresh.states.len()
-                || !self
+            let kept = self.states.len() == fresh.states.len()
+                && self
                     .states
                     .get(index)
                     .zip(fresh.states.get(index))
                     .is_some_and(|(old, new)| old.kind == new.kind)
-                || !fresh.set_zero(index)
+                && fresh.set_zero(index);
+            !kept
+                && fresh
+                    .reference
+                    .as_ref()
+                    .is_none_or(|reference| reference.state.is_none())
         } else {
             false
         };

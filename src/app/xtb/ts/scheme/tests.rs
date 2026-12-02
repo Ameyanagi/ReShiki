@@ -91,6 +91,57 @@ fn selecting_atoms_with_former_arrow_ids_shows_the_molecule() {
 }
 
 #[test]
+fn single_arrow_calculation_excludes_an_incompatible_resting_state() {
+    use reshiki::document::Arrow;
+    use reshiki::reactions;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    doc.add_atom("C", Point::new(-110., 0.));
+    doc.add_atom("C", Point::new(110., 0.));
+    let resting = doc.add_atom("O", Point::new(-30., 24.));
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    reactions::set_resting_state(doc, &[resting], true);
+    let ordinary = reactions::preview(doc, arrow).unwrap();
+    assert!(
+        ordinary
+            .reactants
+            .iter()
+            .any(|part| part.atoms == [resting])
+    );
+    app.tab.selected = vec![arrow];
+    let _ = app.update(Message::Xtb(xtb::Action::Ts(TsAction::Calculate(arrow))));
+    let plan = &app
+        .tab
+        .xtb
+        .scheme
+        .as_ref()
+        .expect("the calculation planner handles the mark")
+        .plan;
+    assert_eq!(plan.reference, None);
+    assert!(
+        plan.species
+            .iter()
+            .all(|species| !species.atoms.contains(&resting))
+    );
+    assert!(
+        plan.notes
+            .iter()
+            .any(|note| note.contains("atom inventory or charge differs")
+                && note.contains("first reactants as zero")),
+        "{:?}",
+        plan.notes
+    );
+}
+
+#[test]
 fn command_palette_opens_the_scheme_with_its_balance_notes() {
     use crate::app::command_palette::Action as Commands;
     let (doc, plan) = Plan::example();

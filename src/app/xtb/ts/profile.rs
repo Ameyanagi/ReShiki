@@ -255,18 +255,10 @@ fn matches_sources(
     if reactions.is_empty() || reactions.len() != profile.steps.len() {
         return false;
     }
-    if let Some(saved) = &profile.resting_source_key {
-        let mut arrows: Vec<_> = reactions.iter().map(|reaction| reaction.arrow).collect();
-        arrows.dedup();
-        let drawing = cycle.unwrap_or(doc);
-        let cycle_id = cycle.and(profile.source);
-        if super::scheme::plan::Plan::resting_fingerprint(drawing, &arrows, cycle_id).as_ref()
-            != Some(saved)
-        {
-            return false;
-        }
-    }
-    true
+    let drawing = cycle.unwrap_or(doc);
+    let cycle_id = cycle.and(profile.source);
+    super::scheme::plan::Plan::resting_fingerprint(drawing, reactions, cycle_id)
+        == profile.resting_source_key
 }
 
 /// A stale later step may still leave earlier, independently verified scheme
@@ -327,6 +319,7 @@ fn source_reaction_prefix_from(
         if profile.steps.len() > 1
             || profile.reference.is_some()
             || profile.resting_source_key.is_some()
+            || super::scheme::plan::Plan::arrow_has_resting_state(doc, id)
         {
             let current = super::scheme::plan::preview(doc, id).ok().filter(same);
             if current.is_some() || !legacy {

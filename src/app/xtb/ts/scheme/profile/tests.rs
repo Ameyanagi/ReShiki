@@ -1210,6 +1210,7 @@ fn set_as_zero_updates_the_live_path_and_the_placed_figure() {
     app.xtb_place_path_profile(PathSource::Scheme);
     let id = app.tab.selected[0];
     let _ = app.update(profile::edit_message(id, profile::Edit::SetZero(4)));
+    app.xtb_refresh_scheme_profile(app.tab.doc.clone());
     let placed = app
         .selected_energy_profile()
         .unwrap()
@@ -1295,6 +1296,45 @@ fn a_mark_in_another_reaction_leaves_this_path_current() {
             .iter()
             .all(|note| !note.contains("resting state"))
     );
+}
+
+#[test]
+fn adding_or_removing_a_resting_reference_makes_placed_profiles_stale() {
+    let mut app = app();
+    app.tab.busy = false;
+    app.xtb_place_path_profile(PathSource::Scheme);
+    let id = app.tab.selected[0];
+    let placed = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap()
+        .clone();
+    assert!(placed.resting_source_key.is_none());
+    assert!(app.xtb_placed_profile_reactions(id, &placed).is_some());
+
+    let middle = app.tab.doc.reactions[0].products[0].atoms.clone();
+    let before = app.tab.doc.clone();
+    reshiki::reactions::set_resting_state(&mut app.tab.doc, &middle, true);
+    app.changed(before);
+    assert!(app.xtb_placed_profile_reactions(id, &placed).is_none());
+
+    let arrows = &app.tab.xtb.scheme.as_ref().unwrap().plan.arrows;
+    let plan = Plan::read(&app.tab.doc, arrows).unwrap();
+    let referenced = build(
+        &app.tab.doc,
+        &plan,
+        &report(&plan),
+        false,
+        EnergyUnit::KcalPerMol,
+    )
+    .unwrap();
+    assert!(referenced.resting_source_key.is_some());
+    assert!(profile::source_current(&app.tab.doc, &referenced));
+    reshiki::reactions::set_resting_state(&mut app.tab.doc, &middle, false);
+    assert!(!profile::source_current(&app.tab.doc, &referenced));
+    assert!(profile::source_current(&app.tab.doc, &placed));
 }
 
 #[test]

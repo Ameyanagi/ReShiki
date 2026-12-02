@@ -884,6 +884,43 @@ fn detached_dimer_consumes_both_catalyst_copies() {
     detached_complex(false);
 }
 
+#[test]
+fn an_ambiguous_detached_reference_names_the_isomeric_starting_species() {
+    let mut doc = Document::default();
+    let ethanol = molecule_at(&mut doc, &["C", "C", "O"], &[(0, 1, 1), (1, 2, 1)], 0.);
+    let ether = molecule_at(&mut doc, &["C", "O", "C"], &[(0, 1, 1), (1, 2, 1)], -120.);
+    let detached = molecule_at(&mut doc, &["C", "C", "O"], &[(0, 1, 1), (1, 2, 1)], 0.);
+    doc.translate(&detached, 0., 120.);
+    for (atoms, name) in [(&ethanol, "ethanol"), (&ether, "dimethyl ether")] {
+        let fragment = reshiki::editing::analysis_document(&doc, atoms);
+        let prepared = reshiki::chemistry::document::prepare(&fragment).unwrap();
+        let identity = reshiki::molecule_names::canonical_identity(&prepared.state).unwrap();
+        reshiki::molecule_names::show(
+            &mut doc,
+            atoms,
+            name.into(),
+            identity,
+            Default::default(),
+            false,
+        )
+        .unwrap();
+    }
+    let side = [one(&ethanol), one(&ether)];
+    let arrow = step(&mut doc, &side, &side, 130.);
+    reactions::set_resting_state(&mut doc, &detached, true);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    assert_eq!(plan.reference, None);
+    assert!(
+        plan.notes.iter().any(|note| {
+            ["ethanol", "dimethyl ether", "first reactants"]
+                .iter()
+                .all(|part| note.contains(part))
+        }),
+        "{:?}",
+        plan.notes
+    );
+}
+
 fn detached_complex(adduct: bool) {
     let mut doc = Document::default();
     let pd = molecule_at(&mut doc, &["Pd"], &[], 0.);

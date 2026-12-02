@@ -1,8 +1,9 @@
 //! Exact atom/isotope/charge accounting and single-molecule inputs.
-use super::{Species, Step, Term};
+use super::{Species, Step, Term, add_term};
 use crate::app::xtb::ts::{card, review::species as composition};
 use reshiki::chemistry::{self, document};
 use reshiki::document::{Document, Point};
+use std::collections::BTreeMap;
 
 type Builtin = (
     &'static str,
@@ -51,15 +52,22 @@ pub(super) fn occupied_terms(
     terms: impl Iterator<Item = Term>,
     target: &Composition,
 ) -> Result<Option<Vec<Term>>, String> {
-    let mut states = std::collections::BTreeMap::from([(target.clone(), Vec::new())]);
-    let mut budget = 32_768usize;
+    // Different labels on copies of one species do not change its identity.
+    let mut available = Vec::new();
     for term in terms {
+        add_term(&mut available, term.species, term.coefficient)?;
+    }
+    // For each remaining inventory, keep up to two distinct occupancies.
+    // They have the same future choices, so two suffice to prove ambiguity.
+    let mut states = BTreeMap::from([(target.clone(), vec![Vec::<Term>::new()])]);
+    let mut budget = 32_768usize;
+    for term in available {
         let part = &species
             .get(term.species)
             .ok_or("Unknown reaction species")?
             .composition;
-        let mut next = std::collections::BTreeMap::new();
-        for (mut remaining, used) in states {
+        let mut next = BTreeMap::<_, Vec<_>>::new();
+        for (mut remaining, occupancies) in states {
             for coefficient in 0..=term.coefficient {
                 budget = budget
                     .checked_sub(1)
@@ -70,22 +78,64 @@ pub(super) fn occupied_terms(
                         break;
                     }
                 }
-                let mut copies = used.clone();
-                if coefficient != 0 {
-                    copies.push(Term {
-                        coefficient,
-                        ..term
-                    });
+                let matches = next.entry(remaining.clone()).or_default();
+                matches.extend(occupancies.iter().take(2 - matches.len()).map(|used| {
+                    let mut copies = used.clone();
+                    if coefficient != 0 {
+                        copies.push(Term {
+                            coefficient,
+                            ..term
+                        });
+                    }
+                    copies
+                }));
+                if remaining.is_zero()
+                    && let [first, second] = matches.as_slice()
+                {
+                    let mut left = occupancy_label(species, first, false);
+                    let mut right = occupancy_label(species, second, false);
+                    if left == right {
+                        left = occupancy_label(species, first, true);
+                        right = occupancy_label(species, second, true);
+                    }
+                    return Err(format!(
+                        "The resting-state inventory matches both {left} and {right}."
+                    ));
                 }
-                if remaining.is_zero() {
-                    return Ok(Some(copies));
-                }
-                next.entry(remaining.clone()).or_insert(copies);
             }
         }
         states = next;
     }
-    Ok(None)
+    Ok(states
+        .remove(&Composition::default())
+        .and_then(|mut matches| matches.pop()))
+}
+
+fn occupancy_label(species: &[Species], terms: &[Term], distinguish: bool) -> String {
+    let mut labels: Vec<_> = terms
+        .iter()
+        .filter_map(|term| {
+            let species = species.get(term.species)?;
+            let mut label = species.label.clone();
+            if distinguish {
+                let identity = species.key.rsplitn(3, '/').last().unwrap_or(&species.key);
+                if identity.starts_with("drawn:") {
+                    if let Some(atom) = species.atoms.first() {
+                        label = format!("{label} at atom {atom}");
+                    }
+                } else {
+                    label = format!("{label} ({identity})");
+                }
+            }
+            Some(if term.coefficient > 1 {
+                format!("{} {label}", term.coefficient)
+            } else {
+                label
+            })
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.join(" + ")
 }
 
 impl Composition {

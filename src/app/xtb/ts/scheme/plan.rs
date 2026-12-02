@@ -217,10 +217,15 @@ impl Plan {
 
     pub(in crate::app::xtb::ts) fn resting_fingerprint(
         doc: &Document,
-        arrows: &[u64],
+        reactions: &[Reaction],
         cycle: Option<u64>,
     ) -> Option<String> {
-        Self::read_path(doc, arrows, arrows.len() == 1, cycle)
+        if path_resting_states(doc, reactions, reactions::resting_states(doc)).is_empty() {
+            return None;
+        }
+        let mut arrows: Vec<_> = reactions.iter().map(|reaction| reaction.arrow).collect();
+        arrows.dedup();
+        Self::read_path(doc, &arrows, arrows.len() == 1, cycle)
             .ok()?
             .resting_source_key()
     }
@@ -265,10 +270,8 @@ impl Plan {
             reference: None,
             balance_notes: Vec::new(),
         };
-        let resting_atoms: HashSet<_> = reactions::resting_states(doc)
-            .into_iter()
-            .flatten()
-            .collect();
+        let marked = reactions::resting_states(doc);
+        let resting_atoms: HashSet<_> = marked.iter().flatten().copied().collect();
         let mut excluded = HashSet::new();
         let mut reactions = Vec::new();
         for arrow in doc
@@ -336,7 +339,7 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
-        let resting = path_resting_states(doc, &reactions);
+        let resting = path_resting_states(doc, &reactions, marked);
         if !single || !resting.is_empty() {
             let drawn_candidates = plan.species.len();
             let candidates = chemistry::candidates()?;
@@ -431,7 +434,10 @@ impl Plan {
             });
             return;
         }
-        self.notes.push(refusal);
+        self.notes.push(format!(
+            "{}. The profile uses the first reactants as zero.",
+            refusal.trim_end_matches('.')
+        ));
     }
 
     pub(super) fn detached_reference(&self) -> Option<usize> {
@@ -441,9 +447,13 @@ impl Plan {
         }
     }
 
-    pub(super) fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
-        !reactions::resting_states(doc).is_empty()
-            && Self::single(doc, arrow).is_ok_and(|plan| plan.reference.is_some())
+    pub(in crate::app::xtb::ts) fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
+        let marked = reactions::resting_states(doc);
+        if marked.is_empty() {
+            return false;
+        }
+        let reaction = preview(doc, arrow).unwrap_or_else(|_| Reaction::new(arrow));
+        !path_resting_states(doc, &[reaction], marked).is_empty()
     }
 
     pub fn current(&self, doc: &Document) -> bool {
@@ -1069,7 +1079,7 @@ pub(in crate::app::xtb::ts) fn preview(doc: &Document, arrow: u64) -> Result<Rea
     Ok(reaction)
 }
 
-fn path_resting_states(doc: &Document, path: &[Reaction]) -> Vec<Vec<u64>> {
+fn path_resting_states(doc: &Document, path: &[Reaction], marked: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
     let contains =
         |term: &Participant, atoms: &[u64]| atoms.iter().all(|atom| term.atoms.contains(atom));
     let belongs = |reaction: &Reaction, atoms: &[u64]| {
@@ -1081,7 +1091,7 @@ fn path_resting_states(doc: &Document, path: &[Reaction]) -> Vec<Vec<u64>> {
             .any(|term| contains(term, atoms))
     };
     let selected = |arrow: u64| path.iter().any(|reaction| reaction.arrow == arrow);
-    reactions::resting_states(doc)
+    marked
         .into_iter()
         .filter(|atoms| {
             if path.iter().any(|reaction| {
@@ -1449,7 +1459,7 @@ fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, St
             conditions,
         ]));
     }
-    let resting = path_resting_states(doc, &path)
+    let resting = path_resting_states(doc, &path, reactions::resting_states(doc))
         .into_iter()
         .map(|atoms| {
             let baseline = reshiki::science::baseline(doc, &atoms);
