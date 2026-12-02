@@ -12,6 +12,59 @@ fn app() -> App {
     app
 }
 
+#[test]
+fn selecting_a_linked_mo_diagram_preserves_the_document_and_orbital_thumbnails() {
+    use crate::{app::Message, canvas::label_click_tests::click_edits};
+    use reshiki::scene::{Primitive, primitives};
+
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let mut app = app();
+    app.show_opened(doc, None);
+    app.tool = Tool::Select;
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let undo_depth = app.tab.history.undo_frames().len();
+    assert!(!app.tab.dirty());
+
+    let rendered_thumbnails = |doc: &Document| {
+        primitives(doc)
+            .iter()
+            .filter(|p| {
+                matches!(p, Primitive::Surface { groups }
+                if groups.iter().any(|g| g.fills.iter().any(|f| !f.region.is_empty())))
+            })
+            .count()
+    };
+    assert_eq!(rendered_thumbnails(&before), 4);
+
+    let diagram = before
+        .graphics
+        .iter()
+        .find(|g| g.mo.as_deref().is_some_and(|mo| mo.linked))
+        .unwrap();
+    let center = diagram.origin.offset(
+        (diagram.axis_x.x + diagram.axis_y.x) / 2.,
+        (diagram.axis_x.y + diagram.axis_y.y) / 2.,
+    );
+    for edit in click_edits(&before, &app.tab.selected, app.tab.camera, center, false) {
+        let _ = app.update(Message::Canvas(edit));
+    }
+
+    assert_eq!(app.tab.selected, [diagram.id]);
+    assert_eq!(
+        rendered_thumbnails(&app.tab.doc),
+        4,
+        "both MO diagrams still paint their orbital surfaces"
+    );
+    assert!(app.tab.doc == before, "Selection changed the document");
+    assert_eq!(app.tab.revision, revision);
+    assert_eq!(app.tab.history.undo_frames().len(), undo_depth);
+    assert!(!app.tab.dirty());
+}
+
 fn caption(doc: &mut Document, text: &str, position: Point) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {

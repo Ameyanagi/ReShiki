@@ -450,10 +450,12 @@ impl App {
             }
             Edit::Select(ids) | Edit::SelectAt(ids, _) => {
                 self.select_from_canvas(ids);
+                return;
             }
             Edit::SelectBond(a, b, _) => {
                 self.select_from_canvas(vec![a, b]);
                 self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
+                return;
             }
             Edit::Move(mut ids, dx, dy) => {
                 if let Some(snapped) = editing::snap_ring(
