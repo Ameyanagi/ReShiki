@@ -71,6 +71,11 @@ impl Drawing {
         let mut doc = Document::default();
         let mut notices = Vec::new();
         for (part, labels) in self.parts.into_iter().zip(labels) {
+            if let Some(warning) = labels.warning
+                && !notices.iter().any(|s| s == warning)
+            {
+                notices.push(warning.to_owned());
+            }
             let source = part.drawing.molecule().clone();
             let positions: Vec<_> = part.positions.into_iter().map(Position::point).collect();
             let mut drawing = part.drawing.finish_at(labels, &positions)?;

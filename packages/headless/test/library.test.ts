@@ -62,6 +62,13 @@ describe("headless library", () => {
     expect(read).toBe(await smiles(CAFFEINE, "smiles"));
   });
 
+  test("converts pseudoasymmetric ring chains to rsk", async () => {
+    const input = "C[C@H]1C[C@H](C1)" + "C2CC(C2)".repeat(4);
+    const drawing = JSON.parse(await convert(input, "smiles", "rsk"));
+    expect(drawing.atoms[1].cip_label).toBe("s");
+    expect(drawing.atoms[3].cip_label).toBe("s");
+  });
+
   test("native drawings and CDX round-trip", async () => {
     const expected = await smiles(CAFFEINE, "smiles");
     const rsk = await convert(CAFFEINE, "smiles", "rsk");

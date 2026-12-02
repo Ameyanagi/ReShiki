@@ -1199,17 +1199,7 @@ impl App {
         figure.add_to(&mut self.tab.doc);
         self.changed(before);
         if !self.error {
-            let inspector_width = self.inspector_width();
-            let viewport = self.viewport;
-            self.set_selection(members);
-            // Properties can open when the figure is selected. Use the canvas
-            // size after that change for both the fit check and the reveal.
-            self.preserve_inspector_page_position(inspector_width, viewport);
-            if let Some((lo, hi)) =
-                reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
-            {
-                self.reveal_placed_figure(lo, hi);
-            }
+            self.select_placed_figure(members);
             self.tool = crate::canvas::Tool::Select;
             self.xtb_set_palette_status(
                 StatusKind::Palette,

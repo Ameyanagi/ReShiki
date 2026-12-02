@@ -282,8 +282,13 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         // A legacy key with no matching chemistry, or a dangling arrow ID.
         step.source = source;
         step.source_key = Some("0".repeat(64));
-        let target = FigureTarget::Artwork(Cow::Owned(vec![id]));
-        assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+        let selection = [id];
+        let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
+        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let delta = World::new(24., 8.);
+        let mut moved = doc.clone();
+        moved.translate(&selection, delta.x, delta.y);
+        assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
 
         let mut cache = SceneCache::default();
         let mut ring = |size| {

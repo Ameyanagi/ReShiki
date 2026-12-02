@@ -1207,9 +1207,14 @@ impl App {
             commands.extend(self.depth_commands());
         }
         if xtb && self.xtb_scheme_selection() {
+            let label = if self.selected_cycle().is_some() {
+                "Calculate (xTB)"
+            } else {
+                "Calculate scheme…"
+            };
             commands.push(RowCommand {
-                label: "Calculate scheme…",
-                menu: "Calculate scheme…",
+                label,
+                menu: label,
                 message: super::xtb::ts::scheme::open_message(),
                 enabled: self.xtb_can_open_scheme(),
             });

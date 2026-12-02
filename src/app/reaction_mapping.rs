@@ -87,8 +87,9 @@ impl Preview {
         &'a self,
         marks: &'a [crate::canvas::BondChangeMark],
         chips: &'a [crate::canvas::MapChip],
+        hydrogens: &'a [crate::canvas::HydrogenChip],
         rings: &'a [(u64, bool)],
-        on_pick: Option<fn(u64) -> Message>,
+        on_pick: Option<crate::canvas::Picks>,
         height: u32,
     ) -> Option<Element<'a, Message>> {
         Some(
@@ -97,6 +98,7 @@ impl Preview {
                 focus: self.focus,
                 marks,
                 chips,
+                hydrogens,
                 rings,
                 on_pick,
             })

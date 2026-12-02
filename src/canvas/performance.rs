@@ -1397,8 +1397,20 @@ async fn placed_figure_drag_matches_whole_preview() {
     .await
     .expect("Headless renderer");
     let doc = placed_figures();
-    for target in FigureTarget::FIGURES {
-        let (mut canvas, bounds) = figure_canvas(&doc, target);
+    let mut stale = doc.clone();
+    stale
+        .graphics
+        .iter_mut()
+        .filter_map(|graphic| graphic.energy_profile.as_deref_mut())
+        .find(|profile| profile.linked)
+        .unwrap()
+        .resting_source_key = Some("0".repeat(64));
+    for (doc, target) in FigureTarget::FIGURES
+        .map(|target| (&doc, target))
+        .into_iter()
+        .chain([(&stale, FigureTarget::LinkedProfile)])
+    {
+        let (mut canvas, bounds) = figure_canvas(doc, target);
         canvas.smart_guides = target == FigureTarget::Mo;
         if canvas.smart_guides {
             // Keep the original plot-to-profile snap in view. The second MO
@@ -1486,7 +1498,7 @@ async fn placed_figure_drag_matches_whole_preview() {
                     atom.offset(10., 0.),
                     atom.offset(0., 10.),
                 ])];
-                let (mut playback, _) = figure_canvas(&doc, target);
+                let (mut playback, _) = figure_canvas(doc, target);
                 playback.graphics.profile_animation = Some(ProfileAnimation {
                     hidden_picture: Some((g.id, 0)),
                     ink: &ink,

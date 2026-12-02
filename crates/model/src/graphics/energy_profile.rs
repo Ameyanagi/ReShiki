@@ -192,17 +192,36 @@ fn valid_source_key(key: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EnergyProfileReference {
+    /// Energy of the reference relative to the first reactant, in kcal/mol.
+    pub offset_kcal: f64,
+    pub label: String,
+    /// A plotted state explicitly chosen by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnergyProfile {
-    /// Source reaction arrow, when this figure follows the scheme.
+    /// Source reaction arrow or catalytic cycle, while linked to the drawing.
     pub source: Option<u64>,
+    /// The cycle step behind each plotted step. Discovered legs share an index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_steps: Vec<usize>,
     /// Renumber-stable reaction identity supplied by the calculation workflow.
     pub source_key: String,
+    /// Identity of the resting system selected for this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_source_key: Option<String>,
     pub linked: bool,
     pub method: String,
     pub energy_kind: EnergyProfileKind,
     pub unit: EnergyUnit,
     pub states: Vec<EnergyProfileState>,
     pub steps: Vec<EnergyProfileStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<EnergyProfileReference>,
     pub models: EnergyProfileModels,
     /// A shared molecular view, independent of the figure's affine frame.
     pub rotation: [f32; 4],
@@ -219,20 +238,91 @@ impl EnergyProfile {
     ) -> Self {
         Self {
             source: Some(source),
+            cycle_steps: Vec::new(),
             source_key,
+            resting_source_key: None,
             linked: true,
             method,
             energy_kind: EnergyProfileKind::Electronic,
             unit: EnergyUnit::default(),
             states,
             steps,
+            reference: None,
             models: EnergyProfileModels::default(),
             rotation: [1., 0., 0., 0.],
         }
     }
+    /// Give every state and IRC sample the same change of origin.
+    pub fn set_reference(&mut self, shift_kcal: f64, label: String, state: Option<usize>) -> bool {
+        let Some(first) = self.states.first() else {
+            return false;
+        };
+        let offset_kcal = shift_kcal - first.energy_kcal;
+        if !valid_energy(offset_kcal)
+            || !valid_reference_label(&label)
+            || self
+                .states
+                .iter()
+                .any(|s| !valid_energy(s.energy_kcal - shift_kcal))
+            || self
+                .steps
+                .iter()
+                .flat_map(|s| &s.irc)
+                .any(|p| !valid_energy(p.energy_kcal - shift_kcal))
+            || state.is_some_and(|i| {
+                self.states
+                    .get(i)
+                    .is_none_or(|s| s.energy_kcal != shift_kcal)
+            })
+        {
+            return false;
+        }
+        for s in &mut self.states {
+            s.energy_kcal -= shift_kcal;
+        }
+        for p in self.steps.iter_mut().flat_map(|s| &mut s.irc) {
+            p.energy_kcal -= shift_kcal;
+        }
+        self.reference = Some(EnergyProfileReference {
+            offset_kcal,
+            label,
+            state,
+        });
+        true
+    }
+
+    pub fn set_zero(&mut self, index: usize) -> bool {
+        let Some(state) = self.states.get(index) else {
+            return false;
+        };
+        self.set_reference(state.energy_kcal, state.label.clone(), Some(index))
+    }
+
+    pub fn sync_reference_label(&mut self) {
+        if let Some(reference) = &mut self.reference
+            && let Some(state) = reference.state.and_then(|index| self.states.get(index))
+        {
+            reference.label.clone_from(&state.label);
+        }
+    }
+
+    pub(crate) fn source_available(&self, doc: &Document) -> bool {
+        self.source.is_some_and(|id| {
+            if self.cycle_steps.is_empty() {
+                self.source_ids()
+                    .all(|source| doc.arrows.iter().any(|arrow| arrow.id == source))
+            } else {
+                doc.graphics
+                    .iter()
+                    .any(|graphic| graphic.id == id && graphic.cycle.is_some())
+            }
+        })
+    }
     pub fn unlink(&mut self) {
         self.source = None;
         self.linked = false;
+        self.cycle_steps.clear();
+        self.resting_source_key = None;
         for step in &mut self.steps {
             step.source = None;
         }
@@ -249,10 +339,32 @@ impl EnergyProfile {
     }
     /// Replace calculation data while retaining the user's molecular view and placement.
     /// The caller retains the Graphic frame and its line/text style.
-    pub fn relink(&mut self, mut fresh: Self) {
+    /// Returns whether the old manual zero fell back to the calculation's default.
+    pub fn relink(&mut self, mut fresh: Self) -> bool {
         fresh.models = self.models;
         fresh.rotation = self.rotation;
+        let reset = if let Some(index) = self
+            .reference
+            .as_ref()
+            .and_then(|reference| reference.state)
+        {
+            let kept = self.states.len() == fresh.states.len()
+                && self
+                    .states
+                    .get(index)
+                    .zip(fresh.states.get(index))
+                    .is_some_and(|(old, new)| old.kind == new.kind)
+                && fresh.set_zero(index);
+            !kept
+                && fresh
+                    .reference
+                    .as_ref()
+                    .is_none_or(|reference| reference.state.is_none())
+        } else {
+            false
+        };
         *self = fresh;
+        reset
     }
     pub fn natural_size(&self, style: &DrawingStyle) -> (f32, f32) {
         let layout = Layout::new(self, style);
@@ -294,6 +406,11 @@ impl EnergyProfile {
     }
     pub(crate) fn heap_bytes(&self) -> usize {
         self.source_key.len()
+            + self.resting_source_key.as_ref().map_or(0, String::len)
+            + self
+                .reference
+                .as_ref()
+                .map_or(0, |reference| reference.label.len())
             + self.method.len()
             + std::mem::size_of_val(self.states.as_slice())
             + std::mem::size_of_val(self.steps.as_slice())
@@ -318,14 +435,24 @@ impl EnergyProfile {
     }
     pub(super) fn validate(&self, g: &Graphic) -> Result<(), String> {
         if (!self.source_key.is_empty() || self.linked) && !valid_source_key(&self.source_key)
+            || self
+                .resting_source_key
+                .as_deref()
+                .is_some_and(|key| !valid_source_key(key))
             || self.source.is_some_and(|id| id == 0 || id == u64::MAX)
             || self.method.len() > 128
             || self.method.chars().any(char::is_control)
             || !(2..=Self::MAX_STATES).contains(&self.states.len())
-            || self
-                .states
-                .first()
-                .is_none_or(|s| s.kind != EnergyProfileStateKind::Reactant || s.energy_kcal != 0.)
+            || self.states.first().is_none_or(|s| {
+                s.kind != EnergyProfileStateKind::Reactant
+                    || s.energy_kcal != -self.reference.as_ref().map_or(0., |r| r.offset_kcal)
+            })
+            || self.reference.as_ref().is_some_and(|r| {
+                !valid_energy(r.offset_kcal)
+                    || !valid_reference_label(&r.label)
+                    || r.state
+                        .is_some_and(|i| self.states.get(i).is_none_or(|s| s.energy_kcal != 0.))
+            })
             || self
                 .states
                 .last()
@@ -352,6 +479,17 @@ impl EnergyProfile {
                     EnergyProfileStateKind::TransitionState | EnergyProfileStateKind::Intermediate
                 )
         }) || self.steps.len() != minima.len().saturating_sub(1)
+            || (!self.cycle_steps.is_empty()
+                && (self.cycle_steps.len() != self.steps.len()
+                    || self.cycle_steps.first() != Some(&0)
+                    || self.cycle_steps.last().is_none_or(|last| *last == 0)
+                    || self
+                        .cycle_steps
+                        .array_windows::<2>()
+                        .any(|[from, to]| !matches!(to.checked_sub(*from), Some(0 | 1)))
+                    || self.steps.iter().enumerate().any(|(index, step)| {
+                        step.source.is_some() || (index > 0 && step.source_key.is_none())
+                    })))
             || self.steps.iter().zip(minima.windows(2)).any(|(s, pair)| {
                 let &[from, to] = pair else {
                     return true;
@@ -459,6 +597,10 @@ impl EnergyProfile {
 }
 fn valid_energy(v: f64) -> bool {
     v.is_finite() && v.abs() <= 1e12
+}
+
+fn valid_reference_label(label: &str) -> bool {
+    label.len() <= 256 && !label.chars().any(char::is_control)
 }
 
 impl Graphic {

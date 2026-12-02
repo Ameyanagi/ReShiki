@@ -428,6 +428,7 @@ fn build_replacement_part(
         ));
     }
     let labels = Labels {
+        warning: None,
         rdkit_version: RDKIT_VERSION.into(),
         atoms: vec![None; molecule.ids.len()],
         bonds: state

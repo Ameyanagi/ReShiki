@@ -168,6 +168,21 @@ fn plot_source_moves(
     let Some(profile) = graphic.energy_profile.as_deref().filter(|p| p.linked) else {
         return false;
     };
+    if !profile.cycle_steps.is_empty() {
+        return profile.source.is_some_and(|id| {
+            moving(id)
+                || doc
+                    .graphics
+                    .iter()
+                    .find(|graphic| graphic.id == id)
+                    .and_then(|graphic| graphic.cycle.as_deref())
+                    .is_some_and(|cycle| {
+                        cycle
+                            .parts()
+                            .any(|(_, part)| part.iter().copied().any(moving))
+                    })
+        });
+    }
     // A stationary profile paints its saved state pictures. Only a known,
     // moving source can connect it to this molecular fragment.
     let step_moves = |arrow: Option<u64>| {
@@ -303,13 +318,12 @@ fn free_artwork(doc: &Document, ids: &[u64]) -> bool {
     let selected = |id: &u64| ids.contains(id);
     let supported = if let [id] = ids {
         // Both plots place their pictures and connectors in the graphic frame.
-        // Keep their scientific links: FigureTarget::layers paints the full document.
-        doc.graphics.iter().find(|g| g.id == *id).is_some_and(|g| {
-            g.mo.is_some()
-                || g.energy_profile.as_deref().is_some_and(|profile| {
-                    !profile.linked || crate::app::energy_profile_source_current(doc, profile)
-                })
-        })
+        // Profile ink comes from saved geometries, even if the source has changed.
+        // FigureTarget::layers paints both plots against the full document.
+        doc.graphics
+            .iter()
+            .find(|g| g.id == *id)
+            .is_some_and(|g| g.mo.is_some() || g.energy_profile.is_some())
     } else {
         let mut artwork = doc.graphics.iter().filter(|g| selected(&g.id));
         doc.groups.iter().any(|group| {

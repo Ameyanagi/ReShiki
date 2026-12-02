@@ -134,6 +134,9 @@ pub struct Atom {
     pub map_origin: MapOrigin,
     #[serde(default)]
     pub label_h: u32,
+    /// A resting-state role on the connected molecule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resting_state: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_style: Option<TextStyle>,
     /// What the atom's molecule is for; the same for all its atoms.
@@ -385,7 +388,9 @@ pub const SCHEME_PROFILE_LINKS: u32 = 44;
 /// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
-/// Sampled cube fields stored on 3D models.
+/// Resting-state roles, placed profile references and catalytic-cycle links.
+pub const PROFILE_REFERENCES: u32 = 47;
+/// Sampled cube fields stored on 3D models (same release as `PROFILE_REFERENCES`).
 pub const CUBE_SURFACES: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
@@ -451,8 +456,8 @@ pub const CUBE_SURFACES: u32 = 47;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Cube fields and ESP surfaces on 3D models. |
-pub const VERSION: u32 = CUBE_SURFACES;
+/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models. |
+pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -672,6 +677,13 @@ impl Document {
         crate::pictures::check_stored(bytes)?;
         let mut doc: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         doc.validate()?;
+        for profile in doc
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.energy_profile.as_deref_mut())
+        {
+            profile.sync_reference_label();
+        }
         doc.migrate();
         crate::purpose::repair(&mut doc);
         crate::models3d::retain_whole(&mut doc);
@@ -839,8 +851,18 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self.models.iter().any(|m| m.volume.is_some()) {
-            CUBE_SURFACES
+        let drawing_floor = if self.models.iter().any(|m| m.volume.is_some())
+            || self.atoms.iter().any(|atom| atom.resting_state)
+            || self
+                .graphics
+                .iter()
+                .filter_map(|g| g.energy_profile.as_ref())
+                .any(|profile| {
+                    profile.reference.is_some()
+                        || profile.resting_source_key.is_some()
+                        || !profile.cycle_steps.is_empty()
+                }) {
+            PROFILE_REFERENCES
         } else if self
             .graphics
             .iter()
@@ -989,6 +1011,7 @@ impl Document {
             map_num: 0,
             map_origin: Default::default(),
             label_h: 0,
+            resting_state: false,
             text_style: None,
         });
         id

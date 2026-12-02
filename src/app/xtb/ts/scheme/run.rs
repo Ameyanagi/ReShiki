@@ -74,6 +74,7 @@ fn frequency_species(
         };
         if options.frequencies() {
             species.extend(step.reactants.iter().map(|term| term.species));
+            species.extend(plan.detached_reference());
         }
         if options.free_energy {
             species.extend(step.products.iter().map(|term| term.species));
@@ -232,6 +233,96 @@ impl Report {
     pub fn species(&self, index: usize) -> Option<&SpeciesValue> {
         self.species.iter().find(|value| value.species == index)
     }
+
+    pub(super) fn plotted_level(
+        &self,
+        figure: &reshiki::graphics::EnergyProfile,
+        level: usize,
+    ) -> Option<usize> {
+        if level == 0 {
+            return figure.steps.first().map(|step| step.from);
+        }
+        let legs = self
+            .steps
+            .get(..level)?
+            .iter()
+            .try_fold(0usize, |legs, step| {
+                let count = step
+                    .as_ref()?
+                    .discovered
+                    .as_ref()
+                    .map_or(1, |path| path.order.len().saturating_sub(1));
+                legs.checked_add(count)
+            })?;
+        figure.steps.get(legs.checked_sub(1)?).map(|step| step.to)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ZeroChoice {
+    pub(super) kind: reshiki::graphics::EnergyProfileStateKind,
+    label: String,
+    occurrence: usize,
+    count: usize,
+}
+
+impl ZeroChoice {
+    pub(super) fn new(profile: &reshiki::graphics::EnergyProfile, index: usize) -> Option<Self> {
+        let point = profile.states.get(index)?;
+        let matching = |state: &&reshiki::graphics::EnergyProfileState| {
+            state.kind == point.kind && state.label == point.label
+        };
+        Some(Self {
+            kind: point.kind,
+            label: point.label.clone(),
+            occurrence: profile.states.iter().take(index).filter(matching).count(),
+            count: profile.states.iter().filter(matching).count(),
+        })
+    }
+
+    pub(super) fn resolve(&self, profile: &reshiki::graphics::EnergyProfile) -> Option<usize> {
+        let matching = || {
+            profile
+                .states
+                .iter()
+                .enumerate()
+                .filter(|(_, state)| state.kind == self.kind && state.label == self.label)
+        };
+        (matching().count() == self.count)
+            .then(|| matching().nth(self.occurrence).map(|(index, _)| index))
+            .flatten()
+    }
+
+    pub(super) fn rename(&mut self, previous: &[String], labels: &[String]) {
+        use reshiki::graphics::EnergyProfileStateKind as Kind;
+        let mut matches = previous
+            .iter()
+            .zip(labels)
+            .enumerate()
+            .filter(|(index, (old, _))| {
+                let kind = if *index == 0 {
+                    Kind::Reactant
+                } else if index + 1 == previous.len() {
+                    Kind::Product
+                } else {
+                    Kind::Intermediate
+                };
+                kind == self.kind && **old == self.label
+            });
+        if self.count == 1
+            && let Some((_, (_, label))) = matches.next()
+            && matches.next().is_none()
+        {
+            self.label.clone_from(label);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SummaryKey {
+    pub file: (u64, u64),
+    pub unit: reshiki::graphics::EnergyUnit,
+    pub cyclic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +382,8 @@ pub(in crate::app) struct State {
     pub steps: Vec<StepStatus>,
     pub progress: Option<Progress>,
     pub error: Option<String>,
+    pub(super) reference_state: Option<ZeroChoice>,
+    pub(super) reference_summary: std::cell::RefCell<Option<(SummaryKey, Vec<String>)>>,
     cache: Vec<Cached>,
     serial: u64,
     running: bool,
@@ -423,6 +516,9 @@ impl State {
         if !self.accepts(&event) {
             return false;
         }
+        if !matches!(event.kind, EventKind::Progress(_)) {
+            self.reference_summary.get_mut().take();
+        }
         match event.kind {
             EventKind::Progress(progress) => {
                 if let Some(status) = self.steps.get_mut(progress.step) {
@@ -495,9 +591,11 @@ impl State {
         self.serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
         self.running = true;
         self.error = None;
+        self.reference_summary.get_mut().take();
         let cancel = Cancel::default();
         self.cancel = Some(cancel.clone());
         if retry.is_none() || self.report.steps.len() != plan.steps.len() {
+            self.reference_state = None;
             self.report = Report {
                 species: Vec::new(),
                 steps: vec![None; plan.steps.len()],

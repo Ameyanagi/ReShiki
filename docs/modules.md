@@ -613,6 +613,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/stereo/cip/rules/machine.rs`: Explicit continuations for native recursive comparison and insertion sort.
 - `crates/chemistry/src/stereo/cip/rules/pairing.rs`: Descriptor-pair comparison adapted from RDKit Rule4b.cpp, Rule5New.cpp and Pairlist.h.
 - `crates/chemistry/src/stereo/cip/rules/scalar.rs`
+- `crates/chemistry/src/stereo/cip/rules/subtrees.rs`: Exact equivalence classes of fully expanded, descriptor-free ligand subtrees.
 - `crates/chemistry/src/stereo/cumulene.rs`: Odd cumulene chains with distinguishable ligands at both ends.
 - `crates/chemistry/src/stereo/drawing.rs`: Wedge perception from RDKit Chirality.cpp (2026.03.6).
 - `crates/chemistry/src/stereo/drawing/allene.rs`
@@ -1013,6 +1014,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
+- `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.
 - `crates/model/src/rear_opacity.rs`: Transparency for view-occluded cage/atom/bond ink, independent of RGB.
 - `crates/model/src/rear_opacity/clip.rs`: Clipping and tessellation for rear-opacity paint in drawing coordinates.
 - `crates/model/src/rear_opacity/ink.rs`: Resolve alpha-affected ink once

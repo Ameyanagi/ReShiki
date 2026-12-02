@@ -504,6 +504,28 @@ impl MoleculeCanvas<'_> {
             },
         );
         self.draw_tilt_bounds(frame, preview, selected, bounds);
+        if let Some(camera) =
+            cached_camera.or_else(|| fragment.filter(|f| f.figure.is_some()).map(|_| self.camera))
+        {
+            let mut scene = state.scene.borrow_mut();
+            smart_guides::draw_resting_states(
+                frame,
+                scene.resting_state_ink(self.doc),
+                camera,
+                bounds,
+            );
+        } else {
+            let live = OnceCell::new();
+            let ink = memo
+                .as_ref()
+                .map_or(&live, |record| &record.resting_state_ink);
+            smart_guides::draw_resting_states(
+                frame,
+                ink.get_or_init(|| smart_guides::resting_state_ink(preview)),
+                self.camera,
+                bounds,
+            );
+        }
         self.draw_model_generation(frame, bounds, iced::time::Instant::now());
         self.draw_result_label(frame, bounds);
         // Above the selection, so that gap labels stay legible.
