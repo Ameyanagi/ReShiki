@@ -1,8 +1,10 @@
 //! Gaussian log jobs, coordinate steps, and results.
+use super::excited::{OrbitalOrder, finite, orbital, source_order};
 use super::{Completion, Error, Job, JobKind, Origin, QcFile, QcProgram, Step, frame};
 use reshiki_qcdata::{
-    AtomicCharges, Beta, ChargeScheme, DEBYE_PER_E_BOHR, Frame, MAX_HESSIAN_ATOMS, OrbitalSet,
-    Orbitals, Status, Task, Vibrations,
+    AtomicCharges, Beta, ChargeScheme, DEBYE_PER_E_BOHR, ExcitationConfiguration,
+    ExcitationDirection, ExcitedState, Frame, MAX_HESSIAN_ATOMS, OrbitalSet, Orbitals, Status,
+    Task, Vibrations,
 };
 use std::collections::BTreeMap;
 
@@ -285,11 +287,13 @@ fn read_job(
         }
     }
     result.energy_terms = energy_terms;
+    result.excited_states = td_states(analysis);
     result.orbitals = orbitals(
         analysis,
         step.frame.multiplicity,
         job.method.as_deref(),
         partial_analysis,
+        &mut result.excited_states,
     )?;
     if let Some(charges) = mulliken(analysis, &step.frame, partial_analysis)? {
         result.charges.push(charges);
@@ -462,12 +466,19 @@ fn job_kind(lines: &Lines<'_>, keywords: &[String], archive: Option<&Archive>) -
     {
         return JobKind::Scan;
     }
+    let excited = has("td")
+        || has("tda")
+        || has("cis")
+        || lines
+            .iter()
+            .any(|&(_, line)| line.trim_start().starts_with("Excited State "));
     if let Some(archive) = archive {
         return match archive.kind.as_str() {
-            "SP" => JobKind::SinglePoint,
+            "SP" if !excited => JobKind::SinglePoint,
             "FOpt" | "POpt" => JobKind::Optimization,
             "Freq" => JobKind::Frequencies,
             "Scan" => JobKind::Scan,
+            _ if excited => JobKind::ExcitedStates,
             _ => JobKind::Other,
         };
     }
@@ -477,7 +488,9 @@ fn job_kind(lines: &Lines<'_>, keywords: &[String], archive: Option<&Archive>) -
         JobKind::Optimization
     } else if has("freq") {
         JobKind::Frequencies
-    } else if ["irc", "td", "nmr", "stable"].into_iter().any(has) {
+    } else if excited {
+        JobKind::ExcitedStates
+    } else if ["irc", "nmr", "stable"].into_iter().any(has) {
         JobKind::Other
     } else {
         JobKind::SinglePoint
@@ -645,6 +658,139 @@ fn step_energy(
     Ok((energy, terms))
 }
 
+fn td_states(lines: &Lines<'_>) -> Vec<ExcitedState> {
+    let mut states: Vec<ExcitedState> = Vec::new();
+    let mut pending = TdProperties::default();
+    let mut properties = TdProperties::default();
+    let mut reading_pairs = false;
+    let mut table = None;
+    for &(_, line) in lines {
+        let line = line.trim();
+        if line == "Excitation energies and oscillator strengths:" {
+            states.clear();
+        }
+        if let Some(mut state) = line.strip_prefix("Excited State ").and_then(td_state) {
+            if states.last().is_some_and(|last| state.index <= last.index) {
+                states.clear();
+            }
+            if states.is_empty() {
+                properties = std::mem::take(&mut pending);
+            }
+            state.transition_dipole_e_bohr = properties.dipoles.get(&state.index).copied();
+            state.rotatory_strength_1e40_cgs = properties.strengths.get(&state.index).copied();
+            states.push(state);
+            reading_pairs = true;
+            table = None;
+            continue;
+        }
+        if reading_pairs
+            && let Some(config) = td_configuration(line)
+            && let Some(state) = states.last_mut()
+        {
+            state.configurations.push(config);
+            continue;
+        }
+        reading_pairs = false;
+        let electric = "Ground to excited state transition electric dipole moments";
+        if line
+            .get(..electric.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(electric))
+        {
+            pending = TdProperties::default();
+            table = Some(TdProperty::Dipole);
+        } else if line.starts_with("state ") && line.contains("R(length)") {
+            table = Some(TdProperty::Rotatory);
+        } else if let Some(kind) = table {
+            let mut fields = line.split_whitespace();
+            if let Some(index) = fields.next().and_then(|word| word.parse::<u32>().ok()) {
+                match kind {
+                    TdProperty::Dipole => {
+                        if let (Some(x), Some(y), Some(z)) = (
+                            fields.next().and_then(finite),
+                            fields.next().and_then(finite),
+                            fields.next().and_then(finite),
+                        ) {
+                            pending.dipoles.insert(index, [x, y, z]);
+                        }
+                    }
+                    TdProperty::Rotatory => {
+                        if let Some(r) = fields.nth(3).and_then(finite) {
+                            pending.strengths.insert(index, r);
+                        }
+                    }
+                }
+            } else if !line.starts_with("state ") {
+                table = None;
+            }
+        }
+    }
+    states
+}
+
+#[derive(Default)]
+struct TdProperties {
+    dipoles: BTreeMap<u32, [f64; 3]>,
+    strengths: BTreeMap<u32, f64>,
+}
+
+#[derive(Clone, Copy)]
+enum TdProperty {
+    Dipole,
+    Rotatory,
+}
+
+fn td_state(text: &str) -> Option<ExcitedState> {
+    let (index, details) = text.split_once(':')?;
+    let index = index.trim().parse::<u32>().ok().filter(|&n| n > 0)?;
+    // Split around units: a label may include spaces or punctuation.
+    let (label_energy, details) = details.split_once(" eV")?;
+    let (label, energy) = label_energy.trim().rsplit_once(char::is_whitespace)?;
+    let label = label.trim();
+    let multiplicity = match label.split(['-', ' ']).next()? {
+        "Singlet" => Some(1),
+        "Doublet" => Some(2),
+        "Triplet" => Some(3),
+        "Quartet" => Some(4),
+        "Quintet" => Some(5),
+        _ => None,
+    };
+    let (wavelength, properties) = details.split_once(" nm")?;
+    let oscillator_strength = properties
+        .split_once("f=")
+        .and_then(|(_, value)| value.split_whitespace().next().and_then(finite));
+    Some(ExcitedState {
+        index,
+        label: (!label.is_empty()).then(|| label.into()),
+        multiplicity,
+        energy_ev: finite(energy)?,
+        wavelength_nm: finite(wavelength.trim()).filter(|&nm| nm > 0.0),
+        oscillator_strength,
+        transition_dipole_e_bohr: None,
+        rotatory_strength_1e40_cgs: None,
+        configurations: Vec::new(),
+        has_nto: false,
+    })
+}
+
+fn td_configuration(line: &str) -> Option<ExcitationConfiguration> {
+    let mut words = line.split_whitespace();
+    let from = orbital(words.next()?, true)?;
+    let direction = match words.next()? {
+        "->" => ExcitationDirection::Excitation,
+        "<-" => ExcitationDirection::DeExcitation,
+        _ => return None,
+    };
+    let to = orbital(words.next()?, true)?;
+    let coefficient = finite(words.next()?)?;
+    Some(ExcitationConfiguration {
+        from,
+        to,
+        direction,
+        coefficient: Some(coefficient),
+        weight: None,
+    })
+}
+
 fn eigenvalues(line: &str) -> Option<(bool, bool, &str)> {
     let (label, values) = line.trim_start().split_once("eigenvalues --")?;
     let mut fields = label.split_whitespace();
@@ -670,6 +816,7 @@ fn orbitals(
     multiplicity: u32,
     method: Option<&str>,
     partial: bool,
+    states: &mut [ExcitedState],
 ) -> Result<Option<Orbitals>, Error> {
     let Some((end, &(end_line, _))) = lines
         .iter()
@@ -680,9 +827,15 @@ fn orbitals(
     };
     let (mut alpha, mut beta) = (Vec::new(), Vec::new());
     let last_line = lines.last().map(|(line, _)| *line);
-    for &(i, line) in lines.iter().take(end + 1).rev() {
+    let row_count = lines
+        .iter()
+        .take(end + 1)
+        .rev()
+        .take_while(|&&(_, line)| eigenvalues(line).is_some())
+        .count();
+    for &(i, line) in lines.get(end + 1 - row_count..=end).unwrap_or_default() {
         let Some((is_beta, occupied, values)) = eigenvalues(line) else {
-            break;
+            continue;
         };
         let levels = if is_beta { &mut beta } else { &mut alpha };
         for field in values.trim_end().as_bytes().chunks(10) {
@@ -705,13 +858,15 @@ fn orbitals(
             ))
         };
     }
-    let set = |mut levels: Vec<(f64, bool)>, occupied| {
-        levels.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let set = |levels: Vec<(f64, bool)>, occupied, order: &mut Vec<u32>| {
+        let mut levels: Vec<_> = levels.into_iter().enumerate().collect();
+        levels.sort_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        *order = source_order(levels.iter().map(|&(i, _)| i));
         OrbitalSet {
-            energies_hartree: levels.iter().map(|&(energy, _)| energy).collect(),
+            energies_hartree: levels.iter().map(|&(_, (energy, _))| energy).collect(),
             occupations: levels
                 .iter()
-                .map(|&(_, filled)| if filled { occupied } else { 0.0 })
+                .map(|&(_, (_, filled))| if filled { occupied } else { 0.0 })
                 .collect(),
             symmetries: Vec::new(),
             rows: Vec::new(),
@@ -724,10 +879,14 @@ fn orbitals(
                 .strip_prefix("SCF Done:")
                 .is_some_and(|scf| scf.trim_start().starts_with("E(U"))
         });
+    let mut order = OrbitalOrder::default();
     let (alpha, beta) = if !beta.is_empty() {
-        (set(alpha, 1.0), Beta::Unrestricted(set(beta, 1.0)))
+        (
+            set(alpha, 1.0, &mut order.alpha),
+            Beta::Unrestricted(set(beta, 1.0, &mut order.beta)),
+        )
     } else if multiplicity == 1 && !unrestricted {
-        (set(alpha, 2.0), Beta::Restricted)
+        (set(alpha, 2.0, &mut order.alpha), Beta::Restricted)
     } else if partial {
         return Ok(None);
     } else if unrestricted {
@@ -740,6 +899,7 @@ fn orbitals(
             "Line {end_line}: Gaussian printed only one orbital spectrum for an open-shell job",
         )));
     };
+    order.assign(states);
     Ok(Some(Orbitals {
         basis: None,
         core_electrons: Vec::new(),

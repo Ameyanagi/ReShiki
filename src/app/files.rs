@@ -542,6 +542,9 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
 /// Read a calculation once, then choose a job or step when there is a choice.
 fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, String> {
     let name = super::import::name(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = reshiki::qcread::read_with_companions(path, contents).map_err(|e| e.to_string())?;
+    #[cfg(target_arch = "wasm32")]
     let file = reshiki::qcread::read(&name, contents).map_err(|e| e.to_string())?;
     let index = file.default_job().ok_or("The file has no geometry")?;
     let output = file.format.has_results();
@@ -560,6 +563,7 @@ pub(super) fn has_calculated_results(result: &reshiki::qcdata::CalcResult) -> bo
         || result.vibrations.is_some()
         || result.orbitals.is_some()
         || !result.charges.is_empty()
+        || !result.excited_states.is_empty()
 }
 
 /// Open a job at its result's geometry, or open an explicitly picked step.

@@ -271,6 +271,7 @@ fn file_data(file: &qcread::QcFile) -> Value {
             qcread::JobKind::Optimization => "optimization",
             qcread::JobKind::Frequencies => "frequencies",
             qcread::JobKind::Scan => "scan",
+            qcread::JobKind::ExcitedStates => "excited_states",
             qcread::JobKind::Other => "other",
         };
         let steps: Vec<_> = job.steps.iter().map(|step| json!({
