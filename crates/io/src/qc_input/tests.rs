@@ -143,6 +143,7 @@ fn result(frame: &Frame) -> CalcResult {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-412.3, 1600.0, 3700.0],
             ir_intensities_km_mol: vec![],

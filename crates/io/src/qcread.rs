@@ -468,6 +468,7 @@ impl Origin<'_> {
             dipole_e_bohr: None,
             bond_orders: Vec::new(),
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: None,
             thermo: None,
             trajectory: None,

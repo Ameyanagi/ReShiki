@@ -1396,6 +1396,7 @@ fn engine_candidate(
         dipole_e_bohr: None,
         bond_orders: Vec::new(),
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(qcdata::Vibrations {
             frequencies_cm1: report.frequencies_cm1.clone(),
             ir_intensities_km_mol: Vec::new(),

@@ -359,6 +359,7 @@ impl HessianData {
             dipole_e_bohr: None,
             bond_orders: Vec::new(),
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: self.frequencies.as_ref().map(|frequencies| Vibrations {
                 frequencies_cm1: frequencies.clone(),
                 ir_intensities_km_mol: Vec::new(),

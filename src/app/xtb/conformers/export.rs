@@ -255,6 +255,7 @@ mod tests {
             dipole_e_bohr: None,
             bond_orders: vec![],
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: None,
             thermo: None,
             trajectory: Some(path),

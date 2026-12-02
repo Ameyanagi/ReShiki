@@ -271,6 +271,7 @@ fn result(frame: &Frame, task: Task, full: bool) -> CalcResult {
             },
             beta: Beta::Restricted,
         }),
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: (0..modes).map(|i| 40. + i as f64 * 6.).collect(),
             ir_intensities_km_mol: random_values(modes, 0x1a_aa)
