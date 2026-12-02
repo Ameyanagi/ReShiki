@@ -3,6 +3,8 @@ use crate::{BasisSet, Beta, Error, Frame, IrcPath, OrbitalSet, Orbitals, Shell};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 
+mod character;
+pub use character::{AtomPopulation, OrbitalCharacter, PairPopulation, TrackPoint};
 mod overlap;
 mod tracking;
 pub use tracking::{CharacterTrack, Crossing, CrossingKind};
@@ -234,6 +236,25 @@ impl WalshDiagram {
             }
         }
         for track in &self.tracks {
+            if let Some(c) = &track.character {
+                let count = path.trajectory.numbers.len();
+                if c.atoms.is_empty()
+                    || c.atoms.len() > 3
+                    || c.atoms
+                        .iter()
+                        .any(|a| a.atom >= count || !a.population.is_finite())
+                    || c.pair.is_some_and(|p| {
+                        p.atoms[0] >= p.atoms[1] || p.atoms[1] >= count || !p.population.is_finite()
+                    })
+                    || !(0.0..=1.0).contains(&c.reacting_weight)
+                    || !c.energy_span_hartree.is_finite()
+                    || c.energy_span_hartree < 0.
+                    || !c.score_hartree.is_finite()
+                    || c.score_hartree < 0.
+                {
+                    return Err(invalid());
+                }
+            }
             if track.levels.len() != self.frames.len()
                 || (0..self.frames.len()).any(|i| self.spectrum(track, i).is_none())
             {
@@ -263,7 +284,13 @@ impl WalshDiagram {
             + self
                 .tracks
                 .iter()
-                .map(|t| size_of_val(t) + size_of_val(t.levels.as_slice()))
+                .map(|t| {
+                    size_of_val(t)
+                        + size_of_val(t.levels.as_slice())
+                        + t.character
+                            .as_ref()
+                            .map_or(0, |c| c.name.len() + size_of_val(c.atoms.as_slice()))
+                })
                 .sum::<usize>()
             + self
                 .frames

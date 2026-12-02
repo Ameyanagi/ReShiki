@@ -93,6 +93,32 @@ fn a_clean_exchange_between_samples_leaves_crossing_type_unresolved() {
 }
 
 #[test]
+fn unrestricted_channels_follow_independently_and_shared_spins_sum_occupations() {
+    let mut a = two_levels(0, [-1., 1.], [1., 0., 0., 1.]);
+    let mut b = two_levels(1, [-1., 1.], [0., -1., 1., 0.]);
+    for f in [&mut a, &mut b] {
+        f.channels[0].occupations = vec![1., 0.];
+        let mut beta = f.channels[0].clone();
+        beta.coefficients = vec![1., 0., 0., 1.];
+        f.channels.push(beta);
+    }
+    let mut d = WalshDiagram::new(vec![a, b]);
+    d.follow(|_| Some(vec![[0.; 3], [8., 0., 0.]]), || false)
+        .unwrap();
+    assert_eq!(d.tracks[0].levels, [0, 1]);
+    assert_eq!(d.tracks[2].levels, [0, 0]);
+    assert_eq!(d.point(&d.tracks[2], 1).unwrap().occupation, 1.);
+    for f in &mut d.frames {
+        f.channels.pop();
+        f.channels[0].shared_beta = vec![0.75, 0.25];
+    }
+    d.follow(|_| Some(vec![[0.; 3], [8., 0., 0.]]), || false)
+        .unwrap();
+    assert_eq!(d.point(&d.tracks[0], 0).unwrap().occupation, 1.75);
+    assert_eq!(d.point(&d.tracks[0], 1).unwrap().occupation, 0.25);
+}
+
+#[test]
 fn report_the_smallest_sampled_gap_in_a_numerically_degenerate_interval() {
     let frames = [0.1, 8e-8, 2e-8, 7e-8, 0.1]
         .into_iter()

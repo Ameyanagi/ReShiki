@@ -20,11 +20,18 @@ fn path(t: Trajectory, ts: usize) -> IrcPath {
     .unwrap()
 }
 
-fn calculate(path: &IrcPath) -> WalshDiagram {
+fn calculate(path: &IrcPath, changes: &[[usize; 2]]) -> WalshDiagram {
     let settings: XtbSettings =
         serde_json::from_value(serde_json::json!({"method":"gfn2_xtb"})).unwrap();
-    reshiki_xtb_jobs::walsh::calculate(executable(), path, &settings, &Cancel::default(), |_, _| {})
-        .unwrap()
+    reshiki_xtb_jobs::walsh::calculate(
+        executable(),
+        path,
+        &settings,
+        changes,
+        &Cancel::default(),
+        |_, _| {},
+    )
+    .unwrap()
 }
 
 #[test]
@@ -70,7 +77,7 @@ fn tridecane_path_orbital_storage() {
     }
     let path = path(trajectory, 15);
     let start = Instant::now();
-    let diagram = calculate(&path);
+    let diagram = calculate(&path, &[[0, 1]]);
     let elapsed = start.elapsed();
     let nao = diagram.frames[0].channels[0].energies_hartree.len();
     let heap = diagram.heap_bytes();
@@ -80,6 +87,84 @@ fn tridecane_path_orbital_storage() {
         "C13H28, {} samples, {nao} valence orbitals: {elapsed:?}, heap {heap}, full JSON {full}, light JSON {light} bytes",
         diagram.frames.len()
     );
+    let baseline_full = serde_json::to_vec_pretty(&path).unwrap().len();
+    let baseline_light = serde_json::to_vec_pretty(&path.light()).unwrap().len();
+    path.orbitals.publish(std::sync::Arc::new(diagram.clone()));
+    let full_path = serde_json::to_vec_pretty(&path).unwrap();
+    let light_path = serde_json::to_vec_pretty(&path.light()).unwrap();
+    for payload in [&light_path, &full_path] {
+        serde_json::from_slice::<IrcPath>(payload)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+    eprintln!(
+        "Full IRC JSON {} → {} bytes, light IRC JSON {} → {} bytes",
+        baseline_full,
+        full_path.len(),
+        baseline_light,
+        light_path.len()
+    );
     assert!(light < full / 2);
     assert!(!diagram.light().has_coefficients());
+}
+
+#[test]
+#[ignore = "real GFN2 worker on the captured Claisen IRC"]
+fn claisen_path_orbital_tracks() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../crates/qcdata/tests/fixtures/claisen-irc.json"
+    ))
+    .unwrap();
+    let mut t: Trajectory = serde_json::from_value(fixture["irc"].clone()).unwrap();
+    // This legacy fixture includes an extra relaxed minimum at each end.
+    let width = t.numbers.len() * 3;
+    let last = t.steps() - 1;
+    t.positions_angstrom = t.positions_angstrom[width..width * last].to_vec();
+    t.energies_hartree = t.energies_hartree[1..last].to_vec();
+    let path = path(t, fixture["ts_index"].as_u64().unwrap() as usize - 1);
+    let start = Instant::now();
+    // Allyl vinyl ether forms C1–C6 and breaks O3–C4.
+    let d = calculate(&path, &[[0, 5], [2, 3]]);
+    let mut tracks: Vec<_> = d.tracks.iter().collect();
+    tracks.sort_by(|a, b| {
+        b.character
+            .as_ref()
+            .unwrap()
+            .score_hartree
+            .total_cmp(&a.character.as_ref().unwrap().score_hartree)
+    });
+    eprintln!(
+        "Claisen: {} frames, {} tracks, {} sampled encounters, {:?}",
+        d.frames.len(),
+        tracks.len(),
+        d.crossings.len(),
+        start.elapsed()
+    );
+    for track in &tracks {
+        let c = track.character.as_ref().unwrap();
+        eprintln!(
+            "{}: span {:.5} Eh, weight {:.3}, score {:.5} Eh",
+            c.name, c.energy_span_hartree, c.reacting_weight, c.score_hartree
+        );
+    }
+    for pair in [[0, 5], [2, 3]] {
+        assert!(
+            tracks.iter().take(8).any(|t| t
+                .character
+                .as_ref()
+                .unwrap()
+                .pair
+                .is_some_and(|p| p.atoms == pair)),
+            "missing reacting pair {pair:?}"
+        );
+    }
+    assert_eq!(tracks.len(), 32);
+    assert_eq!(d.frames.len(), 30);
+    assert!(tracks[0].character.as_ref().unwrap().score_hartree > 0.);
+    for t in tracks {
+        for k in 0..d.frames.len() {
+            assert_eq!(d.point(t, k).unwrap().coefficients.unwrap().len(), 32);
+        }
+    }
 }
