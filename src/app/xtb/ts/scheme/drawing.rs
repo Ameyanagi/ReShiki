@@ -243,7 +243,7 @@ fn row(
         } else if position + 1 == path.order.len() {
             format!("Step {} · Product", step + 1)
         } else {
-            format!("I{}.{}", step + 1, position)
+            value.label(host, step, position)
         };
         let (atoms, right) = match minimum(host, &value.frame) {
             Ok(part) => {

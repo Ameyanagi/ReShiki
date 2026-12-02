@@ -80,6 +80,8 @@ pub(super) struct Request {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    drawings: scheme::run::Drawings,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
     retry: Option<Retry>,
 }
@@ -837,6 +839,8 @@ impl App {
                 context,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                drawings: scheme::run::Drawings::new(Arc::new(self.tab.doc.clone()), vec![]),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 images,
                 retry,

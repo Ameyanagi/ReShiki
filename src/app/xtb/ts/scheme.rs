@@ -766,7 +766,7 @@ impl App {
                 .work
                 .seed(&self.tab.doc, &state.plan, state.method, &effective);
             let events = state.work.start(
-                &state.plan,
+                (&state.plan, &self.tab.doc),
                 &effective,
                 state.method,
                 reviews.inputs,

@@ -46,6 +46,7 @@ fn result(frame: &Frame) -> Arc<CalcResult> {
 fn path(count: usize) -> DiscoveredPath {
     let minima: Vec<_> = (0..count)
         .map(|i| DiscoveredMinimum {
+            drawn: None,
             frame: water(i as f64 * 0.01),
             energy_hartree: -5. - i as f64 * 0.01,
             gibbs_correction_hartree: None,

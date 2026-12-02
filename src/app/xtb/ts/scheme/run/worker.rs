@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(in crate::app::xtb::ts) mod drawn;
+
 pub(super) struct Request {
+    pub(super) drawing: Arc<Document>,
     pub plan: Plan,
     pub options: Vec<StepOptions>,
     pub method: XtbMethod,
@@ -101,6 +104,7 @@ struct SpeciesJob<'a> {
 }
 
 struct TransitionJob<'a> {
+    drawings: Drawings,
     input: &'a TsInput,
     optimized: Option<Launch>,
     arrow: u64,
@@ -473,6 +477,10 @@ fn calculate(
                 emit(EventKind::Progress(progress.clone()));
                 let result = backend.transition(
                     TransitionJob {
+                        drawings: Drawings::new(
+                            request.drawing.clone(),
+                            minima.values.values().cloned().collect(),
+                        ),
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,
@@ -814,6 +822,7 @@ impl Backend for Native {
         progress: &mut dyn FnMut(job::Event),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
+            drawings,
             input,
             optimized,
             arrow,
@@ -850,6 +859,7 @@ impl Backend for Native {
             endpoint_complex: Some(input.plan.shape != (1, 1)),
         };
         let request = transition::Request {
+            drawings,
             method,
             arrow,
             free_energy: free,
@@ -911,20 +921,24 @@ impl DiscoveredPath {
                 .minima
                 .iter()
                 .zip(&path.minimum_gibbs_corrections_hartree)
-                .map(|(minimum, &gibbs_correction_hartree)| DiscoveredMinimum {
-                    frame: Arc::new(Frame {
-                        positions_angstrom: minimum
-                            .positions
-                            .as_chunks::<3>()
-                            .0
-                            .iter()
-                            .map(|xyz| xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR))
-                            .collect(),
-                        ..template.clone()
-                    }),
-                    energy_hartree: minimum.energy,
-                    gibbs_correction_hartree,
-                })
+                .enumerate()
+                .map(
+                    |(id, (minimum, &gibbs_correction_hartree))| DiscoveredMinimum {
+                        drawn: path.drawn.get(&id).cloned(),
+                        frame: Arc::new(Frame {
+                            positions_angstrom: minimum
+                                .positions
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .map(|xyz| xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR))
+                                .collect(),
+                            ..template.clone()
+                        }),
+                        energy_hartree: minimum.energy,
+                        gibbs_correction_hartree,
+                    },
+                )
                 .collect(),
             order: path.order.clone(),
             segments: path

@@ -82,6 +82,7 @@ fn connected(a: &Minimum, b: &Minimum) -> TsReport {
 
 #[derive(Default)]
 struct Mock {
+    drawn: Vec<DrawnReference>,
     searches: Vec<(f64, f64)>,
     relaxations: Vec<f64>,
     reports: VecDeque<TsReport>,
@@ -100,6 +101,13 @@ struct Mock {
 impl Backend for Mock {
     type Verification = usize;
 
+    fn drawn_count(&self) -> usize {
+        self.drawn.len()
+    }
+
+    fn drawn_reference(&mut self, index: usize) -> Result<Option<DrawnReference>, TsError> {
+        Ok(self.drawn.get(index).cloned())
+    }
     fn canonicalize(&mut self, seed: &Minimum) -> Result<Option<Minimum>, TsError> {
         self.normalizations.push(coordinate(seed));
         Ok((!self.normalization_unresolved).then(|| {
@@ -1120,4 +1128,104 @@ fn resolving_a_later_reference_cannot_change_an_already_verified_edge() {
             .iter()
             .any(|text| text.contains("already linked minimum"))
     );
+}
+
+#[test]
+fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
+    let start = point(0., 0.);
+    let end = point(2., -2.);
+    let intermediate = point(1., -1.);
+    let mut drawn = intermediate.clone();
+    for xyz in drawn.positions.as_chunks_mut::<3>().0 {
+        xyz[1] += 3.;
+    }
+    let initial = candidate(
+        start.clone(),
+        end.clone(),
+        vec![start.clone(), point(0.5, 10.), end.clone()],
+        Some([start, intermediate.clone()]),
+    );
+    let mut engine = Mock {
+        reports: [connected(&drawn, &end)].into(),
+        drawn: vec![DrawnReference {
+            minimum: drawn.clone(),
+            isotopes: vec![],
+        }],
+        ..Default::default()
+    };
+    let found = discover(&NUMBERS, (initial, 0), &Options::default(), &mut engine).unwrap();
+    assert_eq!(found.order, [0, 2, 1]);
+    assert!(found.complete());
+    assert_eq!(found.minima.len(), 3);
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0)]));
+    assert_eq!(
+        found.minima[2], drawn,
+        "the follow-up should use the matched drawn minimum"
+    );
+}
+
+#[test]
+fn exhausted_drawn_reference_budget_preserves_the_verified_irc_leg() {
+    let [start, middle, end] = [point(0., 0.), point(1., -1.), point(2., -2.)];
+    let initial = candidate(
+        start.clone(),
+        end.clone(),
+        vec![start.clone(), point(0.5, 10.), end],
+        Some([start, middle.clone()]),
+    );
+    let mut engine = Mock {
+        drawn: vec![DrawnReference {
+            minimum: middle,
+            isotopes: vec![],
+        }],
+        ..Default::default()
+    };
+    let options = Options {
+        max_searches: 1,
+        max_relaxations: 4,
+        ..Default::default()
+    };
+    let found = discover(&NUMBERS, (initial, 0), &options, &mut engine).unwrap();
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(found.order, [0, 2, 1]);
+    assert!(found.drawn.is_empty());
+    assert_eq!(found.gaps.len(), 1);
+    assert!(
+        found
+            .diagnostics
+            .iter()
+            .any(|s| s.contains("relaxation limit"))
+    );
+}
+
+#[test]
+fn strict_drawn_identity_handles_permutation_but_preserves_isotopes_and_handedness() {
+    let numbers = [6, 1, 1, 1, 8];
+    let observed = Minimum {
+        energy: -5.,
+        positions: vec![
+            0., 0., 0., 2., 0., 0., 0., 1.8, 0., 0., 0., 1.7, -2., -1.6, -1.,
+        ],
+    };
+    let mut source = DrawnReference {
+        minimum: observed.clone(),
+        isotopes: vec![],
+    };
+    let permutation = [0, 3, 1, 2, 4];
+    source.minimum.positions = permutation
+        .iter()
+        .flat_map(|i| &observed.positions[3 * i..3 * i + 3])
+        .copied()
+        .collect();
+    assert_eq!(
+        drawn::matched(&numbers, &observed, &source).unwrap(),
+        observed
+    );
+    source.isotopes = vec![0, 2, 0, 0, 0];
+    assert!(drawn::matched(&numbers, &observed, &source).is_none());
+    source.isotopes.clear();
+    for xyz in source.minimum.positions.as_chunks_mut::<3>().0 {
+        xyz[0] *= -1.;
+    }
+    assert!(drawn::matched(&numbers, &observed, &source).is_none());
 }

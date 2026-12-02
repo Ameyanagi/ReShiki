@@ -11,7 +11,8 @@ mod chemistry;
 #[cfg(test)]
 mod tests;
 
-use chemistry::{Composition, molecule};
+use chemistry::Composition;
+pub(in crate::app::xtb::ts::scheme) use chemistry::molecule;
 
 #[derive(Clone, Debug)]
 pub(in crate::app::xtb::ts) struct Species {

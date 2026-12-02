@@ -398,3 +398,118 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
         );
     }
 }
+
+#[test]
+fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_path() {
+    use crate::app::xtb::ts::scheme::run::DrawnSpecies;
+    let (mut doc, arrow) = card::tests::claisen();
+    let atoms = doc.reactions[0].products[0].atoms.clone();
+    let copy = reshiki::editing::selection(&doc, &atoms);
+    let resting: Vec<_> = reshiki::editing::append_preserving_layout(
+        &mut doc,
+        &copy,
+        reshiki::document::Point::new(0., 240.),
+    )
+    .into_iter()
+    .filter(|&id| doc.atom(id).is_some())
+    .collect();
+    let source = DrawnSpecies {
+        baseline: reshiki::science::baseline(&doc, &resting),
+        atoms: resting,
+        label: "Resting state".into(),
+    };
+    let mut app = reaction_app(doc, arrow);
+    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    finish_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let launch = run.launch.as_ref().unwrap();
+    let local = connected_report(launch);
+    let mut report = Arc::unwrap_or_clone(example_report(launch));
+    report.frames[2].positions_angstrom[0][2] += 0.5;
+    report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
+    report.extras.connects = false;
+    let summary = "1 verified step · unresolved gap: discovery cancelled";
+    report
+        .extras
+        .diagnostics
+        .push((view::DISCOVERED_PATH.into(), summary.into()));
+    report.result.status = Status::NotConverged {
+        reason: summary.into(),
+    };
+    let minima = [
+        (&report.frames[1], -5.),
+        (&report.frames[2], -5.02),
+        (&local.frames[2], -5.01),
+    ]
+    .map(|(frame, energy)| reshiki_optimize::ts::Minimum {
+        positions: job::bohr(&frame.positions_angstrom),
+        energy,
+    })
+    .to_vec();
+    report.discovered = Some(job::Discovered {
+        minima,
+        minimum_gibbs_corrections_hartree: vec![None; 3],
+        drawn: [(2, source)].into(),
+        order: vec![0, 2, 1],
+        edges: vec![job::DiscoveredEdge {
+            reactant: 0,
+            product: 2,
+            report: Arc::new(local),
+        }],
+        gaps: vec![job::DiscoveredGap {
+            reactant: 2,
+            product: 1,
+            reason: "discovery cancelled".into(),
+        }],
+        diagnostics: vec![],
+    });
+    let before = app.tab.doc.clone();
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Discovery("Following the path · search 2".into()),
+        ),
+    );
+    assert!(app.status.contains("search 2"));
+    send(&mut app, XtbAction::Cancel);
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
+    );
+    assert!(app.status.contains(summary), "{}", app.status);
+    assert_eq!(app.tab.doc.atoms, before.atoms);
+    assert_eq!(app.tab.doc.arrows, before.arrows);
+    assert_eq!(app.tab.doc.graphics, before.graphics);
+    assert!(!app.xtb_scheme_selected());
+    let card::ArrowResult::Found(result) = app.xtb_ts_card_result(arrow) else {
+        panic!("missing arrow result")
+    };
+    assert!(app.xtb_single_path_for(result));
+    let path = app.xtb_scheme_profile().unwrap();
+    assert_eq!(path.states[2].label, "Resting state");
+    assert!(!path.steps[0].unresolved && path.steps[1].unresolved);
+    assert_eq!(
+        app.tab.doc.science.results.len(),
+        2,
+        "local and arrow evidence"
+    );
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    assert_eq!(app.tab.doc.graphics.len(), before.graphics.len() + 1);
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .last()
+            .unwrap()
+            .energy_profile
+            .as_deref()
+            .unwrap()
+            .states,
+        path.states
+    );
+}

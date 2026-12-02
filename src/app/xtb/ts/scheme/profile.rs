@@ -75,7 +75,7 @@ pub(super) fn build(
                 } else {
                     let mut intermediate = profile::state(
                         Kind::Intermediate,
-                        format!("I{}.{}", index + 1, leg + 1),
+                        minimum.label(doc, index, leg + 1),
                         (minimum.energy_hartree
                             + if gibbs {
                                 minimum.gibbs_correction_hartree?

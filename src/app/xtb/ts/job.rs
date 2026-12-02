@@ -31,6 +31,8 @@ use std::{
 
 mod discovery;
 pub(super) use discovery::Discovered;
+#[cfg(test)]
+pub(super) use discovery::{DiscoveredEdge, DiscoveredGap};
 
 const THERMO_TEMPERATURE_K: f64 = 298.15;
 
@@ -621,7 +623,7 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
 /// The start geometry must still have the drawn bonds: an earlier
 /// optimization can open a strained ring while the drawing stays the same,
 /// and the search would then follow a different reaction.
-fn check_drawn_bonds(launch: &Launch, drawn: &[(u64, u64)]) -> Result<(), Failure> {
+pub(super) fn check_drawn_bonds(launch: &Launch, drawn: &[(u64, u64)]) -> Result<(), Failure> {
     let index = |id: u64| launch.atoms.iter().position(|&atom| atom == Some(id));
     let want: BTreeSet<_> = drawn
         .iter()

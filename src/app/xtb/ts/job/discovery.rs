@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 #[derive(Clone, Debug)]
 pub(in crate::app::xtb::ts) struct Discovered {
+    pub drawn: std::collections::BTreeMap<usize, super::super::scheme::run::DrawnSpecies>,
     pub minima: Vec<ts::Minimum>,
     pub minimum_gibbs_corrections_hartree: Vec<Option<f64>>,
     pub order: Vec<usize>,
@@ -93,6 +94,7 @@ pub(super) fn complete_scheme(
     };
     let mut original = complete(report.clone(), initial.clone(), changes)?;
     let mut backend = Native {
+        references: super::super::scheme::run::References::new(&request.drawings),
         workers,
         frame: &launch.frame,
         numbers: &launch.frame.numbers,
@@ -219,7 +221,15 @@ pub(super) fn complete_scheme(
         }
     }
     add_diagnostics(&mut original, &diagnostics);
+    let drawn = found
+        .drawn
+        .into_iter()
+        .filter_map(|(node, index)| {
+            Some((node, backend.references.identity(index, &launch.frame)?))
+        })
+        .collect();
     original.discovered = Some(Discovered {
+        drawn,
         minima: found.minima,
         minimum_gibbs_corrections_hartree,
         order: found.order,
@@ -325,6 +335,7 @@ fn local_changes(numbers: &[u8], report: &TsReport) -> Result<Changes, Failure> 
 }
 
 struct Native<'a> {
+    references: super::super::scheme::run::References<'a>,
     workers: &'a mut [Worker],
     frame: &'a Frame,
     numbers: &'a [u8],
@@ -345,6 +356,30 @@ struct MinimumCheck {
 
 impl discovery::Backend for Native<'_> {
     type Verification = Analysis;
+
+    fn drawn_count(&self) -> usize {
+        self.references.count(self.frame)
+    }
+
+    fn drawn_reference(
+        &mut self,
+        index: usize,
+    ) -> Result<Option<discovery::DrawnReference>, ts::TsError> {
+        self.references
+            .minimum(index, self.frame, self.method, self.cancel)
+    }
+
+    fn reordered_reference(&mut self, source: &ts::Minimum, mapped: &ts::Minimum) {
+        if source.positions != mapped.positions
+            && let Some((_, correction)) = self
+                .minimum_thermo
+                .iter()
+                .find(|(positions, _)| positions == &source.positions)
+        {
+            self.minimum_thermo
+                .push((mapped.positions.clone(), *correction));
+        }
+    }
 
     fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
         let outcome = self.minimize(seed, &Options::default())?;

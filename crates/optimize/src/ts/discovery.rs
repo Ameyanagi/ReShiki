@@ -50,6 +50,16 @@ pub enum Event {
     Finished,
 }
 
+/// A drawn species optimized at the search method. Its element and isotope
+/// sequence agrees with the search, but equivalent atoms can have another order.
+#[derive(Clone)]
+pub struct DrawnReference {
+    pub minimum: Minimum,
+    pub isotopes: Vec<u16>,
+}
+
+mod drawn;
+
 /// Work supplied by the caller, using one consistent method and atom map.
 pub trait Backend {
     type Verification;
@@ -73,6 +83,18 @@ pub trait Backend {
         reactant: &Minimum,
         product: &Minimum,
     ) -> Result<(TsReport, Self::Verification), TsError>;
+
+    fn drawn_count(&self) -> usize {
+        0
+    }
+
+    fn drawn_reference(&mut self, _index: usize) -> Result<Option<DrawnReference>, TsError> {
+        Ok(None)
+    }
+
+    /// The two geometries differ only by a permutation of identical nuclei.
+    /// Backends can reuse properties evaluated in the original order.
+    fn reordered_reference(&mut self, _source: &Minimum, _mapped: &Minimum) {}
 
     fn on_event(&mut self, _event: Event) -> ControlFlow<()> {
         ControlFlow::Continue(())
@@ -115,6 +137,8 @@ pub struct Report<T> {
     pub error: Option<TsError>,
     /// Stable IDs into this list are used throughout the report.
     pub minima: Vec<Minimum>,
+    /// Route node to the matching species in the caller's drawing.
+    pub drawn: BTreeMap<usize, usize>,
     /// Ordered route, starting at minimum 0 and ending at minimum 1.
     pub order: Vec<usize>,
     /// Verified elementary edges, in route order.
@@ -365,6 +389,7 @@ struct Planner<'a, T> {
     relaxations: usize,
     /// Certified same-basin representations are cached; linked minima never move.
     canonical: BTreeMap<usize, Option<Minimum>>,
+    references: BTreeMap<usize, Option<DrawnReference>>,
 }
 
 impl<T> Planner<'_, T> {
@@ -507,6 +532,62 @@ impl<T> Planner<'_, T> {
         Some(matched)
     }
 
+    /// Resolve drawing identities only after the observed structure has passed
+    /// the same minimum checks as a new intermediate. Cache both successful
+    /// and unavailable reference optimizations across the searches for this arrow.
+    fn drawn_match(
+        &mut self,
+        observed: &Minimum,
+        backend: &mut impl Backend<Verification = T>,
+    ) -> Option<(usize, Minimum)> {
+        for index in 0..backend.drawn_count() {
+            if !self.references.contains_key(&index) {
+                if !self.relaxation_event(None, backend) {
+                    return None;
+                }
+                let reference = match backend.drawn_reference(index) {
+                    Ok(Some(mut reference)) => {
+                        if let Err(error) = validate_minimum(self.numbers, &reference.minimum) {
+                            self.fail(error);
+                            return None;
+                        }
+                        self.canonicalize(&reference.minimum, None, backend)
+                            .map(|minimum| {
+                                reference.minimum = minimum;
+                                reference
+                            })
+                    }
+                    Ok(None) => None,
+                    Err(TsError::Cancelled) => {
+                        self.result.cancelled = true;
+                        return None;
+                    }
+                    Err(error @ TsError::Scf(_)) => {
+                        self.result
+                            .diagnostics
+                            .push(format!("Drawn minimum: {error}"));
+                        None
+                    }
+                    Err(error) => {
+                        self.fail(error);
+                        return None;
+                    }
+                };
+                if self.result.cancelled || self.result.error.is_some() {
+                    return None;
+                }
+                self.references.insert(index, reference);
+            }
+            if let Some(Some(reference)) = self.references.get(&index)
+                && let Some(mapped) = drawn::matched(self.numbers, observed, reference)
+            {
+                backend.reordered_reference(&reference.minimum, &mapped);
+                return Some((index, mapped));
+            }
+        }
+        None
+    }
+
     fn minimum(
         &mut self,
         seed: &Minimum,
@@ -608,6 +689,25 @@ impl<T> Planner<'_, T> {
             return None;
         }
         let id = self.result.minima.len();
+        let resolved = canonical.as_ref().unwrap_or(&minimum);
+        // Drawing identity is optional. A spent budget or cancellation during
+        // that comparison does not invalidate the already verified IRC minimum.
+        if let Some((index, reference)) = self.drawn_match(resolved, backend) {
+            if let Some((&known, _)) = self.result.drawn.iter().find(|(_, drawn)| **drawn == index)
+            {
+                // The strict comparison above uses this drawn species' atom permutation.
+                // A different mapped route identity must retain its own verified edges.
+                if same_minimum(self.numbers, &self.result.minima[known], &reference) {
+                    return Some(known);
+                }
+                self.result.diagnostics.push("A drawn minimum was reached with a different atom correspondence; the connection is unresolved".into());
+                return None;
+            }
+            self.result.drawn.insert(id, index);
+            self.canonical.insert(id, Some(reference.clone()));
+            self.result.minima.push(reference);
+            return Some(id);
+        }
         self.result.minima.push(minimum);
         if let Some(normalized) = canonical {
             self.canonical.insert(id, Some(normalized));
@@ -805,6 +905,7 @@ pub fn discover<T>(
             error: None,
             minima: vec![initial.0.reactant.clone(), initial.0.product.clone()],
             order: vec![0, 1],
+            drawn: BTreeMap::new(),
             edges: Vec::new(),
             gaps: Vec::new(),
             attempts: Vec::new(),
@@ -812,6 +913,7 @@ pub fn discover<T>(
         },
         relaxations: 0,
         canonical: BTreeMap::new(),
+        references: BTreeMap::new(),
     };
     let mut tried = BTreeMap::new();
     let mut searches = 1;

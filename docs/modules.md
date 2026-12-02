@@ -262,7 +262,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
 - `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, never a document shortcut.
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
-- `src/app/xtb/ts/job/discovery.rs`: Scheme-only discovery on the geometries evaluated by the native TS search.
+- `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
@@ -277,6 +277,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
+- `src/app/xtb/ts/scheme/run/worker/drawn.rs`: Optimize compatible drawn structures only when an unexpected minimum needs a name and a connection.
 - `src/app/xtb/ts/scheme/store.rs`: Attach finished calculations to their drawn molecules.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
@@ -1088,6 +1089,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/optimizer/trust.rs`: Trust-region acceptance and radius adjustment shared by both RFO coordinate models.
 - `crates/optimize/src/ts.rs`: Transition-state searches on mapped Cartesian geometries in atomic units.
 - `crates/optimize/src/ts/discovery.rs`: Bounded discovery of elementary steps from an actual mapped NEB profile.
+- `crates/optimize/src/ts/discovery/drawn.rs`: Reorder a normalized drawn minimum into the atom order of an IRC end.
 - `crates/optimize/src/ts/endpoint.rs`: Distance-restrained endpoint construction and covalent connectivity.
 - `crates/optimize/src/ts/idpp.rs`: Image-dependent pair-potential interpolation
 - `crates/optimize/src/ts/irc.rs`: Mass-weighted steepest descent on a local quadratic surface (Page & McIver, J.

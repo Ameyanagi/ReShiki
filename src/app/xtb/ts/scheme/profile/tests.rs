@@ -895,6 +895,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
     saddle.status = reshiki::qcdata::Status::Converged;
     saddle.energy_hartree = Some(origin + 7.0 / KCAL_PER_HARTREE);
     let node = |relative| DiscoveredMinimum {
+        drawn: None,
         frame: Arc::clone(&minimum.frame),
         energy_hartree: origin + relative / KCAL_PER_HARTREE,
         gibbs_correction_hartree: None,

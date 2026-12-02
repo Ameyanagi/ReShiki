@@ -531,14 +531,14 @@ impl App {
                     );
                 }
                 if let Some(path) = &value.discovered {
-                    let label = |node| {
+                    let label = |node: usize| {
                         let position = path.order.iter().position(|id| *id == node)?;
                         Some(if position == 0 {
                             "Reactant".to_owned()
                         } else if position + 1 == path.order.len() {
                             "Product".to_owned()
                         } else {
-                            format!("I{}.{position}", index + 1)
+                            path.minima.get(node)?.label(&self.tab.doc, index, position)
                         })
                     };
                     for pair in path.order.array_windows::<2>() {

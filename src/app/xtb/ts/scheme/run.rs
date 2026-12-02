@@ -19,6 +19,8 @@ static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
 mod worker;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki_xtb_worker::client::Cancel;
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+pub(in crate::app::xtb::ts) use worker::drawn::{Drawings, References};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct StepOptions {
@@ -101,15 +103,35 @@ pub(in crate::app) struct SpeciesValue {
     pub launch: Option<reshiki::science::Launch>,
 }
 
+/// An existing drawing was independently matched to this calculated minimum.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct DrawnSpecies {
+    pub atoms: Vec<u64>,
+    pub label: String,
+    pub baseline: String,
+}
+
 /// All frames and energies use this arrow's atom map, charge, spin and method.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct DiscoveredMinimum {
+    pub drawn: Option<DrawnSpecies>,
     pub frame: Arc<Frame>,
     pub energy_hartree: f64,
     pub gibbs_correction_hartree: Option<f64>,
 }
 
 impl DiscoveredMinimum {
+    pub(super) fn label(&self, doc: &Document, step: usize, position: usize) -> String {
+        if let Some(source) = &self.drawn
+            && reshiki::science::baseline(doc, &source.atoms) == source.baseline
+        {
+            return crate::app::xtb::ts::card::compound_label(doc, &source.atoms)
+                .or_else(|| crate::app::xtb::ts::card::molecule_name(doc, &source.atoms))
+                .unwrap_or(&source.label)
+                .to_owned();
+        }
+        format!("I{}.{position}", step + 1)
+    }
     pub(super) fn energy(&self, gibbs: bool) -> Option<f64> {
         Some(
             self.energy_hartree
@@ -462,7 +484,7 @@ impl State {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub fn start(
         &mut self,
-        plan: &Plan,
+        (plan, drawing): (&Plan, &Document),
         options: &[StepOptions],
         method: XtbMethod,
         inputs: Vec<Result<Option<TsInput>, String>>,
@@ -501,6 +523,7 @@ impl State {
         worker::start(
             worker::Request {
                 plan: plan.clone(),
+                drawing: Arc::new(drawing.clone()),
                 options: options.to_vec(),
                 method,
                 inputs,
