@@ -485,6 +485,13 @@ impl App {
         } else if self.xtb_live_ts().is_some() {
             iced::time::every(std::time::Duration::from_millis(100))
                 .map(|_| Message::Xtb(super::Action::Ts(super::ts::Action::Tick)))
+        } else if self.tab.xtb.path_surfaces.settling() {
+            // Without further input, the resting frame still gets its full-detail orbital.
+            iced::time::every(super::ts::orbital_diagram::surfaces::SETTLE).map(|_| {
+                Message::Xtb(super::Action::Ts(super::ts::Action::OrbitalDiagram(
+                    super::ts::orbital_diagram::Action::Settle,
+                )))
+            })
         } else {
             iced::Subscription::none()
         }

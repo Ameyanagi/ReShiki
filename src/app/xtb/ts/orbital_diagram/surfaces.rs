@@ -10,6 +10,10 @@ use reshiki::qcdata::{Frame, Spin, walsh::WalshDiagram};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// A frame that stays this long counts as resting and gets the full-detail surface.
+pub(crate) const SETTLE: Duration = Duration::from_millis(150);
 
 /// Finished meshes, compared by identity.
 #[derive(Clone)]
@@ -35,6 +39,10 @@ pub(in crate::app::xtb) struct Surfaces {
     building: Option<String>,
     /// The playback frame at the last sync, to tell a moving preview from a resting one.
     frame: Option<usize>,
+    /// When that frame last changed.
+    pub(super) moved_at: Option<Instant>,
+    /// The playback model draws the coarse mesh until the path rests.
+    coarse: bool,
     failed: Vec<String>,
     thumbnails: Option<(Identity, [String; 3], Rc<[Thumbnail; 3]>)>,
 }
@@ -94,6 +102,11 @@ fn order(plot: &Plot, current: usize) -> Vec<usize> {
 }
 
 impl Surfaces {
+    /// A paused path still shows the coarse surface: the settle timer runs.
+    pub(in crate::app::xtb) fn settling(&self) -> bool {
+        self.coarse
+    }
+
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn path_surfaces_building(&self) -> Option<&String> {
         self.building.as_ref()
@@ -189,6 +202,7 @@ impl App {
                 model.surface = None;
                 model.turning = false;
             }
+            self.tab.xtb.path_surfaces.coarse = false;
             return Task::none();
         };
         let identity = Identity {
@@ -222,11 +236,16 @@ impl App {
                     .total_cmp(&(plot.coordinate(b) - cursor).abs())
             });
         // A moving preview draws the coarse turning mesh (about 3.5 ms a frame for
-        // the Claisen HOMO, against about 96 ms for the fine one). The next message
-        // at a resting frame draws the fine mesh.
+        // the Claisen HOMO, against about 96 ms for the fine one). After SETTLE at
+        // one frame, the settle timer's message brings in the fine mesh.
         let frame = self.xtb_irc_frame();
-        let moving = self.xtb_irc_playing()
-            || std::mem::replace(&mut self.tab.xtb.path_surfaces.frame, frame) != frame;
+        let playing = self.xtb_irc_playing();
+        let surfaces = &mut self.tab.xtb.path_surfaces;
+        if std::mem::replace(&mut surfaces.frame, frame) != frame {
+            surfaces.moved_at = Some(Instant::now());
+        }
+        let moving = playing || surfaces.moved_at.is_some_and(|t| t.elapsed() < SETTLE);
+        let mut coarse = false;
         if let Some(key) = keys.get(built.unwrap_or(current)) {
             let shown = figure(key, appearance);
             if let Some(model) = self.xtb_irc_model_mut() {
@@ -234,8 +253,10 @@ impl App {
                     model.surface = Some(shown);
                 }
                 model.turning = moving;
+                coarse = moving;
             }
         }
+        self.tab.xtb.path_surfaces.coarse = coarse;
         let samples = [0, plot.ts, plot.samples() - 1];
         if let Some(ends) = samples
             .iter()

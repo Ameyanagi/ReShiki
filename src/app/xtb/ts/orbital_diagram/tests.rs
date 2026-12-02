@@ -837,11 +837,18 @@ fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
     built(&mut app, 2);
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(2))));
     assert_eq!(path_surface(&mut app), Some(keys[2].clone()));
-    // A step draws the coarse mesh; the next message at rest draws the fine one.
+    // A step draws the coarse mesh and starts the settle timer. Other messages
+    // within the settle time keep it coarse; the timer's tick after it rests
+    // brings in the fine mesh without any other input.
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(1))));
     assert!(app.xtb_irc_model_mut().unwrap().turning);
+    assert!(app.tab.xtb.path_surfaces.settling());
     act(&mut app, Action::Range(None));
+    assert!(app.xtb_irc_model_mut().unwrap().turning);
+    app.tab.xtb.path_surfaces.moved_at = Some(std::time::Instant::now() - surfaces::SETTLE * 2);
+    act(&mut app, Action::Settle);
     assert!(!app.xtb_irc_model_mut().unwrap().turning);
+    assert!(!app.tab.xtb.path_surfaces.settling());
     let plot = chart(&app, &result).plot;
     assert!(
         app.tab

@@ -43,6 +43,8 @@ pub(crate) enum Action {
     Unpin,
     Place,
     Export(&'static str),
+    /// The settle timer: the sync after it draws a resting frame in full detail.
+    Settle,
     /// A path orbital's meshes finished building, or could not be built.
     Surface(String, Result<surfaces::Built, String>),
 }
@@ -912,9 +914,13 @@ impl App {
     }
 
     pub(super) fn xtb_orbital_diagram_action(&mut self, action: Action) -> Task {
-        if let Action::Surface(key, built) = action {
-            self.xtb_path_surface_built(key, built);
-            return iced::Task::none();
+        match action {
+            Action::Surface(key, built) => {
+                self.xtb_path_surface_built(key, built);
+                return iced::Task::none();
+            }
+            Action::Settle => return iced::Task::none(),
+            _ => {}
         }
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
@@ -949,7 +955,7 @@ impl App {
                 // The path timeline keeps arrow keys while focused: hand them back.
                 return crate::app::focus_drawing();
             }
-            Action::Surface(..) => {}
+            Action::Surface(..) | Action::Settle => {}
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 return self.xtb_export_orbital_diagram(&result, &plot, &view, format);
