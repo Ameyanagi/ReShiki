@@ -22,7 +22,9 @@ Right-click the arrow ▸ **Calculate (xTB)**, or press ⌘K and type "barrier",
 
 ReShiki needs to know which atom becomes which. It uses the drawing's atom map, or maps the atoms itself. Before the first barrier run of a reaction, a review sheet shows the map: a numbered chip on each mapped atom, the bonds formed and broken, and the charge and multiplicity of each species. A rerun with a map already run from the sheet starts at once until the file is reopened, and a map you pinned in full skips the sheet. Scheme steps open it only when the map is uncertain or hydrogens move. A single reaction whose map has no bond changes also opens the sheet: pin a pair to set the reaction, or choose **Run energy only** for the reaction energy alone, for example for an E/Z isomerization. A rerun of that map runs the energy again without the sheet.
 
-If a pair is wrong, click the reactant atom, then the product atom it becomes. The pair is pinned (a green chip) and the rest is mapped again around it. Click a pinned chip to unpin it. Choose **Run** to apply the map as one Undo step and start the search, **Cancel** to leave the drawing unchanged, or **Edit map…** to set every number in the **Atom maps** panel.
+If a pair is wrong, click the reactant atom, then the product atom it becomes. The pair is pinned (a green chip) and the rest is mapped again around it. Click a pinned chip to unpin it.
+
+Hydrogens that move get a small **H** chip by the atom they leave, with a curved arrow to the atom that gets them, and a line such as "H moves: C2 → O3" (or "H₂ → C1 + O2" for added H₂). Equivalent hydrogens, such as the three of a CH₃ or the two of H₂, share one chip. When two different transfers fit about equally well, the chips turn amber and **Run** waits for you: click the H chip, then the atom that should get it. The transfer is pinned (green) and the other hydrogens follow; click a pinned H chip to unpin it. Choose **Run** to apply the map as one Undo step and start the search, **Cancel** to leave the drawing unchanged, or **Edit map…** to set every number in the **Atom maps** panel.
 
 <Screenshot
   src="/manual/ts-map-review.webp"

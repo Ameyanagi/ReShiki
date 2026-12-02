@@ -96,6 +96,48 @@ fn chip_rect(atom: Point, number: u32) -> Rectangle {
     )
 }
 
+/// How a moving-hydrogen chip and its arrows are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HydrogenTone {
+    /// Chosen by least motion.
+    Automatic,
+    Pinned,
+    /// Another, different choice fits about as well; the user picks.
+    Ambiguous,
+}
+
+/// Hydrogens that move, as one chip by the atoms they leave and a curved
+/// arrow to each atom that gets one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HydrogenChip {
+    /// The atoms the hydrogens leave; none when they come from H₂ not drawn here.
+    pub from: Vec<u64>,
+    /// Each atom that gets a hydrogen, and how its arrow is drawn.
+    pub to: Vec<(u64, HydrogenTone)>,
+    pub label: String,
+    pub tone: HydrogenTone,
+    /// The donor atom a click picks; `None` for H₂, whose two H are alike.
+    pub pick: Option<u64>,
+}
+
+const HYDROGEN_OFFSET: iced::Vector = iced::Vector::new(-10., 12.);
+const AMBER: Color = Color::from_rgb8(184, 116, 0);
+
+fn hydrogen_rect(center: Point, label: &str) -> Rectangle {
+    let width = (label.chars().count() as f32 * 5.8 + 8.).max(14.);
+    Rectangle::new(
+        Point::new(center.x - width * 0.5, center.y - 7.),
+        iced::Size::new(width, 14.),
+    )
+}
+
+/// What a click in a pin picture lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Atom(u64),
+    Hydrogen(Option<u64>),
+}
+
 /// One reaction side whose atoms can be clicked to pin map pairs. The drawing
 /// carries no map numbers, so its cached geometry survives every pin change.
 /// Marks, chips and rings are cached separately and rebuilt only when they,
@@ -105,14 +147,22 @@ pub(crate) struct PinPicker<'a> {
     pub focus: Option<(World, World)>,
     pub marks: &'a [BondChangeMark],
     pub chips: &'a [MapChip],
+    pub hydrogens: &'a [HydrogenChip],
     /// Atoms ringed in the accent (a pending pick) or red (a refused pin).
     pub rings: &'a [(u64, bool)],
-    pub on_pick: Option<fn(u64) -> crate::app::Message>,
+    /// Messages for a clicked atom and a clicked hydrogen chip.
+    pub on_pick: Option<Picks>,
 }
+
+pub(crate) type Picks = (
+    fn(u64) -> crate::app::Message,
+    fn(Option<u64>) -> crate::app::Message,
+);
 
 type OverlayKey = (
     Vec<BondChangeMark>,
     Vec<MapChip>,
+    Vec<HydrogenChip>,
     Vec<(u64, bool)>,
     iced::Size,
 );
@@ -142,11 +192,39 @@ impl PinPicker<'_> {
         )
     }
 
-    /// The pointer inside a chip picks that chip's atom; otherwise the
-    /// nearest atom centre within reach. Ties go to the lower atom ID.
-    fn hit(&self, p: Point, bounds: Rectangle) -> Option<u64> {
+    /// Where a hydrogen chip sits: beside the atoms it leaves, or above
+    /// the atoms that get it when it comes from elsewhere.
+    fn hydrogen_center(
+        &self,
+        chip: &HydrogenChip,
+        screen: impl Fn(u64) -> Option<Point>,
+    ) -> Option<Point> {
+        let centroid = |ids: &mut dyn Iterator<Item = u64>| {
+            let (x, y, n) = ids
+                .filter_map(&screen)
+                .fold((0., 0., 0.), |(x, y, n), p| (x + p.x, y + p.y, n + 1.));
+            (n > 0.).then(|| Point::new(x / n, y / n))
+        };
+        centroid(&mut chip.from.iter().copied())
+            .map(|at| at + HYDROGEN_OFFSET)
+            .or_else(|| {
+                centroid(&mut chip.to.iter().map(|&(id, _)| id))
+                    .map(|at| at + iced::Vector::new(0., -24.))
+            })
+    }
+
+    /// The pointer inside a hydrogen chip picks it; inside a map chip, that
+    /// chip's atom; otherwise the nearest atom centre within reach. Ties go
+    /// to the lower atom ID.
+    fn hit(&self, p: Point, bounds: Rectangle) -> Option<Hit> {
         let camera = self.camera(bounds);
         let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        if let Some(chip) = self.hydrogens.iter().find(|chip| {
+            self.hydrogen_center(chip, screen)
+                .is_some_and(|at| hydrogen_rect(at, &chip.label).contains(p))
+        }) {
+            return Some(Hit::Hydrogen(chip.pick));
+        }
         let nearest = |hits: &mut dyn Iterator<Item = (u64, f32)>| {
             hits.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
                 .map(|(id, _)| id)
@@ -162,6 +240,7 @@ impl PinPicker<'_> {
                 (distance < 13.).then_some((atom.id, distance))
             }))
         })
+        .map(Hit::Atom)
     }
 
     fn overlay(&self, renderer: &Renderer, bounds: Rectangle, camera: Camera) -> Vec<Geometry> {
@@ -206,8 +285,92 @@ impl PinPicker<'_> {
                 ..Default::default()
             });
         }
+        for chip in self.hydrogens {
+            let Some(center) = self.hydrogen_center(chip, screen) else {
+                continue;
+            };
+            for &(atom, tone) in &chip.to {
+                if let Some(target) = screen(atom) {
+                    draw_hydrogen_arrow(&mut frame, center, target, hydrogen_ink(tone, muted));
+                }
+            }
+            let rect = hydrogen_rect(center, &chip.label);
+            let body = Path::rounded_rectangle(rect.position(), rect.size(), 7.0.into());
+            let (fill, edge, ink) = match chip.tone {
+                HydrogenTone::Pinned => {
+                    (super::overlay::ACCENT, super::overlay::ACCENT, Color::WHITE)
+                }
+                HydrogenTone::Ambiguous => (
+                    Color::from_rgb8(252, 233, 196),
+                    AMBER,
+                    Color::from_rgb8(112, 70, 0),
+                ),
+                HydrogenTone::Automatic => (Color::WHITE, muted, Color::from_rgb8(104, 110, 114)),
+            };
+            frame.fill(&body, fill);
+            frame.stroke(&body, Stroke::default().with_color(edge).with_width(1.));
+            frame.fill_text(canvas::Text {
+                content: chip.label.clone(),
+                position: rect.center(),
+                size: 9.5.into(),
+                color: ink,
+                align_x: iced::advanced::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
         frame.finish()
     }
+}
+
+fn hydrogen_ink(tone: HydrogenTone, muted: Color) -> Color {
+    match tone {
+        HydrogenTone::Automatic => muted,
+        HydrogenTone::Pinned => super::overlay::ACCENT,
+        HydrogenTone::Ambiguous => AMBER,
+    }
+}
+
+/// A curved arrow from a hydrogen chip to the atom that gets the hydrogen,
+/// stopping short of both.
+fn draw_hydrogen_arrow(frame: &mut layered::Frame, from: Point, to: Point, color: Color) {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 20. {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let start = Point::new(from.x + ux * 8., from.y + uy * 8.);
+    let end = Point::new(to.x - ux * 9., to.y - uy * 9.);
+    let bend = length * 0.25;
+    let control = Point::new(
+        (start.x + end.x) * 0.5 + uy * bend,
+        (start.y + end.y) * 0.5 - ux * bend,
+    );
+    let stroke = Stroke::default().with_color(color).with_width(1.4);
+    frame.stroke(
+        &Path::new(|path| {
+            path.move_to(start);
+            path.quadratic_curve_to(control, end);
+        }),
+        stroke,
+    );
+    let (hx, hy) = (end.x - control.x, end.y - control.y);
+    let h = (hx * hx + hy * hy).sqrt().max(1e-3);
+    let (hx, hy) = (hx / h, hy / h);
+    let head = Path::new(|path| {
+        path.move_to(end);
+        path.line_to(Point::new(
+            end.x - hx * 6. + hy * 3.,
+            end.y - hy * 6. - hx * 3.,
+        ));
+        path.line_to(Point::new(
+            end.x - hx * 6. - hy * 3.,
+            end.y - hy * 6. + hx * 3.,
+        ));
+        path.close();
+    });
+    frame.fill(&head, color);
 }
 
 impl canvas::Program<crate::app::Message> for PinPicker<'_> {
@@ -220,11 +383,14 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<crate::app::Message>> {
-        let on_pick = self.on_pick?;
+        let (atom, hydrogen) = self.on_pick?;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let atom = self.hit(cursor.position_in(bounds)?, bounds)?;
-                Some(Action::publish(on_pick(atom)).and_capture())
+                let message = match self.hit(cursor.position_in(bounds)?, bounds)? {
+                    Hit::Atom(id) => atom(id),
+                    Hit::Hydrogen(donor) => hydrogen(donor),
+                };
+                Some(Action::publish(message).and_capture())
             }
             _ => None,
         }
@@ -269,14 +435,15 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
                     draw_document(&mut frame, self.document, camera, bounds);
                     frame.finish()
                 });
-        let key = (
-            self.marks.to_vec(),
-            self.chips.to_vec(),
-            self.rings.to_vec(),
-            bounds.size(),
-        );
+        let fresh = |(marks, chips, hydrogens, rings, size): &OverlayKey| {
+            *size == bounds.size()
+                && marks == self.marks
+                && chips == self.chips
+                && hydrogens == self.hydrogens
+                && rings == self.rings
+        };
         let mut overlay = state.overlay.borrow_mut();
-        if redrawn || overlay.as_ref().is_none_or(|(cached, _)| *cached != key) {
+        if redrawn || overlay.as_ref().is_none_or(|(cached, _)| !fresh(cached)) {
             #[cfg(test)]
             OVERLAYS_BUILT.with(|built| built.set(built.get() + 1));
             let built = self
@@ -284,6 +451,13 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
                 .into_iter()
                 .map(|g| g.cache(Group::unique(), None))
                 .collect();
+            let key = (
+                self.marks.to_vec(),
+                self.chips.to_vec(),
+                self.hydrogens.to_vec(),
+                self.rings.to_vec(),
+                bounds.size(),
+            );
             *overlay = Some((key, built));
         }
         if let Some((_, cached)) = overlay.as_ref() {
@@ -325,6 +499,7 @@ fn tall_u_shaped_pin_picture_keeps_the_forming_arc_inside() {
             highlighted: false,
         }],
         chips: &[],
+        hydrogens: &[],
         rings: &[],
         on_pick: None,
     };
@@ -395,16 +570,39 @@ fn a_click_inside_a_chip_picks_its_atom_and_elsewhere_the_nearest_atom() {
         focus,
         marks: &[],
         chips: &chips[..1],
+        hydrogens: &[],
         rings: &[],
         on_pick: None,
     };
     assert_eq!(
         picker.hit(pointer, bounds),
-        Some(a),
+        Some(Hit::Atom(a)),
         "inside the drawn chip"
     );
     let outside = Point::new(chip.x + chip.width + 3., chip.center_y());
-    assert_eq!(picker.hit(outside, bounds), Some(b), "the nearest atom");
+    assert_eq!(
+        picker.hit(outside, bounds),
+        Some(Hit::Atom(b)),
+        "the nearest atom"
+    );
+
+    // A hydrogen chip sits below-left of its donor and wins over the atom.
+    let hydrogens = [HydrogenChip {
+        from: vec![b],
+        to: vec![(a, HydrogenTone::Automatic)],
+        label: "H".into(),
+        tone: HydrogenTone::Automatic,
+        pick: Some(b),
+    }];
+    let picker = PinPicker {
+        hydrogens: &hydrogens,
+        ..picker
+    };
+    let donor = camera.screen(doc.atom(b).unwrap().position, bounds);
+    assert_eq!(
+        picker.hit(donor + HYDROGEN_OFFSET, bounds),
+        Some(Hit::Hydrogen(Some(b)))
+    );
 }
 
 /// Prints the cost of a steady frame and of a pointer move over the sheet.
@@ -423,13 +621,22 @@ async fn pin_picture_frame_and_pointer_timing() {
     .unwrap();
     let (doc, chips, marks) = claisen_pin_side();
     let rings = [(doc.atoms[1].id, false)];
+    // A keto–enol style transfer: one chip and its arrow.
+    let hydrogens = [HydrogenChip {
+        from: vec![doc.atoms[1].id],
+        to: vec![(doc.atoms[2].id, HydrogenTone::Ambiguous)],
+        label: "H".into(),
+        tone: HydrogenTone::Ambiguous,
+        pick: Some(doc.atoms[1].id),
+    }];
     let picker = PinPicker {
         document: &doc,
         focus: reshiki::scene::selection_bounds(&doc, &doc.all_ids()),
         marks: &marks,
         chips: &chips,
+        hydrogens: &hydrogens,
         rings: &rings,
-        on_pick: Some(|_| crate::app::Message::Undo),
+        on_pick: Some((|_| crate::app::Message::Undo, |_| crate::app::Message::Undo)),
     };
     use canvas::Program;
     type Picker<'a> = PinPicker<'a>;
@@ -479,6 +686,21 @@ async fn pin_picture_frame_and_pointer_timing() {
         (OVERLAYS_BUILT.get(), PREVIEWS_BUILT.get()),
         (1, 0),
         "a pin change redraws only the overlay"
+    );
+    let mut pinned_hydrogen = hydrogens.to_vec();
+    pinned_hydrogen[0].tone = HydrogenTone::Pinned;
+    let hydrogen = PinPicker {
+        hydrogens: &pinned_hydrogen,
+        ..pinned
+    };
+    let _ =
+        Program::<crate::app::Message>::draw(&hydrogen, &state, &renderer, &theme, bounds, still);
+    let _ =
+        Program::<crate::app::Message>::draw(&hydrogen, &state, &renderer, &theme, bounds, still);
+    assert_eq!(
+        (OVERLAYS_BUILT.get(), PREVIEWS_BUILT.get()),
+        (2, 0),
+        "a hydrogen pin redraws only the overlay, once"
     );
 }
 

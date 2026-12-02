@@ -10,6 +10,10 @@ fn pin(atom: u64) -> Message {
     send(Action::Pin(atom))
 }
 
+fn pin_hydrogen(donor: Option<u64>) -> Message {
+    send(Action::PinHydrogen(donor))
+}
+
 impl App {
     pub(in crate::app) fn with_ts_review<'a>(
         &'a self,
@@ -36,12 +40,16 @@ impl App {
         let changes = dialog.changes.as_ref().ok();
         if let Some(pictures) = &dialog.pictures {
             let pinnable = dialog.pinnable();
-            let on_pick = pinnable.then_some(pin as fn(u64) -> Message);
+            let on_pick = pinnable.then_some((
+                pin as fn(u64) -> Message,
+                pin_hydrogen as fn(Option<u64>) -> Message,
+            ));
             let mut sides = row![].spacing(8);
             for picture in pictures {
                 if let Some(drawing) = picture.preview.pin_picker(
                     &picture.marks,
                     &picture.chips,
+                    &picture.hydrogens,
                     &dialog.pins.rings,
                     on_pick,
                     230,
@@ -67,6 +75,16 @@ impl App {
                 && !changes.bonds.is_empty()
             {
                 picture = picture.push(line(&changes.bonds, Tone::Muted));
+            }
+            if let Some(changes) = changes
+                && !changes.hydrogens.is_empty()
+            {
+                let tone = if dialog.hydrogen_choice {
+                    Tone::Warning
+                } else {
+                    Tone::Muted
+                };
+                picture = picture.push(line(&changes.hydrogens, tone));
             }
             match dialog.pin_notice() {
                 Some(Notice::Confirm(question)) => {
@@ -118,14 +136,6 @@ impl App {
                     ),
                     Tone::Muted,
                 ));
-            }
-        }
-        if let Some(changes) = changes
-            && !changes.hydrogens.is_empty()
-        {
-            content = content.push(line("Hydrogens that move", Tone::Muted));
-            for entry in &changes.hydrogens {
-                content = content.push(line(entry, Tone::Muted));
             }
         }
         if dialog.inferred {

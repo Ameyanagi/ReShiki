@@ -34,6 +34,8 @@ pub(in crate::app::xtb) struct State {
     /// Maps run from the review sheet; a rerun with any of them skips it.
     /// Flagged when the run was energy only, which skips only energy reruns.
     reviewed_maps: Vec<(Scope, super::review::MapKey, bool)>,
+    /// Hydrogen transfers pinned in the sheet for each reaction's last barrier run.
+    hydrogen_pins: Vec<(Scope, Vec<(u64, u64)>)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -52,6 +54,7 @@ impl Default for State {
             status: None,
             automatic_maps: Vec::new(),
             reviewed_maps: Vec::new(),
+            hydrogen_pins: Vec::new(),
             target_stereo: Cell::new(None),
             hovered_bond: None,
         }
@@ -69,6 +72,22 @@ impl State {
         self.automatic_maps
             .iter()
             .any(|(at, mapped)| *at == scope && mapped == plan)
+    }
+
+    pub(super) fn keep_hydrogen_pins(&mut self, scope: Scope, pins: Vec<(u64, u64)>) {
+        self.hydrogen_pins
+            .retain(|(at, _)| at.0 == scope.0 && *at != scope);
+        if !pins.is_empty() {
+            self.hydrogen_pins.push((scope, pins));
+        }
+    }
+
+    pub(super) fn hydrogen_pins(&self, scope: Scope) -> Vec<(u64, u64)> {
+        self.hydrogen_pins
+            .iter()
+            .find(|(at, _)| *at == scope)
+            .map(|(_, pins)| pins.clone())
+            .unwrap_or_default()
     }
 
     /// Keeps the 64 most recently run maps of the open file.
