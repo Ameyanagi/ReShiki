@@ -35,6 +35,7 @@ impl Subtrees {
         g: &Digraph<'_>,
         a: usize,
         b: usize,
+        min_probes: usize,
     ) -> Result<bool, Error> {
         if g.rule6_reference().is_some() {
             return Ok(false);
@@ -43,7 +44,7 @@ impl Subtrees {
         // if this particular sort does enough deep comparisons to amortize it.
         if self.classes.is_empty() {
             self.probes += 1;
-            if self.probes < g.node_count() / 8 {
+            if self.probes < min_probes {
                 return Ok(false);
             }
         }

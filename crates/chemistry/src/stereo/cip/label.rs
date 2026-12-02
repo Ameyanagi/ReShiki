@@ -247,6 +247,16 @@ pub fn assign_for_display(input: &State) -> Result<Assignment, Error> {
 }
 
 fn assign_inner(input: &State, options: &Options, for_display: bool) -> Result<Assignment, Error> {
+    let mut iterations = Iterations::new(options.max_iterations);
+    assign_with_iterations(input, options, for_display, &mut iterations)
+}
+
+fn assign_with_iterations(
+    input: &State,
+    options: &Options,
+    for_display: bool,
+    iterations: &mut Iterations,
+) -> Result<Assignment, Error> {
     let mut prepared = std::borrow::Cow::Borrowed(input);
     for (index, bond) in input.metadata.bonds.iter().enumerate() {
         // RDKit #9577 skips out-of-range controls; strict metadata validation
@@ -324,7 +334,6 @@ fn assign_inner(input: &State, options: &Options, for_display: bool) -> Result<A
     }
     let mut labels = Vec::new();
     let constitutional = Rules::constitutional();
-    let mut iterations = Iterations::new(options.max_iterations);
     let mut warning = None;
     // For optional labels, give every centre its cheap preliminary pass before
     // any difficult one can consume the shared budget. Keep just the indices.
@@ -342,7 +351,7 @@ fn assign_inner(input: &State, options: &Options, for_display: bool) -> Result<A
                     &mut molecule,
                     &mut graph,
                     &constitutional,
-                    &mut iterations,
+                    iterations,
                 );
                 iterations.end_preliminary();
                 bounded(&graph)?;
@@ -361,7 +370,7 @@ fn assign_inner(input: &State, options: &Options, for_display: bool) -> Result<A
                 i,
                 &mut molecule,
                 &mut graph,
-                &mut iterations,
+                iterations,
             )
         })();
         match result {

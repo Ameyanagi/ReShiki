@@ -30,7 +30,7 @@ pub enum Target {
 
 /// Validated primary-label write, including computed native neighbor order.
 /// `None` in neighbor order denotes native IMPLICITH (unsigned integer max).
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PrimaryLabel {
     pub target: Target,
     pub descriptor: Descriptor,

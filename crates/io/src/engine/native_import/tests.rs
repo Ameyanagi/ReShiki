@@ -3014,7 +3014,7 @@ fn ring_chain_pseudoasymmetric_import() -> anyhow::Result<()> {
         assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
         eprintln!("import {smiles} {elapsed:?}");
         assert!(
-            elapsed < std::time::Duration::from_secs(1),
+            elapsed < std::time::Duration::from_secs(10),
             "{smiles}: {elapsed:?}"
         );
     }

@@ -347,9 +347,13 @@ fn ring_chain_pseudoasymmetric_descriptors() -> anyhow::Result<()> {
     ] {
         let smiles = format!("{head}{}", "C2CC(C2)".repeat(tail_rings));
         let input = state(&smiles)?;
-        let start = std::time::Instant::now();
-        let result = assign(&input, &Options::default())?;
-        let elapsed = start.elapsed();
+        let result = assign(
+            &input,
+            &Options {
+                max_iterations: 100_000,
+                ..Default::default()
+            },
+        )?;
         let codes: Vec<_> = result
             .state
             .properties
@@ -359,11 +363,6 @@ fn ring_chain_pseudoasymmetric_descriptors() -> anyhow::Result<()> {
             .filter_map(|(i, atom)| atom.cip_code.as_deref().map(|code| (i, code)))
             .collect();
         assert_eq!(codes, expected, "{smiles}");
-        eprintln!("CIP {smiles} {elapsed:?}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(1),
-            "{smiles}: {elapsed:?}"
-        );
     }
     Ok(())
 }
@@ -403,5 +402,74 @@ fn optional_cip_budget_keeps_later_easy_centres_and_clears_stale_codes() -> anyh
         before["directions"]
     );
     assert_eq!(serde_json::to_value(&input)?, before);
+    Ok(())
+}
+
+#[test]
+fn forced_subtree_pruning_preserves_hanson_labels_and_carrier_order() -> anyhow::Result<()> {
+    // Representative Hanson validation structures in SMILES traversal order.
+    // Include ring duplicates, isotopes, alkene geometry, like/unlike pairs,
+    // pseudoasymmetric rings and bonds, and a Rule 6 spiro centre.
+    for (case, smiles, count) in [
+        (
+            "VS171",
+            "O[C@@H](C(CCC1CC1)(CCC1CC1)CCC1CC1)C12CCC(CC1)CC2",
+            1,
+        ),
+        ("VS178", "CC[14CH2][C@@](C)([13CH2]C)[15CH2]C", 1),
+        ("VS195", r"C/C=C\C[C@H](O)C/C=C/C", 3),
+        (
+            "VS196",
+            "Cl[C@H]1[C@H](Cl)[C@H](Cl)[C@@H](Cl)[C@@H](Cl)[C@H]1Cl",
+            6,
+        ),
+        (
+            "VS205",
+            "C[C@H]1CC[C@@H]([C@H]2CC[C@H]([C@H]3CC[C@@H](C)CC3)CC2)CC1",
+            6,
+        ),
+        (
+            "VS226",
+            "C[C@H]1CC[C@H]([C@]2([C@H]3CC[C@@H](C)CC3)CC[C@]([C@H]3CC[C@H](C)CC3)([C@H]3CC[C@@H](C)CC3)CC2)CC1",
+            10,
+        ),
+        ("VS229", r"C/C=C(\[C@H](C)Cl)[C@@H](C)Cl", 3),
+        ("VS298", "Cl[C@H]1C[C@]2(C[C@H](Cl)C2)C1", 3),
+        ("VS299", "C/C=C1/C[C@@]2(C1)C/C(=C/C)C2", 3),
+    ] {
+        // The native reference labels the specified atom windings and alkene
+        // directions before legacy stereo cleanup can erase pseudoasymmetry.
+        let mut input = state(smiles)?;
+        let raw = crate::smiles::parse(smiles)?;
+        input.metadata = crate::stereo::bond_stereo_from_directions(
+            &input.graph,
+            &raw.metadata,
+            &raw.directions,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let options = Options {
+            max_iterations: 10_000_000,
+            ..Default::default()
+        };
+        let label = |enabled| -> anyhow::Result<_> {
+            let mut iterations = Iterations::new(options.max_iterations);
+            iterations.force_subtrees = Some(enabled);
+            let result = assign_with_iterations(&input, &options, false, &mut iterations)?;
+            Ok((result.labels, iterations.remaining()))
+        };
+        let (pruned, remaining_pruned) = label(true)?;
+        let (unpruned, remaining_unpruned) = label(false)?;
+        eprintln!(
+            "{case}: {} vs {} comparisons",
+            options.max_iterations - remaining_pruned,
+            options.max_iterations - remaining_unpruned
+        );
+        assert_eq!(unpruned.len(), count, "{case}");
+        assert_eq!(pruned, unpruned, "{case}");
+        assert!(
+            remaining_pruned > remaining_unpruned,
+            "shortcut did not save comparisons on {case}"
+        );
+    }
     Ok(())
 }

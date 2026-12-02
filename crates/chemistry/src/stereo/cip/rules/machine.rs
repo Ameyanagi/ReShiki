@@ -443,9 +443,10 @@ impl Sequence {
                     return Ok(Step::Done(Value::Number(0)));
                 }
                 let (a, b) = at(&self.queue, self.position)?;
-                if ctx.iterations.use_subtrees
-                    && ctx.graph.node_count() >= 32
-                    && ctx.subtrees.equivalent(ctx.graph, a, b)?
+                if let Some(threshold) = ctx
+                    .iterations
+                    .subtree_probe_threshold(ctx.graph.node_count())
+                    && ctx.subtrees.equivalent(ctx.graph, a, b, threshold)?
                 {
                     self.position += 1;
                     return Ok(Step::Again(Frame::Sequence(self)));
