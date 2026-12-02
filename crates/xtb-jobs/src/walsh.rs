@@ -117,7 +117,7 @@ pub fn calculate(
         > reshiki_model::science::MAX_SCIENCE_BYTES
     {
         diagram.ibo_warning =
-            Some("Localized path orbitals exceed the document calculation storage limit".into());
+            Some("IBO-style xTB orbitals exceed the document calculation storage limit".into());
     } else if let Err(error) = diagram.localize(
         |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
         &symbols,

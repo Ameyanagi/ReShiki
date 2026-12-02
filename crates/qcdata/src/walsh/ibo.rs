@@ -1,4 +1,4 @@
-//! Occupied valence IBOs and their electron redistribution along a sampled path.
+//! IBO-style localized orbitals from Löwdin populations of the xTB valence basis.
 use super::{OrbitalFrame, Spectrum, WalshDiagram};
 use crate::{Error, Spin};
 use serde::{Deserialize, Serialize};
@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 mod character;
 mod dense;
 mod localize;
+mod pairs;
 mod path;
 #[cfg(test)]
 mod tests;
@@ -42,7 +43,8 @@ pub struct IboTrack {
     pub spin: Option<Spin>,
     /// Includes the initial character, followed by every change of label.
     pub changes: Vec<IboChange>,
-    /// Largest half-L1 distance between any two sampled atomic electron distributions.
+    /// Largest change in this orbital’s atomic population (e), measured as the
+    /// half-L1 distance between any two sampled distributions.
     pub transferred_charge: f32,
     /// IRC frame indices of the two distributions attaining that distance.
     pub transfer_frames: [usize; 2],
@@ -69,7 +71,31 @@ pub struct IboPoint<'a> {
     pub basis: Option<&'a crate::BasisSet>,
 }
 
+/// Availability of IBO-style xTB populations in this cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IboStatus {
+    NotRun,
+    Unavailable,
+    Complete,
+}
+
 impl WalshDiagram {
+    pub fn ibo_status(&self) -> IboStatus {
+        if self.ibo_empty || !self.ibos.is_empty() {
+            IboStatus::Complete
+        } else if self.ibo_warning.is_some() {
+            IboStatus::Unavailable
+        } else {
+            IboStatus::NotRun
+        }
+    }
+
+    /// Candidate electron-flow arrow for this ranked track, including in a light save.
+    pub fn curly_arrow(&self, rank: usize) -> Option<(&IboCharacter, &IboCharacter)> {
+        let track = self.ibos.get(rank)?;
+        track.curly_arrow(track.charges.len().checked_div(self.frames.len())?)
+    }
+
     pub fn ibo_point(&self, rank: usize, sample: usize) -> Option<IboPoint<'_>> {
         let track = self.ibos.get(rank)?;
         let frame = self.frames.get(sample)?;
@@ -99,7 +125,7 @@ impl IboTrack {
     /// and ≥25% of the orbital's charge redistributed *between the ends*.
     /// An excursion that returns to the starting distribution still ranks
     /// by its path-wide transfer, but does not imply a net arrow.
-    pub fn curly_arrow(&self, atoms: usize) -> Option<(&IboCharacter, &IboCharacter)> {
+    fn curly_arrow(&self, atoms: usize) -> Option<(&IboCharacter, &IboCharacter)> {
         let from = &self.changes.first()?.character;
         let to = &self.changes.last()?.character;
         let first = self.charges.get(..atoms)?;
@@ -162,7 +188,7 @@ fn transfer(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn invalid() -> Error {
-    Error::Invalid("Incomplete data for intrinsic bond orbitals".into())
+    Error::Invalid("Incomplete data for IBO-style xTB localized orbitals".into())
 }
 
 type Channel<'a> = (Option<Spin>, &'a Spectrum, &'a [f64]);
@@ -181,7 +207,7 @@ fn channels(frame: &OrbitalFrame) -> Result<Vec<Channel<'_>>, Error> {
     })
 }
 
-fn occupied_rows(occupations: &[f64], electrons: f64) -> Result<Vec<usize>, Error> {
+fn occupied_rows(occupations: &[f64], electrons: f64, frame: usize) -> Result<Vec<usize>, Error> {
     let mut rows = vec![];
     for (i, &q) in occupations.iter().enumerate() {
         // The localization is a rotation of equally occupied orbitals.
@@ -189,19 +215,19 @@ fn occupied_rows(occupations: &[f64], electrons: f64) -> Result<Vec<usize>, Erro
         if (q - electrons).abs() <= 1e-4 {
             rows.push(i);
         } else if q.abs() > 1e-4 || !q.is_finite() {
-            return Err(Error::Unsupported(
-                "IBOs require integer spin occupations".into(),
-            ));
+            return Err(Error::Unsupported(format!(
+                "IBOs unavailable: fractional occupations at frame {frame}"
+            )));
         }
     }
     Ok(rows)
 }
 
 pub(super) fn validate(d: &WalshDiagram, atoms: usize) -> Result<(), Error> {
-    if d.ibos.is_empty() {
+    if d.ibos.is_empty() && !d.ibo_empty {
         return Ok(());
     }
-    if atoms == 0 || d.ibo_warning.is_some() {
+    if atoms == 0 || (d.ibo_empty && !d.ibos.is_empty()) {
         return Err(invalid());
     }
     let first = &d.frames[0];
@@ -215,7 +241,8 @@ pub(super) fn validate(d: &WalshDiagram, atoms: usize) -> Result<(), Error> {
         let ch = channels(f)?;
         let mut expected = 0;
         for (spin, _, occ) in ch {
-            let count = occupied_rows(occ, if spin.is_some() { 1. } else { 2. })?.len();
+            let count =
+                occupied_rows(occ, if spin.is_some() { 1. } else { 2. }, f.path_index)?.len();
             if d.ibos.iter().filter(|t| t.spin == spin).count() != count {
                 return Err(invalid());
             }

@@ -23,6 +23,7 @@ impl WalshDiagram {
     ) -> Result<(), Error> {
         let mut previous = Vec::<Previous>::new();
         let mut previous_xyz = vec![];
+        let mut warnings = Vec::new();
         let mut tracks = Vec::<IboTrack>::new();
         let atoms = symbols.len();
         if self.frames.is_empty() || atoms == 0 {
@@ -70,7 +71,7 @@ impl WalshDiagram {
                 {
                     return Err(invalid());
                 }
-                let rows = occupied_rows(occupations, electrons)?;
+                let rows = occupied_rows(occupations, electrons, frame.path_index)?;
                 let count = rows.len();
                 let old = previous.get(channel);
                 if old.is_some_and(|p| {
@@ -92,6 +93,29 @@ impl WalshDiagram {
                 let occupied = iao.occupied(&spectrum.coefficients, &rows)?;
                 let mut amps = starting_orbitals(&occupied, &iao, basis, old, &cross)?;
                 localize::jacobi(&mut amps, &ao_atom, atoms, &canceled)?;
+                if sample > 0 && sample + 1 == self.frames.len() {
+                    let independent =
+                        localize::seed(&occupied, &basis.shells).and_then(|mut fresh| {
+                            localize::jacobi(&mut fresh, &ao_atom, atoms, &canceled)?;
+                            Ok(localize::objective(&fresh, &ao_atom, atoms))
+                        });
+                    tracking::stopped(&canceled)?;
+                    let continued = localize::objective(&amps, &ao_atom, atoms);
+                    let index = frame.path_index;
+                    let channel = match spin {
+                        None => "",
+                        Some(Spin::Alpha) => " (alpha spin)",
+                        Some(Spin::Beta) => " (beta spin)",
+                    };
+                    // Compare the PM optima before resolving σ/π within bond pairs.
+                    match independent {
+                        Ok(score) if score - continued > 1e-5 * continued.max(1.) => warnings.push(format!(
+                            "IBO-style localization depends on path direction at frame {index}{channel}: fresh endpoint score {score:.6}, continued score {continued:.6}")),
+                        Err(e) => warnings.push(format!("Could not check IBO-style localization from a fresh seed at frame {index}{channel}: {e}")),
+                        _ => {}
+                    }
+                }
+                let pair_labels = super::pairs::resolve(&mut amps, &ao_atom, basis, &xyz);
                 let ao = iao.inverse_root.mul(&amps);
                 let local_rows: Vec<f32> = ao.values().iter().map(|&x| x as f32).collect();
                 let (order, signs) = orient(&amps, old, &cross, &local_rows, &canceled)?;
@@ -102,14 +126,17 @@ impl WalshDiagram {
                     for (&a, &c) in ao_atom.iter().zip(&amplitudes) {
                         charges[a] += electrons as f32 * c * c;
                     }
-                    let label = character::characterize(
-                        &amplitudes,
-                        &charges,
-                        electrons as f32,
-                        basis,
-                        &xyz,
-                        symbols,
-                    );
+                    let label = match &pair_labels[j] {
+                        Some((pair, kind)) => character::bond(*pair, *kind, symbols),
+                        None => character::characterize(
+                            &amplitudes,
+                            &charges,
+                            electrons as f32,
+                            basis,
+                            &xyz,
+                            symbols,
+                        ),
+                    };
                     if old.is_none() {
                         tracks.push(IboTrack {
                             spin,
@@ -136,8 +163,9 @@ impl WalshDiagram {
             previous_xyz = xyz;
         }
         tracks.sort_by(|a, b| b.transferred_charge.total_cmp(&a.transferred_charge));
+        self.ibo_empty = tracks.is_empty();
         self.ibos = tracks;
-        self.ibo_warning = None;
+        self.ibo_warning = (!warnings.is_empty()).then(|| warnings.join(". "));
         Ok(())
     }
 }

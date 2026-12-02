@@ -1,6 +1,29 @@
-//! Assign qualitative bond character from normalized IAO populations and local p directions.
+//! Classify xTB localized orbitals by atomic populations and bond-axis π weight.
 use super::{IboCharacter, IboKind};
 use crate::BasisSet;
+
+pub(super) fn two_center(larger: f64, smaller: f64) -> bool {
+    larger + smaller >= 0.85 && smaller >= 0.10
+}
+
+pub(super) fn bond([a, b]: [usize; 2], kind: IboKind, symbols: &[&str]) -> IboCharacter {
+    let (prefix, dash) = if kind == IboKind::Pi {
+        ("π", "=")
+    } else {
+        ("σ", "–")
+    };
+    IboCharacter {
+        kind,
+        atoms: vec![a, b],
+        name: format!(
+            "{prefix} {}{}{dash}{}{}",
+            symbols[a],
+            a + 1,
+            symbols[b],
+            b + 1
+        ),
+    }
+}
 
 pub(super) fn characterize(
     amplitudes: &[f32],
@@ -28,20 +51,18 @@ pub(super) fn characterize(
         };
     }
     let b = order[1];
-    let pi = |i, j| super::super::character::transverse_p(basis, xyz, amplitudes, i, j);
-    if fraction(a) + fraction(b) >= 0.85 && fraction(b) >= 0.10 {
-        let (i, j) = (a.min(b), a.max(b));
-        let is_pi = pi(i, j) && pi(j, i);
-        let (kind, prefix, dash) = if is_pi {
-            (IboKind::Pi, "π", "=")
-        } else {
-            (IboKind::Sigma, "σ", "–")
-        };
-        return IboCharacter {
-            kind,
-            atoms: vec![i, j],
-            name: format!("{prefix} {}{dash}{}", atom(i), atom(j)),
-        };
+    let pi = |i, j| super::super::character::pi_dominant(basis, xyz, amplitudes, i, j);
+    if two_center(fraction(a).into(), fraction(b).into()) {
+        let pair = [a.min(b), a.max(b)];
+        return bond(
+            pair,
+            if pi(a, b) && pi(b, a) {
+                IboKind::Pi
+            } else {
+                IboKind::Sigma
+            },
+            symbols,
+        );
     }
     // In an aromatic pi system the fourth-power optimum is centered on one
     // atom with appreciable tails on both neighbors. Keep those three centers

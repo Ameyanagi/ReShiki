@@ -3,4 +3,4 @@ section: Changes
 issues: []
 ---
 
-- xTB path calculations now track occupied intrinsic bond orbitals and rank them by the number of valence electrons that move between atoms. Light saves retain the orbital names, atomic populations and frames where bond character changes. Full saves also keep the localized orbital coefficients.
+- xTB paths now track IBO-style localized orbitals and rank them by the largest change in each orbital’s atomic population (e). The calculation uses fourth-power Pipek–Mezey localization on Löwdin populations of the xTB valence basis, the minimal-basis limit of Knizia’s IAO/IBO construction. These populations are specific to xTB and cannot be compared directly with DFT IBO populations. Light saves keep orbital names, populations and the frames where their character changes. Full saves also keep the localized coefficients.

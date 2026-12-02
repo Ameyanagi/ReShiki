@@ -68,14 +68,19 @@ fn water_ethylene_and_benzene_valence_ibos() {
                 }
                 IboKind::DelocalizedPi => {
                     types[3] += 1;
-                    centers.push(
-                        t.charges
-                            .iter()
-                            .enumerate()
-                            .max_by(|a, b| a.1.total_cmp(b.1))
-                            .unwrap()
-                            .0,
-                    );
+                    let (center, _) = t.charges[..6]
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .unwrap();
+                    centers.push(center);
+                    for (offset, expected) in [1., 4. / 9., 0., 1. / 9., 0., 4. / 9.]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let population = t.charges[(center + offset) % 6];
+                        assert!((population - expected).abs() < 1e-4, "{:?}", t.charges);
+                    }
                 }
                 _ => panic!("{name}: {c:?}, {:?}", t.charges),
             }
@@ -180,11 +185,15 @@ fn light_rows_retain_populations_and_labels_and_fractional_occupations_are_expli
         assert_eq!(a.charges, b.charges);
         assert_eq!(a.changes, b.changes);
     }
+    d.frames[0].path_index = 47;
     d.frames[0].channels[0].occupations[0] = 1.5;
     let err = d
         .localize(|_| Some(mol.xyz.clone()), &["O", "H", "H"], || false)
         .unwrap_err();
-    assert!(err.to_string().contains("integer spin occupations"));
+    assert_eq!(
+        err.to_string(),
+        "IBOs unavailable: fractional occupations at frame 47"
+    );
     assert_eq!(d.ibos.len(), 4); // Failed retries do not publish a partial result.
 }
 
@@ -247,5 +256,121 @@ fn a_changed_canonical_gauge_preserves_phase_across_frames_and_light_saves() {
         assert!(saved.coefficients.is_none());
         assert_eq!(saved.charges, b.charges);
         assert_eq!(saved.character, b.character);
+    }
+}
+
+mod reactions;
+
+#[test]
+fn oriented_d_pi_weight_distinguishes_pi_from_sigma_and_delta() {
+    let shell = crate::Shell {
+        atom: 0,
+        l: 2,
+        pure: true,
+        exponents_per_bohr2: vec![1.],
+        coefficients: vec![1.],
+    };
+    let basis = crate::BasisSet {
+        shells: vec![shell],
+    };
+    for (direction, expected) in [
+        ([0., 0., 1.], [false, true, false, true, false]),
+        ([1., 0., 0.], [true, false, false, true, false]),
+    ] {
+        for (i, is_pi) in expected.into_iter().enumerate() {
+            let mut row = [0.; 5];
+            row[i] = 1.;
+            assert_eq!(
+                crate::walsh::character::pi_dominant(&basis, &[[0.; 3], direction], &row, 0, 1),
+                is_pi
+            );
+        }
+    }
+}
+
+/// Far-separated unit-overlap s orbitals allow a seeded occupied-space test
+/// without binding the endpoint diagnostic to a particular chemical reaction.
+fn toy_frame(seed: u64, index: usize) -> OrbitalFrame {
+    let mut state = seed;
+    let n = 8;
+    let mut rows = vec![0_f32; n * n];
+    for j in 0..n {
+        rows[j * n + j] = 1.;
+    }
+    for _ in 0..2 {
+        for j in 1..n {
+            for i in 0..j {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let angle = (state >> 32) as f64 / u32::MAX as f64 * std::f64::consts::TAU;
+                let (s, c) = angle.sin_cos();
+                for a in 0..n {
+                    let (u, v) = (f64::from(rows[i * n + a]), f64::from(rows[j * n + a]));
+                    rows[i * n + a] = (c * u + s * v) as f32;
+                    rows[j * n + a] = (c * v - s * u) as f32;
+                }
+            }
+        }
+    }
+    OrbitalFrame {
+        path_index: index,
+        coordinate: index as f64,
+        basis: Some(crate::BasisSet {
+            shells: (0..n)
+                .map(|a| crate::Shell {
+                    atom: a as u32,
+                    l: 0,
+                    pure: false,
+                    exponents_per_bohr2: vec![1.],
+                    coefficients: vec![1.],
+                })
+                .collect(),
+        }),
+        channels: vec![crate::walsh::Spectrum {
+            energies_hartree: (0..n).map(|j| j as f64).collect(),
+            occupations: vec![2., 2., 2., 2., 0., 0., 0., 0.],
+            shared_beta: vec![],
+            coefficients: rows,
+        }],
+    }
+}
+#[test]
+fn a_better_fresh_endpoint_warns_and_keeps_the_continued_tracks() {
+    let mut d = WalshDiagram::new(vec![toy_frame(141, 0), toy_frame(241, 17)]);
+    d.localize(
+        |_| Some((0..8).map(|i| [15. * i as f64, 0., 0.]).collect()),
+        &["H"; 8],
+        || false,
+    )
+    .unwrap();
+    let warning = d.ibo_warning.as_deref().unwrap();
+    assert!(
+        warning.contains("frame 17") && warning.contains("path direction"),
+        "{warning}"
+    );
+    assert_eq!(d.ibos.len(), 4);
+    super::validate(&d, 8).unwrap();
+    let light = d.light();
+    assert_eq!(light.ibo_warning, d.ibo_warning);
+    assert_eq!(light.ibo_status(), crate::walsh::IboStatus::Complete);
+}
+
+#[test]
+fn empty_occupied_space_is_a_completed_calculation_in_full_and_light_saves() {
+    use crate::walsh::IboStatus;
+    let mol = Molecule::fixture("water");
+    let mut d = WalshDiagram::new(vec![mol.frame]);
+    assert_eq!(d.ibo_status(), IboStatus::NotRun);
+    d.ibo_warning = Some("IBOs unavailable".into());
+    assert_eq!(d.ibo_status(), IboStatus::Unavailable);
+    d.frames[0].channels[0].occupations.fill(0.);
+    d.localize(|_| Some(mol.xyz.clone()), &["O", "H", "H"], || false)
+        .unwrap();
+    for saved in [d.light(), d] {
+        let restored: WalshDiagram =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(restored.ibos.is_empty());
+        assert_eq!(restored.ibo_status(), IboStatus::Complete);
+        assert!(restored.curly_arrow(0).is_none());
+        super::validate(&restored, 3).unwrap();
     }
 }

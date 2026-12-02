@@ -1,4 +1,4 @@
-//! Fourth-power intrinsic bond localization in the xTB valence space.
+//! Fourth-power Pipek–Mezey localization on Löwdin populations of the xTB valence basis.
 use super::dense::{Eigen, Matrix};
 use crate::Error;
 
@@ -187,6 +187,19 @@ impl Harmonics {
     }
 }
 
+pub(super) fn objective(amps: &Matrix, ao_atom: &[usize], atoms: usize) -> f64 {
+    let mut populations = vec![0_f64; atoms];
+    (0..amps.ncols())
+        .map(|j| {
+            populations.fill(0.);
+            for (&a, &v) in ao_atom.iter().zip(amps.col(j)) {
+                populations[a] += v * v;
+            }
+            populations.iter().map(|p| p.powi(4)).sum::<f64>()
+        })
+        .sum()
+}
+
 pub(super) fn jacobi(
     amps: &mut Matrix,
     ao_atom: &[usize],
@@ -259,3 +272,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/objective.rs"]
+mod objective_tests;

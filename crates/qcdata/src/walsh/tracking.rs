@@ -62,6 +62,7 @@ impl WalshDiagram {
             crossings: vec![],
             ibos: vec![],
             ibo_warning: None,
+            ibo_empty: false,
         }
     }
 

@@ -149,7 +149,9 @@ fn claisen_path_orbital_tracks() {
                 .collect::<Vec<_>>()
         );
     }
-    let arrows: Vec<_> = d.ibos.iter().filter_map(|t| t.curly_arrow(14)).collect();
+    let arrows: Vec<_> = (0..d.ibos.len())
+        .filter_map(|rank| d.curly_arrow(rank))
+        .collect();
     assert_eq!(arrows.len(), 3);
     assert!(
         arrows
@@ -164,7 +166,7 @@ fn claisen_path_orbital_tracks() {
     assert!(
         arrows
             .iter()
-            .any(|(a, b)| a.atoms == [4, 5] && b.name == "π C4=C5")
+            .any(|(a, b)| a.name == "π C5=C6" && b.name == "π C4=C5")
     );
     assert!(d.ibos[2].transferred_charge > 0.75 && d.ibos[3].transferred_charge < 0.25);
     // Light saves keep the same ranks and charge redistribution. Reopen a
@@ -271,8 +273,9 @@ fn sn2_path_intrinsic_bond_orbitals() {
     let arrows: Vec<_> = d
         .ibos
         .iter()
-        .filter_map(|t| {
-            let (a, b) = t.curly_arrow(6)?;
+        .enumerate()
+        .filter_map(|(rank, t)| {
+            let (a, b) = d.curly_arrow(rank)?;
             eprintln!(
                 "SN2 {} → {}, {:.4} e, frames {:?}",
                 a.name, b.name, t.transferred_charge, t.transfer_frames

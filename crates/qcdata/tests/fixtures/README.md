@@ -70,82 +70,124 @@ fragment modes, or precision-limited matches remain explicit gaps. The
 regression does not claim that every molecular intermediate or conformational
 path will be found within these budgets.
 
-## Valence intrinsic bond orbitals
+## IBO-style localized xTB orbitals
 
-`ibo-gfn2.json` contains complete restricted GFN2-xTB worker spectra and AO
-bases at the listed water, ethylene and benzene geometries. The engine revision
-was `648ca6fe`, with a single worker thread and default SCF settings. These
-single points make the molecular regression tests independent of the worker
-executable.
+The calculation applies Pipek–Mezey localization (exponent 4) to Löwdin
+populations of the xTB valence basis. Taking the working basis itself as
+the reference gives the minimal-basis limit of Knizia’s IAO/IBO construction.
+The basis transformation is the symmetric inverse square root of the AO
+overlap. The orbital amplitudes in that basis are therefore
+$S^{1/2} C_{\mathrm{occ}}$. Choosing the entire xTB basis retains the d
+polarization shells of heavier atoms such as Br without depolarization.
+xTB omits core electrons. These populations are xTB-specific and cannot
+be compared directly with DFT IBO populations. [Knizia’s IAO construction](https://doi.org/10.1021/ct400687b)
 
-For xTB the reference and working basis are identical. The IAO coefficients
-in the original AO basis are therefore the symmetric inverse square root of
-the overlap matrix. Restricted IBOs carry two valence electrons each. Open
-shells have separate one-electron alpha and beta IBOs, including when the
-worker shares spatial orbitals. Fourth-power Jacobi localization maximizes
-atomic population concentration within each occupied space. Benzene has
-three delocalized π IBOs centered on alternating carbons. [Knizia, JCTC
-2013](https://doi.org/10.1021/ct400687b)
+Restricted localized orbitals carry two electrons. Open shells have separate
+one-electron alpha and beta orbitals, including when they share spatial
+orbitals. Fractional occupations disable localization for the path and the
+warning identifies the offending IRC frame. A fresh localization at the
+last geometry checks for path-direction sensitivity. A fresh PM score exceeding
+the continued score by more than $10^{-5}\max(1,F_{\mathrm{continued}})$
+produces a warning. Both scores use normalized orbital populations before
+the angular rotation below. The cache keeps the continued tracks.
 
-Character labels use fractions of one IBO’s occupation. A lone pair has
+Character labels use fractions of one orbital’s occupation. A lone pair has
 at least 95% on one atom, or at least 85% there when every other atom has
-less than 10%. A two-center bond has at least 85% on the pair and at
-least 10% on the smaller partner. A π label requires transverse p
-amplitudes to account for more than 60% of each atom’s squared amplitudes.
-The remaining distributions get multicenter labels naming up to three
-atoms. A proposed arrow requires a change in endpoint character and at
-least 25% of the orbital’s charge to move between the endpoints.
+less than 10%. A two-center bond has at least 85% on the pair and at least
+10% on the smaller partner. When **two** localized orbitals occupy the same
+bond, bent mixtures can obscure σ and π labels. Before overlap tracking,
+the calculation diagonalizes the bond-axis π projector within this
+two-orbital subspace. The eigenvectors with lower and higher transverse
+weight receive the σ and π labels. This rotation preserves their combined
+electron density and can change the PM score of the displayed orbitals.
+For a single bond orbital, π character requires more than 60% local π
+weight on each atom. The projector includes transverse p and pure d
+components with $|m|=1$ about the interatomic axis. Multicenter labels
+name up to three atoms and the cache retains the full distribution.
 
-For the Claisen regression, 30 single points sample the 121 traced frames
-from `claisen-irc.json`. The worker single points, canonical tracking and
-IBO analysis together took 4.03 s in a debug build on Apple silicon.
-Atom numbers in the names are one-based. The IRC
-frame indices below are zero-based. Transferred charge is half the largest
-sum of absolute atomic population differences between any two samples of
-the same IBO. This counts each redistributed electron once.
+The three single-point fixtures in `ibo-gfn2.json` came from the GFN2-xTB
+worker at revision `648ca6fe` with one thread and default SCF settings.
+For **this GFN2 benzene fixture**, the three π orbitals have centers on
+alternating carbons. Starting at its most populated carbon, each orbital
+has approximately 1.0000, 0.4444, 0.0000, 0.1111, 0.0000 and 0.4444 e
+around the ring. The ordinary test checks these six populations and
+rotation invariance.
 
-| Rank | Initial character | Final character | Transfer (e) | Frames |
-| ---: | ----------------- | --------------- | -----------: | ------ |
-|    1 | σ C5–C6           | π C4=C5         |       0.9925 | 0–120  |
-|    2 | π C1=C2           | σ C1–C6         |       0.9545 | 0–120  |
-|    3 | σ O3–C4           | π C2=O3         |       0.8051 | 0–120  |
-|    4 | n O3              | n O3            |       0.1756 | 64–108 |
-|    5 | σ C2–O3           | σ C2–O3         |       0.1115 | 0–120  |
-|    6 | σ C4–C5           | σ C4–C5         |       0.0909 | 64–120 |
-|    7 | π C5=C6           | σ C5–C6         |       0.0404 | 6–64   |
-|    8 | σ C5–H12          | σ C5–H12        |       0.0344 | 0–64   |
-|    9 | σ C6–H13          | σ C6–H13        |       0.0278 | 0–67   |
-|   10 | σ C1–H7           | σ C1–H7         |       0.0270 | 0–92   |
-|   11 | σ C4–H11          | σ C4–H11        |       0.0211 | 67–120 |
-|   12 | σ C1–C2           | σ C1–C2         |       0.0189 | 50–71  |
-|   13 | σ C2–H9           | σ C2–H9         |       0.0180 | 0–102  |
-|   14 | σ C1–H8           | σ C1–H8         |       0.0149 | 6–88   |
-|   15 | σ C4–H10          | σ C4–H10        |       0.0141 | 16–79  |
-|   16 | n O3              | n O3            |       0.0138 | 31–120 |
-|   17 | σ C6–H14          | σ C6–H14        |       0.0122 | 6–67   |
+### Claisen and SN2 reaction paths
 
-The C1=C2 π orbital becomes the forming C1–C6 σ bond at frame 64, and
-the breaking O3–C4 σ orbital becomes the C2=O3 π bond at frame 71.
-The C5–C6 track has about 25% transverse p weight at each carbon in the
-first frame. Its label becomes π C5=C6 at frame 31 and π C4=C5 at frame
-75, with multicenter character in between. Its companion changes from π to
-σ on C5–C6 with only 0.0404 e redistributed. Thus the three largest changes
-identify the reacting centers, while assigning the initial allyl π pair from
-the two endpoint labels alone is ambiguous. The arrow is an inference from
-a continuous orbital track. [Knizia and Klein, Angew. Chem.
-2015](https://doi.org/10.1002/anie.201410637)
+`ibo-claisen-spectra.json.zlib` and `ibo-sn2-spectra.json.zlib` contain
+30 GFN2-xTB single points apiece. Each zlib-compressed JSON file holds the
+symbols, sampled geometries, path indices, arc lengths, occupations, energies
+and canonical AO coefficient rows **before** any tracking. The GFN2 basis is
+identical across each path and stored once. These inputs replay the actual
+worker’s one-thread calculation in ordinary qcdata CI. The tests check every
+rank’s endpoint names, electron redistribution and maximum-change frames.
+The opt-in checks below independently recompute the single points.
 
-`sn2-ibo-irc.json` contains the traced geometries from a GFN2-xTB search
-for chloride + methyl bromide. A 9-image climbing-image NEB and saddle
-refinement gave one imaginary frequency of −352.2 cm⁻¹ in both Hessian
-checks. The IRC reached both requested endpoints. The trace excludes
-the separately relaxed minima. The full search took 55.6 s in a debug
-build on Apple silicon. Sampling 30 frames through the orbital worker took
-2.38 s. The two proposed arrows were σ C2–Br3 → n Br3 (0.7518 e) and
-n Cl1 → σ Cl1–C2 (0.7277 e). Both maxima span traced frames 0–91.
+The ranking measures the **largest change in this orbital’s atomic population
+(e)**. For each pair of sampled frames it takes half the sum of absolute
+atomic population differences, then chooses the largest value. An inferred
+arrow additionally requires different endpoint character and at least 25%
+of the orbital’s charge redistributed between the endpoints. Atom numbers
+are one-based and IRC frame indices are zero-based. The following table
+uses 30 samples from the 121 traced Claisen frames in `claisen-irc.json`.
 
-Run the two reaction checks and the full/light storage measurement with a
-built-in worker using the following command.
+| Rank | Initial character | Final character | Change (e) | Frames |
+| ---: | ----------------- | --------------- | ---------: | ------ |
+|    1 | π C5=C6           | π C4=C5         |     0.9940 | 0–120  |
+|    2 | π C1=C2           | σ C1–C6         |     0.9544 | 0–120  |
+|    3 | σ O3–C4           | π C2=O3         |     0.8051 | 0–120  |
+|    4 | n O3              | n O3            |     0.1755 | 64–108 |
+|    5 | σ C2–O3           | σ C2–O3         |     0.1115 | 0–120  |
+|    6 | σ C4–C5           | σ C4–C5         |     0.0903 | 64–120 |
+|    7 | σ C5–C6           | σ C5–C6         |     0.0554 | 0–67   |
+|    8 | σ C5–H12          | σ C5–H12        |     0.0344 | 0–64   |
+|    9 | σ C6–H13          | σ C6–H13        |     0.0278 | 0–67   |
+|   10 | σ C1–H7           | σ C1–H7         |     0.0270 | 0–92   |
+|   11 | σ C4–H11          | σ C4–H11        |     0.0211 | 67–120 |
+|   12 | σ C1–C2           | σ C1–C2         |     0.0185 | 0–71   |
+|   13 | σ C2–H9           | σ C2–H9         |     0.0180 | 0–102  |
+|   14 | σ C1–H8           | σ C1–H8         |     0.0149 | 6–88   |
+|   15 | σ C4–H10          | σ C4–H10        |     0.0141 | 16–79  |
+|   16 | n O3              | n O3            |     0.0138 | 31–120 |
+|   17 | σ C6–H14          | σ C6–H14        |     0.0122 | 6–67   |
+
+The π C5=C6 track becomes multicenter at frame 58 and π C4=C5 at frame 75. Its σ companion stays on C5–C6. The π C1=C2 orbital becomes the
+forming σ C1–C6 bond at frame 64, and the breaking σ O3–C4 orbital
+becomes π C2=O3 at frame 71. These are endpoint inferences from the
+tracked xTB orbitals. [Knizia and Klein’s orbital-tracking interpretation](https://doi.org/10.1002/anie.201410637)
+
+`sn2-ibo-irc.json` contains the traced geometries for chloride + methyl
+bromide. A 9-image climbing-image NEB and saddle refinement gave one
+imaginary frequency of −352.2 cm⁻¹ in both Hessian checks. The IRC reached
+both requested endpoints. The trace excludes the separately relaxed minima.
+The search took 55.6 s in a debug build on Apple silicon. The two proposed
+arrows are σ C2–Br3 → n Br3 (0.7518 e) and n Cl1 → σ Cl1–C2 (0.7277 e).
+Both maxima span traced frames 0–91. The fresh endpoint check gave no
+warning for either reaction. In the live debug worker rerun on an Apple M1,
+SCF plus canonical and localized analysis took 13.60 s for Claisen and
+4.06 s for SN2 (30 geometries each).
+
+### Release scaling and light saves
+
+Two release-profile runs on an Apple M1 replayed 30 real GFN2-xTB spectra
+for each all-trans alkane. The terminal C–H displacement increased by
+0.005 Å per frame. Localization time includes integral evaluation, PM
+sweeps, the endpoint check, pair resolution and IBO tracking. It excludes
+SCF, canonical tracking and serialization. Both light paths reopened and
+passed validation.
+
+| Molecule | Atoms | AOs | Occupied orbitals | Localization, 30 frames | Light path JSON, pretty | Light path heap |
+| -------- | ----: | --: | ----------------: | ----------------------: | ----------------------: | --------------: |
+| C25H52   |    77 | 152 |                76 |             4.46–6.84 s |               987,081 B |       942,077 B |
+| C50H102  |   152 | 302 |               151 |           36.41–36.82 s |             3,394,326 B |     3,224,425 B |
+
+The 152-atom path uses 1.20% of the 256 MiB calculation-data heap limit
+in its light form. The pretty-printed file payload is 3.24 MiB and the
+compact JSON representation is 2.79 MiB. Other calculation records share
+the document budget.
+
+Run the two live reaction checks and the smaller storage check with a built-in worker.
 
 ```sh
 cargo test -p reshiki --features xtb --test it xtb::walsh:: -- --ignored --nocapture --test-threads=1
