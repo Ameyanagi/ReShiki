@@ -102,10 +102,19 @@ impl Jobs {
                             return Err("This path requires xTB settings".into());
                         };
                         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                        let search = super::saved_search(&result)
+                            .ok_or("Missing transition state details")?;
+                        let changes: Vec<_> = search
+                            .forming_bonds
+                            .iter()
+                            .chain(&search.breaking_bonds)
+                            .copied()
+                            .collect();
                         reshiki_xtb_jobs::walsh::calculate(
                             &exe,
                             super::irc::saved(&result).ok_or("This result has no IRC")?,
                             settings,
+                            &changes,
                             &cancel,
                             |done, total| {
                                 if tx

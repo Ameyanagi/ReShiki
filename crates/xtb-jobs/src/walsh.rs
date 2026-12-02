@@ -16,6 +16,7 @@ pub fn calculate(
     executable: &Path,
     path: &IrcPath,
     settings: &XtbSettings,
+    changes: &[[usize; 2]],
     cancel: &Cancel,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<WalshDiagram, String> {
@@ -95,6 +96,21 @@ pub fn calculate(
     diagram
         .follow(
             |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
+            || cancel.is_cancelled(),
+        )
+        .map_err(|e| e.to_string())?;
+    let ts = geometry(path.ts_index)?;
+    let symbols: Vec<_> = ts
+        .numbers
+        .iter()
+        .map(|&z| reshiki_model::chemistry::ELEMENTS[usize::from(z)].symbol)
+        .collect();
+    diagram
+        .characterize(
+            path.ts_index,
+            &ts.positions_angstrom,
+            &symbols,
+            changes,
             || cancel.is_cancelled(),
         )
         .map_err(|e| e.to_string())?;

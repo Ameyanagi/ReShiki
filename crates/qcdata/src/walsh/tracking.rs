@@ -11,6 +11,8 @@ pub struct CharacterTrack {
     pub channel: usize,
     /// Energy-order orbital at each sampled frame.
     pub levels: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<super::OrbitalCharacter>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +105,7 @@ impl WalshDiagram {
                 (0..n).map(move |i| CharacterTrack {
                     channel,
                     levels: vec![i as u32],
+                    character: None,
                 })
             })
             .collect();
