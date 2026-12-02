@@ -488,6 +488,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/import.rs`: The `import` tool
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
+- `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
 - `crates/agent/src/ops/naming.rs`: Chemical naming for the operation tools.
 - `crates/agent/src/ops/policy.rs`: Who may read or edit which document.
 - `crates/agent/src/ops/predict_nmr.rs`: The `predict_nmr` tool
@@ -496,6 +497,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/render.rs`: The `render` tool
 - `crates/agent/src/ops/result.rs`: The protocol-neutral result of a tool call.
 - `crates/agent/src/ops/schema.rs`: The `schema` tool
+- `crates/agent/src/ops/selection.rs`: Read the current canvas selection and the selected drawing objects.
 - `crates/agent/src/ops/session.rs`: Session documents
 - `crates/agent/src/ops/set.rs`: In-place property edits over an apply snapshot.
 - `crates/agent/src/ops/store.rs`: The documents store

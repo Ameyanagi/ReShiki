@@ -698,7 +698,7 @@ fn spawn_hooked(
     arguments: Value,
     hook: impl Fn(StoreCall, &Req) + Send + Sync + 'static,
 ) -> JoinHandle<Result<ToolResult, OpError>> {
-    let decoded = decode(arguments, &Budgets::default()).unwrap();
+    let decoded = decode(arguments, &Budgets::default(), false).unwrap();
     let store: Arc<dyn Documents> = Arc::new(Hooked {
         inner: host.store().clone(),
         hook: Box::new(move |at, req| {
@@ -806,7 +806,7 @@ async fn a_busy_store_error_is_returned_without_another_receipt_lookup() {
 fn decode_checks_the_rules_between_fields() {
     let budgets = Budgets::default();
     let doc = "doc_1";
-    let decoded = |arguments: Value| decode(arguments, &budgets).map_err(|e| e.message);
+    let decoded = |arguments: Value| decode(arguments, &budgets, false).map_err(|e| e.message);
     let args = |edit: &str, source: Value, ids: Value, base: Value| json!({"document": doc, "edit": edit, "source": source, "ids": ids, "base_revision": base, "idempotency_key": null});
     let null = Value::Null;
     for (arguments, expected) in [
@@ -875,7 +875,7 @@ fn decode_checks_the_rules_between_fields() {
 #[test]
 fn the_digest_covers_the_canonical_arguments() {
     let budgets = Budgets::default();
-    let key = |arguments: Value| decode(arguments, &budgets).unwrap().key;
+    let key = |arguments: Value| decode(arguments, &budgets, false).unwrap().key;
     let undo = |base: &str| json!({"document": "doc_1", "edit": "undo", "source": null, "ids": null, "base_revision": base, "idempotency_key": "k"});
     let first = key(undo("1")).unwrap();
     assert_eq!(first.key, "k");

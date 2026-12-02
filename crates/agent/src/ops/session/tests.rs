@@ -1,3 +1,4 @@
+use super::super::policy::UNKNOWN_DOCUMENT;
 use super::*;
 use crate::{
     document::{Annotation, Atom, Point},
@@ -371,7 +372,7 @@ fn read_requests_cannot_commit_or_close_owned_documents() {
 fn another_principals_handle_is_an_unknown_document() {
     let store = store();
     let handle = create(&store, &alice());
-    let unknown = unknown();
+    let unknown = unknown_document();
     assert_eq!(unknown.message, UNKNOWN_DOCUMENT);
     let attempts = [
         store.snapshot(&read(bob()), &handle).map(drop),
@@ -413,7 +414,7 @@ fn idle_documents_expire_and_only_the_owner_keeps_them_alive() {
     advance(Duration::from_nanos(1));
     assert_eq!(
         store.snapshot(&read(alice()), &idle).unwrap_err(),
-        unknown()
+        unknown_document()
     );
     assert_eq!(listed(&store, &alice()), std::slice::from_ref(&kept));
     // Another principal's attempts do not count as use.
@@ -422,7 +423,7 @@ fn idle_documents_expire_and_only_the_owner_keeps_them_alive() {
     advance(Duration::from_nanos(1));
     assert_eq!(
         store.close(&editing(alice()), &kept),
-        Err(unknown()),
+        Err(unknown_document()),
         "expired after idle_ttl without its owner"
     );
     let inner = store.lock();

@@ -391,7 +391,7 @@ fn summary<'a>(
 }
 
 /// `summary` as a JSON object.
-fn summary_json(
+pub(super) fn summary_json(
     snapshot: &Snapshot,
     ids: Option<&[ObjectId]>,
     budgets: &Budgets,
@@ -417,24 +417,28 @@ pub(crate) async fn inspect(
 ) -> Result<ToolResult, OpError> {
     let req = ctx.request(who, Access::Read);
     ctx.blocking(move || {
-        let snapshot = store.snapshot(&req, &inspect.document)?;
+        let snapshot = store.inspect_snapshot(&req, &inspect.document, inspect.ids.as_deref())?;
         let value = summary_json(&snapshot, inspect.ids.as_deref(), &budgets)?;
         let result = ToolResult::valid(value, Vec::new(), versions);
-        let size = serde_json::to_vec(&result.value)
-            .map_err(|error| OpError::new(ErrorKind::Failed, error.to_string()))?
-            .len();
-        if size > budgets.max_output_bytes {
-            return Err(OpError::new(
-                ErrorKind::Budget,
-                format!(
-                    "The summary is {size} bytes; max_output_bytes allows at most {}. Pass ids to inspect part of the drawing",
-                    budgets.max_output_bytes
-                ),
-            ));
-        }
-        Ok(result)
+        check_size(result, &budgets)
     })
     .await
+}
+
+pub(super) fn check_size(result: ToolResult, budgets: &Budgets) -> Result<ToolResult, OpError> {
+    let size = serde_json::to_vec(&result.value)
+        .map_err(|error| OpError::new(ErrorKind::Failed, error.to_string()))?
+        .len();
+    if size > budgets.max_output_bytes {
+        return Err(OpError::new(
+            ErrorKind::Budget,
+            format!(
+                "The summary is {size} bytes; max_output_bytes allows at most {}. Pass ids to inspect part of the drawing",
+                budgets.max_output_bytes
+            ),
+        ));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -115,12 +115,21 @@ fn the_catalog_lists_each_tool_once_with_explicit_hints() {
         assert_eq!(schema["type"], "object", "{}", spec.name);
         assert_eq!(schema["additionalProperties"], false, "{}", spec.name);
         assert!(
-            catalog::decode(spec.name, json!({}), &Budgets::default(), true).is_some(),
+            catalog::decode(spec.name, json!({}), &Budgets::default(), true, false).is_some(),
             "{}",
             spec.name
         );
     }
-    assert!(catalog::decode("canvas_preview", json!({}), &Budgets::default(), true).is_none());
+    assert!(
+        catalog::decode(
+            "canvas_preview",
+            json!({}),
+            &Budgets::default(),
+            true,
+            false
+        )
+        .is_none()
+    );
 }
 
 #[test]

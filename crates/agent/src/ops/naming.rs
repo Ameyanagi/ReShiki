@@ -137,7 +137,7 @@ pub(crate) async fn name(
     versions: Versions,
     name: Name,
 ) -> Result<ToolResult, OpError> {
-    let naming = Arc::clone(hook(&naming)?);
+    let naming = hook(&naming)?;
     let req = ctx.request(who, Access::Read);
     let doc = ctx
         .blocking(move || {

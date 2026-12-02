@@ -51,6 +51,11 @@ pub const INFO: ToolSpec = ToolSpec {
     }),
 };
 
+pub const ATTACH_INFO: ToolSpec = ToolSpec {
+    description: "Report ReShiki's versions, budgets, import and export formats, and available calculations.",
+    ..INFO
+};
+
 pub const NEW: ToolSpec = ToolSpec {
     name: "document_new",
     title: Some("New document"),
@@ -75,6 +80,11 @@ pub const LIST: ToolSpec = ToolSpec {
         idempotent: true,
         open_world: false,
     }),
+};
+
+pub const ATTACH_LIST: ToolSpec = ToolSpec {
+    description: "Request access in ReShiki, then list shared tabs and your scratch drawings with document handles, revisions, titles, access, and canvas state.",
+    ..LIST
 };
 
 pub const CLOSE: ToolSpec = ToolSpec {
@@ -140,7 +150,30 @@ pub(crate) fn info(
     budgets: &Budgets,
     grants: &Grants,
     calculations: Value,
+    attached: bool,
 ) -> ToolResult {
+    if attached {
+        let mut limits = budgets_json(budgets);
+        if let Some(fields) = limits.as_object_mut() {
+            fields.insert(
+                "max_retained_bytes".into(),
+                json!(Budgets::ATTACH_RETAINED_BYTES),
+            );
+        }
+        return ok(
+            [
+                ("operation_api", json!(OPERATION_API_VERSION)),
+                ("stability", json!(STABILITY)),
+                ("budgets", limits),
+                (
+                    "formats",
+                    json!({"import": IMPORT_FORMATS, "export": EXPORT_FORMATS}),
+                ),
+                ("calculations", calculations),
+            ],
+            versions,
+        );
+    }
     let granted = grants.summary();
     ok(
         [
@@ -225,17 +258,47 @@ pub(crate) async fn document_list(
     store: Arc<dyn Documents>,
     who: Principal,
     versions: Versions,
+    attached: bool,
 ) -> Result<ToolResult, OpError> {
     let req = ctx.request(who, Access::Read);
     let listed = ctx.blocking(move || store.list(&req)).await?;
     let documents = listed
         .iter()
         .map(|listed| {
-            json!({
-                "document": listed.handle.as_str(),
-                "revision": listed.revision.to_string(),
-                "objects": listed.objects,
-            })
+            let mut value = Map::from_iter([
+                ("document".into(), Value::from(listed.handle.as_str())),
+                ("revision".into(), Value::from(listed.revision.to_string())),
+                ("objects".into(), Value::from(listed.objects)),
+            ]);
+            if attached {
+                let (kind, title, active, dirty, access, selected) = match &listed.tab {
+                    Some(tab) => (
+                        "tab",
+                        tab.title.as_str(),
+                        tab.active,
+                        tab.dirty,
+                        tab.access,
+                        tab.selected,
+                    ),
+                    None => (
+                        "scratch",
+                        "Scratch drawing",
+                        false,
+                        false,
+                        Access::Edit,
+                        false,
+                    ),
+                };
+                value.extend([
+                    ("kind".into(), json!(kind)),
+                    ("title".into(), json!(title)),
+                    ("active".into(), json!(active)),
+                    ("dirty".into(), json!(dirty)),
+                    ("access".into(), json!(access)),
+                    ("selected".into(), json!(selected)),
+                ]);
+            }
+            Value::Object(value)
         })
         .collect();
     Ok(ok([("documents", Value::Array(documents))], &versions))

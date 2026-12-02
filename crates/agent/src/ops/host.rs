@@ -27,6 +27,12 @@ pub trait ToolHost: Send + Sync + 'static {
     /// The tools, in a fixed order.
     fn catalog(&self) -> &'static [ToolSpec];
 
+    /// The identity minted by an attached host for its one connection.
+    /// Headless hosts use the principal supplied by the transport.
+    fn attached_principal(&self) -> Option<&Principal> {
+        None
+    }
+
     /// Runs one call.
     ///
     /// `Err` is returned ONLY for [`UnknownTool`](super::error::ErrorKind::UnknownTool),

@@ -10,10 +10,12 @@ use super::{
     export, export_input, files,
     host::{Call, ToolHost},
     import, inspect, label_atoms,
+    live::CompositeStore,
     naming::{self, Hook, Naming},
+    policy::unknown_document,
     predict_nmr, read_output, render,
     result::ToolResult,
-    schema,
+    schema, selection,
     session::SessionStore,
     store::Documents,
     wire::{Principal, RequestId},
@@ -26,6 +28,7 @@ use std::sync::Arc;
 pub struct HeadlessHost {
     exec: Executor,
     store: Arc<dyn Documents>,
+    attach: Option<Arc<CompositeStore>>,
     engine: LocalEngine,
     budgets: Budgets,
     versions: Versions,
@@ -52,12 +55,22 @@ impl HeadlessHost {
         Self {
             exec: Executor::new(budgets.clone()),
             store,
+            attach: None,
             engine: LocalEngine::default(),
             budgets,
             versions: Versions::current(app_version),
             grants: Arc::new(Grants::none()),
             naming: None,
             calculations: None,
+        }
+    }
+
+    /// Explicitly enables attach mode for this connection. Used by the app
+    /// after transport authentication.
+    pub fn attached(app_version: &'static str, store: Arc<CompositeStore>) -> Self {
+        Self {
+            attach: Some(store.clone()),
+            ..Self::with_store(app_version, Budgets::attach(), store)
         }
     }
 
@@ -109,6 +122,7 @@ async fn run(
     grants: Arc<Grants>,
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
+    attached: bool,
 ) -> Result<ToolResult, OpError> {
     match op {
         // The other tools check through `blocking` or `effect`.
@@ -117,12 +131,13 @@ async fn run(
                 .as_deref()
                 .map(calculate::info)
                 .unwrap_or_default();
-            documents::info(&versions, &budgets, &grants, calculations)
+            documents::info(&versions, &budgets, &grants, calculations, attached)
         }),
         Op::DocumentNew => documents::document_new(ctx, store, who, versions).await,
-        Op::DocumentList => documents::document_list(ctx, store, who, versions).await,
+        Op::DocumentList => documents::document_list(ctx, store, who, versions, attached).await,
         Op::DocumentClose(args) => documents::document_close(ctx, store, who, versions, args).await,
         Op::Import(args) => import::import(ctx, store, engine, naming, who, versions, args).await,
+        Op::Selection(args) => selection::selection(ctx, store, who, versions, budgets, args).await,
         Op::Inspect(args) => inspect::inspect(ctx, store, who, versions, budgets, args).await,
         Op::Analyze(args) => analyze::analyze(ctx, store, engine, who, versions, args).await,
         Op::PredictNmr(args) => predict_nmr::predict_nmr(ctx, store, who, versions, args).await,
@@ -159,16 +174,16 @@ fn unknown_tool(tool: &str) -> OpError {
 
 impl ToolHost for HeadlessHost {
     fn catalog(&self) -> &'static [ToolSpec] {
-        if self.calculations.is_some() {
-            catalog::SPECS
-        } else {
-            catalog::BASE_SPECS
-        }
+        catalog::specs(self.attach.is_some(), self.calculations.is_some())
     }
 
-    /// Decodes the arguments first, so invalid arguments and input budgets
-    /// never reach the executor. Every error except an unknown tool and a
-    /// cancellation becomes an `is_error` result.
+    fn attached_principal(&self) -> Option<&Principal> {
+        self.attach.as_deref().map(CompositeStore::principal)
+    }
+
+    /// Checks attach consent and decodes arguments before admitting work to
+    /// the executor. Unknown tools and cancellations are protocol errors.
+    /// Other errors become `is_error` results.
     async fn call(&self, call: Call) -> Result<ToolResult, OpError> {
         let Call {
             principal,
@@ -177,12 +192,43 @@ impl ToolHost for HeadlessHost {
             arguments,
             progress,
         } = call;
-        let op = match catalog::decode(&tool, arguments, &self.budgets, self.calculations.is_some())
-        {
+        let attached = self.attach.is_some();
+        if let Some(store) = &self.attach {
+            if &principal != store.principal() {
+                return Ok(ToolResult::error(&unknown_document(), &self.versions));
+            }
+            if !self.catalog().iter().any(|spec| spec.name == tool) {
+                return Err(unknown_tool(&tool));
+            }
+            if serde_json::to_vec(&arguments)
+                .is_ok_and(|bytes| bytes.len() > self.budgets.max_request_bytes)
+            {
+                let error = OpError::new(
+                    ErrorKind::Budget,
+                    "Tool arguments exceed the attach request limit",
+                );
+                return Ok(ToolResult::error(&error, &self.versions));
+            }
+        }
+        let op = match catalog::decode(
+            &tool,
+            arguments,
+            &self.budgets,
+            self.calculations.is_some(),
+            attached,
+        ) {
             None => return Err(unknown_tool(&tool)),
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        if let Some(store) = &self.attach
+            && !matches!(op, Op::Info | Op::Schema(_))
+        {
+            let document = !matches!(op, Op::Convert(_) | Op::ExportInput(_) | Op::Calculate(_));
+            if let Err(error) = store.check_call(document) {
+                return Ok(ToolResult::error(&error, &self.versions));
+            }
+        }
         let who = principal.clone();
         let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
@@ -210,6 +256,7 @@ impl ToolHost for HeadlessHost {
                     grants,
                     naming,
                     calculations,
+                    attached,
                 )
             })
             .await;

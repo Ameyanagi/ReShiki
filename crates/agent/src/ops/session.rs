@@ -28,7 +28,7 @@
 use super::{
     budget::{Budgets, cost, objects, picture_memory},
     error::{ErrorKind, OpError},
-    policy::{self, Access, HandleKind, UNKNOWN_DOCUMENT},
+    policy::{self, Access, HandleKind, unknown_document},
     result::ToolResult,
     store::{
         Applied, Change, Created, Documents, Edit, IdempotencyKey, Listed, Req, Snapshot,
@@ -49,10 +49,6 @@ use std::{
 
 const STALE: &str = "The drawing changed; inspect it and retry";
 const KEY_REUSED: &str = "idempotency_key was already used with different arguments";
-
-fn unknown() -> OpError {
-    OpError::new(ErrorKind::UnknownDocument, UNKNOWN_DOCUMENT)
-}
 
 fn budget(message: String) -> OpError {
     OpError::new(ErrorKind::Budget, message)
@@ -145,8 +141,8 @@ impl Store {
         required: Access,
     ) -> Result<&mut Entry, OpError> {
         let now = (self.now)();
-        let entry = self.entries.get_mut(handle).ok_or_else(unknown)?;
-        policy::check(HandleKind::Session, required, entry.owner == req.who)?;
+        let entry = self.entries.get_mut(handle).ok_or_else(unknown_document)?;
+        policy::check(required, (entry.owner == req.who).then_some(Access::Edit))?;
         if required == Access::Edit {
             req.require_edit()?;
         }
@@ -291,7 +287,7 @@ impl SessionStore {
     ) -> Result<Decision, OpError> {
         store.resolve(req, handle, Access::Edit)?;
         let store = &*store;
-        let entry = store.entries.get(handle).ok_or_else(unknown)?;
+        let entry = store.entries.get(handle).ok_or_else(unknown_document)?;
         if let Some(key) = &change.key
             && let Some(receipt) = entry.receipt(key)?
         {
@@ -471,7 +467,7 @@ impl Documents for SessionStore {
         }
         let mut store = self.store();
         store.resolve(req, handle, Access::Edit)?;
-        let entry = store.entries.get(handle).ok_or_else(unknown)?;
+        let entry = store.entries.get(handle).ok_or_else(unknown_document)?;
         self.preflight(&store, &req.who, handle, entry, doc, before)
     }
 
@@ -497,7 +493,7 @@ impl Documents for SessionStore {
             Decision::Replay(receipt) => return Ok(receipt),
             Decision::Apply(applied) => applied,
         };
-        let entry = store.entries.get_mut(handle).ok_or_else(unknown)?;
+        let entry = store.entries.get_mut(handle).ok_or_else(unknown_document)?;
         let Change {
             base: _,
             edit,
@@ -541,6 +537,7 @@ impl Documents for SessionStore {
                     handle: handle.clone(),
                     revision: Revision(entry.revision),
                     objects: objects(&entry.doc),
+                    tab: None,
                 })
             })
             .collect())

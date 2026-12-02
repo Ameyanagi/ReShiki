@@ -1,5 +1,8 @@
 //! Who may read or edit which document.
-use super::error::{ErrorKind, OpError};
+use super::{
+    error::{ErrorKind, OpError},
+    wire::{DocHandle, Principal},
+};
 use serde::Serialize;
 
 /// The message for an unknown, expired or foreign session handle. It is the
@@ -17,7 +20,8 @@ pub enum HandleKind {
 }
 
 /// What an operation needs from a document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Access {
     Read,
     Edit,
@@ -33,23 +37,38 @@ pub enum Effect {
     Proposed,
 }
 
-/// Whether `access` to a handle of `kind` is allowed.
-///
-/// - A session handle that the caller does not own is [`ErrorKind::UnknownDocument`],
-///   exactly as if it did not exist.
-/// - The owner may read and edit a session document.
-/// - Reading a live document is allowed; editing one is [`ErrorKind::Rejected`].
-pub fn check(kind: HandleKind, access: Access, owner_matches: bool) -> Result<(), OpError> {
-    match (kind, access) {
-        (HandleKind::Session, _) if !owner_matches => {
-            Err(OpError::new(ErrorKind::UnknownDocument, UNKNOWN_DOCUMENT))
-        }
-        (HandleKind::Session, _) | (HandleKind::Live, Access::Read) => Ok(()),
-        (HandleKind::Live, Access::Edit) => Err(OpError::new(
+/// The identity of one drawing in an app tab. A reset or close invalidates
+/// the identity. A rename or change in tab order preserves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabKey {
+    pub id: u64,
+    pub epoch: u64,
+}
+
+/// One connection's grant for an exact tab and drawing epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveGrant {
+    pub connection: Principal,
+    pub tab: TabKey,
+    pub handle: DocHandle,
+    pub access: Access,
+}
+
+/// Checks the requested access against the grant. Edit implies Read.
+/// Absent grants look like unknown handles. Editing under a Read grant is rejected.
+pub fn check(required: Access, granted: Option<Access>) -> Result<(), OpError> {
+    match (required, granted) {
+        (_, Some(Access::Edit)) | (Access::Read, Some(Access::Read)) => Ok(()),
+        (Access::Edit, Some(Access::Read)) => Err(OpError::new(
             ErrorKind::Rejected,
-            "live documents are read-only in this version",
+            "This drawing is shared read-only",
         )),
+        (_, None) => Err(unknown_document()),
     }
+}
+
+pub(super) fn unknown_document() -> OpError {
+    OpError::new(ErrorKind::UnknownDocument, UNKNOWN_DOCUMENT)
 }
 
 #[cfg(test)]

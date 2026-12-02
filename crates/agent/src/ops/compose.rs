@@ -250,7 +250,7 @@ pub(crate) async fn compose(
             let store = Arc::clone(&store);
             let req = ctx.request(who.clone(), Access::Read);
             ctx.blocking(move || {
-                let snapshot = store.snapshot(&req, &handle)?;
+                let snapshot = store.scratch_snapshot(&req, &handle)?;
                 Ok(DrawingSettings::for_document(&snapshot.doc))
             })
             .await?
