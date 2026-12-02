@@ -1595,6 +1595,78 @@ async fn a_file_read_after_the_drawing_was_edited_is_refused() {
     );
 }
 
+/// Starts an Update from file for `curve` with a water rerun and returns
+/// the task, so a test can act before the reply arrives.
+fn rerun_task(app: &mut App, curve: u64, tag: &str) -> Task<Message> {
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rerun-{tag}.out"));
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    app.uv_file_task(
+        curve,
+        crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
+    )
+}
+
+async fn deliver(app: &mut App, task: Task<Message>) {
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_updates_its_own_figure_when_another_spectrum_joins_the_selection() {
+    let mut app = opened();
+    let (first, _) = placed(&mut app);
+    let (second, _) = placed(&mut app);
+    assert_ne!(first, second);
+    let task = rerun_task(&mut app, second, "two");
+    // Shift-select the first spectrum too, ahead of the second.
+    app.tab.selected.insert(0, first);
+    deliver(&mut app, task).await;
+    assert!(!app.error, "{}", app.status);
+    let updated: Vec<_> = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.uv.as_deref())
+        .filter(|f| f.bands == [[7.0, 0.06], [8.5, 0.25]])
+        .collect();
+    assert_eq!(
+        updated.len(),
+        1,
+        "exactly the asked-for spectrum is updated"
+    );
+}
+
+#[tokio::test]
+async fn a_rerun_waits_for_a_label_being_edited() {
+    let mut app = opened();
+    let (curve, figure) = placed(&mut app);
+    let label = figure
+        .members
+        .iter()
+        .copied()
+        .find(|id| app.tab.doc.annotations.iter().any(|a| a.id == *id))
+        .unwrap();
+    let task = rerun_task(&mut app, curve, "label");
+    let _ = app.begin_text(label);
+    assert!(app.tab.inline_text.is_some());
+    deliver(&mut app, task).await;
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "Finish editing the label, then choose the file again"
+    );
+    assert!(app.tab.inline_text.is_some(), "the edit is still open");
+    assert!(app.tab.doc.annotations.iter().any(|a| a.id == label));
+}
+
 #[tokio::test]
 async fn a_file_read_while_the_spectrum_is_deselected_still_updates_it() {
     let mut app = opened();

@@ -991,20 +991,27 @@ impl App {
     /// (no other object, none missing) is edited, so a rebuild never deletes
     /// anything else.
     pub(in crate::app) fn selected_uv_figure(&self) -> Option<(u64, &UvFigure, Vec<u64>)> {
-        let doc = &self.tab.doc;
-        doc.graphics.iter().find_map(|graphic| {
-            let figure = graphic.uv.as_deref()?;
-            if !self.tab.selected.contains(&graphic.id) || graphic.kind != GraphicKind::Path {
-                return None;
-            }
-            let owned: std::collections::HashSet<_> = figure.members.iter().copied().collect();
-            let own_group = doc.groups.iter().any(|group| {
-                group.members.len() == owned.len()
-                    && group.members.iter().all(|id| owned.contains(id))
-            });
-            (own_group && owned.contains(&graphic.id))
-                .then(|| (graphic.id, figure, figure.members.clone()))
+        self.tab.doc.graphics.iter().find_map(|graphic| {
+            self.tab.selected.contains(&graphic.id).then_some(())?;
+            let (figure, members) = self.uv_figure(graphic.id)?;
+            Some((graphic.id, figure, members))
         })
+    }
+
+    /// The placed figure whose curve is `curve`, with its members, when its
+    /// own group holds exactly those objects.
+    fn uv_figure(&self, curve: u64) -> Option<(&UvFigure, Vec<u64>)> {
+        let doc = &self.tab.doc;
+        let graphic = doc
+            .graphics
+            .iter()
+            .find(|g| g.id == curve && g.kind == GraphicKind::Path)?;
+        let figure = graphic.uv.as_deref()?;
+        let owned: std::collections::HashSet<_> = figure.members.iter().copied().collect();
+        let own_group = doc.groups.iter().any(|group| {
+            group.members.len() == owned.len() && group.members.iter().all(|id| owned.contains(id))
+        });
+        (own_group && owned.contains(&curve)).then(|| (figure, figure.members.clone()))
     }
 
     fn uv_figure_edit(&mut self, id: u64, edit: FigureEdit) {
@@ -1140,17 +1147,15 @@ impl App {
         if self.tab.revision != request.revision {
             return Err("The drawing changed while the file was read · choose it again".into());
         }
-        // Unchanged drawing: the figure is the one asked for, even if the
-        // selection moved meanwhile.
-        if !self.tab.selected.contains(&request.id) {
-            self.tab.selected = vec![request.id];
+        // A rebuild would replace a label being edited.
+        if self.tab.inline_text.is_some() {
+            return Err("Finish editing the label, then choose the file again".into());
         }
-        let Some((curve, stored, members)) = self.selected_uv_figure() else {
+        // Unchanged drawing: the figure is the one asked for, wherever the
+        // selection moved meanwhile.
+        let Some((stored, members)) = self.uv_figure(request.id) else {
             return Err(OWNERSHIP_ERROR.into());
         };
-        if curve != request.id {
-            return Ok(());
-        }
         let stored = stored.clone();
         let FileUpdate {
             name,
