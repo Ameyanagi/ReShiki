@@ -381,16 +381,21 @@ fn drawing_identity(document: &Document, names: &Document) -> Result<Identity, S
             if let Some(atom) = trial.metadata.atoms.get_mut(idx) {
                 atom.chiral_tag = tag;
             }
-            chemistry::stereo::cip::label::assign(&trial, &Default::default()).is_ok_and(
-                |assignment| {
-                    assignment
-                        .state
-                        .properties
-                        .atoms
-                        .get(idx)
-                        .is_some_and(|atom| atom.cip_code.is_some())
+            chemistry::stereo::cip::label::assign(
+                &trial,
+                &chemistry::stereo::cip::label::Options {
+                    atoms: Some(vec![idx]),
+                    ..Default::default()
                 },
             )
+            .is_ok_and(|assignment| {
+                assignment
+                    .state
+                    .properties
+                    .atoms
+                    .get(idx)
+                    .is_some_and(|atom| atom.cip_code.is_some())
+            })
         });
         if stereogenic {
             *marker |= 1;
@@ -424,16 +429,21 @@ fn drawing_identity(document: &Document, names: &Document) -> Result<Identity, S
             metadata.stereo = 4;
             metadata.stereo_atoms = vec![first, last];
         }
-        if chemistry::stereo::cip::label::assign(&trial, &Default::default()).is_ok_and(
-            |assignment| {
-                assignment
-                    .state
-                    .properties
-                    .bond_codes
-                    .get(idx)
-                    .is_some_and(Option::is_some)
+        if chemistry::stereo::cip::label::assign(
+            &trial,
+            &chemistry::stereo::cip::label::Options {
+                bonds: Some(vec![idx]),
+                ..Default::default()
             },
-        ) {
+        )
+        .is_ok_and(|assignment| {
+            assignment
+                .state
+                .properties
+                .bond_codes
+                .get(idx)
+                .is_some_and(Option::is_some)
+        }) {
             for endpoint in [bond.a, bond.b] {
                 if let Some(marker) = unknown.get_mut(endpoint) {
                     *marker |= 2;

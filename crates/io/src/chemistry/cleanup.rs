@@ -135,17 +135,24 @@ struct Identity {
 fn identity(molecule: &Molecule) -> Result<Identity> {
     let smiles = write::write(&molecule.state, Default::default())?.text;
     let mut axes = Vec::new();
-    if molecule
+    let axes_to_check: Vec<_> = molecule
         .state
         .metadata
         .bonds
         .iter()
-        .any(|bond| matches!(bond.stereo, 6 | 7))
-    {
-        // Plain SMILES omits axial chirality. Check its full CIP labels by
-        // stable drawing IDs as well, including axes without a descriptor.
-        let labeled =
-            label::assign(&molecule.state, &Default::default()).map_err(molecular::Error::from)?;
+        .enumerate()
+        .filter_map(|(i, bond)| matches!(bond.stereo, 6 | 7).then_some(i))
+        .collect();
+    if !axes_to_check.is_empty() {
+        // Plain SMILES omits axial chirality. Verify precisely those bonds.
+        let labeled = label::assign(
+            &molecule.state,
+            &label::Options {
+                bonds: Some(axes_to_check),
+                ..Default::default()
+            },
+        )
+        .map_err(molecular::Error::from)?;
         for (i, (bond, metadata)) in labeled
             .state
             .graph
@@ -447,6 +454,7 @@ impl Prepared {
             .enumerate()
             .map(|(i, b)| (pair(b.a, b.b), i))
             .collect();
+        let mut cip_warning = None;
         let mut crossed = 0usize;
         let mut wavy = 0usize;
         let mut work = 50_000_000usize;
@@ -540,6 +548,7 @@ impl Prepared {
             let drawing = molecular::for_drawing(&molecule, &part.base).map_err(Error::from)?;
             let displays = rewedge(drawing.molecule(), &part.base, &mut work)?;
             let labels = drawing.labels().map_err(Error::from)?;
+            cip_warning = cip_warning.or(labels.warning);
             let mut generated = drawing.finish(labels).map_err(Error::from)?;
             for (bond, display) in generated.bonds.iter_mut().zip(displays) {
                 bond.display = display;
@@ -558,6 +567,7 @@ impl Prepared {
                 )
                 .map_err(Error::from)?;
                 let labels = fresh.labels().map_err(Error::from)?;
+                cip_warning = cip_warning.or(labels.warning);
                 let fresh = fresh.finish(labels).map_err(Error::from)?;
                 let bonds: HashMap<_, _> = fresh
                     .bonds
@@ -708,6 +718,7 @@ impl Prepared {
         } else {
             vec![]
         };
+        warnings.extend(cip_warning.map(str::to_owned));
         if wavy != 0 {
             warnings.push(format!(
                 "{wavy} double bond(s) use a wavy substituent bond to keep unspecified stereochemistry."

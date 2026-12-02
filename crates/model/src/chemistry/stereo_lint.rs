@@ -423,17 +423,23 @@ pub fn is_pseudoasymmetric(state: &perception::State, atom: usize) -> bool {
         };
         properties.unknown = false;
         trial.properties.done = None;
-        stereo::cip::label::assign(&trial, &stereo::cip::label::Options::default())
-            .ok()
-            .is_some_and(|assignment| {
-                assignment
-                    .state
-                    .properties
-                    .atoms
-                    .get(atom)
-                    .and_then(|atom| atom.cip_code.as_deref())
-                    .is_some_and(|code| matches!(code, "r" | "s"))
-            })
+        stereo::cip::label::assign(
+            &trial,
+            &stereo::cip::label::Options {
+                atoms: Some(vec![atom]),
+                ..Default::default()
+            },
+        )
+        .ok()
+        .is_some_and(|assignment| {
+            assignment
+                .state
+                .properties
+                .atoms
+                .get(atom)
+                .and_then(|atom| atom.cip_code.as_deref())
+                .is_some_and(|code| matches!(code, "r" | "s"))
+        })
     })
 }
 

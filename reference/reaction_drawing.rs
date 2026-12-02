@@ -435,6 +435,7 @@ fn reaction_completion_is_atomic_and_rejects_incomplete_labels() -> anyhow::Resu
     let labels = || {
         (0..5)
             .map(|_| Labels {
+                warning: None,
                 rdkit_version: RDKIT_VERSION.into(),
                 atoms: vec![None],
                 bonds: vec![],
@@ -448,6 +449,7 @@ fn reaction_completion_is_atomic_and_rejects_incomplete_labels() -> anyhow::Resu
                 data.pop();
             }
             1 => data.push(Labels {
+                warning: None,
                 rdkit_version: RDKIT_VERSION.into(),
                 atoms: vec![],
                 bonds: vec![],
