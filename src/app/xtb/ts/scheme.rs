@@ -691,6 +691,7 @@ impl App {
                     return Task::none();
                 }
                 state.revision = self.tab.revision;
+                let paths = event.orbital_paths();
                 let finished = event.finished();
                 if state.work.accept(*event) && finished {
                     if !draining {
@@ -698,6 +699,7 @@ impl App {
                     }
                     self.xtb_store_scheme(true);
                 }
+                return self.tab.xtb.walsh.enqueue(paths);
             }
             _ => {}
         }

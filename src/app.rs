@@ -634,6 +634,8 @@ impl App {
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
         self.tab.file_epoch = self.next_epoch();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.tab.xtb.stop_path_orbitals();
         self.tab.stereo_notes.clear();
         self.tab.equipment_authoring = None;
         self.tab.tube_bend = None;

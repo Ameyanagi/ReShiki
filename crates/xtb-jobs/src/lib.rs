@@ -32,3 +32,6 @@ pub fn threads(count: u32) -> u32 {
 
 /// Warning shown by the xTB calculation interfaces for a small electronic gap.
 pub const XTB_NEAR_DEGENERATE: &str = "Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons.";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod walsh;

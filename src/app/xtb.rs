@@ -155,6 +155,8 @@ pub(crate) struct State {
     scheme: Option<ts::scheme::State>,
     single_path: Option<ts::scheme::State>,
     ts_sessions: ts::Sessions,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    walsh: ts::walsh::Jobs,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
@@ -164,6 +166,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn stop_path_orbitals(&mut self) {
+        self.walsh = Default::default();
+    }
+
     /// The run information of a result the document holds.
     fn info(&self, result: &Arc<CalcResult>) -> Option<&RunInfo> {
         self.infos
@@ -402,7 +409,11 @@ pub(super) fn is_progress(message: &Message) -> bool {
     if matches!(
         message,
         Message::Xtb(
-            Action::TsEvent(..) | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
+            Action::TsEvent(..)
+                | Action::Ts(ts::Action::Walsh(
+                    ts::walsh::Action::Progress(..) | ts::walsh::Action::Done(..)
+                ))
+                | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
         ) | Message::Models3d(super::models3d::Action::Refined(..))
     ) {
         return true;

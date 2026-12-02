@@ -107,6 +107,25 @@ pub mod f32 {
     }
 }
 
+/// The same wire encoding for coefficient matrices kept at single precision in memory.
+pub mod single {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+        super::f32::serialize(
+            &values.iter().copied().map(f64::from).collect::<Vec<_>>(),
+            serializer,
+        )
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+        Ok(super::f32::deserialize(deserializer)?
+            .into_iter()
+            .map(|x| x as f32)
+            .collect())
+    }
+}
+
 /// Serde adapter for unitless signed fractions in [-1, 1].
 pub mod q16 {
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _, ser::Error as _};

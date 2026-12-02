@@ -24,6 +24,10 @@ use std::{thread, time::Instant};
 #[path = "xtb/metal_clusters.rs"]
 mod metal_clusters;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/walsh.rs"]
+mod walsh;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }
@@ -1640,6 +1644,80 @@ mod protocol_v2 {
             shape,
             chunks: values.div_ceil(protocol::CHUNK_VALUES as u64) as u32,
         }
+    }
+
+    #[test]
+    fn path_orbitals_use_one_worker_and_report_every_completed_frame() {
+        use reshiki_qcdata::{IrcEndpoint, IrcPath, IrcRelaxedEnd, Trajectory};
+        let mut fixture = WaterHessian::new(OrbitalOutput::All);
+        let mut energy = energy_result(&fixture.open, &fixture.opened);
+        energy.orbitals = fixture.result.orbitals.take();
+        energy.arrays = vec![array_header(ArrayName::CoefficientsAlpha, [6, 6])];
+        fixture.result = energy;
+        let coords: Vec<_> = (0..3)
+            .flat_map(|i| {
+                let mut positions = fixture.open.positions.clone();
+                positions[1][0] += 0.02 * f64::from(i);
+                positions.into_flattened()
+            })
+            .collect();
+        let t: Trajectory = serde_json::from_value(serde_json::json!({
+            "numbers":fixture.open.numbers, "masses_amu":[16.,1.,1.], "charge":0,
+            "multiplicity":1, "energies_hartree":[-1.,-0.9,-1.]
+        }))
+        .unwrap();
+        let path = IrcPath::new(
+            Trajectory {
+                positions_angstrom: coords,
+                ..t
+            },
+            1,
+            [IrcEndpoint::Reactant, IrcEndpoint::Product],
+            [true; 2],
+            std::array::from_fn(|_| IrcRelaxedEnd {
+                energy_hartree: -1.,
+                positions_angstrom: vec![],
+            }),
+        )
+        .unwrap();
+        // Exercise the same request a reopened light file makes.
+        let path: IrcPath =
+            serde_json::from_slice(&serde_json::to_vec(&path.light()).unwrap()).unwrap();
+        assert!(!path.has_frames() && path.orbitals.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let responses = [
+            hello_frame(),
+            ok_frame(2, &fixture.opened),
+            fixture.response(3, fixture.chunks()),
+            fixture.response(4, fixture.chunks()),
+            fixture.response(5, fixture.chunks()),
+            ok_frame(6, &protocol::Closed {}),
+        ];
+        let (script, _) = write_scripted_worker(
+            dir.path(),
+            &responses.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            "exit 0",
+        );
+        let settings = serde_json::from_value(serde_json::json!({"method":"gfn2_xtb"})).unwrap();
+        let mut events = vec![];
+        let diagram = reshiki_xtb_jobs::walsh::calculate(
+            &script,
+            &path,
+            &settings,
+            &Cancel::default(),
+            |i, n| events.push((i, n)),
+        )
+        .unwrap();
+        assert_eq!(events, [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(diagram.frames[2].channels[0].coefficients.len(), 36);
+        let cancel = Cancel::default();
+        let failed =
+            reshiki_xtb_jobs::walsh::calculate(&script, &path, &settings, &cancel, |i, _| {
+                assert_eq!(i, 1);
+                cancel.cancel()
+            });
+        assert!(failed.is_err());
+        assert!(path.orbitals.is_empty());
     }
 
     struct WaterHessian {

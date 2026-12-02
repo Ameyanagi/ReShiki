@@ -608,6 +608,8 @@ mod presentation_tests {
         search.method = XtbMethod::GXtb;
         search.refined_from = Some(parent);
         search.irc = Some(IrcPath {
+            orbitals: Default::default(),
+            orbital_geometries: vec![],
             trajectory,
             arc_lengths_sqrt_amu_bohr: vec![-1., 0., 1.],
             neb_arc_lengths_sqrt_amu_bohr: vec![],

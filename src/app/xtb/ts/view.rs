@@ -998,6 +998,10 @@ impl App {
         } else if deltas.is_empty() {
             profile = profile.push(line("No path energy profile was saved.", Tone::Muted));
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(controls) = self.xtb_walsh_controls(result, "xtb-irc-orbitals".into()) {
+            profile = profile.push(controls);
+        }
         let reached = self.xtb_reached_endpoint_selected();
         if has_reached_endpoint(result) {
             profile = profile.push(

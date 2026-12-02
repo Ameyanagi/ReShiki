@@ -1,0 +1,355 @@
+//! Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.
+use crate::{BasisSet, Beta, Error, Frame, IrcPath, OrbitalSet, Orbitals, Shell};
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, RwLock};
+
+pub const MAX_SAMPLES: usize = 30;
+
+/// Shared by the live path, its scheme step and document snapshots. A complete
+/// calculation is published atomically; a canceled retry keeps the old diagram.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OrbitalCache(Arc<RwLock<Option<Arc<WalshDiagram>>>>);
+
+impl PartialEq for OrbitalCache {
+    fn eq(&self, other: &Self) -> bool {
+        self.shares(other) || self.get() == other.get()
+    }
+}
+
+impl OrbitalCache {
+    pub fn get(&self) -> Option<Arc<WalshDiagram>> {
+        self.0.read().expect("orbital cache lock").clone()
+    }
+
+    pub fn shares(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.get().is_none()
+    }
+
+    pub fn publish(&self, diagram: Arc<WalshDiagram>) {
+        *self.0.write().expect("orbital cache lock") = Some(diagram);
+    }
+
+    pub(crate) fn light(&self) -> Self {
+        let cache = Self::default();
+        if let Some(diagram) = self.get() {
+            cache.publish(Arc::new(diagram.light()));
+        }
+        cache
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalshDiagram {
+    pub frames: Vec<OrbitalFrame>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrbitalFrame {
+    pub path_index: usize,
+    /// Signed mass-weighted path length, in amu½·bohr.
+    pub coordinate: f64,
+    /// Per-frame basis, since g-xTB contractions may depend on the geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<BasisSet>,
+    /// One spatial channel for restricted/shared orbitals, alpha then beta for UHF.
+    pub channels: Vec<Spectrum>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spectrum {
+    #[serde(with = "crate::compact::f32")]
+    pub energies_hartree: Vec<f64>,
+    #[serde(with = "crate::compact::f32")]
+    pub occupations: Vec<f64>,
+    /// Separate beta occupations when both spins use the same spatial orbitals.
+    #[serde(
+        default,
+        with = "crate::compact::f32",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub shared_beta: Vec<f64>,
+    /// Energy-ordered MO rows in canonical AO order.
+    #[serde(
+        default,
+        with = "crate::compact::single",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub coefficients: Vec<f32>,
+}
+
+impl OrbitalFrame {
+    pub fn from_worker(
+        path_index: usize,
+        coordinate: f64,
+        frame: &Frame,
+        orbitals: Orbitals,
+    ) -> Result<Self, Error> {
+        orbitals.validate(frame)?;
+        let basis = orbitals
+            .basis
+            .ok_or_else(|| Error::Invalid("Missing path orbital basis".into()))?;
+        let n: usize = basis.shells.iter().map(Shell::n_functions).sum();
+        let spectrum = |set: OrbitalSet| {
+            if set.rows.len() != n || set.energies_hartree.len() != n || set.occupations.len() != n
+            {
+                return Err(Error::Invalid("Incomplete path orbital spectrum".into()));
+            }
+            Ok(Spectrum {
+                energies_hartree: set.energies_hartree,
+                occupations: set.occupations,
+                shared_beta: Vec::new(),
+                coefficients: set.coefficients.into_iter().map(|c| c as f32).collect(),
+            })
+        };
+        let mut alpha = spectrum(orbitals.alpha)?;
+        let channels = match orbitals.beta {
+            Beta::Restricted => vec![alpha],
+            Beta::SameOrbitals { occupations } => {
+                if occupations.len() != n {
+                    return Err(Error::Invalid("Missing shared-spin occupations".into()));
+                }
+                alpha.shared_beta = occupations;
+                vec![alpha]
+            }
+            Beta::Unrestricted(set) => vec![alpha, spectrum(set)?],
+        };
+        Ok(Self {
+            path_index,
+            coordinate,
+            basis: Some(basis),
+            channels,
+        })
+    }
+}
+
+impl WalshDiagram {
+    pub fn has_coefficients(&self) -> bool {
+        self.frames.first().is_some_and(|f| f.basis.is_some())
+    }
+
+    pub fn light(&self) -> Self {
+        Self {
+            frames: self
+                .frames
+                .iter()
+                .map(|f| OrbitalFrame {
+                    path_index: f.path_index,
+                    coordinate: f.coordinate,
+                    basis: None,
+                    channels: f
+                        .channels
+                        .iter()
+                        .map(|s| Spectrum {
+                            energies_hartree: s.energies_hartree.clone(),
+                            occupations: s.occupations.clone(),
+                            shared_beta: s.shared_beta.clone(),
+                            coefficients: Vec::new(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn validate(&self, path: &IrcPath) -> Result<(), Error> {
+        let invalid = || Error::Invalid("Invalid path orbital spectrum".into());
+        let first = self.frames.first().ok_or_else(invalid)?;
+        if self.frames.len() != path.steps().min(MAX_SAMPLES)
+            || first.path_index != 0
+            || self
+                .frames
+                .last()
+                .is_none_or(|f| f.path_index != path.steps() - 1)
+            || !self
+                .frames
+                .iter()
+                .any(|f| f.path_index == path.ts_index && f.coordinate == 0.)
+            || (!path.orbital_geometries.is_empty()
+                && !self
+                    .frames
+                    .iter()
+                    .map(|f| f.path_index)
+                    .eq(path.orbital_geometries.iter().map(|g| g.path_index)))
+            || self
+                .frames
+                .windows(2)
+                .any(|w| w[0].coordinate > w[1].coordinate)
+            || self
+                .frames
+                .windows(2)
+                .any(|w| w[0].path_index >= w[1].path_index)
+        {
+            return Err(invalid());
+        }
+        for sample in &self.frames {
+            if sample.path_index >= path.steps()
+                || !sample.coordinate.is_finite()
+                || sample.channels.len() != first.channels.len()
+                || !(1..=2).contains(&sample.channels.len())
+                || sample.basis.is_some() != first.basis.is_some()
+            {
+                return Err(invalid());
+            }
+            let mut nao = 0;
+            if let Some(b) = &sample.basis {
+                for shell in &b.shells {
+                    shell.validate(path.trajectory.numbers.len())?;
+                    nao += shell.n_functions();
+                }
+            }
+            for (s, reference) in sample.channels.iter().zip(&first.channels) {
+                let n = s.energies_hartree.len();
+                if n == 0
+                    || n > crate::MAX_BASIS_FUNCTIONS
+                    || n != reference.energies_hartree.len()
+                    || n != s.occupations.len()
+                    || (!s.shared_beta.is_empty() && n != s.shared_beta.len())
+                    || (sample.basis.is_some() && n != nao)
+                    || s.coefficients.len() != n * nao
+                    || s.coefficients.iter().any(|c| !c.is_finite())
+                    || s.energies_hartree.windows(2).any(|w| w[0] > w[1])
+                    || s.energies_hartree.iter().any(|e| !e.is_finite())
+                    || s.occupations
+                        .iter()
+                        .chain(&s.shared_beta)
+                        .any(|o| !(0.0..=2.0).contains(o))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|f| {
+                size_of::<OrbitalFrame>()
+                    + f.basis.as_ref().map_or(0, |b| {
+                        b.shells
+                            .iter()
+                            .map(|s| {
+                                size_of::<Shell>()
+                                    + 8 * (s.coefficients.len() + s.exponents_per_bohr2.len())
+                            })
+                            .sum()
+                    })
+                    + f.channels
+                        .iter()
+                        .map(|s| {
+                            size_of::<Spectrum>()
+                                + 8 * (s.energies_hartree.len()
+                                    + s.occupations.len()
+                                    + s.shared_beta.len())
+                                + 4 * s.coefficients.len()
+                        })
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+}
+
+/// Sampled geometries kept in light saves for subsequent single points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampleGeometry {
+    pub path_index: usize,
+    #[serde(with = "crate::compact::f32")]
+    pub positions_angstrom: Vec<f64>,
+}
+
+impl IrcPath {
+    /// Keep both ends and the saddle. Choose evenly spaced targets on each
+    /// branch with a mild power-law bias toward the saddle. Reserve one unique
+    /// trace frame per remaining target even across repeated arc lengths.
+    pub fn orbital_sample_indices(&self) -> Vec<usize> {
+        if !self.orbital_geometries.is_empty() {
+            return self
+                .orbital_geometries
+                .iter()
+                .map(|s| s.path_index)
+                .collect();
+        }
+        if let Some(diagram) = self.orbitals.get() {
+            return diagram
+                .frames
+                .iter()
+                .map(|frame| frame.path_index)
+                .collect();
+        }
+        let arc = &self.arc_lengths_sqrt_amu_bohr;
+        if arc.len() <= MAX_SAMPLES {
+            return (0..arc.len()).collect();
+        }
+        let ts = self.ts_index;
+        let last = arc.len() - 1;
+        let intervals = MAX_SAMPLES - 1;
+        let total = arc[last] - arc[0];
+        let fraction = if total > 0. {
+            -arc[0] / total
+        } else {
+            ts as f64 / last as f64
+        };
+        let left = ((intervals as f64 * fraction).round() as usize).clamp(
+            intervals.saturating_sub(last - ts).max(usize::from(ts > 0)),
+            ts.min(intervals - usize::from(ts < last)),
+        );
+        let branch = |end: usize, count: usize| {
+            let mut chosen = Vec::with_capacity(count);
+            let length = end.abs_diff(ts);
+            let index = |d| if end < ts { ts - d } else { ts + d };
+            let mut prev = 0;
+            for k in 1..=count {
+                let target = arc[end] * (k as f64 / count as f64).powf(1.35);
+                let offset = if k == count {
+                    length
+                } else {
+                    (prev + 1..=length - (count - k))
+                        .min_by(|&a, &b| {
+                            (arc[index(a)] - target)
+                                .abs()
+                                .total_cmp(&(arc[index(b)] - target).abs())
+                        })
+                        .unwrap()
+                };
+                chosen.push(index(offset));
+                prev = offset;
+            }
+            chosen
+        };
+        let mut sample = branch(0, left);
+        sample.reverse();
+        sample.push(ts);
+        sample.extend(branch(last, intervals - left));
+        sample
+    }
+
+    /// Geometry for a sampled single point, including after a light save.
+    pub fn orbital_frame(&self, index: usize) -> Option<Frame> {
+        self.frame(index).or_else(|| {
+            let i = self
+                .orbital_geometries
+                .binary_search_by_key(&index, |s| s.path_index)
+                .ok()?;
+            let t = &self.trajectory;
+            Some(Frame {
+                numbers: t.numbers.clone(),
+                isotopes: t.isotopes.clone(),
+                masses_amu: t.masses_amu.clone(),
+                positions_angstrom: self.orbital_geometries[i]
+                    .positions_angstrom
+                    .as_chunks::<3>()
+                    .0
+                    .to_vec(),
+                charge: t.charge,
+                multiplicity: t.multiplicity,
+                drawing_atoms: Vec::new(),
+            })
+        })
+    }
+}
