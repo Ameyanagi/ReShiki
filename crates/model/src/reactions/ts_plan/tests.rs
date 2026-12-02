@@ -415,6 +415,115 @@ fn hydrogen_moves_use_nearest_start_positions_then_map_order() {
     );
 }
 
+/// Two enol-forming transfers drawn so that both pairings move the
+/// hydrogens equally far: C1 and C2 each give one H to O3 or O4.
+fn tied_transfers() -> (Document, u64, BTreeMap<u32, u64>) {
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("O", 3), ("O", 4), ("C", 5), ("C", 6)];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 5, 1), (5, 3, 2), (5, 6, 1), (6, 4, 2), (6, 2, 1)],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 5, 2), (5, 3, 1), (5, 6, 1), (6, 4, 1), (6, 2, 2)],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [(1, 0., 0.), (2, 2., 0.), (3, 0., 1.), (4, 0., -1.)] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
+    let (doc, arrow, left) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    let solved = pin_transfers(&doc, &plan, &[]).unwrap();
+    assert_eq!(
+        solved.moves, plan.hydrogen_moves,
+        "no pins keep least motion"
+    );
+    assert!(solved.ambiguous, "a 1,3 or a 1,4 shift fit equally");
+
+    // Pinning the other pairing for C1 leaves C2 only O3.
+    let pinned = pin_transfers(&doc, &plan, &[(left[&1], left[&4])]).unwrap();
+    assert_eq!(pinned.moves, [(left[&1], left[&4]), (left[&2], left[&3])]);
+    assert!(!pinned.ambiguous);
+
+    // Drawn apart, least motion is clear.
+    let mut clear = doc.clone();
+    clear.atom_mut(left[&3]).unwrap().position = Point::new(2., 1.);
+    let plan = super::plan(&clear, arrow).unwrap();
+    assert!(!pin_transfers(&clear, &plan, &[]).unwrap().ambiguous);
+}
+
+#[test]
+fn pins_that_do_not_fit_name_the_side_without_room() {
+    let (doc, arrow, left) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    let refused = |pins: &[(u64, u64)]| pin_transfers(&doc, &plan, pins).unwrap_err();
+    let refusal = |donor, pinned| PinRefusal { donor, pinned };
+    assert_eq!(refused(&[(left[&3], left[&4])]), (0, refusal(true, false)));
+    assert_eq!(refused(&[(left[&1], left[&5])]), (0, refusal(false, false)));
+    assert_eq!(
+        refused(&[(left[&1], left[&3]), (left[&1], left[&4])]),
+        (1, refusal(true, true))
+    );
+    assert_eq!(
+        refused(&[(left[&1], left[&3]), (left[&2], left[&3])]),
+        (1, refusal(false, true))
+    );
+}
+
+#[test]
+fn symmetry_equivalent_transfers_are_not_a_guess() {
+    // Cyclobutane-1,3-dione to its bis-enol: either CH2 can give its H to
+    // either oxygen, and the mirror makes both pairings the same reaction.
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 1),
+            (2, 3, 1),
+            (3, 4, 1),
+            (4, 1, 1),
+            (1, 5, 2),
+            (3, 6, 2),
+        ],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 2),
+            (2, 3, 1),
+            (3, 4, 2),
+            (4, 1, 1),
+            (1, 5, 1),
+            (3, 6, 1),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, -1., 0.),
+        (2, 0., -1.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, -2., 0.),
+        (6, 2., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert!(!pin_transfers(&doc, &plan, &[]).unwrap().ambiguous);
+}
+
 #[test]
 fn one_pair_is_emitted_per_hydrogen() {
     let mut doc = Document::default();
