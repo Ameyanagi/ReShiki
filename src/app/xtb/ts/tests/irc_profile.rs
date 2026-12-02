@@ -399,8 +399,7 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
     }
 }
 
-#[test]
-fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_path() {
+pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
     use crate::app::xtb::ts::scheme::run::DrawnSpecies;
     let (mut doc, arrow) = card::tests::claisen();
     let atoms = doc.reactions[0].products[0].atoms.clone();
@@ -479,6 +478,12 @@ fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_pa
         XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
     );
     assert!(app.status.contains(summary), "{}", app.status);
+    (app, arrow, before)
+}
+
+#[test]
+fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_path() {
+    let (mut app, arrow, before) = canceled_path_fixture();
     assert_eq!(app.tab.doc.atoms, before.atoms);
     assert_eq!(app.tab.doc.arrows, before.arrows);
     assert_eq!(app.tab.doc.graphics, before.graphics);

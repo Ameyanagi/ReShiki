@@ -2418,7 +2418,7 @@ fn cancel_drops_generation_and_a_late_finish_cannot_attach() {
     assert!(app.tab.doc.models.is_empty());
 }
 
-mod irc_profile;
+pub(super) mod irc_profile;
 mod placed_profile;
 mod refine;
 pub(in crate::app) use irc_profile::finished as finished_irc;

@@ -199,7 +199,15 @@ impl App {
         &mut self,
         result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
     ) {
-        if self.xtb_single_path_for(result) || self.xtb_scheme_running() {
+        if self.xtb_single_path_for(result)
+            || self.tab.xtb.scheme.as_ref().is_some_and(|state| {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if state.pending_save.is_some() {
+                    return true;
+                }
+                state.sheet || state.busy() || state.plan.steps.len() > 1
+            })
+        {
             return;
         }
         let Some(session) = self.tab.xtb.ts_sessions.get(result) else {

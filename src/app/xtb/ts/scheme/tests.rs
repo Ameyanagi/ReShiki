@@ -291,3 +291,42 @@ fn completion_counts_requested_barriers_and_explains_each_skip() {
             .any(|note| note == "Barrier skipped: no bond change")
     }));
 }
+
+#[test]
+fn restoring_a_single_path_preserves_setup_results_and_pending_save() {
+    use crate::app::xtb::ts::{card, tests::irc_profile::canceled_path_fixture};
+    let (mut app, arrow, _) = canceled_path_fixture();
+    let card::ArrowResult::Found(result) = app.xtb_ts_card_result(arrow) else {
+        panic!("single-arrow result missing")
+    };
+    let result = result.clone();
+    let (_, multi) = Plan::example();
+    let single = app.tab.xtb.scheme.as_ref().unwrap().plan.clone();
+    for (sheet, save, several) in [
+        (true, None, false),
+        (false, None, true),
+        (false, Some(false), false),
+    ] {
+        let current = app.tab.xtb.scheme.as_mut().unwrap();
+        current.sheet = sheet;
+        current.pending_save = save;
+        current.plan = if several {
+            multi.clone()
+        } else {
+            single.clone()
+        };
+        let mut completed = run::StepValue::empty(arrow, current.method);
+        completed.energy = Some(-12.5);
+        current.work.report.steps = vec![Some(completed)];
+        let arrows = current.plan.arrows.clone();
+        app.xtb_restore_single_path(&result);
+        let after = app.tab.xtb.scheme.as_ref().unwrap();
+        assert_eq!(after.sheet, sheet);
+        assert_eq!(after.pending_save, save);
+        assert_eq!(after.plan.arrows, arrows);
+        assert_eq!(
+            after.work.report.steps[0].as_ref().unwrap().energy,
+            Some(-12.5)
+        );
+    }
+}
