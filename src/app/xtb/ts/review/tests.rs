@@ -278,6 +278,13 @@ fn refused_barrier_runs_the_energy_batch_from_calculate_and_rerun() {
         ] {
             let mut app = app(doc.clone(), arrow);
             let _ = app.update(Message::Xtb(action));
+            if carbons == 2 {
+                // No bond changes: a pin may still set the reaction.
+                assert!(app.ts_review_visible());
+                assert_eq!(sheet(&app).validate().unwrap_err(), NO_CHANGE_NOTE);
+                assert!(!app.xtb_running());
+                continue;
+            }
             assert!(!app.ts_review_open());
             assert!(app.tab.xtb.run.as_ref().is_some_and(|run| run.ts.is_none()));
             assert!(app.tab.xtb.energy_state.in_progress());
@@ -332,10 +339,7 @@ fn failed_automatic_mapping_falls_back_only_when_reaction_energy_is_selected() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn automatic_map_refusal_stays_with_the_energy_batch_after_species_storage() {
-    use crate::app::xtb::tests::{MOVED, START, event, optimized};
-    use reshiki::geometry::Point3;
-
+fn an_automatic_map_with_no_bond_changes_waits_for_a_pin_instead_of_running_energy() {
     let (mut doc, arrow) = ions(false);
     doc.atoms.retain(|atom| atom.map_num == 1);
     for atom in &mut doc.atoms {
@@ -345,23 +349,19 @@ fn automatic_map_refusal_stays_with_the_energy_batch_after_species_storage() {
     }
     doc.reactions[0].reactants.truncate(1);
     doc.reactions[0].products.truncate(1);
+    let before = doc.clone();
     let mut app = app(doc, arrow);
+    assert!(app.tab.xtb.ts_card.barrier && app.tab.xtb.ts_card.reaction_energy);
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
     finish_mapping(&mut app);
-    let refusal = "The atom map shows no bonds forming or breaking and no hydrogen moves";
-    assert_eq!(app.xtb_energy_result(arrow, None).1, Some(refusal));
-    assert!(app.tab.doc.atoms.iter().all(|atom| atom.map_num == 0));
-
-    for _ in 0..2 {
-        let positions = START.iter().map(|&[x, y, z]| Point3 { x, y, z }).collect();
-        let _ = app.finish_model(positions, vec![0, 0]);
-        event(&mut app, optimized(&START, &MOVED));
-        assert_eq!(app.xtb_energy_result(arrow, None).1, Some(refusal));
-    }
-    assert_eq!(app.tab.doc.science.results.len(), 2);
-    assert!(app.xtb_energy_result(arrow, None).0.is_some());
-    app.tab.doc.atoms[0].isotope = 18;
-    assert_eq!(app.xtb_energy_result(arrow, None).1, None);
+    assert!(app.ts_review_visible());
+    let dialog = sheet(&app);
+    assert_eq!(dialog.mode, Mode::TransitionState);
+    assert_eq!(dialog.validate().unwrap_err(), NO_CHANGE_NOTE);
+    assert!(!app.xtb_running());
+    let _ = app.update(send(Action::Cancel));
+    assert!(!app.xtb_running() && !app.tab.xtb.energy_state.in_progress());
+    assert_eq!(app.tab.doc, before);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -956,7 +956,12 @@ fn mapper_ties_and_unfinished_searches_require_review_before_applying() {
         let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
         assert!(dialog.needs_review());
         assert!(dialog.validate().is_ok());
-        assert_eq!(dialog.subtitle().starts_with("Several atom maps fit"), tied);
+        assert_eq!(
+            dialog
+                .subtitle()
+                .is_some_and(|text| text.starts_with("Several atom maps fit")),
+            tied
+        );
         assert!(dialog.pictures.is_some());
         let changes = dialog.changes.as_ref().unwrap();
         assert!(!changes.marks.is_empty());
@@ -1108,7 +1113,6 @@ async fn review_shows_the_proposal_and_reveals_settings_only_when_opened() {
     let snapshot = ui.inspect(app.with_ts_review(text("").into()));
     for expected in [
         "Which bonds change?",
-        "Check the bonds that change.",
         "Reactants (search start)",
         "Products",
         "forms C1–C6 · breaks O3–C4",
@@ -1194,7 +1198,7 @@ fn explicit_review_waits_even_with_a_complete_sure_map() {
     let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
     assert!(app.ts_review_visible());
     assert!(!app.xtb_running());
-    assert_eq!(app.tab.selected, [arrow]);
+    assert!(app.tab.selected.is_empty(), "Run selects the reaction");
     assert_eq!(app.inspector_tab, InspectorTab::Predict);
     assert!(app.tab.xtb.ts_review.as_ref().unwrap().validate().is_ok());
     let _ = app.update(send(Action::PathPoints("21".into())));
@@ -1657,4 +1661,184 @@ fn the_first_run_reviews_the_map_and_a_rerun_of_the_accepted_map_starts_directly
     open(&mut app, Mode::TransitionState);
     assert!(!app.ts_review_open(), "an accepted map skips the review");
     assert!(app.xtb_running());
+}
+
+/// Every message a task produces, without delivering any.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+async fn outputs(task: Task<Message>) -> Vec<Message> {
+    use iced::futures::StreamExt;
+    let Some(stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    stream
+        .filter_map(|event| async move {
+            match event {
+                iced_runtime::Action::Output(message) => Some(message),
+                _ => None,
+            }
+        })
+        .collect()
+        .await
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn a_pin_reply_reaches_its_sheet_after_another_drawing_comes_to_the_front() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let origin = app.tab.id;
+    click(&mut app, Action::Pin(left[0])).await;
+    let replies = outputs(app.update(send(Action::Pin(right[0])))).await;
+    assert!(!replies.is_empty());
+    let _ = app.update(Message::New);
+    assert_ne!(app.tab.id, origin);
+    for reply in replies {
+        let _ = app.update(reply);
+    }
+    app.in_tab(origin, |app| {
+        assert!(!sheet(app).pins.busy, "Run must not stay disabled");
+        assert_eq!(bonds(app), CLAISEN_SHIFT);
+    })
+    .unwrap();
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn pin_clicks_wait_for_the_pending_re_solve() {
+    use reshiki::document::MapOrigin;
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Imported);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::Pin(left[0])).await;
+    let pending = app.update(send(Action::Pin(right[0])));
+    assert!(sheet(&app).pins.busy);
+    // A refused pair made before the reply cannot hide its question.
+    for atom in [left[1], right[2], left[3], right[3]] {
+        click(&mut app, Action::Pin(atom)).await;
+    }
+    let pins = &sheet(&app).pins;
+    assert!(pins.pick.is_none() && pins.refused.is_none());
+    assert_eq!(pins.pairs, [(left[0], right[0])]);
+    for reply in outputs(pending).await {
+        let _ = app.update(reply);
+    }
+    assert_eq!(sheet(&app).pins.confirm.as_deref(), Some(&[1, 5][..]));
+    // The question stays in view even beside a refusal.
+    let dialog = app.tab.xtb.ts_review.as_mut().unwrap();
+    dialog.pins.refused = Some((vec![left[1], right[2]], "C → O: different elements".into()));
+    assert_eq!(
+        dialog.pin_notice(),
+        Some(Notice::Confirm("Replace imported maps 1, 5?".into()))
+    );
+    click(&mut app, Action::KeepImported).await;
+    let dialog = sheet(&app);
+    assert!(dialog.pins.pairs.is_empty() && dialog.pins.confirm.is_none());
+    assert!(dialog.validate().is_ok());
+}
+
+/// 1,5-Hexadiene → 1,5-hexadiene drawn with the identity map: the degenerate
+/// Cope looks like no reaction until one pair is pinned.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn degenerate_cope() -> (Document, u64, [u64; 6], [u64; 6]) {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("C", 5), ("C", 6)];
+    let bonds = [(1, 2, 2), (2, 3, 1), (3, 4, 1), (4, 5, 1), (5, 6, 2)];
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for atom in &mut doc.atoms {
+        atom.map_origin = reshiki::document::MapOrigin::Automatic;
+    }
+    let ids = |side: &std::collections::BTreeMap<u32, u64>| {
+        let ids: Vec<_> = side.values().copied().collect();
+        <[u64; 6]>::try_from(ids).unwrap()
+    };
+    (doc, arrow, ids(&left), ids(&right))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn a_map_with_no_bond_changes_opens_the_sheet_for_pinning() {
+    for energy in [true, false] {
+        let (doc, arrow, left, right) = degenerate_cope();
+        let mut app = app(doc, arrow);
+        app.tab.xtb.ts_card.reaction_energy = energy;
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+        assert!(app.ts_review_visible(), "{}", app.status);
+        assert!(!app.xtb_running());
+        let dialog = sheet(&app);
+        assert_eq!(dialog.mode, Mode::TransitionState);
+        assert!(dialog.pinnable());
+        assert_eq!(
+            dialog.validate().unwrap_err(),
+            "No bond changes found. Pin a pair to set the map."
+        );
+        // C1 becomes the product's C3: the [3,3] shift.
+        click(&mut app, Action::Pin(left[0])).await;
+        click(&mut app, Action::Pin(right[2])).await;
+        assert_eq!(bonds(&app), "forms C1–C6 · breaks C3–C4");
+        assert!(sheet(&app).validate().is_ok());
+        let _ = app.update(send(Action::Accept));
+        assert!(app.xtb_running());
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn every_map_run_from_the_sheet_reruns_without_it() {
+    use reshiki::document::MapOrigin;
+    let rerun_starts = |app: &mut App| {
+        let _ = app.update(Message::Xtb(XtbAction::Cancel));
+        open(app, Mode::TransitionState);
+        let direct = !app.ts_review_open() && app.xtb_running();
+        if app.ts_review_open() {
+            let _ = app.update(send(Action::Accept));
+        }
+        direct
+    };
+    // A (the wrong map), then B (pinned), then back to A and to B.
+    let (doc, arrow, left, right) = wrong_claisen(MapOrigin::Automatic);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::Pin(left[0])).await;
+    click(&mut app, Action::Pin(right[0])).await;
+    let _ = app.update(send(Action::Accept));
+    assert!(rerun_starts(&mut app));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Undo);
+    assert!(!rerun_starts(&mut app), "A was never run");
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Redo);
+    assert!(rerun_starts(&mut app), "B was run before");
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Undo);
+    assert!(rerun_starts(&mut app), "A was run before");
+
+    // Moving hydrogens are reviewed once, not on every rerun.
+    let (doc, arrow) = hydrogen_transfer();
+    let mut app = self::app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.xtb_running());
+    assert!(rerun_starts(&mut app));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn the_old_numbers_note_reads_only_the_reviewed_step() {
+    use reshiki::document::MapOrigin;
+    let (mut doc, arrow, _, _) = wrong_claisen(MapOrigin::Automatic);
+    let stray = doc.add_atom("N", Point::new(0., 300.));
+    doc.atom_mut(stray).unwrap().map_num = 9;
+    let mut app = app(doc, arrow);
+    let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
+    assert!(!sheet(&app).legacy);
+    let (doc, arrow) = claisen();
+    let mut app = self::app(doc, arrow);
+    let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
+    assert!(sheet(&app).legacy);
 }

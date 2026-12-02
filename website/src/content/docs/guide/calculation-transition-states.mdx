@@ -20,7 +20,7 @@ Draw the reaction scheme, click its arrow and open **Predict ▸ xTB**. The **Re
 
 Right-click the arrow ▸ **Calculate (xTB)**, or press ⌘K and type "barrier", for the same two commands. Reagents and conditions above or below the arrow are ignored.
 
-ReShiki needs to know which atom becomes which. It uses the drawing's atom map, or maps the atoms itself. Before the first barrier run of a reaction, a review sheet shows the map: a numbered chip on each mapped atom, the bonds formed and broken, and the charge and multiplicity of each species. A rerun with the same map starts at once.
+ReShiki needs to know which atom becomes which. It uses the drawing's atom map, or maps the atoms itself. Before the first barrier run of a reaction, a review sheet shows the map: a numbered chip on each mapped atom, the bonds formed and broken, and the charge and multiplicity of each species. A rerun with a map already run from the sheet starts at once until the file is reopened, and a map you pinned in full skips the sheet. Scheme steps open it only when the map is uncertain or hydrogens move. A single reaction whose map has no bond changes also opens the sheet, so one pin can set the reaction.
 
 If a pair is wrong, click the reactant atom, then the product atom it becomes. The pair is pinned (a green chip) and the rest is mapped again around it. Click a pinned chip to unpin it. Choose **Run** to apply the map as one Undo step and start the search, **Cancel** to leave the drawing unchanged, or **Edit map…** to set every number in the **Atom maps** panel.
 

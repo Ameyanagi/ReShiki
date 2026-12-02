@@ -1,5 +1,5 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{Action, Mapping, Mode, Tone, line, send, species};
+use super::{Action, Mapping, Mode, Notice, Tone, line, send, species};
 use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
@@ -28,9 +28,11 @@ impl App {
                 None => dialog.heading().to_owned(),
             })
             .size(21),
-            line(dialog.subtitle(), Tone::Muted),
         ]
         .spacing(12);
+        if let Some(subtitle) = dialog.subtitle() {
+            content = content.push(line(subtitle, Tone::Muted));
+        }
         let changes = dialog.changes.as_ref().ok();
         if let Some(pictures) = &dialog.pictures {
             let pinnable = dialog.pinnable();
@@ -66,38 +68,26 @@ impl App {
             {
                 picture = picture.push(line(&changes.bonds, Tone::Muted));
             }
-            if let Some((_, reason)) = &dialog.pins.refused {
-                picture = picture.push(line(reason, Tone::Error));
-            } else if let Some(numbers) = &dialog.pins.confirm {
-                let question =
-                    reshiki::reaction_mapping::RemapError::ReplaceImportedMaps(numbers.clone())
-                        .to_string();
-                picture = picture.push(
-                    row![
-                        container(line(question, Tone::Error)).width(Length::Fill),
-                        accessible_command("ts.review.replace-imported", "Replace", "Replace")
-                            .on_press(send(Action::ReplaceImported)),
-                        accessible_command("ts.review.keep-imported", "Cancel pin", "Cancel")
-                            .on_press(send(Action::KeepImported)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-            } else if pinnable {
-                picture = picture.push(line(
-                    if dialog.pins.pick.is_some() {
-                        "Now click its partner on the other side."
-                    } else {
-                        "Wrong pair? Click a reactant atom, then its product atom."
-                    },
-                    Tone::Muted,
-                ));
+            match dialog.pin_notice() {
+                Some(Notice::Confirm(question)) => {
+                    picture = picture.push(
+                        row![
+                            container(line(question, Tone::Error)).width(Length::Fill),
+                            accessible_command("ts.review.replace-imported", "Replace", "Replace")
+                                .on_press(send(Action::ReplaceImported)),
+                            accessible_command("ts.review.keep-imported", "Cancel pin", "Cancel")
+                                .on_press(send(Action::KeepImported)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                Some(Notice::Refused(reason)) => picture = picture.push(line(reason, Tone::Error)),
+                Some(Notice::Hint(hint)) => picture = picture.push(line(hint, Tone::Muted)),
+                None => {}
             }
-            if dialog.legacy && !dialog.pins.pairs.is_empty() {
-                picture = picture.push(line(
-                    "Older file: map numbers may be re-solved.",
-                    Tone::Muted,
-                ));
+            if dialog.legacy {
+                picture = picture.push(line("Old map numbers may change.", Tone::Muted));
             }
             content = content.push(container(picture).padding(10).width(Length::Fill).style(
                 |theme: &iced::Theme| container::Style {

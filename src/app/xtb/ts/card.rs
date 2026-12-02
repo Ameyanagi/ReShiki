@@ -31,8 +31,8 @@ pub(in crate::app::xtb) struct State {
     pub(super) free_energy: bool,
     pub(in crate::app::xtb) status: Option<(u64, Status, String)>,
     automatic_maps: Vec<(Scope, TsPlan)>,
-    /// Maps run from the review sheet; a rerun with the same map skips it.
-    reviewed_maps: Vec<(Scope, TsPlan)>,
+    /// Maps run from the review sheet; a rerun with any of them skips it.
+    reviewed_maps: Vec<(Scope, super::review::MapKey)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -70,16 +70,17 @@ impl State {
             .any(|(at, mapped)| *at == scope && mapped == plan)
     }
 
-    pub(super) fn accept_reviewed_map(&mut self, scope: Scope, plan: &TsPlan) {
-        self.reviewed_maps
-            .retain(|(at, _)| at.0 == scope.0 && *at != scope);
-        self.reviewed_maps.push((scope, plan.clone()));
+    pub(super) fn accept_reviewed_map(&mut self, scope: Scope, key: super::review::MapKey) {
+        self.reviewed_maps.retain(|(at, _)| at.0 == scope.0);
+        if !self.reviewed_map(scope, &key) {
+            self.reviewed_maps.push((scope, key));
+        }
     }
 
-    pub(super) fn reviewed_map(&self, scope: Scope, plan: &TsPlan) -> bool {
+    pub(super) fn reviewed_map(&self, scope: Scope, key: &super::review::MapKey) -> bool {
         self.reviewed_maps
             .iter()
-            .any(|(at, mapped)| *at == scope && mapped == plan)
+            .any(|(at, accepted)| *at == scope && accepted == key)
     }
 }
 

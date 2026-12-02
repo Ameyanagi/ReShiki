@@ -956,11 +956,25 @@ fn starting_a_different_reaction_keeps_the_saved_path_point_in_the_dock() {
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
     let other = append_reaction(&mut app.tab.doc, "Other reaction");
     send(&mut app, XtbAction::Ts(Action::Image(1)));
-    // A map run before starts at once, keeping the dock's saved result.
-    let plan = ts_plan::plan(&app.tab.doc, other).unwrap();
-    let scope = (app.tab.file_epoch, other);
-    app.tab.xtb.ts_card.accept_reviewed_map(scope, &plan);
+    // Its first run stops at the review. Until Run, the selection and the
+    // dock stay on the saved result, and Cancel leaves them there.
+    let selected = app.tab.selected.clone();
     send(&mut app, XtbAction::Ts(Action::Calculate(other)));
+    assert!(app.ts_review_visible());
+    for close in [false, true] {
+        assert_eq!(app.tab.selected, selected);
+        assert!(Arc::ptr_eq(
+            &app.xtb_shown().unwrap().stored.result,
+            &result
+        ));
+        if !close {
+            send(
+                &mut app,
+                XtbAction::Ts(Action::ReviewSheet(review::Action::Cancel)),
+            );
+        }
+    }
+    calculate(&mut app, other);
     assert_eq!(app.xtb_live_ts().unwrap().request.arrow, other);
     assert!(app.xtb_palette_live_ts().is_none());
     assert_eq!(app.xtb_step(), Some(1));

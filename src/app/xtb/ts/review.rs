@@ -28,6 +28,9 @@ pub(super) mod species;
 mod view;
 
 pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
+/// A map that keeps every bond, as an identity map of a degenerate
+/// rearrangement does. Pinning one pair usually finds the reaction.
+const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +244,38 @@ struct Pins {
     rings: Vec<(u64, bool)>,
 }
 
+/// What a run from the sheet accepted: each reactant atom's product
+/// partner, and the chemistry of both sides.
+pub(super) type MapKey = (Vec<(u64, u64)>, [String; 2]);
+
+fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
+    let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
+    let [left, right] = sides(doc, arrow);
+    let partners: BTreeMap<u32, u64> = right
+        .iter()
+        .filter_map(|&id| Some((doc.atom(id).filter(|a| a.map_num != 0)?.map_num, id)))
+        .collect();
+    let pairs: Vec<_> = left
+        .iter()
+        .filter_map(|&id| {
+            let number = doc.atom(id).filter(|a| a.map_num != 0)?.map_num;
+            Some((id, *partners.get(&number)?))
+        })
+        .collect();
+    (!pairs.is_empty()).then(|| {
+        let chemistry = [reactions::Role::Reactant, reactions::Role::Product]
+            .map(|role| super::endpoint_chemistry(doc, reaction, role));
+        (pairs, chemistry)
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Notice<'a> {
+    Confirm(String),
+    Refused(&'a str),
+    Hint(&'static str),
+}
+
 fn sides(doc: &Document, arrow: u64) -> [Vec<u64>; 2] {
     reshiki::reaction_mapping::reaction(doc, arrow).map_or_else(
         |_| Default::default(),
@@ -320,18 +355,37 @@ impl Dialog {
         }
     }
 
-    fn subtitle(&self) -> &'static str {
+    fn subtitle(&self) -> Option<&'static str> {
         if self
             .mapping
             .proposal()
             .is_some_and(|proposal| proposal.multiple_best)
         {
-            "Several atom maps fit this drawing. Check the proposal, or draw the atom map."
+            Some("Several atom maps fit this drawing. Check the proposal, or draw the atom map.")
         } else if self.mode == Mode::Energy {
-            "Review the atom correspondence and species charges."
+            Some("Review the atom correspondence and species charges.")
         } else {
-            "Check the bonds that change."
+            None
         }
+    }
+
+    /// The line under the pictures. A pending question outranks a refusal,
+    /// which outranks the hint.
+    fn pin_notice(&self) -> Option<Notice<'_>> {
+        if let Some(numbers) = &self.pins.confirm {
+            return Some(Notice::Confirm(
+                RemapError::ReplaceImportedMaps(numbers.clone()).to_string(),
+            ));
+        }
+        if let Some((_, reason)) = &self.pins.refused {
+            return Some(Notice::Refused(reason));
+        }
+        self.pinnable()
+            .then_some(Notice::Hint(if self.pins.pick.is_some() {
+                "Now click its partner on the other side."
+            } else {
+                "Wrong pair? Click a reactant atom, then its product atom."
+            }))
     }
 
     fn run_label(&self) -> String {
@@ -434,7 +488,13 @@ impl Dialog {
         self.plan = ts_plan::plan_for_review(candidate, self.arrow);
         // Once pinning starts, a refused plan is shown rather than switching
         // the sheet to reaction energy, so the pin can still be removed.
-        let source = if self.energy_fallback && self.plan.is_err() && self.pins.original.is_none() {
+        let source = if self.energy_fallback
+            && self
+                .plan
+                .as_ref()
+                .is_err_and(|error| *error != TsPlanError::NoChange)
+            && self.pins.original.is_none()
+        {
             self.mode = Mode::Energy;
             source
         } else {
@@ -472,6 +532,7 @@ impl Dialog {
             }
             let plan = self.plan.as_ref().map_err(|error| match error {
                 TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
+                TsPlanError::NoChange => NO_CHANGE_NOTE.into(),
                 _ => error.to_string(),
             })?;
             self.images()?;
@@ -490,24 +551,27 @@ impl Dialog {
         if self.energy_fallback && self.mode == Mode::Energy {
             return self.validate().is_err();
         }
+        let unsure = match &self.mapping {
+            Mapping::Drawing => false,
+            Mapping::Proposed(proposal) => {
+                !proposal.complete
+                    || proposal.multiple_best
+                    || proposal.unmatched_reactants != 0
+                    || proposal.unmatched_products != 0
+            }
+            Mapping::Finding | Mapping::Failed(_) => true,
+        };
+        let hydrogens = !self
+            .changes
+            .as_ref()
+            .is_ok_and(|changes| changes.hydrogens.is_empty());
+        // A wrong automatic map is caught before its first run; a map run
+        // from this sheet before reruns without it.
+        let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
         self.explicit
             || self.unmapped_isotope_hydrogen
-            // A wrong automatic map is caught before its first run.
-            || (self.mode == Mode::TransitionState && self.scheme.is_none() && !self.accepted)
-            || match &self.mapping {
-                Mapping::Drawing => false,
-                Mapping::Proposed(proposal) => {
-                    !proposal.complete
-                        || proposal.multiple_best
-                        || proposal.unmatched_reactants != 0
-                        || proposal.unmatched_products != 0
-                }
-                Mapping::Finding | Mapping::Failed(_) => true,
-            }
-            || !self
-                .changes
-                .as_ref()
-                .is_ok_and(|changes| changes.hydrogens.is_empty())
+            || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
+            || (!self.accepted && (first_run || unsure || hydrogens))
             || self.validate().is_err()
     }
 
@@ -531,10 +595,13 @@ impl Dialog {
         Ok(source)
     }
 
+    /// One pin edit at a time: clicks wait for the pending re-solve, which
+    /// takes milliseconds, so a reply never meets a newer edit.
     fn pinnable(&self) -> bool {
         self.mode == Mode::TransitionState
             && !matches!(self.mapping, Mapping::Finding)
             && self.pins.confirm.is_none()
+            && !self.pins.busy
     }
 
     fn sync_rings(&mut self) {
@@ -864,6 +931,15 @@ impl App {
         species::ignored(&self.tab.doc, &reaction).map(|text| line(text, Tone::Muted))
     }
 
+    fn xtb_map_reviewed(&self, doc: &Document, arrow: u64) -> bool {
+        map_key(doc, arrow).is_some_and(|key| {
+            self.tab
+                .xtb
+                .ts_card
+                .reviewed_map((self.tab.file_epoch, arrow), &key)
+        })
+    }
+
     fn review_stamp(&self) -> (u64, u64) {
         (self.tab.file_epoch, self.tab.revision)
     }
@@ -909,7 +985,6 @@ impl App {
         let Some(arrow) = arrow.or_else(|| self.xtb_review_target()) else {
             return self.review_error("Select a reaction arrow first".into());
         };
-        self.tab.selected = vec![arrow];
         self.xtb.page = Page::Xtb;
         let _ = self.show_inspector_tab(InspectorTab::Predict);
         let options = ReviewOptions {
@@ -920,7 +995,14 @@ impl App {
             free_energy: self.tab.xtb.ts_card.free_energy,
         };
         match self.prepare_review(&self.tab.doc, arrow, options) {
-            Ok((dialog, task)) => self.show_prepared_review(dialog, task),
+            Ok((dialog, task)) => {
+                // A review leaves the selection, and so the results dock,
+                // alone until Run.
+                if !dialog.needs_review() {
+                    self.tab.selected = vec![arrow];
+                }
+                self.show_prepared_review(dialog, task)
+            }
             Err(reason) => self.review_error(reason),
         }
     }
@@ -970,7 +1052,10 @@ impl App {
         let source = with_roles(doc, arrow)?;
         let (inputs, shape) = species::inputs(&source, &reaction)?;
         let plan = ts_plan::plan_for_review(&source, arrow);
-        if energy_fallback && barrier_refusal(&plan).is_some() {
+        // A map with no bond changes keeps the barrier sheet, where a pin
+        // can set the reaction.
+        if energy_fallback && plan != Err(TsPlanError::NoChange) && barrier_refusal(&plan).is_some()
+        {
             mode = Mode::Energy;
         }
         if !explicit
@@ -978,8 +1063,7 @@ impl App {
             && let Err(
                 error @ (TsPlanError::Shape { .. }
                 | TsPlanError::TooLarge { .. }
-                | TsPlanError::Unsupported(_)
-                | TsPlanError::NoChange),
+                | TsPlanError::Unsupported(_)),
             ) = &plan
             && species::validate(&inputs).is_ok()
         {
@@ -1025,17 +1109,13 @@ impl App {
         };
         let edit_species = species::validate(&inputs).is_err();
         let [left, right] = sides(&source, arrow);
-        let accepted = plan.as_ref().is_ok_and(|plan| {
-            self.tab
-                .xtb
-                .ts_card
-                .reviewed_map((self.tab.file_epoch, arrow), plan)
-                || left.iter().chain(&right).all(|id| {
-                    source
-                        .atom(*id)
-                        .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
-                })
-        });
+        // A map the user pinned in full needs no review.
+        let accepted = self.xtb_map_reviewed(&source, arrow)
+            || left.iter().chain(&right).all(|id| {
+                source
+                    .atom(*id)
+                    .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
+            });
         let mut dialog = Dialog {
             id,
             scheme: None,
@@ -1064,7 +1144,11 @@ impl App {
             pictures: None,
             pins: Pins::default(),
             accepted,
-            legacy: source.has_legacy_map_numbers(),
+            legacy: left.iter().chain(&right).any(|id| {
+                source
+                    .atom(*id)
+                    .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::Unspecified)
+            }),
         };
         let finding = matches!(dialog.mapping, Mapping::Finding);
         if dialog.needs_review() {
@@ -1138,6 +1222,12 @@ impl App {
                 dialog.mapping = match result {
                     Ok((source, candidate, proposal)) => {
                         dialog.refresh(&source, &candidate);
+                        dialog.accepted = map_key(&candidate, dialog.arrow).is_some_and(|key| {
+                            self.tab
+                                .xtb
+                                .ts_card
+                                .reviewed_map((self.tab.file_epoch, dialog.arrow), &key)
+                        });
                         if dialog.energy_fallback && dialog.mode == Mode::Energy {
                             Mapping::Drawing
                         } else {
@@ -1283,15 +1373,18 @@ impl App {
         } else {
             self.tab.selected = vec![arrow];
         }
-        if let Ok(plan) = &dialog.plan {
-            let scope = (self.tab.file_epoch, arrow);
-            let card = &mut self.tab.xtb.ts_card;
-            if dialog.mapping.proposal().is_some() {
-                card.accept_automatic_map(scope, plan);
-            }
-            if dialog.mode == Mode::TransitionState {
-                card.accept_reviewed_map(scope, plan);
-            }
+        let scope = (self.tab.file_epoch, arrow);
+        if dialog.mapping.proposal().is_some()
+            && let Ok(plan) = &dialog.plan
+        {
+            self.tab.xtb.ts_card.accept_automatic_map(scope, plan);
+        }
+        if dialog.needs_review()
+            && let Some(key) = with_roles(&self.tab.doc, arrow)
+                .ok()
+                .and_then(|doc| map_key(&doc, arrow))
+        {
+            self.tab.xtb.ts_card.accept_reviewed_map(scope, key);
         }
         match dialog.mode {
             Mode::TransitionState => {
