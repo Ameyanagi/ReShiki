@@ -700,6 +700,42 @@ fn labelled_chain_doubles_clip_offset_strokes_on_their_own_rays() {
 }
 
 #[test]
+fn forced_carbonyl_side_rail_clips_on_its_own_ray() {
+    crate::atom_labels::test_support::with_fonts(|| {
+        for (reversed, side) in [(false, DoublePosition::Right), (true, DoublePosition::Left)] {
+            let mut doc = rotated_carbonyl(35., reversed);
+            doc.bonds[0].double_position = side;
+            let bond = &doc.bonds[0];
+            let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b)).unwrap();
+            let rails = bond_rails(&FaceIndex::new(&doc), bond);
+            let (start, end) = rails[1].points(a.position, b.position);
+            let length = start.distance(end);
+            let (dx, dy) = ((end.x - start.x) / length, (end.y - start.y) / length);
+            let oxygen = &doc.atoms[1];
+            let margin = doc
+                .drawing_style
+                .world(doc.drawing_style.margin_width_pt)
+                .max(doc.drawing_style.line_width() / 2.);
+            let ink = atom_label_ink_boxes(oxygen, &doc);
+            assert!(!ink.is_empty());
+            let (expected_start, expected_end) = if reversed {
+                (label_end(start, dx, dy, &ink, length, margin), end)
+            } else {
+                (start, label_end(end, -dx, -dy, &ink, length, margin))
+            };
+            let painted = rendered_double_rails(&doc);
+            assert!(
+                painted
+                    .iter()
+                    .any(|(first, last, _)| first.distance(expected_start) < 0.002
+                        && last.distance(expected_end) < 0.002),
+                "Side rail at {side:?} must run from {expected_start:?} to {expected_end:?}: {painted:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn forced_terminal_offset_leaves_the_bare_end_untrimmed() {
     let mut doc = chain(&[(0., 0.), (42., 0.), (-21., 36.)], &[(0, 1, 2), (0, 2, 1)]);
     doc.bonds[0].double_position = DoublePosition::Right;
