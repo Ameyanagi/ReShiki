@@ -262,6 +262,20 @@ impl BondChanges {
                 .iter()
                 .filter_map(|&(a, b)| {
                     let atom = |id| {
+                        if let Some(assignment) = plan.dihydrogen.as_ref().and_then(|mapping| {
+                            mapping
+                                .assignments
+                                .iter()
+                                .find(|assignment| match plan.start {
+                                    Side::Reactant => assignment.reactant_atom == id,
+                                    Side::Product => assignment.product_atom == id,
+                                })
+                        }) {
+                            return Some(MappedAtom {
+                                element: "H".into(),
+                                number: assignment.map,
+                            });
+                        }
                         let atom = doc.atom(id)?;
                         Some(MappedAtom {
                             element: atom.element.clone(),

@@ -32,6 +32,7 @@ fn plan(start: Side) -> TsPlan {
         start_atoms: vec![20, 90, 80],
         mapped: vec![1, 2],
         mapped_hydrogens: vec![],
+        dihydrogen: None,
         form: vec![(90, 80)],
         break_: vec![(20, 90)],
         hydrogen_moves: vec![(20, 90)],

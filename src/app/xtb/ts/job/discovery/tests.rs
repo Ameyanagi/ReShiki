@@ -141,6 +141,7 @@ fn request() -> crate::app::xtb::ts::Request {
             start_atoms: vec![20, 90],
             mapped: Vec::new(),
             mapped_hydrogens: Vec::new(),
+            dihydrogen: None,
             form: Vec::new(),
             break_: Vec::new(),
             hydrogen_moves: Vec::new(),

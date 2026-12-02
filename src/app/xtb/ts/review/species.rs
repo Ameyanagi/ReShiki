@@ -4,7 +4,7 @@ use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
 use reshiki::chemistry::{ELEMENTS, document as chemistry};
 use reshiki::document::Document;
-use reshiki::reactions::ts_plan::Side;
+use reshiki::reactions::ts_plan::{self, Side, TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::{BTreeMap, HashSet};
 
@@ -175,6 +175,36 @@ pub(super) fn added_hydrogen(inputs: &[Input]) -> Option<u32> {
         .iter()
         .find(|input| input.species.atoms.is_empty())
         .map(|input| input.species.coefficient)
+}
+
+pub(super) fn review_plan(
+    doc: &Document,
+    arrow: u64,
+    inputs: &[Input],
+) -> Result<TsPlan, TsPlanError> {
+    let Some(coefficient) = added_hydrogen(inputs) else {
+        return ts_plan::plan_for_review(doc, arrow);
+    };
+    let reactants = inputs.iter().filter(|input| !input.species.product).count();
+    let products = inputs.len() - reactants;
+    if coefficient != 1 || (reactants, products) != (2, 1) {
+        return Err(TsPlanError::Shape {
+            reactants,
+            products,
+        });
+    }
+    let mut calculation = doc.clone();
+    let atoms = hydrogen_drawing(&mut calculation).map_err(TsPlanError::Unsupported)?;
+    let reaction = calculation
+        .reactions
+        .iter_mut()
+        .find(|reaction| reaction.arrow == arrow)
+        .ok_or(TsPlanError::NotReaction)?;
+    reaction.reactants.push(Participant {
+        atoms,
+        coefficient: 1,
+    });
+    ts_plan::plan_for_review(&calculation, arrow)
 }
 
 pub(super) fn hydrogen_conditions<'a>(

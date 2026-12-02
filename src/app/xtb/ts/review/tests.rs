@@ -90,6 +90,21 @@ fn annotated_hydrogen_balances_review_inputs() {
     }
 }
 
+#[test]
+fn annotated_hydrogen_has_a_calculation_only_atom_map() {
+    let (doc, arrow) = hydrogenation(false, Some("H₂"), false);
+    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+    let plan = species::review_plan(&doc, arrow, &inputs).unwrap();
+    let mapping = plan.dihydrogen.unwrap();
+    assert!(!mapping.ambiguous);
+    assert_eq!(mapping.assignments.len(), 2);
+    for assignment in mapping.assignments {
+        assert!(doc.atom(assignment.product_site).is_some());
+        assert!(doc.atom(assignment.reactant_atom).is_none());
+        assert!(doc.atom(assignment.product_atom).is_none());
+    }
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 fn open(app: &mut App, mode: Mode) {
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Review(mode, None))));

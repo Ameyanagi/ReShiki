@@ -555,7 +555,7 @@ impl Dialog {
     }
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
-        self.plan = ts_plan::plan_for_review(candidate, self.arrow);
+        self.plan = species::review_plan(candidate, self.arrow, &self.inputs);
         // Once pinning starts, a refused plan is shown rather than switching
         // the sheet to reaction energy, so the pin can still be removed.
         let source = if self.energy_fallback
@@ -643,6 +643,11 @@ impl Dialog {
         let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
         self.explicit
             || self.unmapped_isotope_hydrogen
+            || self.plan.as_ref().is_ok_and(|plan| {
+                plan.dihydrogen
+                    .as_ref()
+                    .is_some_and(|mapping| mapping.ambiguous)
+            })
             || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
             || (!self.map_accepted() && (first_run || unsure || hydrogens))
             || self.validate().is_err()
@@ -1124,19 +1129,7 @@ impl App {
         let source = with_roles(doc, arrow)?;
         let (inputs, shape) = species::inputs(&source, &reaction)?;
         let added_hydrogen = species::added_hydrogen(&inputs);
-        let plan = if added_hydrogen.is_some() {
-            match shape {
-                (2, 1) => Err(TsPlanError::Unsupported(
-                    "Barrier needs the hydrogen in the drawing".into(),
-                )),
-                (reactants, products) => Err(TsPlanError::Shape {
-                    reactants,
-                    products,
-                }),
-            }
-        } else {
-            ts_plan::plan_for_review(&source, arrow)
-        };
+        let plan = species::review_plan(&source, arrow, &inputs);
         // A map with no bond changes keeps the barrier sheet, where a pin
         // can set the reaction.
         if energy_fallback && plan != Err(TsPlanError::NoChange) && barrier_refusal(&plan).is_some()

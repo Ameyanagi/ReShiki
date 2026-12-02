@@ -71,6 +71,40 @@ fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
 }
 
 #[test]
+fn drawn_dihydrogen_maps_to_new_product_hydrogens_in_a_copy() {
+    for other in ["C", "O"] {
+        let mut doc = Document::default();
+        let heavy = [("C", 1), (other, 2)];
+        let left = molecule(&mut doc, &heavy, &[(1, 2, 2)]);
+        let hydrogen = molecule(&mut doc, &[("H", 3), ("H", 4)], &[(3, 4, 1)]);
+        for id in hydrogen.values() {
+            doc.atom_mut(*id).unwrap().map_num = 0;
+        }
+        let right = molecule(&mut doc, &heavy, &[(1, 2, 1)]);
+        let arrow = assign(&mut doc, &[&left, &hydrogen], &[&right]);
+        let before = doc.clone();
+        let result = plan(&doc, arrow).unwrap();
+        assert_eq!(result.start, Side::Product);
+        assert_eq!(
+            result.start_atoms,
+            right.values().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(result.form.len(), 1);
+        assert_eq!(result.break_.len(), 2);
+        assert_eq!(result.mapped_hydrogens.len(), 2);
+        let mapping = result.dihydrogen.unwrap();
+        assert_eq!(mapping.ambiguous, other == "O");
+        assert!(
+            mapping
+                .assignments
+                .iter()
+                .all(|assignment| assignment.implicit_product)
+        );
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
 fn claisen_starts_on_reactants_and_ignores_order_changes_and_agents() {
     let (mut doc, arrow, left) = claisen();
     let agent = doc.add_atom("*", Point::new(50., -50.));
@@ -88,6 +122,7 @@ fn claisen_starts_on_reactants_and_ignores_order_changes_and_agents() {
             start_atoms: left.values().copied().collect(),
             mapped: vec![1, 2, 3, 4, 5, 6],
             mapped_hydrogens: vec![],
+            dihydrogen: None,
             form: vec![(left[&1], left[&6])],
             break_: vec![(left[&3], left[&4])],
             hydrogen_moves: vec![],
