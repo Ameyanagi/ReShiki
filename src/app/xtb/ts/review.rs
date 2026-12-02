@@ -87,13 +87,22 @@ impl Changes {
         if let Some(plan) = plan {
             return Ok(Self::from_plan(doc, plan));
         }
-        ts_plan::map_review(doc, arrow).map(|review| Self::new(doc, review))
+        ts_plan::map_review(doc, arrow).map(|review| Self::new(doc, review, Side::Reactant))
     }
 
-    fn new(doc: &Document, changes: MapReview) -> Self {
+    fn new(doc: &Document, changes: MapReview, side: Side) -> Self {
+        let mapped = |id| super::card::mapped_atom(doc, id, changes.dihydrogen.as_ref(), side);
         let atom_label = |id| {
-            doc.atom(id)
-                .map_or_else(|| "?".into(), |a| format!("{}{}", a.element, a.map_num))
+            mapped(id).map_or_else(
+                || "?".into(),
+                |atom| {
+                    if atom.element == "H" && doc.atom(id).is_none_or(|drawn| drawn.map_num == 0) {
+                        atom.element
+                    } else {
+                        format!("{}{}", atom.element, atom.number)
+                    }
+                },
+            )
         };
         let bonds = |pairs: &[(u64, u64)]| {
             pairs
@@ -107,7 +116,7 @@ impl Changes {
             .iter()
             .chain(&changes.break_)
             .flat_map(|&(a, b)| [a, b])
-            .filter(|id| doc.atom(*id).is_some_and(|atom| atom.element == "H"))
+            .filter(|id| mapped(*id).is_some_and(|atom| atom.element == "H"))
             .map(atom_label)
             .collect();
         let hydrogens = changes
@@ -184,7 +193,9 @@ impl Changes {
                 form,
                 break_,
                 hydrogen_moves,
+                dihydrogen: plan.dihydrogen.clone(),
             },
+            plan.start,
         )
     }
 
@@ -569,7 +580,10 @@ impl Dialog {
         // the sheet to reaction energy, so the pin can still be removed.
         let source = if self.energy_fallback
             && (self.barrier_note.is_some()
-                || self.plan.as_ref().is_err_and(|error| *error != TsPlanError::NoChange))
+                || self
+                    .plan
+                    .as_ref()
+                    .is_err_and(|error| *error != TsPlanError::NoChange))
             && self.pins.original.is_none()
         {
             self.mode = Mode::Energy;
@@ -581,8 +595,13 @@ impl Dialog {
             .plan
             .as_ref()
             .ok()
-            .filter(|_| self.mode == Mode::TransitionState);
-        self.changes = Changes::read(source, self.arrow, plan);
+            .filter(|plan| self.mode == Mode::TransitionState || plan.dihydrogen.is_some());
+        let changes_source = if plan.is_some_and(|plan| plan.dihydrogen.is_some()) {
+            candidate
+        } else {
+            source
+        };
+        self.changes = Changes::read(changes_source, self.arrow, plan);
         self.pictures = self.pictures(source);
     }
 
@@ -658,10 +677,11 @@ impl Dialog {
             }
             Mapping::Finding | Mapping::Failed(_) => true,
         };
-        let hydrogens = !self
-            .changes
-            .as_ref()
-            .is_ok_and(|changes| changes.hydrogens.is_empty());
+        let hydrogens = (self.mode != Mode::Energy || self.dihydrogen_mapping().is_none())
+            && !self
+                .changes
+                .as_ref()
+                .is_ok_and(|changes| changes.hydrogens.is_empty());
         // A wrong automatic map is caught before its first run; a map run
         // from this sheet before reruns without it.
         let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
@@ -1205,7 +1225,9 @@ impl App {
         let changes = Changes::read(
             &source,
             arrow,
-            plan.as_ref().ok().filter(|_| mode == Mode::TransitionState),
+            plan.as_ref()
+                .ok()
+                .filter(|plan| mode == Mode::TransitionState || plan.dihydrogen.is_some()),
         );
         let fallback = energy_fallback && mode == Mode::Energy;
         let unmapped_isotope_hydrogen =

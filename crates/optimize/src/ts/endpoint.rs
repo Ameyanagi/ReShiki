@@ -21,6 +21,7 @@ use super::{Minimum, TsError, mapping, minimize_with_options, validate_geometry}
 const TS_BOND_FACTOR: f64 = 1.2;
 // GFN2-xTB relaxes H₂ to 0.7767 Å. Allow for that geometry and small
 // relaxation differences while keeping the cutoff well below a broken bond.
+// Metal dihydrogen complexes with H–H distances of 0.80–0.90 Å are borderline.
 const H_H_CUTOFF: f64 = 0.82 / ANGSTROM_PER_BOHR;
 const RESTRAINT_STIFFNESS: f64 = 0.5; // Eh/bohr², E = k (r - r_target)² / 2.
 const STAGES: usize = 5;

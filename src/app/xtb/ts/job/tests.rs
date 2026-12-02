@@ -58,6 +58,66 @@ fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
 }
 
 #[test]
+fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site() {
+    use reshiki::reactions::ts_plan::{DihydrogenMapping, HydrogenAssignment};
+
+    let mut plan = plan(Side::Product);
+    plan.start_atoms = vec![20, 80, 90];
+    plan.mapped_hydrogens = vec![80, 100, 101];
+    plan.form = vec![(100, 101)];
+    plan.break_ = vec![(20, 100), (90, 101)];
+    plan.hydrogen_moves.clear();
+    plan.shape = (2, 1);
+    plan.atoms = 7;
+    plan.dihydrogen = Some(DihydrogenMapping {
+        assignments: [(20, 100), (90, 101)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (product_site, product_atom))| HydrogenAssignment {
+                reactant_atom: 110 + i as u64,
+                product_atom,
+                product_site,
+                map: 4 + i as u32,
+                implicit_product: true,
+            })
+            .collect(),
+        ambiguous: false,
+    });
+    let mut launch = Launch {
+        frame: Arc::new(Frame {
+            numbers: vec![1, 1, 7, 1, 6, 1, 1],
+            positions_angstrom: vec![
+                [-0.9, 0., 0.], // D on N, ineligible.
+                [1.5, 1., 0.],  // Implicit H on C.
+                [0., 0., 0.],   // N.
+                [0., -0.9, 0.], // Explicit H on N, ineligible.
+                [1.5, 0., 0.],  // C.
+                [0., 0.9, 0.],  // Implicit H on N.
+                [1.5, -1., 0.], // Another implicit H on C.
+            ],
+            isotopes: vec![2, 0, 0, 0, 0, 0, 0],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        }),
+        atoms: vec![None, None, Some(20), Some(80), Some(90), None, None],
+        baseline: "amine".into(),
+    };
+    let map = changes(&launch, &plan).unwrap();
+    assert_eq!(map.form, [(1, 5)]);
+    assert_eq!(map.break_, [(1, 4), (2, 5)]);
+    let forward = map.in_reaction_direction(plan.start);
+    assert_eq!(forward.form, [(1, 4), (2, 5)]);
+    assert_eq!(forward.break_, [(1, 5)]);
+
+    launch.atoms[5] = Some(81);
+    assert!(
+        matches!(changes(&launch, &plan), Err(Failure::Other(reason)) if reason.contains("no available bonded hydrogen"))
+    );
+}
+
+#[test]
 fn repeated_hydrogen_moves_use_distinct_donor_bonded_hydrogens() {
     let mut plan = plan(Side::Reactant);
     plan.hydrogen_moves.push((20, 90));

@@ -686,6 +686,7 @@ impl App {
                 {
                     "Barrier skipped: the map could not include the added H₂".into()
                 } else {
+                    let reason = reason.strip_prefix("Barrier ").unwrap_or(&reason);
                     format!("{BARRIER_SKIPPED} {reason}")
                 };
                 self.xtb_scheme_skip_barrier_with_note(index, Some(note))

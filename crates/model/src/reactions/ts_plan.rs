@@ -70,11 +70,12 @@ pub enum TsPlanError {
     Unsupported(String),
 }
 
-/// Changes in the arrow direction, identified by reactant-side drawing IDs.
+/// Changes in the arrow direction, identified by reactant-side atom IDs.
 pub struct MapReview {
     pub form: Vec<(u64, u64)>,
     pub break_: Vec<(u64, u64)>,
     pub hydrogen_moves: Vec<(u64, u64)>,
+    pub dihydrogen: Option<DihydrogenMapping>,
 }
 
 /// Read a drawing's atom correspondence regardless of its reaction shape.
@@ -97,7 +98,9 @@ pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> 
     let from = MappedSide::new(&reactants, &prepare(&reactants)?)?;
     let to = MappedSide::new(&products, &prepare(&products)?)?;
     compatible_maps(&from, &to)?;
-    mapped_changes(&from, &to)
+    let mut changes = mapped_changes(&from, &to)?;
+    changes.dihydrogen = mapped.map(|(_, mapping)| mapping);
+    Ok(changes)
 }
 
 /// Read the explicitly assigned reaction and plan changes away from its
@@ -182,6 +185,7 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
         form,
         break_,
         hydrogen_moves,
+        ..
     } = mapped_changes(&from, &to)?;
     if form.is_empty() && break_.is_empty() && hydrogen_moves.is_empty() {
         return Err(TsPlanError::NoChange);
@@ -242,6 +246,7 @@ fn mapped_changes(from: &MappedSide<'_>, to: &MappedSide<'_>) -> Result<MapRevie
         form: from.drawing_bonds(to.bonds.difference(&from.bonds))?,
         break_: from.drawing_bonds(from.bonds.difference(&to.bonds))?,
         hydrogen_moves: hydrogen_moves(from, to)?,
+        dihydrogen: None,
     })
 }
 

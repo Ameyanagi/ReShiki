@@ -82,6 +82,65 @@ fn condition_text(doc: &mut Document, text: &str) -> u64 {
     id
 }
 
+#[test]
+fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
+    for (text, expected, catalyst) in [
+        ("H2", vec![None], None),
+        ("H2 (1 atm), Pd/C", vec![None], Some("Pd/C")),
+        ("H2/Pd-C", vec![None], Some("Pd-C")),
+        ("Pd-C/H2", vec![None], Some("Pd-C")),
+        ("H₂ (balloon)", vec![None], None),
+        ("3H2", vec![Some(3)], None),
+        ("3 H₂", vec![Some(3)], None),
+        ("H2 1 atm", vec![None], None),
+        ("H2O", vec![], None),
+        ("H2SO4", vec![], None),
+        ("NaBH4", vec![], None),
+        ("NaH2", vec![], None),
+        ("D2", vec![], None),
+        ("H23", vec![], None),
+        ("H₂+", vec![], None),
+    ] {
+        let (doc, _) = hydrogenation(false, Some(text), false);
+        let reaction = &doc.reactions[0];
+        assert_eq!(
+            species::hydrogen_conditions(&doc, reaction).collect::<Vec<_>>(),
+            expected,
+            "{text}"
+        );
+        if let Some(catalyst) = catalyst {
+            assert_eq!(
+                species::ignored(&doc, reaction, Some(1)).unwrap(),
+                format!("Balanced by adding H₂\nIgnored: reagents and conditions · {catalyst}"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hydrogenation_review_labels_calculation_only_hydrogens() {
+    for (element, drawn) in [("N", true), ("O", false)] {
+        let (mut doc, arrow) = hydrogenation(true, (!drawn).then_some("H₂"), drawn);
+        for atom in &mut doc.atoms {
+            if atom.map_num == 2 {
+                atom.element = element.into();
+            }
+        }
+        let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+        let plan = species::review_plan(&doc, arrow, &inputs).unwrap();
+        let expected = format!("forms C1–H, {element}2–H · breaks H–H");
+        let changes = Changes::read(&doc, arrow, Some(&plan)).unwrap();
+        assert_eq!(changes.bonds, expected);
+        assert_eq!(changes.hydrogens, ["H (mapped)"]);
+        if drawn {
+            let review_only = Changes::read(&doc, arrow, None).unwrap();
+            assert_eq!(review_only.bonds, expected);
+            assert_eq!(review_only.hydrogens, ["H (mapped)"]);
+        }
+    }
+}
+
 fn nitro_reduction(text: &str, water: bool) -> (Document, u64) {
     let (mut doc, arrow) = hydrogenation(false, None, false);
     doc.atoms.clear();
@@ -326,6 +385,12 @@ fn calculate_hydrogenation_returns_energy_and_explains_the_barrier() {
         let drawn_terms = terms - usize::from(added_note.is_some());
         let mut app = app(doc, arrow);
         calculate_hydrogenation(&mut app, arrow);
+        if terms == 3 {
+            assert!(
+                !app.ts_review_open(),
+                "one molecule of H₂ needs no energy review"
+            );
+        }
         if let Some(dialog) = &app.tab.xtb.ts_review {
             assert_eq!(dialog.mode, Mode::Energy);
             assert!(dialog.validate().is_ok());
@@ -345,6 +410,17 @@ fn calculate_hydrogenation_returns_energy_and_explains_the_barrier() {
             assert!(app.status.contains(added_note), "{}", app.status);
         }
     }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn carbonyl_hydrogenation_with_barrier_off_also_starts_without_a_sheet() {
+    let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
+    let mut app = app(doc, arrow);
+    app.tab.xtb.ts_card.barrier = false;
+    calculate_hydrogenation(&mut app, arrow);
+    assert!(!app.ts_review_open());
+    assert!(app.tab.xtb.energy_state.in_progress());
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1109,7 +1185,7 @@ async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
         assert!(
             notes
                 .iter()
-                .any(|note| { note == &format!("Barrier skipped: {}", species::CATALYST_NOTE) })
+                .any(|note| note == "Barrier skipped: needs the catalyst in the drawing")
         );
         let _ = next_scheme_review(task).await;
         // The next event starts native work. This test stops at its boundary.

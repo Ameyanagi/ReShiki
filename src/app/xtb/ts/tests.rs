@@ -125,10 +125,13 @@ fn finish_model(app: &mut App) {
 }
 
 #[test]
-fn combined_calculate_keeps_endpoint_energy_after_a_ts_worker_failure() {
+fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
     let (mut app, arrow) = start();
-    app.tab.xtb.ts_card.reaction_energy = true;
+    assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
     finish_model(&mut app);
+    complete(&mut app);
+    let previous = Arc::clone(&app.xtb_shown().unwrap().stored.result);
+    calculate(&mut app, arrow);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     send(
         &mut app,
@@ -138,8 +141,14 @@ fn combined_calculate_keeps_endpoint_energy_after_a_ts_worker_failure() {
         ),
     );
     assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let refusal = Some("Barrier search failed: test TS worker failed");
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
     for _ in 0..2 {
-        finish_model(&mut app);
+        if app.tab.model_job.is_some() {
+            finish_model(&mut app);
+        }
         let positions = app
             .tab
             .xtb
@@ -154,9 +163,10 @@ fn combined_calculate_keeps_endpoint_energy_after_a_ts_worker_failure() {
             .clone();
         app.xtb_test_finish_optimization(&positions, &positions);
     }
-    let (energy, refusal) = app.xtb_energy_result(arrow, None);
-    assert_eq!(energy.unwrap().energy, 0.);
-    assert!(refusal.unwrap().contains("test TS worker failed"));
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
 }
 
 #[test]

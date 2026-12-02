@@ -319,6 +319,7 @@ pub(super) fn hydrogen_conditions<'a>(
 ) -> impl Iterator<Item = Option<u32>> + 'a {
     reactions::condition_text(doc, reaction)
         .flat_map(condition_parts)
+        .flat_map(|part| part.split('/'))
         .filter_map(hydrogen_token)
 }
 
@@ -346,13 +347,28 @@ fn condition_parts(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn hydrogen_token(part: &str) -> Option<Option<u32>> {
-    let mut words = part.split_whitespace();
-    match (words.next()?, words.next(), words.next()) {
-        ("H2" | HYDROGEN, None, None) => Some(None),
-        (count, Some("H2" | HYDROGEN), None) if count.bytes().all(|byte| byte.is_ascii_digit()) => {
-            Some(Some(count.parse().ok()?))
-        }
-        _ => None,
+    let part = part.trim();
+    let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+    let (count, gas) = part.split_at(digits);
+    let gas = gas.trim_start();
+    let tail = gas
+        .strip_prefix("H2")
+        .or_else(|| gas.strip_prefix(HYDROGEN))?;
+    if !tail.is_empty() && !tail.starts_with(['(', '[']) && !tail.starts_with(char::is_whitespace) {
+        return None;
+    }
+    // The bracketed supply or pressure belongs to the H₂ condition.
+    let tail = tail.trim_start();
+    if !tail.is_empty()
+        && !tail.starts_with(['(', '['])
+        && !tail.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    if count.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(count.parse().ok()?))
     }
 }
 
@@ -392,7 +408,16 @@ pub(super) fn ignored(
     labels.extend(reactions::condition_text(doc, reaction).filter_map(|text| {
         let text = if hydrogen.is_some() {
             condition_parts(text)
-                .filter(|part| hydrogen_token(part).is_none())
+                .filter_map(|part| {
+                    // Keep slashes inside other conditions, such as Pd/C.
+                    let rest = part
+                        .split('/')
+                        .filter(|item| hydrogen_token(item).is_none())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let rest = rest.trim();
+                    (!rest.is_empty()).then(|| rest.to_owned())
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         } else {

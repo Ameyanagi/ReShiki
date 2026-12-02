@@ -22,7 +22,7 @@ pub struct HydrogenAssignment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DihydrogenMapping {
     pub assignments: Vec<HydrogenAssignment>,
-    /// Distinct chemical sites admit different assignments of the unpinned H.
+    /// Several H₂ molecules can form chemically different pairs of new bonds.
     pub ambiguous: bool,
 }
 
@@ -45,13 +45,12 @@ pub fn map_dihydrogen(
         return Ok(None);
     }
     let reactants = side_molecules(doc, &reaction.reactants)?;
-    let donors: Vec<_> = reactants
+    let donor_pairs: Vec<[u64; 2]> = reactants
         .iter()
         .filter(|atoms| is_dihydrogen(doc, atoms))
-        .flatten()
-        .filter_map(|id| doc.atom(*id))
+        .filter_map(|atoms| atoms.as_slice().try_into().ok())
         .collect();
-    if donors.is_empty() {
+    if donor_pairs.is_empty() {
         return Ok(None);
     }
     let left = side_drawing(doc, &reactants.into_iter().flatten().collect::<Vec<_>>())?;
@@ -65,7 +64,7 @@ pub fn map_dihydrogen(
         .collect();
     let mut pending = Vec::new();
     let mut assignments = Vec::new();
-    for donor in donors {
+    for donor in donor_pairs.iter().flatten().filter_map(|id| doc.atom(*id)) {
         if let Some(product) = product_maps.get(&donor.map_num) {
             let Some(product_site) = terminal_site(&right, product) else {
                 return Ok(None);
@@ -109,7 +108,8 @@ pub fn map_dihydrogen(
     if sites.len() != pending.len() {
         return Ok(None);
     }
-    let ambiguous = distinct_sites(&right_state, &sites)?;
+    let ambiguous = donor_pairs.len() > 1
+        && pairing_is_ambiguous(&right_state, &sites, &donor_pairs, &assignments)?;
     let mut used: BTreeSet<_> = left
         .atoms
         .iter()
@@ -224,10 +224,62 @@ fn attached_counts(
     Ok(counts)
 }
 
-fn distinct_sites(prepared: &chemistry::Molecule, sites: &[u64]) -> Result<bool, TsPlanError> {
+fn pairing_is_ambiguous(
+    prepared: &chemistry::Molecule,
+    sites: &[u64],
+    donors: &[[u64; 2]],
+    fixed: &[HydrogenAssignment],
+) -> Result<bool, TsPlanError> {
     if sites.windows(2).all(|pair| pair.first() == pair.last()) {
         return Ok(false);
     }
+    let ranks = site_ranks(prepared)?;
+    let rank = |site| {
+        ranks
+            .get(&site)
+            .copied()
+            .ok_or(TsPlanError::UnmappedHydrogen)
+    };
+    let mut counts = BTreeMap::<_, usize>::new();
+    for &site in sites {
+        *counts.entry(rank(site)?).or_default() += 1;
+    }
+    if counts.len() < 2 {
+        return Ok(false);
+    }
+    let fixed: BTreeMap<_, _> = fixed
+        .iter()
+        .map(|item| (item.reactant_atom, item.product_site))
+        .collect();
+    let mut open_pairs = 0;
+    let mut pinned_partners = BTreeSet::new();
+    for [a, b] in donors {
+        match (fixed.get(a), fixed.get(b)) {
+            (None, None) => open_pairs += 1,
+            (Some(&site), None) | (None, Some(&site)) => {
+                pinned_partners.insert(rank(site)?);
+            }
+            (Some(_), Some(_)) => {}
+        }
+    }
+    // Swapping H between two molecules changes the site pairs only when
+    // both the swapped sites and their unswapped partners differ in rank.
+    if pinned_partners.len() > 1 {
+        return Ok(true);
+    }
+    if open_pairs >= 2 && counts.values().all(|&count| sites.len() - count >= 2) {
+        return Ok(true);
+    }
+    Ok(open_pairs > 0
+        && pinned_partners.first().is_some_and(|partner| {
+            counts.len() > 2
+                || counts
+                    .iter()
+                    .any(|(class, &count)| class != partner && count > 1)
+        }))
+}
+
+fn site_ranks(prepared: &chemistry::Molecule) -> Result<BTreeMap<u64, u32>, TsPlanError> {
     let state = &prepared.state;
     // Normalize drawn and undrawn H before comparing site symmetry classes.
     let normalized = hydrogens::remove(&hydrogens::Input {
@@ -250,19 +302,12 @@ fn distinct_sites(prepared: &chemistry::Molecule, sites: &[u64]) -> Result<bool,
         },
     )
     .map_err(TsPlanError::Unsupported)?;
-    let classes: BTreeSet<_> = normalized
+    Ok(normalized
         .kept_atoms
         .iter()
         .zip(ranks)
-        .filter(|(index, _)| {
-            prepared
-                .ids
-                .get(**index)
-                .is_some_and(|id| sites.contains(id))
-        })
-        .map(|(_, rank)| rank)
-        .collect();
-    Ok(classes.len() > 1)
+        .filter_map(|(&index, rank)| Some((*prepared.ids.get(index)?, rank)))
+        .collect())
 }
 
 fn materialize(doc: &mut Document, arrow: u64, site: u64) -> Result<u64, TsPlanError> {
