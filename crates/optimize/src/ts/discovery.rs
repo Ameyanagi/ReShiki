@@ -143,6 +143,11 @@ impl<T> Report<T> {
     }
 }
 
+/// Explain why a path could not be finished while preserving the engine's reason.
+pub fn failure_reason(error: &TsError) -> String {
+    format!("Could not finish the reaction path ({error})")
+}
+
 fn poll(backend: &mut impl Backend, event: Event) -> Result<(), TsError> {
     match backend.on_event(event) {
         ControlFlow::Continue(()) => Ok(()),
@@ -379,9 +384,7 @@ struct Planner<'a, T> {
 
 impl<T> Planner<'_, T> {
     fn fail(&mut self, error: TsError) {
-        self.result
-            .diagnostics
-            .push(format!("discovery stopped: {error}"));
+        self.result.diagnostics.push(failure_reason(&error));
         self.result.error = Some(error);
     }
 
@@ -735,7 +738,7 @@ impl<T> Planner<'_, T> {
         if self.result.cancelled {
             reason = "Search cancelled".into();
         } else if let Some(error) = &self.result.error {
-            reason = format!("discovery stopped: {error}");
+            reason = failure_reason(error);
         }
 
         let position = self
@@ -977,7 +980,7 @@ pub fn discover<T>(
                 if planner.result.cancelled {
                     "Search cancelled".into()
                 } else if let Some(error) = &planner.result.error {
-                    format!("discovery stopped: {error}")
+                    failure_reason(error)
                 } else {
                     "No further step found within the search limit".into()
                 },

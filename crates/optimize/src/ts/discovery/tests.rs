@@ -444,12 +444,14 @@ fn fatal_backend_error_keeps_the_verified_edge_and_stops_other_gaps() {
             &mut backend,
         )
         .unwrap();
+        let reason = format!("Could not finish the reaction path ({error})");
         assert_eq!(report.error, Some(error));
         assert!(!report.cancelled);
         assert_eq!(report.edges.len(), 1);
         assert_eq!(report.gaps.len(), 2);
         assert_eq!(backend.searches.len(), 1);
-        assert!(report.gaps[1].reason.contains("stopped"));
+        assert_eq!(report.gaps[1].reason, reason);
+        assert!(report.diagnostics.contains(&reason));
     }
 }
 
@@ -1202,7 +1204,7 @@ fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
 }
 
 #[test]
-fn exhausted_drawn_reference_budget_preserves_the_verified_irc_leg() {
+fn labelling_the_verified_irc_step_needs_no_extra_relaxation() {
     let [start, middle, end] = [point(0., 0.), point(1., -1.), point(2., -2.)];
     let initial = candidate(
         start.clone(),

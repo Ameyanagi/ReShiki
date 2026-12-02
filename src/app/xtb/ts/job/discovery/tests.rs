@@ -384,7 +384,7 @@ fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
         (2, "Found an intermediate · path has 2 steps"),
         (
             1,
-            "1 verified step · unresolved gap: No further step found within the search limit",
+            "1 verified step · No further step found within the search limit",
         ),
     ] {
         let (launch, done) = completion();

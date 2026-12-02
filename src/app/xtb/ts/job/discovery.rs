@@ -192,7 +192,7 @@ pub(super) fn complete_scheme(
         local.extras.diagnostics.push((
             "Discovered elementary step".into(),
             format!(
-                "Mapped minima {} → {}; independently checked saddle and both relaxed IRC ends",
+                "The transition state passed the frequency check. Its reaction path connects structures {} and {}.",
                 edge.reactant + 1,
                 edge.product + 1
             ),
@@ -254,7 +254,7 @@ pub(super) fn complete_scheme(
 fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Report<T>) {
     for (index, gap) in found.gaps.iter().enumerate() {
         original.extras.diagnostics.push((
-            format!("Path discovery gap {}", index + 1),
+            format!("Gap {} in the reaction path", index + 1),
             gap.reason.clone(),
         ));
     }
@@ -262,7 +262,7 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
         let steps = found.edges.len();
         let summary = if let Some(gap) = found.gaps.first() {
             format!(
-                "{steps} verified step{} · unresolved gap: {}",
+                "{steps} verified step{} · {}",
                 if steps == 1 { "" } else { "s" },
                 gap.reason
             )
@@ -283,14 +283,14 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
         original
             .extras
             .diagnostics
-            .push(("Path discovery stopped".into(), error.to_string()));
-        Some(format!("Path discovery stopped: {error}"))
+            .push(("Reaction path incomplete".into(), error.to_string()));
+        Some(discovery::failure_reason(error))
     } else if found.cancelled {
-        Some("Path discovery canceled".into())
+        Some("Reaction path search cancelled".into())
     } else if found.minima.len() > 2 {
         // An initial global saddle cannot supply an overall barrier for the
         // independently verified elementary steps of a discovered path.
-        Some("The reaction resolves into elementary steps; inspect the discovered path".into())
+        Some("Found an intermediate. See the steps in the Path tab.".into())
     } else if !found.gaps.is_empty()
         || !found
             .edges
