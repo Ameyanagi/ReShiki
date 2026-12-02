@@ -211,7 +211,7 @@ mod apply {
         headless::HeadlessHost,
         host::{Call, ToolHost},
         policy::Access,
-        store::Documents,
+        store::Req,
         wire::{DocHandle, Principal, RequestId},
     };
     use serde_json::{Value, json};
@@ -241,7 +241,7 @@ mod apply {
     fn stored(host: &HeadlessHost, handle: &DocHandle) -> (Document, String) {
         let snapshot = host
             .store()
-            .snapshot(&Principal::local(), handle, Access::Read)
+            .snapshot(&Req::detached(Principal::local(), Access::Read), handle)
             .unwrap();
         ((*snapshot.doc).clone(), snapshot.revision.to_string())
     }

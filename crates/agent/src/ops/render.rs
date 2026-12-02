@@ -264,8 +264,9 @@ pub(crate) async fn render(
         ids,
         svg_text,
     } = render;
+    let req = ctx.request(who, Access::Read);
     ctx.blocking(move || {
-        let snapshot = store.snapshot(&who, &document, Access::Read)?;
+        let snapshot = store.snapshot(&req, &document)?;
         let part = match &ids {
             None => None,
             Some(ids) => Some(editing::selection(

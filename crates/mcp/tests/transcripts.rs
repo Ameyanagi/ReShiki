@@ -15,8 +15,16 @@ use fake_host::{FakeHost, SPECS};
 use reshiki_agent::{
     access::GrantSummary,
     ops::{
+        budget::Budgets,
+        error::{ErrorKind, OpError},
+        headless::HeadlessHost,
+        host::ToolHost,
         progress::Progress,
-        wire::{Principal, RequestId},
+        result::ToolResult,
+        store::{
+            Change, Created, Document, Documents, IdempotencyKey, Listed, Req, Snapshot, StepTarget,
+        },
+        wire::{DocHandle, Principal, RequestId},
     },
     tool_spec::ToolSpec,
 };
@@ -90,7 +98,7 @@ impl Session {
         Self::serve(host, None, limits)
     }
 
-    fn serve(host: Arc<FakeHost>, gate: Option<mpsc::Receiver<()>>, limits: Limits) -> Self {
+    fn serve(host: Arc<impl ToolHost>, gate: Option<mpsc::Receiver<()>>, limits: Limits) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -517,6 +525,66 @@ impl Era {
         }
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}).to_string()
     }
+}
+
+struct UnavailableList;
+
+impl Documents for UnavailableList {
+    fn list(&self, _: &Req) -> Result<Vec<Listed>, OpError> {
+        Err(OpError::new(ErrorKind::Busy, "Document list unavailable"))
+    }
+
+    fn create(&self, _: &Req, _: Document) -> Result<Created, OpError> {
+        unreachable!()
+    }
+
+    fn snapshot(&self, _: &Req, _: &DocHandle) -> Result<Snapshot, OpError> {
+        unreachable!()
+    }
+
+    fn step_target(&self, _: &Req, _: &DocHandle, _: bool) -> Result<StepTarget, OpError> {
+        unreachable!()
+    }
+
+    fn receipt(
+        &self,
+        _: &Req,
+        _: &DocHandle,
+        _: &IdempotencyKey,
+    ) -> Result<Option<Arc<ToolResult>>, OpError> {
+        unreachable!()
+    }
+
+    fn fits(&self, _: &Req, _: &DocHandle, _: &Document, _: &Document) -> Result<(), OpError> {
+        unreachable!()
+    }
+
+    fn commit(&self, _: &Req, _: &DocHandle, _: Change) -> Result<Arc<ToolResult>, OpError> {
+        unreachable!()
+    }
+
+    fn close(&self, _: &Req, _: &DocHandle) -> Result<(), OpError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_document_list_failure_is_an_mcp_tool_error() {
+    let host = Arc::new(HeadlessHost::with_store(
+        fake_host::APP_VERSION,
+        Budgets::default(),
+        Arc::new(UnavailableList),
+    ));
+    let mut session = Session::serve(host, None, Limits::default());
+    session.send(&Era::Modern.call(1, "document_list", json!({})));
+    let reply = session.receive("document_list");
+    assert_eq!(reply["id"], 1, "{reply}");
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"],
+        json!({"code": "busy", "message": "Document list unavailable", "retryable": true}),
+    );
+    session.close();
 }
 
 fn cancel(id: i64) -> String {

@@ -481,7 +481,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/export.rs`: The `export` tool
 - `crates/agent/src/ops/export_input.rs`: The `export_input` tool
 - `crates/agent/src/ops/files.rs`: The `file_open` and `file_save` tools
-- `crates/agent/src/ops/headless.rs`: The tool host for a process without the app
+- `crates/agent/src/ops/headless.rs`: The operation tool host, backed by a document store.
 - `crates/agent/src/ops/host.rs`: The transport-facing side of the operation API.
 - `crates/agent/src/ops/ids.rs`: Object IDs from a request
 - `crates/agent/src/ops/import.rs`: The `import` tool

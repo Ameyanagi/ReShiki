@@ -122,9 +122,10 @@ pub(crate) async fn predict_nmr(
         nucleus,
         ids,
     } = args;
+    let req = ctx.request(who, Access::Read);
     let predicted = ctx
         .blocking(move || {
-            let snapshot = store.snapshot(&who, &document, Access::Read)?;
+            let snapshot = store.snapshot(&req, &document)?;
             let ids = ids
                 .map(|ids| ids::resolve(&snapshot.doc, &ids))
                 .transpose()?;

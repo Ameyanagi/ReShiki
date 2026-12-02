@@ -1,4 +1,4 @@
-//! The tool host for a process without the app: session documents only.
+//! The operation tool host, backed by a document store.
 use super::{
     analyze, apply,
     budget::Budgets,
@@ -21,11 +21,11 @@ use super::{
 use crate::{access::Grants, engine::LocalEngine, envelope::Versions, tool_spec::ToolSpec};
 use std::sync::Arc;
 
-/// Serves the [`catalog`] tools over a [`SessionStore`], running every call
+/// Serves the [`catalog`] tools over a document store, running every call
 /// on a bounded [`Executor`].
 pub struct HeadlessHost {
     exec: Executor,
-    store: Arc<SessionStore>,
+    store: Arc<dyn Documents>,
     engine: LocalEngine,
     budgets: Budgets,
     versions: Versions,
@@ -39,9 +39,19 @@ impl HeadlessHost {
     /// `reshiki::updates::CURRENT_VERSION`. It starts with
     /// [`Grants::none`], so file_open and file_save refuse every path.
     pub fn new(app_version: &'static str, budgets: Budgets) -> Self {
+        let store = Arc::new(SessionStore::new(budgets.clone()));
+        Self::with_store(app_version, budgets, store)
+    }
+
+    /// Builds the host with the supplied document store and no folder grants.
+    pub fn with_store(
+        app_version: &'static str,
+        budgets: Budgets,
+        store: Arc<dyn Documents>,
+    ) -> Self {
         Self {
             exec: Executor::new(budgets.clone()),
-            store: Arc::new(SessionStore::new(budgets.clone())),
+            store,
             engine: LocalEngine::default(),
             budgets,
             versions: Versions::current(app_version),
@@ -78,10 +88,10 @@ impl HeadlessHost {
         &self.exec
     }
 
-    /// The host's session documents, for this crate's tests and the app's
+    /// The host's document store, for this crate's tests and the app's
     /// parity tests, which read the stored drawing back.
     #[doc(hidden)]
-    pub fn store(&self) -> &Arc<SessionStore> {
+    pub fn store(&self) -> &Arc<dyn Documents> {
         &self.store
     }
 }
@@ -174,7 +184,7 @@ impl ToolHost for HeadlessHost {
             Some(Ok(op)) => op,
         };
         let who = principal.clone();
-        let store: Arc<dyn Documents> = self.store.clone();
+        let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
         let versions = self.versions.clone();
         let budgets = self.budgets.clone();
