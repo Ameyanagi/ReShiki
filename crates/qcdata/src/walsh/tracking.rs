@@ -316,26 +316,127 @@ fn align_blocks(
         let size = source.len();
         let mut target: Vec<_> = source.iter().map(|&i| assigned[i]).collect();
         target.sort_unstable();
-        let m = faer::Mat::from_fn(size, size, |i, j| overlaps[source[i] * n + target[j]]);
-        let svd = m
-            .svd()
-            .map_err(|_| Error::Invalid("Degenerate orbital alignment failed".into()))?;
-        let rotation = svd.U() * svd.V().transpose();
-        let rows = faer::Mat::from_fn(size, n, |i, j| {
-            f64::from(new.coefficients[target[i] * n + j])
-        });
-        let aligned = &rotation * rows;
-        let columns = faer::Mat::from_fn(n, size, |i, j| overlaps[i * n + target[j]]);
-        let aligned_overlaps = columns * rotation.transpose();
+        let old_overlaps: &[f64] = overlaps;
+        let m: Vec<f64> = source
+            .iter()
+            .flat_map(|&i| target.iter().map(move |&j| old_overlaps[i * n + j]))
+            .collect();
+        let rotation = polar(&m, size)
+            .ok_or_else(|| Error::Invalid("Degenerate orbital alignment failed".into()))?;
+        // R × (new rows), and (overlap columns) × Rᵀ.
+        let mixed = |i: usize, value: &dyn Fn(usize) -> f64| {
+            (0..size)
+                .map(|l| rotation[i * size + l] * value(l))
+                .sum::<f64>()
+        };
+        let mut aligned = vec![0.; size * n];
+        let mut aligned_overlaps = vec![0.; n * size];
+        for i in 0..size {
+            for j in 0..n {
+                aligned[i * n + j] = mixed(i, &|l| f64::from(new.coefficients[target[l] * n + j]));
+                aligned_overlaps[j * size + i] = mixed(i, &|l| overlaps[j * n + target[l]]);
+            }
+        }
         for i in 0..size {
             assigned[source[i]] = target[i];
             for j in 0..n {
-                new.coefficients[target[i] * n + j] = aligned[(i, j)] as f32;
-                overlaps[j * n + target[i]] = aligned_overlaps[(j, i)];
+                new.coefficients[target[i] * n + j] = aligned[i * n + j] as f32;
+                overlaps[j * n + target[i]] = aligned_overlaps[j * size + i];
             }
         }
     }
     Ok(())
+}
+
+/// The orthogonal polar factor U Vᵀ of a small square row-major matrix, from a
+/// one-sided Jacobi SVD (A V = U Σ). Directions with no singular value are
+/// completed to an orthonormal U. Blocks here are near-degenerate sets of a few
+/// orbitals, so the O(k³) sweeps are negligible.
+fn polar(m: &[f64], k: usize) -> Option<Vec<f64>> {
+    if m.len() != k * k || m.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let mut a = m.to_vec();
+    let mut v = vec![0.; k * k];
+    for i in 0..k {
+        v[i * k + i] = 1.;
+    }
+    let rotate = |x: &mut [f64], p: usize, q: usize, c: f64, s: f64| {
+        for i in 0..k {
+            let (xp, xq) = (x[i * k + p], x[i * k + q]);
+            x[i * k + p] = c * xp - s * xq;
+            x[i * k + q] = s * xp + c * xq;
+        }
+    };
+    for _ in 0..64 {
+        let mut converged = true;
+        for p in 0..k {
+            for q in p + 1..k {
+                let (mut alpha, mut beta, mut gamma) = (0., 0., 0.);
+                for i in 0..k {
+                    let (x, y) = (a[i * k + p], a[i * k + q]);
+                    alpha += x * x;
+                    beta += y * y;
+                    gamma += x * y;
+                }
+                if gamma.abs() <= 1e-15 * (alpha * beta).sqrt() || gamma == 0. {
+                    continue;
+                }
+                converged = false;
+                let zeta = (beta - alpha) / (2. * gamma);
+                let t = zeta.signum() / (zeta.abs() + (1. + zeta * zeta).sqrt());
+                let c = 1. / (1. + t * t).sqrt();
+                rotate(&mut a, p, q, c, c * t);
+                rotate(&mut v, p, q, c, c * t);
+            }
+        }
+        if converged {
+            break;
+        }
+    }
+    // Columns of A are U Σ. Normalize the nonzero ones; complete the rest.
+    let norm = |x: &[f64], j: usize| (0..k).map(|i| x[i * k + j].powi(2)).sum::<f64>().sqrt();
+    let largest = (0..k).map(|j| norm(&a, j)).fold(0., f64::max);
+    let mut u = vec![0.; k * k];
+    let mut missing = vec![];
+    for j in 0..k {
+        let sigma = norm(&a, j);
+        if sigma > 1e-12 * largest.max(1e-300) {
+            for i in 0..k {
+                u[i * k + j] = a[i * k + j] / sigma;
+            }
+        } else {
+            missing.push(j);
+        }
+    }
+    let mut candidates = 0..k;
+    for j in missing {
+        loop {
+            let e = candidates.next()?;
+            let mut column: Vec<f64> = (0..k).map(|i| f64::from(u8::from(i == e))).collect();
+            for other in 0..k {
+                let dot: f64 = (0..k).map(|i| u[i * k + other] * column[i]).sum();
+                for (i, x) in column.iter_mut().enumerate() {
+                    *x -= dot * u[i * k + other];
+                }
+            }
+            let length = column.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if length > 1e-6 {
+                for (i, x) in column.iter().enumerate() {
+                    u[i * k + j] = x / length;
+                }
+                break;
+            }
+        }
+    }
+    Some(
+        (0..k * k)
+            .map(|ij| {
+                let (i, j) = (ij / k, ij % k);
+                (0..k).map(|l| u[i * k + l] * v[j * k + l]).sum()
+            })
+            .collect(),
+    )
 }
 
 fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
@@ -441,6 +542,72 @@ fn assignment(
         out[owner[j] - 1] = j - 1;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod polar_tests {
+    use super::polar;
+
+    fn product(a: &[f64], b: &[f64], k: usize, transpose_a: bool) -> Vec<f64> {
+        (0..k * k)
+            .map(|ij| {
+                let (i, j) = (ij / k, ij % k);
+                (0..k)
+                    .map(|l| {
+                        let x = if transpose_a {
+                            a[l * k + i]
+                        } else {
+                            a[i * k + l]
+                        };
+                        x * b[l * k + j]
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    fn close(a: &[f64], b: &[f64]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-10)
+    }
+
+    #[test]
+    fn the_polar_factor_is_the_closest_rotation() {
+        let identity = |k: usize| -> Vec<f64> {
+            (0..k * k)
+                .map(|ij| f64::from(u8::from(ij / k == ij % k)))
+                .collect()
+        };
+        for (k, m) in [
+            (2, vec![0.6, 0.8, -0.8, 0.6]),
+            (2, vec![0.3, -0.9, 0.7, 0.2]),
+            (3, vec![0.2, 0.9, -0.1, 0.8, -0.3, 0.4, 0.1, 0.2, 0.95]),
+            (
+                4,
+                vec![
+                    0.1, 0.7, 0.0, 0.6, 0.9, 0.0, 0.2, 0.1, 0.0, 0.5, 0.8, -0.2, 0.3, 0.0, -0.4,
+                    0.7,
+                ],
+            ),
+        ] {
+            let r = polar(&m, k).unwrap();
+            assert!(close(&product(&r, &r, k, true), &identity(k)), "{r:?}");
+            // Rᵀ M = V Σ Vᵀ is symmetric with a non-negative diagonal: R maximizes tr(Rᵀ M).
+            let s = product(&r, &m, k, true);
+            for i in 0..k {
+                assert!(s[i * k + i] >= -1e-12);
+                for j in 0..k {
+                    assert!((s[i * k + j] - s[j * k + i]).abs() < 1e-10, "{s:?}");
+                }
+            }
+        }
+        // An already orthogonal block is its own polar factor.
+        let rotation = [0.6, 0.8, -0.8, 0.6];
+        assert!(close(&polar(&rotation, 2).unwrap(), &rotation));
+        // A missing direction is completed to a rotation.
+        let r = polar(&[1., 0., 0., 0.], 2).unwrap();
+        assert!(close(&product(&r, &r, 2, true), &identity(2)));
+        assert!((r[0] - 1.).abs() < 1e-12);
+    }
 }
 
 #[cfg(test)]
