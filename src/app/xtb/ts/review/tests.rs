@@ -3166,9 +3166,18 @@ async fn an_ambiguous_h_transfer_is_amber_and_one_pin_resolves_the_rest() {
     };
     let drawn = drawings(&app);
 
+    assert!(sheet(&app).shows_run_error(HYDROGEN_CHOICE_NOTE));
+
     // C1's H chip, then O4 on the product side: C2 can only give to O3.
     click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
     assert_eq!(sheet(&app).pins.rings, [(left[&1], false)]);
+    // The hint now asks for the acceptor; the red line does not repeat
+    // the first step.
+    assert_eq!(
+        sheet(&app).pin_notice(),
+        Some(Notice::Hint("Now click the atom that gets this H."))
+    );
+    assert!(!sheet(&app).shows_run_error(HYDROGEN_CHOICE_NOTE));
     click(&mut app, Action::Pin(right[&4])).await;
     let dialog = sheet(&app);
     assert_eq!(pin_pairs(&app), [(left[&1], left[&4])]);

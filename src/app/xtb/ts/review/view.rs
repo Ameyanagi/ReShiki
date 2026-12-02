@@ -289,7 +289,7 @@ impl App {
             Err("The reaction drawing changed. Close this review and try again.".into())
         };
         if let Err(error) = &valid
-            && dialog.pins.confirm.is_none()
+            && dialog.shows_run_error(error)
         {
             content = content.push(line(
                 error,

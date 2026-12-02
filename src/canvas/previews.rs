@@ -401,13 +401,21 @@ impl PinPicker<'_> {
                 ..Default::default()
             });
         }
+        // Hydrogen arrows bend around the map number chips.
+        let numbers: Vec<Rectangle> = self
+            .chips
+            .iter()
+            .filter_map(|chip| Some(chip_rect(screen(chip.atom)?, chip.number)))
+            .collect();
         for (chip, &center) in self.hydrogens.iter().zip(layout) {
             let Some(center) = center else {
                 continue;
             };
             for &(atom, tone) in &chip.to {
-                if let Some(target) = screen(atom) {
-                    draw_hydrogen_arrow(&mut frame, center, target, hydrogen_ink(tone, muted));
+                if let Some(target) = screen(atom)
+                    && let Some(curve) = hydrogen_arrow(center, target, &numbers)
+                {
+                    draw_hydrogen_arrow(&mut frame, curve, hydrogen_ink(tone, muted));
                 }
             }
             let rect = hydrogen_rect(center, &chip.label);
@@ -447,24 +455,64 @@ fn hydrogen_ink(tone: HydrogenTone, muted: Color) -> Color {
     }
 }
 
-/// A curved arrow from a hydrogen chip to the atom that gets the hydrogen,
-/// stopping short of both.
-fn draw_hydrogen_arrow(frame: &mut layered::Frame, from: Point, to: Point, color: Color) {
+/// The curve of an arrow from a hydrogen chip to the atom that gets the
+/// hydrogen, as (start, control, end), stopping short of both. It bends to
+/// the side, and as far, that keeps clear of `avoid`, the map number chips.
+/// `None` when too short to draw.
+fn hydrogen_arrow(from: Point, to: Point, avoid: &[Rectangle]) -> Option<[Point; 3]> {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     let length = (dx * dx + dy * dy).sqrt();
     // Too short to leave the chip and stop before the atom.
     if length < 18. {
-        return;
+        return None;
     }
     let (ux, uy) = (dx / length, dy / length);
     let start = Point::new(from.x + ux * 8., from.y + uy * 8.);
     let end = Point::new(to.x - ux * 9., to.y - uy * 9.);
+    let curve = |bend: f32| {
+        let control = Point::new(
+            (start.x + end.x) * 0.5 + uy * bend * length,
+            (start.y + end.y) * 0.5 - ux * bend * length,
+        );
+        [start, control, end]
+    };
     // Short arrows stay straight so their head is not lost in the curve.
-    let bend = if length < 30. { 0. } else { length * 0.25 };
-    let control = Point::new(
-        (start.x + end.x) * 0.5 + uy * bend,
-        (start.y + end.y) * 0.5 - ux * bend,
-    );
+    if length < 30. {
+        return Some(curve(0.));
+    }
+    let crossings = |curve: [Point; 3]| {
+        curve_points(curve, 16)
+            .filter(|p| avoid.iter().any(|chip| chip.contains(*p)))
+            .count()
+    };
+    let mut best = (usize::MAX, curve(0.25));
+    for bend in [0.25, -0.25, 0.45, -0.45, 0.65, -0.65] {
+        let candidate = curve(bend);
+        let hits = crossings(candidate);
+        if hits < best.0 {
+            best = (hits, candidate);
+        }
+        if hits == 0 {
+            break;
+        }
+    }
+    Some(best.1)
+}
+
+/// Points along a quadratic curve, ends included.
+fn curve_points([start, control, end]: [Point; 3], count: usize) -> impl Iterator<Item = Point> {
+    (0..=count).map(move |i| {
+        let t = i as f32 / count as f32;
+        let (a, b, c) = ((1. - t) * (1. - t), 2. * (1. - t) * t, t * t);
+        Point::new(
+            a * start.x + b * control.x + c * end.x,
+            a * start.y + b * control.y + c * end.y,
+        )
+    })
+}
+
+fn draw_hydrogen_arrow(frame: &mut layered::Frame, curve: [Point; 3], color: Color) {
+    let [start, control, end] = curve;
     let stroke = Stroke::default().with_color(color).with_width(1.4);
     frame.stroke(
         &Path::new(|path| {
@@ -778,6 +826,26 @@ fn a_condition_h2_chip_sits_clear_of_the_molecule() {
         assert!(at.distance(centre) >= 30., "a readable arrow to {at:?}");
     }
     assert!(bounds.contains(rect.position()) && bounds.contains(rect.center()));
+}
+
+#[cfg(test)]
+#[test]
+fn a_hydrogen_arrow_bends_around_a_number_chip_in_its_way() {
+    let (from, to) = (Point::new(100., 100.), Point::new(160., 100.));
+    let [_, control, _] = hydrogen_arrow(from, to, &[]).unwrap();
+    // A map number chip right on the plain curve.
+    let chip = chip_rect(Point::new(control.x - 9., (100. + control.y) / 2. + 9.), 2);
+    let crossing = |curve| {
+        curve_points(curve, 24)
+            .filter(|p| chip.contains(*p))
+            .count()
+    };
+    assert!(
+        crossing(hydrogen_arrow(from, to, &[]).unwrap()) > 0,
+        "the test chip is in the way"
+    );
+    let routed = hydrogen_arrow(from, to, &[chip]).unwrap();
+    assert_eq!(crossing(routed), 0, "{routed:?} misses {chip:?}");
 }
 
 /// Prints the cost of a steady frame and of a pointer move over the sheet.

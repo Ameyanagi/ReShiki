@@ -1425,6 +1425,15 @@ impl Dialog {
         task
     }
 
+    /// Whether the line under the actions shows why Run waits. While an H
+    /// is picked, the hint already asks for the next click, so the line
+    /// does not repeat the first one.
+    fn shows_run_error(&self, error: &str) -> bool {
+        self.pins.confirm.is_none()
+            && !(matches!(self.pins.pick, Some(Pick::Hydrogen(_)))
+                && self.hydrogen_note() == Some(error))
+    }
+
     /// The sheet asks for an isotope map only while the map lacks one;
     /// once a proposal maps the isotope, its move shows like any other.
     fn isotope_note(&self) -> bool {
