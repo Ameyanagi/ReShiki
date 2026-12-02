@@ -154,7 +154,6 @@ pub(in crate::app::xtb::ts) fn claisen() -> (Document, u64) {
     (doc, arrow)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app::xtb::ts) fn hydrogen_transfer() -> (Document, u64) {
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("H", 5)];

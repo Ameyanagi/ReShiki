@@ -10,37 +10,72 @@ use reshiki_optimize::ts::{self, Minimum};
 use std::cell::OnceCell;
 
 #[derive(Clone, Default)]
-pub(in crate::app::xtb::ts) struct Drawings(Arc<Document>);
+pub(in crate::app::xtb::ts) struct Drawings(Arc<[Drawing]>);
+
+struct Drawing {
+    atoms: Vec<u64>,
+    chemistry: Document,
+    label: Option<String>,
+}
 
 impl Drawings {
-    pub(in crate::app::xtb::ts) fn new(document: Arc<Document>) -> Self {
-        Self(document)
+    pub(in crate::app::xtb::ts) fn new(doc: &Document) -> Self {
+        let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+        let mut owner = BTreeMap::new();
+        let mut groups: Vec<_> = reshiki::reactions::molecules(doc, &ids)
+            .into_iter()
+            .enumerate()
+            .map(|(i, atoms)| {
+                owner.extend(atoms.iter().map(|&id| (id, i)));
+                let label = card::compound_label(doc, &atoms)
+                    .or_else(|| card::molecule_name(doc, &atoms))
+                    .map(str::to_owned);
+                Drawing {
+                    atoms,
+                    label,
+                    chemistry: Document {
+                        version: doc.version,
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect();
+        for atom in &doc.atoms {
+            if let Some(group) = owner.get(&atom.id).and_then(|&i| groups.get_mut(i)) {
+                group.chemistry.atoms.push(atom.clone());
+            }
+        }
+        for bond in &doc.bonds {
+            if let Some(&i) = owner.get(&bond.a)
+                && owner.get(&bond.b) == Some(&i)
+                && let Some(group) = groups.get_mut(i)
+            {
+                group.chemistry.bonds.push(bond.clone());
+            }
+        }
+        Self(groups.into())
     }
 }
 
 #[derive(Default)]
 pub(in crate::app::xtb::ts) struct References<'a> {
-    source: Option<&'a Drawings>,
-    species: OnceCell<Vec<Candidate>>,
+    drawings: &'a [Drawing],
+    species: OnceCell<Vec<Candidate<'a>>>,
 }
 
 impl<'a> References<'a> {
     pub(in crate::app::xtb::ts) fn new(source: &'a Drawings) -> Self {
         Self {
-            source: Some(source),
-            ..Default::default()
+            drawings: &source.0,
+            species: OnceCell::new(),
         }
     }
 
-    fn candidates(&self) -> &[Candidate] {
+    fn candidates(&self) -> &[Candidate<'a>] {
         self.species.get_or_init(|| {
-            let Some(doc) = self.source.map(|source| &source.0) else {
-                return vec![];
-            };
-            let ids: Vec<_> = doc.atoms.iter().map(|atom| atom.id).collect();
-            reshiki::reactions::molecules(doc, &ids)
-                .into_iter()
-                .filter_map(|ids| Candidate::from_drawing(doc, ids))
+            self.drawings
+                .iter()
+                .filter_map(Candidate::from_drawing)
                 .collect()
         })
     }
@@ -89,48 +124,40 @@ impl<'a> References<'a> {
                 if c.defined_stereo == 0 {
                     return true;
                 }
-                let atoms: Vec<_> = ranks.iter().map(|&rank| c.drawing_ids[rank]).collect();
-                science::stereo_changes(&c.drawing, &atoms, &geometry)
-                    .is_ok_and(|changes| changes.is_empty())
+                let atoms: Option<Vec<_>> = ranks
+                    .iter()
+                    .map(|&rank| c.drawing_ids.get(rank).copied())
+                    .collect();
+                atoms.is_some_and(|atoms| {
+                    science::stereo_changes(c.drawing, &atoms, &geometry)
+                        .is_ok_and(|changes| changes.is_empty())
+                })
             })
             .max_by_key(|(index, c)| (c.defined_stereo, std::cmp::Reverse(*index)))
             .map(|(index, _)| index)
     }
 }
 
-struct Candidate {
+struct Candidate<'a> {
     graph: Graph,
     drawing_ids: Vec<Option<u64>>,
-    drawing: Document,
+    drawing: &'a Document,
     charge: i32,
     spin: u32,
     defined_stereo: usize,
     source: DrawnSpecies,
 }
 
-impl Candidate {
-    fn from_drawing(doc: &Document, ids: Vec<u64>) -> Option<Self> {
-        let members: BTreeSet<_> = ids.iter().copied().collect();
-        let drawing = Document {
-            atoms: doc
-                .atoms
-                .iter()
-                .filter(|a| members.contains(&a.id))
-                .cloned()
-                .collect(),
-            bonds: doc
-                .bonds
-                .iter()
-                .filter(|b| members.contains(&b.a) && members.contains(&b.b))
-                .cloned()
-                .collect(),
-            ..Default::default()
-        };
-        let prepared = document::prepare(&drawing).ok()?;
+impl<'a> Candidate<'a> {
+    fn from_drawing(input: &'a Drawing) -> Option<Self> {
+        let drawing = &input.chemistry;
+        let prepared = document::prepare(drawing).ok()?;
         let state = &prepared.state;
         // Relative and unsupported stereo cannot identify a drawn stereoisomer.
         if state.metadata.groups.iter().any(|group| group.kind != 0)
-            || reshiki::molecule_names::unknown_atom_units(state).into_iter().any(|unknown| unknown)
+            || reshiki::molecule_names::unknown_atom_units(state)
+                .into_iter()
+                .any(|unknown| unknown)
             || state.metadata.atoms.iter().any(|a| a.chiral_tag > 2)
             || state
                 .metadata
@@ -176,20 +203,16 @@ impl Candidate {
         let (graph, ranks) = topology(atoms, bonds)?;
         let mut drawing_ids = vec![None; ranks.len()];
         for (rank, id) in ranks.into_iter().zip(sources) {
-            drawing_ids[rank] = id;
+            *drawing_ids.get_mut(rank)? = id;
         }
-        let (charge, spin) = science::drawn_state(doc, *ids.first()?);
-        let label = card::compound_label(doc, &ids)
-            .or_else(|| card::molecule_name(doc, &ids))
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                species::prepared_counts(&prepared)
-                    .map(|c| species::formula(&c))
-                    .unwrap_or_default()
-            });
+        let (charge, spin) = science::drawn_state(drawing, *input.atoms.first()?);
+        let label = match &input.label {
+            Some(label) => label.clone(),
+            None => species::formula(&species::prepared_counts(&prepared).ok()?),
+        };
         let source = DrawnSpecies {
-            baseline: science::baseline(doc, &ids),
-            atoms: ids,
+            baseline: science::baseline(drawing, &input.atoms),
+            atoms: input.atoms.clone(),
             label,
         };
         Some(Self {
@@ -239,11 +262,11 @@ fn topology(atoms: Vec<Atom>, pairs: Vec<(usize, usize)>) -> Option<(Graph, Vec<
     .into_iter()
     .map(|rank| rank as usize)
     .collect();
-    let mut order: Vec<_> = (0..ranks.len()).collect();
-    order.sort_unstable_by_key(|&i| ranks[i]);
-    graph.atoms = order.iter().map(|&i| graph.atoms[i].clone()).collect();
+    let mut ranked: Vec<_> = ranks.iter().copied().zip(graph.atoms).collect();
+    ranked.sort_unstable_by_key(|(rank, _)| *rank);
+    graph.atoms = ranked.into_iter().map(|(_, atom)| atom).collect();
     for bond in &mut graph.bonds {
-        let (a, b) = (ranks[bond.a], ranks[bond.b]);
+        let (a, b) = (*ranks.get(bond.a)?, *ranks.get(bond.b)?);
         (bond.a, bond.b) = (a.min(b), a.max(b));
     }
     graph.bonds.sort_unstable_by_key(|b| (b.a, b.b));
@@ -273,6 +296,26 @@ mod tests {
         }
     }
     #[test]
+    fn a_calculation_retains_only_species_data_after_the_document_is_dropped() {
+        let mut doc = Document::default();
+        let a = doc.add_atom("Cl", Point::default());
+        let b = doc.add_atom("Cl", Point::new(42., 0.));
+        doc.add_bond(a, b, 1, "plain");
+        let doc = Arc::new(doc);
+        let owner = Arc::downgrade(&doc);
+        let drawings = Drawings::new(&doc);
+        drop(doc);
+        assert!(
+            owner.upgrade().is_none(),
+            "the entire document is still retained"
+        );
+        let refs = References::new(&drawings);
+        let frame = frame(vec![17, 17], vec![[0., 0., 0.], [1.99, 0., 0.]]);
+        let id = refs.identify(&frame, &minimum(&frame)).unwrap();
+        assert_eq!(refs.identity(id).unwrap().atoms, [a, b]);
+    }
+
+    #[test]
     fn off_path_stereoisomers_follow_connectivity_stereo_and_isotopes_in_any_atom_order() {
         let mut doc = Document::default();
         for (row, winding) in ["cw", "ccw"].into_iter().enumerate() {
@@ -292,7 +335,7 @@ mod tests {
                 neighbors,
             });
         }
-        let source = Drawings::new(Arc::new(doc));
+        let source = Drawings::new(&doc);
         let refs = References::new(&source);
         let mut frame = frame(
             vec![53, 9, 6, 35, 17],

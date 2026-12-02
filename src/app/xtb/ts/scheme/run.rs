@@ -523,7 +523,7 @@ impl State {
         worker::start(
             worker::Request {
                 plan: plan.clone(),
-                drawing: Arc::new(drawing.clone()),
+                drawings: Drawings::new(drawing),
                 options: options.to_vec(),
                 method,
                 inputs,

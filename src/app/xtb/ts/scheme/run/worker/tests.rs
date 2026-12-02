@@ -64,7 +64,7 @@ fn input() -> TsInput {
 fn request() -> Request {
     let plan = plan();
     Request {
-        drawing: Default::default(),
+        drawings: Default::default(),
         options: vec![StepOptions::default(); plan.steps.len()],
         inputs: vec![Ok(Some(input())); plan.steps.len()],
         plan,

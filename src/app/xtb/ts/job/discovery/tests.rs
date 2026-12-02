@@ -486,7 +486,7 @@ fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_ar
         numbers: vec![17, 17],
         ..(*launch.frame).clone()
     };
-    let drawings = Drawings::new(Arc::new(doc));
+    let drawings = Drawings::new(&doc);
     let mut backend = TestEngine {
         report: initial.clone(),
         frame: &target,

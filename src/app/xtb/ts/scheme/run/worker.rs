@@ -17,7 +17,7 @@ use std::{
 pub(in crate::app::xtb::ts) mod drawn;
 
 pub(super) struct Request {
-    pub(super) drawing: Arc<Document>,
+    pub(super) drawings: Drawings,
     pub plan: Plan,
     pub options: Vec<StepOptions>,
     pub method: XtbMethod,
@@ -477,7 +477,7 @@ fn calculate(
                 emit(EventKind::Progress(progress.clone()));
                 let result = backend.transition(
                     TransitionJob {
-                        drawings: Drawings::new(request.drawing.clone()),
+                        drawings: request.drawings.clone(),
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,

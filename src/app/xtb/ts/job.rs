@@ -381,8 +381,13 @@ fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
     {
         return false;
     }
-    let ends = [&report.reactant, &report.product];
-    let graphs = ends.map(|m| ts::bonds(&frame.numbers, &m.positions).ok());
+    let ends = [&report.reactant, &report.product].map(|m| {
+        (
+            m,
+            ts::bonds(&frame.numbers, &m.positions).ok(),
+            std::cell::OnceCell::new(),
+        )
+    });
     let stereo = |point: &ts::Minimum| {
         crate::app::frames_import::mapped_stereo(&Frame {
             positions_angstrom: point
@@ -395,7 +400,6 @@ fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
             ..frame.clone()
         })
     };
-    let signatures = ends.map(|_| std::cell::OnceCell::new());
     let mut unexpected = false;
     for branch in branches
         .iter_mut()
@@ -404,17 +408,17 @@ fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
         let graph = ts::bonds(&frame.numbers, &branch.end.positions).ok();
         // RMSD alone can reject a rotamer when both endpoints have the same
         // mapped graph. Only in that case compare the perceived 3D stereo.
-        let same_graph = graphs.each_ref().map(|g| g.is_some() && *g == graph);
-        let same = if same_graph.iter().any(|&same| same) {
-            let observed = stereo(&branch.end);
-            [0, 1].map(|i| {
-                same_graph[i]
-                    && observed.is_some()
-                    && observed.as_ref() == signatures[i].get_or_init(|| stereo(ends[i])).as_ref()
-            })
-        } else {
-            same_graph
-        };
+        let observed = std::cell::OnceCell::new();
+        let same = ends.each_ref().map(|(endpoint, bonds, signature)| {
+            graph.is_some()
+                && graph == *bonds
+                && observed
+                    .get_or_init(|| stereo(&branch.end))
+                    .as_ref()
+                    .is_some_and(|end| {
+                        signature.get_or_init(|| stereo(endpoint)).as_ref() == Some(end)
+                    })
+        });
         match same {
             [true, false] => branch.reached = ts::Reached::Reactant,
             [false, true] => branch.reached = ts::Reached::Product,
