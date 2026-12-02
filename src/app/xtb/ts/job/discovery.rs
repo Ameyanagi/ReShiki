@@ -286,7 +286,7 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
             .push(("Reaction path incomplete".into(), error.to_string()));
         Some(discovery::failure_reason(error))
     } else if found.cancelled {
-        Some("Reaction path search cancelled".into())
+        Some("Reaction path search canceled".into())
     } else if found.minima.len() > 2 {
         // An initial global saddle cannot supply an overall barrier for the
         // independently verified elementary steps of a discovered path.
