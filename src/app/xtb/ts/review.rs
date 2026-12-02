@@ -36,6 +36,7 @@ pub(super) const HYDROGEN_CHOICE_NOTE: &str =
     "Two ways fit. Click the amber H, then the atom that gets it.";
 pub(super) const TOO_MANY_ROUTES_NOTE: &str = "Too many ways to check. Pin the H that moves.";
 const MAP_CHANGED_NOTE: &str = "The atom map changed, so an H pin was removed.";
+const PIN_UNFIT_NOTE: &str = "An H pin no longer fits, so it was removed.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,7 +457,7 @@ fn map_key(doc: &Document, arrow: u64, hydrogens: &[HydrogenPin]) -> Option<MapK
     let mut hydrogen_pins = hydrogens.to_vec();
     let (transfers, dihydrogen_sites) = current_plan(doc, arrow)
         .map(|mut plan| {
-            solve_hydrogens(doc, &mut plan, &mut hydrogen_pins);
+            solve_hydrogens(doc, arrow, &mut plan, &mut hydrogen_pins);
             // The two H from H₂ can swap, and their calculation-only IDs
             // can change. The receiving drawing sites identify the change.
             let mut sites: Vec<_> = plan
@@ -466,7 +467,10 @@ fn map_key(doc: &Document, arrow: u64, hydrogens: &[HydrogenPin]) -> Option<MapK
                 .map(|assignment| assignment.product_site)
                 .collect();
             sites.sort_unstable();
-            (plan.hydrogen_moves, sites)
+            // By drawing IDs, so renumbering the same map keeps the key.
+            let mut transfers = plan.hydrogen_moves;
+            transfers.sort_unstable();
+            (transfers, sites)
         })
         .unwrap_or_default();
     hydrogen_pins.sort_unstable();
@@ -568,6 +572,7 @@ enum PinProblem {
 /// least motion. A refusal is in the arrow direction.
 fn pin_hydrogens(
     doc: &Document,
+    arrow: u64,
     plan: &mut TsPlan,
     pins: &[HydrogenPin],
 ) -> Result<Option<Ambiguity>, (usize, PinProblem)> {
@@ -587,15 +592,16 @@ fn pin_hydrogens(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let transfers = ts_plan::pin_transfers(doc, plan, &start).map_err(|(index, refusal)| {
-        (
-            index,
-            PinProblem::Fit(PinRefusal {
-                donor: refusal.donor != backwards,
-                ..refusal
-            }),
-        )
-    })?;
+    let transfers =
+        ts_plan::pin_transfers(doc, arrow, plan, &start).map_err(|(index, refusal)| {
+            (
+                index,
+                PinProblem::Fit(PinRefusal {
+                    donor: refusal.donor != backwards,
+                    ..refusal
+                }),
+            )
+        })?;
     plan.hydrogen_moves = transfers.moves;
     Ok(transfers.ambiguous)
 }
@@ -604,12 +610,13 @@ fn pin_hydrogens(
 /// whether the unpinned transfers are a guess, and why a pin was dropped.
 fn solve_hydrogens(
     doc: &Document,
+    arrow: u64,
     plan: &mut TsPlan,
     pins: &mut Vec<HydrogenPin>,
 ) -> (Option<Ambiguity>, Option<PinProblem>) {
     let mut dropped = None;
     loop {
-        match pin_hydrogens(doc, plan, pins) {
+        match pin_hydrogens(doc, arrow, plan, pins) {
             Ok(ambiguous) => return (ambiguous, dropped),
             Err((index, problem)) => {
                 pins.remove(index);
@@ -941,17 +948,24 @@ impl Dialog {
         {
             let dropped;
             (self.hydrogen_choice, dropped) =
-                solve_hydrogens(candidate, plan, &mut self.pins.hydrogens);
+                solve_hydrogens(candidate, self.arrow, plan, &mut self.pins.hydrogens);
             if let Some(problem) = dropped {
                 self.pins.refused = Some((
                     Vec::new(),
                     match problem {
                         PinProblem::MapChanged => MAP_CHANGED_NOTE,
-                        PinProblem::Fit(_) => "An H pin no longer fits, so it was removed.",
+                        PinProblem::Fit(_) => PIN_UNFIT_NOTE,
                     }
                     .into(),
                 ));
             }
+        } else if self.mode == Mode::TransitionState
+            && self.plan == Err(TsPlanError::NoChange)
+            && !self.pins.hydrogens.is_empty()
+        {
+            // Nothing moves under the corrected map, so no H pin fits.
+            self.pins.hydrogens.clear();
+            self.pins.refused = Some((Vec::new(), PIN_UNFIT_NOTE.into()));
         }
         let plan = self
             .plan
@@ -1265,7 +1279,7 @@ impl Dialog {
             let refusal = match HydrogenPin::new(&candidate, self.arrow, donor, acceptor) {
                 Some(pin) => {
                     pins.push(pin);
-                    pin_hydrogens(&candidate, &mut plan.clone(), &pins).err()
+                    pin_hydrogens(&candidate, self.arrow, &mut plan.clone(), &pins).err()
                 }
                 None => Some((
                     0,
@@ -1818,7 +1832,7 @@ impl App {
         }
         let hydrogen_choice = match &mut plan {
             Ok(plan) if mode == Mode::TransitionState => {
-                solve_hydrogens(&source, plan, &mut hydrogens).0
+                solve_hydrogens(&source, arrow, plan, &mut hydrogens).0
             }
             _ => None,
         };

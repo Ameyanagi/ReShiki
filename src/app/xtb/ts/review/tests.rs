@@ -3481,3 +3481,47 @@ async fn pinning_the_automatic_h_route_still_changes_the_rerun_key() {
     assert_eq!(pins.len(), 1);
     assert_ne!(map_key(&app.tab.doc, arrow, &pins).unwrap(), automatic);
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn renumbering_a_map_with_h_transfers_keeps_it_reviewed() {
+    let (doc, arrow, [left, right]) = two_donors(true);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false, &[]));
+    // C1 and C2 swap numbers on both sides: the same pairs, listed in
+    // another order.
+    for side in [&left, &right] {
+        app.tab.doc.atom_mut(side[&1]).unwrap().map_num = 2;
+        app.tab.doc.atom_mut(side[&2]).unwrap().map_num = 1;
+    }
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false, &[]));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn h_pins_go_when_a_corrected_map_has_no_changes() {
+    let (doc, arrow, [left, right]) = two_donors(true);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+    click(&mut app, Action::Pin(right[&4])).await;
+    assert_eq!(sheet(&app).pins.hydrogens.len(), 1);
+    // A corrected map under which nothing changes.
+    let source = app.tab.doc.clone();
+    let mut unchanged = source.clone();
+    for (a, b, order) in [(1, 5, 1), (5, 3, 2), (5, 6, 1), (6, 4, 2), (6, 2, 1)] {
+        let (index, _) = unchanged.bond_between(right[&a], right[&b]).unwrap();
+        unchanged.bonds[index].order = order;
+    }
+    let dialog = app.tab.xtb.ts_review.as_mut().unwrap();
+    dialog.refresh(&source, &unchanged);
+    assert_eq!(dialog.plan, Err(TsPlanError::NoChange));
+    assert!(dialog.pins.hydrogens.is_empty());
+    assert_eq!(
+        dialog.pins.refused.as_ref().unwrap().1,
+        "An H pin no longer fits, so it was removed."
+    );
+}

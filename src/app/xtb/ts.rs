@@ -438,6 +438,10 @@ fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     let Ok(plan) = review::current_plan(doc, arrow) else {
         return true;
     };
+    // Fresh means the saved route still fits the drawing: the same bonds
+    // change and each atom gives and gets as many H. Which donor fed which
+    // acceptor was the run's own choice, pinned or by least motion, and is
+    // not solved again here.
     let drawn = card::BondChanges::from_plan(doc, &plan).0;
     drawn.formed != search.mapping.formed
         || drawn.broken != search.mapping.broken
