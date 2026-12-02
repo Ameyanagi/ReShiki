@@ -497,23 +497,12 @@ fn newest_for<'a>(
     })
 }
 
-/// The figure's own result: its key on its attachment, else (after a copy)
-/// its key for the same molecule.
-fn own<'a>(doc: &'a Document, figure: &UvFigure, keys: &Keys) -> Option<(usize, &'a Stored)> {
-    let results = &doc.science.results;
-    let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
-    results
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, s)| keyed(s) && figure.attachment == Some(s.attachment))
-        .or_else(|| {
-            results
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, s)| keyed(s) && same_molecule(doc, figure, keys, s))
-        })
+/// The figure's own result: its key on its attachment. A detached figure
+/// (pasted from another drawing) has none.
+fn own<'a>(doc: &'a Document, figure: &UvFigure) -> Option<(usize, &'a Stored)> {
+    doc.science.results.iter().enumerate().rev().find(|(_, s)| {
+        figure.attachment == Some(s.attachment) && science::result_key(&s.result) == figure.result
+    })
 }
 
 fn update(stored: &Stored) -> Update {
@@ -525,10 +514,17 @@ fn update(stored: &Stored) -> Update {
 
 pub(crate) fn link(doc: &Document, figure: &UvFigure, keys: &Keys) -> Link {
     let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
-    let Some((index, stored)) = own(doc, figure, keys) else {
+    let Some(attachment) = figure.attachment else {
+        return Link::Outdated("Not linked to a molecule", None);
+    };
+    let Some((index, stored)) = own(doc, figure) else {
+        // Its molecule may have a newer result; never another molecule's.
+        let atoms = molecule(doc, attachment);
+        let near = (!atoms.is_empty()).then_some(atoms.as_slice());
         return Link::Outdated(
             "Outdated · its calculation is not in this file",
-            newest_for(doc, figure, keys, None, 0).map(update),
+            near.and_then(|atoms| newest_for(doc, figure, keys, Some(atoms), 0))
+                .map(update),
         );
     };
     let atoms = molecule(doc, stored.attachment);
@@ -1056,17 +1052,44 @@ impl App {
                 "{name} is for a different molecule than the spectrum"
             ));
         }
-        let keys = &self.tab.xtb.uv_vis.keys;
-        let (own, own_frame) = own(doc, &stored, keys)
-            .and_then(|(_, s)| doc.science.attachment(s.attachment))
-            .and_then(|a| Some((a, doc.science.frame(&a.frame)?)))
-            .filter(|(a, _)| a.freshness(doc) == Freshness::Current)
+        let warnings = file.warnings.clone();
+        let Some((_, calculated)) = own(doc, &stored) else {
+            // Detached: take the file's states without attaching it.
+            let before = doc.clone();
+            let mut figure = stored.clone();
+            let (fresh, _) = bands(&result);
+            (figure.result, figure.bands) = (fresh.result, fresh.bands);
+            figure.attachment = None;
+            figure.method = method(&result);
+            figure.trim_text();
+            if figure.auto_range {
+                (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
+            }
+            self.rebuild_uv_figure_from(before, &members, &figure);
+            if !self.error {
+                self.status = format!(
+                    "Updated from {} · not linked to a molecule",
+                    describe(&result)
+                );
+            }
+            return Ok(());
+        };
+        // The spectrum's geometry is its result's: an optimization moves the
+        // atoms from the start the attachment keeps for the atom mapping.
+        let shown_frame = doc
+            .science
+            .frame(&calculated.result.frame)
+            .ok_or("The spectrum's calculation has no geometry in the drawing")?;
+        let own = doc
+            .science
+            .attachment(calculated.attachment)
+            .filter(|a| a.freshness(doc) == Freshness::Current)
             .ok_or("The spectrum's molecule is no longer as calculated in the drawing")?;
         // The file's atom order must map onto the drawing's atoms: the same
-        // element and the same bonds at every position.
-        if frame.numbers != own_frame.numbers
-            || !same_bonds(frame, own_frame)
-            || !same_shape(frame, own_frame)
+        // element and bonds at every position, and the same shape.
+        if frame.numbers != shown_frame.numbers
+            || !same_bonds(frame, shown_frame)
+            || !same_shape(frame, shown_frame)
         {
             return Err(format!(
                 "{name} lists the atoms in another order · open it normally to attach it"
@@ -1085,7 +1108,6 @@ impl App {
             .filter(|f| f.hash() != frame.hash())
             .collect();
         let before = doc.clone();
-        let warnings = file.warnings.clone();
         let attached = science::attach(&mut self.tab.doc, &launch, others, result)
             .map_err(|e| format!("Could not attach {name}\n{e}"))?;
         let newer = self

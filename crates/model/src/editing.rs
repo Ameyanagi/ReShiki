@@ -836,19 +836,10 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
     Some(())
 }
 pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
-    // A pasted spectrum keeps its molecule link only where its calculation
-    // is on that attachment, as after Duplicate: in another drawing the same
-    // attachment ID means another molecule.
+    // A pasted spectrum is detached: in another drawing its attachment ID
+    // means another molecule. Duplicate restores the link it copied.
     for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
-        let here = uv.attachment.is_some_and(|attachment| {
-            doc.science.results.iter().any(|stored| {
-                stored.attachment == attachment
-                    && crate::science::result_key(&stored.result) == uv.result
-            })
-        });
-        if !here {
-            uv.attachment = None;
-        }
+        uv.attachment = None;
     }
     doc.atoms.extend(part.atoms);
     doc.bonds.extend(part.bonds);

@@ -1335,3 +1335,69 @@ async fn update_from_file_refuses_swapped_blocks_of_a_dimer() {
     .await;
     assert!(!app.error, "{}", app.status);
 }
+
+#[test]
+fn a_figure_pasted_into_another_drawing_is_detached_and_offers_nothing() {
+    let mut source = opened();
+    placed(&mut source);
+    let part = reshiki::editing::selection(&source.tab.doc, &source.tab.selected);
+    // The destination has two waters from the same calculation, one rerun.
+    let mut destination = opened();
+    super::super::tests::duplicate_molecule(&mut destination);
+    let first = destination.tab.doc.science.results[0].attachment;
+    rerun(&mut destination, first, "PBE0", 0.1);
+    let before = destination.tab.doc.clone();
+    let ids = reshiki::editing::append(&mut destination.tab.doc, &part, Point::default());
+    destination.changed(before);
+    let pasted = destination
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .filter(|g| ids.contains(&g.id))
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    assert_eq!(pasted.attachment, None);
+    let Link::Outdated(why, newer) = link(&destination.tab.doc, pasted, &Keys::default()) else {
+        panic!("a pasted figure is not linked");
+    };
+    assert_eq!(why, "Not linked to a molecule");
+    assert!(newer.is_none(), "a detached figure offers no result");
+}
+
+#[tokio::test]
+async fn update_from_file_compares_with_the_geometry_the_spectrum_shows() {
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-optdimer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dimer-opt.out");
+    std::fs::write(&path, orca_water(&coordinates(&DIMER), 0.06, 0.25)).unwrap();
+    let (mut app, _) = App::new();
+    let opened = crate::app::files::read(path).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    // The calculation optimized the geometry: its result is 0.6 Å from the start.
+    let mut optimized = DIMER;
+    optimized[3].1[0] += 0.6;
+    let start = app.tab.doc.science.results[0].result.frame;
+    let moved = own_frame(&mut app, |frame| frame.positions_angstrom[3][0] += 0.6);
+    let stored = &mut app.tab.doc.science.results[0];
+    let mut result = (*stored.result).clone();
+    (result.frame, result.input_frame) = (moved, Some(start));
+    stored.result = Arc::new(result);
+    let result = Arc::clone(&stored.result);
+    app.xtb_show_result(&result);
+    send(
+        &mut app,
+        XtbAction::Palette(palette::Action::View(View::UvVis)),
+    );
+    let (curve, _) = placed(&mut app);
+    // A rerun at the optimized geometry is the same calculation's molecule.
+    update_from(
+        &mut app,
+        curve,
+        "dimer-rerun-opt.out",
+        &orca_water(&coordinates(&optimized), 0.06, 0.3),
+    )
+    .await;
+    assert!(!app.error, "{}", app.status);
+}
