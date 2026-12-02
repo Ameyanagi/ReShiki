@@ -273,7 +273,9 @@ fn restore_translation(
                     {
                         return Err("Prepared tile changed stable arrow attachment metadata".into());
                     }
+                    // A pair whose IDs swapped order also reversed its axis.
                     new.target = prior.target.clone();
+                    new.direction = prior.direction;
                 }
                 (None, None) => {}
                 _ => return Err("Prepared tile changed arrow attachment presence".into()),

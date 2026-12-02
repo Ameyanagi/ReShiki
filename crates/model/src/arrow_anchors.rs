@@ -1550,6 +1550,9 @@ pub(crate) fn transformed_units(
                         return None;
                     }
                     anchor.direction = unit(vector(anchor.direction));
+                    // A pair keeps the axis its moved atoms now measure, so reconcile adds no turn.
+                    anchor.direction = pair_axis(doc, &anchor.target, anchor.direction)
+                        .unwrap_or(anchor.direction);
                     let center = anchor.target.center(doc)?;
                     anchor.offset = delta(endpoint, center);
                     Some(anchor)

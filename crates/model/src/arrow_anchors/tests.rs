@@ -2278,3 +2278,36 @@ fn a_remap_that_reverses_the_pair_keeps_the_arrival_side() {
     near(d.arrows[0].end, midpoint);
     near(after, before);
 }
+#[test]
+fn a_whole_selection_transform_turns_a_tiny_pair_end_exactly_once() {
+    // A pair a few coordinate steps long, far from the origin: rounding of the
+    // transformed atoms changes its measured axis noticeably.
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(800., 400.));
+    let b = d.add_atom("C", Point::new(900., 400.));
+    let c = d.add_atom("C", Point::new(1000., 500.));
+    let e = d.add_atom("C", Point::new(1000.0003, 500.0002));
+    d.add_bond(a, b, 2, "plain");
+    create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b: e },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    let before = delta(d.arrows[0].cubic.unwrap()[1], d.arrows[0].end);
+    let ids = d.all_ids();
+    editing::transform(&mut d, &ids, editing::Transform::Rotate(37.));
+    let (s, c37) = 37_f32.to_radians().sin_cos();
+    let expected = Point::new(before.x * c37 - before.y * s, before.x * s + before.y * c37);
+    let after = delta(d.arrows[0].cubic.unwrap()[1], d.arrows[0].end);
+    assert!(after.distance(expected) < 0.01, "{after:?} vs {expected:?}");
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+}
