@@ -147,6 +147,7 @@ pub fn copy_maps(doc: &mut Document, from: &Document) {
             && let Some(a) = from.atom(atom.id)
         {
             atom.map_num = a.map_num;
+            atom.map_origin = a.map_origin;
         }
     }
 }

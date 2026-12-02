@@ -424,7 +424,9 @@ fn imported_physical_atom_order_ignores_auxiliary_attachment_anchors() {
     doc.validate().unwrap();
     assert_eq!(doc.atom(anchor).unwrap().map_num, 0);
     for (index, id) in physical.iter().enumerate() {
-        assert_eq!(doc.atom(*id).unwrap().map_num, (index + 1) as u32);
+        let atom = doc.atom(*id).unwrap();
+        assert_eq!(atom.map_num, (index + 1) as u32);
+        assert_eq!(atom.map_origin, reshiki::document::MapOrigin::Automatic);
     }
     assert_eq!(doc.models[0].frame_positions().len(), frame.numbers.len());
 }

@@ -2346,6 +2346,7 @@ fn chemistry(doc: &Document, ids: &HashSet<u64>) -> (Vec<Atom>, Vec<Bond>) {
             marks: vec![],
             mark_serial: 0,
             map_num: 0,
+            map_origin: Default::default(),
             label_h: 0,
             text_style: None,
             stereo: None,

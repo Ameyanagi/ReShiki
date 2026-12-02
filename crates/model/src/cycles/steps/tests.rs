@@ -188,7 +188,10 @@ fn auto_map_on_a_step_copy_lands_on_the_same_atoms() {
     let (copy, arrows) = reactions(&doc, t.id).unwrap();
     let proposal = propose(&copy, arrows[0], Budget::default()).unwrap();
     let mapped = proposal.apply(&copy, true).unwrap();
-    copy_maps(&mut doc, &mapped);
+    let pinned = crate::reaction_mapping::pair(&mapped, arrows[0], &[t.pd[0], t.oa[1]]).unwrap();
+    copy_maps(&mut doc, &pinned);
+    assert!(doc.atom(t.pd[0]).unwrap().map_origin.pinned());
+    assert!(doc.atom(t.oa[1]).unwrap().map_origin.pinned());
     let map = |id: u64| doc.atom(id).unwrap().map_num;
     // Pd, carbon and bromine keep one number each across the step.
     assert_eq!(map(t.pd[0]), map(t.oa[1]));
@@ -202,6 +205,7 @@ fn auto_map_on_a_step_copy_lands_on_the_same_atoms() {
     let mut unmapped = doc.clone();
     for atom in &mut unmapped.atoms {
         atom.map_num = before.atom(atom.id).unwrap().map_num;
+        atom.map_origin = before.atom(atom.id).unwrap().map_origin;
     }
     assert_eq!(unmapped, before);
 }

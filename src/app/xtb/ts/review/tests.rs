@@ -28,9 +28,7 @@ fn drawn_claisen() -> (Document, u64) {
         for (index, id) in participants[0].atoms.iter().enumerate() {
             let atom = doc.atom_mut(*id).unwrap();
             atom.position = Point::new(start + 25. * index as f32, 0.);
-            if atom.map_num == 6 {
-                atom.map_num = 0;
-            }
+            atom.map_num = 0;
         }
     }
     doc.add_atom("O", Point::new(180., -32.));
@@ -401,6 +399,66 @@ fn finish_mapping_with(app: &mut App, change: impl FnOnce(&mut Proposal)) {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn pasting_unlabelled_claisen_starts_a_three_three_shift() {
+    use iced::futures::StreamExt;
+    use reshiki::{editing, engine::LocalEngine};
+
+    let mut app = app(Document::default(), 0);
+    app.engine = LocalEngine::in_process();
+    for (smiles, x) in [("C=CCOC=C", -200.), ("C=CCCC=O", 200.)] {
+        app.tab.selected.clear();
+        let task = app.pasted(Some(smiles.into()));
+        let mut events = iced_runtime::task::into_stream(task).unwrap();
+        let Some(iced_runtime::Action::Output(message @ Message::EngineFinished { .. })) =
+            events.next().await
+        else {
+            panic!("Missing pasted molecule")
+        };
+        let _ = app.update(message);
+        assert_eq!(app.tab.selected.len(), 6, "{}", app.status);
+        let at = editing::center(&app.tab.doc, &app.tab.selected);
+        let ids = app.tab.selected.clone();
+        app.tab.doc.translate(&ids, x - at.x, -at.y);
+    }
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-50., 0.),
+        Point::new(50., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    assert!(app.tab.doc.atoms.iter().all(|a| a.map_num == 0));
+    assert!(app.tab.doc.reactions.is_empty());
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    let mut events = iced_runtime::task::into_stream(task).expect("TS review schedules the mapper");
+    while let Some(event) = events.next().await {
+        let iced_runtime::Action::Output(message) = event else {
+            continue;
+        };
+        let inner = match &message {
+            Message::Tab(_, inner) => inner.as_ref(),
+            message => message,
+        };
+        if matches!(
+            inner,
+            Message::Xtb(XtbAction::Ts(TsAction::ReviewSheet(Action::Ready(..))))
+        ) {
+            let _ = app.update(message);
+            break;
+        }
+    }
+    let ts = app
+        .xtb_live_ts()
+        .expect("The accepted map starts the TS search");
+    assert_eq!(
+        Changes::from_plan(&app.tab.doc, &ts.request.plan).bonds,
+        "forms C1–C6 · breaks C3–O4"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn sure_auto_map_starts_silently_and_commits_inferred_roles_and_maps_together() {
     let (doc, arrow) = drawn_claisen();
@@ -471,6 +529,25 @@ fn sure_auto_map_starts_silently_and_commits_inferred_roles_and_maps_together() 
             .all(|(after, before)| after.map_num == before.map_num)
     );
     assert!(!app.tab.history.can_undo());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn inferred_claisen_completes_a_partial_map_and_keeps_existing_labels() {
+    let (mut doc, arrow) = drawn_claisen();
+    let (reference, _) = claisen();
+    for atom in &mut doc.atoms {
+        if let Some(src) = reference.atom(atom.id).filter(|a| a.map_num != 6) {
+            atom.map_num = src.map_num;
+        }
+    }
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    finish_mapping_with(&mut app, |p| assert!(p.complete && !p.multiple_best));
+    for atom in &reference.atoms {
+        assert_eq!(app.tab.doc.atom(atom.id).unwrap().map_num, atom.map_num);
+    }
+    assert!(app.xtb_running());
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
