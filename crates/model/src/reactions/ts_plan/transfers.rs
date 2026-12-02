@@ -6,7 +6,7 @@
 //! against that optimum and up to the symmetry of the reaction, so redrawing
 //! an equivalent molecule only changes the answer when the distance ratio
 //! crosses [`NEAR_TIE`].
-use super::{Participant, Side, TsPlan};
+use super::{Participant, Side, TsPlan, prepare, side_drawing};
 use crate::document::{Atom, Document};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -101,7 +101,8 @@ pub(super) fn pin_transfers_within(
             .filter(|&(_, count)| count > 0)
             .filter_map(|(id, count)| Some((doc.atom(id)?, count)))
             .collect();
-        sites.sort_by_key(|(atom, _)| (atom.map_num, atom.id));
+        // By drawing ID, so renumbering the map keeps exact ties.
+        sites.sort_by_key(|(atom, _)| atom.id);
         sites
     };
     let (donors, acceptors) = (sites(donors), sites(acceptors));
@@ -369,15 +370,15 @@ impl<'a> Choice<'a> {
 
 /// The reaction as one graph over the start side's mapped atoms: each atom
 /// labelled by both sides' identity and its hydrogen change, each pair by
-/// both sides' bond order and wedge, and each double bond by its drawn
-/// cis/trans geometry on both sides. Its automorphisms are the symmetries
+/// both sides' bond order and wedge, and each double bond by its prepared
+/// cis/trans stereo on both sides. Its automorphisms are the symmetries
 /// that keep both endpoints, every bond change and the drawn stereo.
 struct Symmetry {
     index: BTreeMap<u64, usize>,
     /// Interned labels of ordered atom pairs; 0 means no bond on either side.
     pairs: Vec<Vec<u32>>,
-    /// Per side, (x, a, b, y) → whether x and y are drawn cis across the
-    /// double bond a=b; listed both ways round.
+    /// Per side, (x, a, b, y) → whether x and y are cis across the double
+    /// bond a=b; listed both ways round.
     stereo: [BTreeMap<[usize; 4], bool>; 2],
     colours: Vec<u32>,
     neighbours: Vec<Vec<usize>>,
@@ -446,7 +447,6 @@ impl Symmetry {
         // A plain bond has no direction.
         type Drawn = Option<(u8, String, Option<usize>)>;
         let mut bonds = BTreeMap::<(usize, usize), [Drawn; 2]>::new();
-        let mut doubles: [Vec<(usize, usize)>; 2] = Default::default();
         for bond in &doc.bonds {
             for (side, ids) in [(0, &index), (1, &other)] {
                 if let (Some(&a), Some(&b)) = (ids.get(&bond.a), ids.get(&bond.b)) {
@@ -455,48 +455,63 @@ impl Symmetry {
                     if let Some(slot) = entry.get_mut(side) {
                         *slot = Some((bond.order, bond.display.clone(), (!plain).then_some(a)));
                     }
-                    if bond.order == 2
-                        && let Some(list) = doubles.get_mut(side)
-                    {
-                        list.push((a, b));
-                    }
                 }
             }
         }
-        let positions = |side: usize, i: usize| match side {
-            0 => atoms.get(i).map(|atom| atom.position),
-            _ => twins.get(i).copied().flatten().map(|atom| atom.position),
-        };
+        // Each side's double-bond stereo as chemistry preparation keeps it:
+        // drawn geometry, E/Z or cis/trans labels, and unknown. Unknown or
+        // absent stereo says nothing, so it never tells two routes apart.
         let mut stereo: [BTreeMap<[usize; 4], bool>; 2] = Default::default();
-        for (side, list) in doubles.iter().enumerate() {
-            let bonded = |i: usize| -> Vec<usize> {
-                bonds
+        let members = [
+            plan.start_atoms.clone(),
+            other_side.iter().copied().collect::<Vec<_>>(),
+        ];
+        for ((map, members), ids) in stereo.iter_mut().zip(&members).zip([&index, &other]) {
+            let Ok(prepared) = side_drawing(doc, members).and_then(|part| prepare(&part)) else {
+                continue;
+            };
+            let graph = &prepared.state.graph;
+            let id = |i: usize| ids.get(prepared.ids.get(i)?).copied();
+            let around = |atom: usize, not: usize| -> Vec<usize> {
+                graph
+                    .bonds
                     .iter()
-                    .filter(|(_, sides)| sides.get(side).is_some_and(Option::is_some))
-                    .filter_map(|(&(low, high), _)| match (low == i, high == i) {
-                        (true, _) => Some(high),
-                        (_, true) => Some(low),
+                    .filter_map(|bond| match (bond.a == atom, bond.b == atom) {
+                        (true, _) => Some(bond.b),
+                        (_, true) => Some(bond.a),
                         _ => None,
                     })
+                    .filter(|&other| other != not)
                     .collect()
             };
-            for &(a, b) in list {
-                let (Some(pa), Some(pb)) = (positions(side, a), positions(side, b)) else {
+            for (bond, meta) in graph.bonds.iter().zip(&prepared.state.metadata.bonds) {
+                // Z and cis put the two carriers on one side; E and trans apart.
+                let cis = match meta.stereo {
+                    2 | 4 => true,
+                    3 | 5 => false,
+                    _ => continue,
+                };
+                let &[first, second] = meta.stereo_atoms.as_slice() else {
                     continue;
                 };
-                // Which side of the a=b line a point is drawn on.
-                let side_of = |i: usize| {
-                    let p = positions(side, i)?;
-                    let cross = (pb.x - pa.x) * (p.y - pa.y) - (pb.y - pa.y) * (p.x - pa.x);
-                    (cross.abs() > 1e-3).then_some(cross > 0.)
+                if meta.unknown_stereo {
+                    continue;
+                }
+                let (ends_a, ends_b) = (around(bond.a, bond.b), around(bond.b, bond.a));
+                let (carrier_a, carrier_b) = if ends_a.contains(&first) {
+                    (first, second)
+                } else {
+                    (second, first)
                 };
-                for x in bonded(a).into_iter().filter(|&x| x != b) {
-                    for y in bonded(b).into_iter().filter(|&y| y != a) {
-                        if let (Some(sx), Some(sy)) = (side_of(x), side_of(y))
-                            && let Some(map) = stereo.get_mut(side)
+                for &x in &ends_a {
+                    for &y in &ends_b {
+                        // Each other substituent flips the relation once.
+                        let same = cis ^ (x != carrier_a) ^ (y != carrier_b);
+                        if let (Some(x), Some(a), Some(b), Some(y)) =
+                            (id(x), id(bond.a), id(bond.b), id(y))
                         {
-                            map.insert([x, a, b, y], sx == sy);
-                            map.insert([y, b, a, x], sx == sy);
+                            map.insert([x, a, b, y], same);
+                            map.insert([y, b, a, x], same);
                         }
                     }
                 }

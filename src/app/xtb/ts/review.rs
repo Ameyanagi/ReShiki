@@ -1821,6 +1821,7 @@ impl App {
             && let Err(
                 error @ (TsPlanError::Shape { .. }
                 | TsPlanError::TooLarge { .. }
+                | TsPlanError::TooManyHydrogens { .. }
                 | TsPlanError::Unsupported(_)),
             ) = &plan
             && species::validate(&inputs).is_ok()

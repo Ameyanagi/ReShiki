@@ -66,6 +66,8 @@ pub enum TsPlanError {
         "Transition-state search handles up to {MAX_TS_ATOMS} atoms (this molecule has {atoms})"
     )]
     TooLarge { atoms: usize },
+    #[error("{moving} hydrogens move; the limit is {MAX_TS_ATOMS}")]
+    TooManyHydrogens { moving: usize },
     #[error("The atom map shows no bonds forming or breaking and no hydrogen moves")]
     NoChange,
     #[error("{0}")]
@@ -424,8 +426,11 @@ fn hydrogen_moves(
     }
     // More moving H than any search holds; the pairing is cubic in them.
     if donated > MAX_TS_ATOMS {
-        return Err(TsPlanError::TooLarge { atoms: donated });
+        return Err(TsPlanError::TooManyHydrogens { moving: donated });
     }
+    // By drawing ID, so renumbering the map keeps exact ties.
+    donors.sort_by_key(|(atom, _)| atom.id);
+    acceptors.sort_by_key(|(atom, _)| atom.id);
     let moves = transfers::shortest_route(&donors, &acceptors);
     // A plan covers every hydrogen that moves, never part of them.
     if moves.len() != donated {

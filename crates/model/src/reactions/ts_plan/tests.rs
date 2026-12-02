@@ -900,11 +900,9 @@ fn the_symmetry_check_reads_this_arrows_products_not_a_siblings() {
 }
 
 /// A centre with four alkene arms: two end in N⁺H₃, which each give one H,
-/// two in O⁻, which each take one. Every N is as far from every O. In the
-/// product one arm of each pair is Z and the other E, so no symmetry swaps
-/// just one pair; the reactant is drawn without stereo.
-#[test]
-fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
+/// two in O⁻, which each take one. Every N is as far from every O. The
+/// reactant is drawn without stereo, the product all on one line.
+fn four_arms() -> (Document, u64, BTreeMap<u32, u64>, BTreeMap<u32, u64>) {
     let mut doc = Document::default();
     let elements = [
         ("C", 1),
@@ -944,7 +942,6 @@ fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
         doc.atom_mut(left[&map]).unwrap().charge = -1;
     }
     let arrow = assign(&mut doc, &[&left], &[&right]);
-    // Reactant arms drawn straight, without stereo.
     for (map, x, y) in [
         (1, 0., 0.),
         (2, -10., 0.),
@@ -962,7 +959,11 @@ fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
     ] {
         doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
     }
-    // Product arms: Z, E, Z, E.
+    (doc, arrow, left, right)
+}
+
+/// Draw the product arms Z, E, Z, E: no symmetry then swaps just one pair.
+fn draw_z_e_arms(doc: &mut Document, right: &BTreeMap<u32, u64>) {
     for (map, x, y) in [
         (1, 200., 0.),
         (2, 210., 10.),
@@ -980,12 +981,99 @@ fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
     ] {
         doc.atom_mut(right[&map]).unwrap().position = Point::new(x, y);
     }
-    let plan = plan(&doc, arrow).unwrap();
+}
+
+/// The ambiguity of the four-arm reaction.
+fn four_arm_ambiguity(doc: &Document, arrow: u64) -> Option<Ambiguity> {
+    let plan = plan(doc, arrow).unwrap();
     assert_eq!(plan.hydrogen_moves.len(), 2);
-    assert_eq!(
-        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
-        Some(Ambiguity::NearTie)
+    pin_transfers(doc, arrow, &plan, &[]).unwrap().ambiguous
+}
+
+#[test]
+fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
+    let (mut doc, arrow, _, right) = four_arms();
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None, "no stereo anywhere");
+    draw_z_e_arms(&mut doc, &right);
+    assert_eq!(four_arm_ambiguity(&doc, arrow), Some(Ambiguity::NearTie));
+}
+
+#[test]
+fn e_z_labels_count_even_when_the_drawing_shows_no_geometry() {
+    let (mut doc, arrow, _, right) = four_arms();
+    // Arms drawn on one line, labelled Z, E, Z, E.
+    for (double, carriers, label) in [
+        ((2, 3), (1, 4), "z"),
+        ((5, 6), (1, 7), "e"),
+        ((8, 9), (1, 10), "z"),
+        ((11, 12), (1, 13), "e"),
+    ] {
+        let (index, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        let bond = &mut doc.bonds[index];
+        bond.stereo = Some(label.into());
+        bond.stereo_atoms = vec![right[&carriers.0], right[&carriers.1]];
+        bond.stereo_authoritative = true;
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), Some(Ambiguity::NearTie));
+}
+
+#[test]
+fn unknown_double_bond_stereo_tells_routes_nothing() {
+    let (mut doc, arrow, _, right) = four_arms();
+    draw_z_e_arms(&mut doc, &right);
+    for double in [(2, 3), (5, 6), (8, 9), (11, 12)] {
+        let (index, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        doc.bonds[index].stereo = Some("any".into());
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None);
+}
+
+#[test]
+fn an_exact_tie_picks_the_same_pairs_after_renumbering() {
+    let (mut doc, arrow, left) = tied_transfers();
+    let before = plan(&doc, arrow).unwrap().hydrogen_moves;
+    // O3 and O4 swap numbers on both sides.
+    let right: Vec<_> = doc.reactions[0].products[0].atoms.clone();
+    for atom in &mut doc.atoms {
+        let swapped = match atom.map_num {
+            3 => 4,
+            4 => 3,
+            other => other,
+        };
+        if left.values().any(|&id| id == atom.id) || right.contains(&atom.id) {
+            atom.map_num = swapped;
+        }
+    }
+    let mut after = plan(&doc, arrow).unwrap().hydrogen_moves;
+    let mut before = before;
+    before.sort_unstable();
+    after.sort_unstable();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn too_many_moving_hydrogens_name_the_count_and_the_limit() {
+    // 121 separate acetaldehydes, each to vinyl alcohol.
+    let mut doc = Document::default();
+    let mut sides = [Vec::new(), Vec::new()];
+    for unit in 0..121u32 {
+        let (a, b, o) = (3 * unit + 1, 3 * unit + 2, 3 * unit + 3);
+        let atoms = [("C", a), ("C", b), ("O", o)];
+        sides[0].push(molecule(&mut doc, &atoms, &[(a, b, 1), (b, o, 2)]));
+        sides[1].push(molecule(&mut doc, &atoms, &[(a, b, 2), (b, o, 1)]));
+    }
+    let [left, right] = sides;
+    let arrow = assign(
+        &mut doc,
+        &left.iter().collect::<Vec<_>>(),
+        &right.iter().collect::<Vec<_>>(),
     );
+    let error = map_review(&doc, arrow).err().unwrap();
+    assert_eq!(error.to_string(), "121 hydrogens move; the limit is 120");
 }
 
 #[test]
