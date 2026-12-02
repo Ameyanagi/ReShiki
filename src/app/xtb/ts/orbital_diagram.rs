@@ -54,11 +54,21 @@ pub(crate) enum Action {
     SelectLocalized(Option<usize>),
     /// List the localized tracks that change little.
     MoreLocalized(bool),
-    /// Draw the candidate curly arrows on the reactant. Carries the result's
-    /// address and its attachment, so a late click cannot reach another path.
-    PlaceArrows(usize, u64),
+    /// Draw the candidate curly arrows of the shown result on its reactant.
+    PlaceArrows(Shown),
     /// The reactant, TS and product thumbnail scenes are ready.
     Pictures(Result<surfaces::Pictures, String>),
+}
+
+/// The result a button was drawn for. The weak link keeps its address from
+/// being reused, so a late click cannot reach another result.
+#[derive(Clone, Debug)]
+pub(crate) struct Shown(pub std::sync::Weak<CalcResult>);
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
 }
 
 fn send(action: Action) -> Message {
@@ -1058,9 +1068,8 @@ impl App {
             }
             Action::MoreLocalized(more) => view.more = more,
             // The button may outlive its path: place only on the same, current result.
-            Action::PlaceArrows(shown, linked) => {
-                if shown != Arc::as_ptr(&result) as usize
-                    || linked != attachment
+            Action::PlaceArrows(Shown(shown)) => {
+                if !std::ptr::eq(shown.as_ptr(), Arc::as_ptr(&result))
                     || self.xtb_ts_result_stale(&result)
                 {
                     self.xtb_set_palette_status(
@@ -1069,7 +1078,7 @@ impl App {
                         true,
                     );
                 } else {
-                    self.xtb_place_curly_arrows(attachment, &plot);
+                    self.xtb_place_curly_arrows(&result, attachment, &plot);
                 }
                 return crate::app::focus_drawing();
             }

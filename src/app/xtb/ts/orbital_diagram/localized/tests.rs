@@ -216,7 +216,7 @@ fn an_older_cache_without_localized_orbitals_can_compute_them_and_cancel() {
 /// The Place curly arrows message for the shown Claisen result.
 fn place(app: &App) -> Action {
     let stored = &app.tab.doc.science.results[0];
-    Action::PlaceArrows(Arc::as_ptr(&stored.result) as usize, stored.attachment)
+    Action::PlaceArrows(super::super::Shown(Arc::downgrade(&stored.result)))
 }
 
 fn arrows(app: &App) -> Vec<(Vec<u64>, Vec<u64>)> {
@@ -314,7 +314,7 @@ fn arrows_through_undrawn_atoms_are_skipped_and_named() {
         .find(|l| l.id == attachment)
         .unwrap();
     link.atoms[5] = None;
-    app.xtb_place_curly_arrows(attachment, &plot);
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
     assert!(!app.error);
     assert_eq!(
         app.status,
@@ -336,7 +336,7 @@ fn arrows_through_undrawn_atoms_are_skipped_and_named() {
         .unwrap();
     link.atoms.pop();
     let doc_arrows = doc.arrows.len();
-    app.xtb_place_curly_arrows(attachment, &plot);
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
     assert!(app.error);
     assert_eq!(
         app.status,
@@ -628,7 +628,7 @@ fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
     let product = product_start(&mut app);
     let attachment = app.tab.doc.science.results[0].attachment;
     let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
-    app.xtb_place_curly_arrows(attachment, &plot);
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
     assert!(!app.error, "{}", app.status);
     let sorted = |[a, b]: [u64; 2]| vec![a.min(b), a.max(b)];
     let placed = arrows(&app);
@@ -651,7 +651,7 @@ fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
     for atom in &mut app.tab.doc.atoms {
         atom.map_num = 0;
     }
-    app.xtb_place_curly_arrows(attachment, &plot);
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
     assert!(app.error);
     assert_eq!(
         app.status,
@@ -664,14 +664,11 @@ fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
 fn place_arrows_checks_the_shown_result_and_its_freshness() {
     let (mut app, _) = claisen_app();
     act(&mut app, Action::Localized(true));
-    let Action::PlaceArrows(_, attachment) = place(&app) else {
-        unreachable!()
-    };
     // Another result, such as a rerun of the same reaction, is refused.
     let other = Arc::new((*app.tab.doc.science.results[0].result).clone());
     act(
         &mut app,
-        Action::PlaceArrows(Arc::as_ptr(&other) as usize, attachment),
+        Action::PlaceArrows(super::super::Shown(Arc::downgrade(&other))),
     );
     assert!(app.error);
     assert_eq!(
@@ -803,4 +800,58 @@ async fn a_failed_upgrade_of_an_older_cache_shows_its_error_in_the_localized_pan
         "{texts:?}"
     );
     assert!(texts.iter().any(|t| t == "Compute"), "{texts:?}");
+}
+
+#[test]
+fn a_later_step_places_its_arrows_on_its_own_reactant() {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let (mut app, result) = claisen_app();
+    let drawn = drawn(&app);
+    // A → B → C: an earlier step makes this path's reactant B. Listed first, its
+    // reaction also holds B's atoms, as a product.
+    let doc = &mut app.tab.doc;
+    let earlier = molecule(
+        doc,
+        &[("C", 1), ("C", 2), ("O", 3), ("C", 4), ("C", 5), ("C", 6)],
+        &[(1, 2, 2), (2, 3, 1), (3, 4, 1), (4, 5, 1), (5, 6, 2)],
+    );
+    let b: std::collections::BTreeMap<u32, u64> = (1..=6).zip(drawn).collect();
+    assign(doc, &[&earlier], &[&b]);
+    doc.reactions.rotate_right(1);
+    let attachment = app.tab.doc.science.results[0].attachment;
+    let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
+    assert!(!app.error, "{}", app.status);
+    let placed = arrows(&app);
+    assert_eq!(placed.len(), 3, "{}", app.status);
+    assert!(
+        placed
+            .iter()
+            .flat_map(|(a, b)| a.iter().chain(b))
+            .all(|id| drawn.contains(id)),
+        "{placed:?}"
+    );
+}
+
+#[test]
+fn a_path_that_does_not_start_at_the_reactant_places_nothing() {
+    let (mut app, _) = claisen_app();
+    let stored = &mut app.tab.doc.science.results[0];
+    Arc::make_mut(&mut stored.result)
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap()
+        .irc
+        .as_mut()
+        .unwrap()
+        .reached[0] = reshiki::qcdata::IrcEndpoint::Other;
+    let (result, attachment) = (stored.result.clone(), stored.attachment);
+    let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
+    assert!(app.error);
+    assert_eq!(app.status, "Arrows need a path that starts at the reactant");
+    assert!(arrows(&app).is_empty());
 }

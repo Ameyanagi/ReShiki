@@ -284,12 +284,10 @@ impl App {
             )
             .padding([2, 6])
             .style(control(false))
-            .on_press_maybe((interactive && arrows > 0).then(|| {
-                send(Action::PlaceArrows(
-                    Arc::as_ptr(result) as usize,
-                    self.xtb_shown().map_or(0, |shown| shown.stored.attachment),
-                ))
-            })),
+            .on_press_maybe(
+                (interactive && arrows > 0)
+                    .then(|| send(Action::PlaceArrows(super::Shown(Arc::downgrade(result))))),
+            ),
         );
         section = section.push(small(CAPTION.into()));
         let listed = listed(d);
@@ -433,19 +431,20 @@ fn picks(
     Ok((source, target))
 }
 
-/// Path atoms as drawn reactant atoms. The IRC starts at the reactant, while
-/// the attachment links the drawing the search started from: a product start
-/// reaches its reactant through the drawn atom map, or not at all.
-fn reactant_atoms(doc: &Document, linked: &[Option<u64>]) -> Option<Vec<Option<u64>>> {
+/// Path atoms as drawn atoms of the reactant of the result's own reaction. The
+/// IRC starts at that reactant, while the attachment links the drawing the
+/// search started from: a product start reaches the reactant through the drawn
+/// atom map, or not at all.
+fn reactant_atoms(
+    doc: &Document,
+    reaction: &reshiki::reactions::Reaction,
+    linked: &[Option<u64>],
+) -> Option<Vec<Option<u64>>> {
     let ids: Vec<u64> = linked.iter().flatten().copied().collect();
     let holds = |side: &[reshiki::reactions::Participant]| {
         ids.iter()
             .all(|id| side.iter().any(|p| p.atoms.contains(id)))
     };
-    let reaction = doc
-        .reactions
-        .iter()
-        .find(|r| holds(&r.reactants) || holds(&r.products))?;
     if holds(&reaction.reactants) {
         return Some(linked.to_vec());
     }
@@ -466,8 +465,23 @@ fn reactant_atoms(doc: &Document, linked: &[Option<u64>]) -> Option<Vec<Option<u
 impl App {
     /// Draws every candidate arrow that maps to drawn atoms of the reactant as
     /// editable curly arrows, in one undo step.
-    pub(super) fn xtb_place_curly_arrows(&mut self, attachment: u64, plot: &Plot) {
+    pub(super) fn xtb_place_curly_arrows(
+        &mut self,
+        result: &CalcResult,
+        attachment: u64,
+        plot: &Plot,
+    ) {
         let d = &plot.diagram;
+        if super::irc::saved(result)
+            .is_none_or(|path| path.reached[0] != reshiki::qcdata::IrcEndpoint::Reactant)
+        {
+            self.xtb_set_palette_status(
+                crate::app::xtb::palette::StatusKind::Palette,
+                "Arrows need a path that starts at the reactant",
+                true,
+            );
+            return;
+        }
         let atoms = d
             .ibos
             .first()
@@ -488,7 +502,12 @@ impl App {
             );
             return;
         };
-        let Some(drawn) = reactant_atoms(&self.tab.doc, &drawn) else {
+        let reaction = super::super::saved_search(result)
+            .and_then(|search| search.arrow)
+            .and_then(|arrow| reshiki::reaction_mapping::reaction(&self.tab.doc, arrow).ok());
+        let Some(drawn) =
+            reaction.and_then(|reaction| reactant_atoms(&self.tab.doc, reaction, &drawn))
+        else {
             self.xtb_set_palette_status(
                 crate::app::xtb::palette::StatusKind::Palette,
                 "Arrows go on the reactant · draw it or map the reaction",
