@@ -992,26 +992,34 @@ impl App {
     /// anything else.
     pub(in crate::app) fn selected_uv_figure(&self) -> Option<(u64, &UvFigure, Vec<u64>)> {
         self.tab.doc.graphics.iter().find_map(|graphic| {
+            graphic.uv.as_deref()?;
             self.tab.selected.contains(&graphic.id).then_some(())?;
-            let (figure, members) = self.uv_figure(graphic.id)?;
+            let (figure, members) = self.owned_uv_figure(graphic)?;
             Some((graphic.id, figure, members))
         })
     }
 
-    /// The placed figure whose curve is `curve`, with its members, when its
-    /// own group holds exactly those objects.
+    /// The placed figure whose curve is `curve`, with its members.
     fn uv_figure(&self, curve: u64) -> Option<(&UvFigure, Vec<u64>)> {
-        let doc = &self.tab.doc;
-        let graphic = doc
-            .graphics
-            .iter()
-            .find(|g| g.id == curve && g.kind == GraphicKind::Path)?;
+        let graphic = self.tab.doc.graphics.iter().find(|g| g.id == curve)?;
+        self.owned_uv_figure(graphic)
+    }
+
+    /// `graphic`'s figure and members, when it is a figure's curve and the
+    /// figure's own group holds exactly those objects.
+    fn owned_uv_figure<'a>(
+        &'a self,
+        graphic: &'a reshiki::graphics::Graphic,
+    ) -> Option<(&'a UvFigure, Vec<u64>)> {
         let figure = graphic.uv.as_deref()?;
+        if graphic.kind != GraphicKind::Path {
+            return None;
+        }
         let owned: std::collections::HashSet<_> = figure.members.iter().copied().collect();
-        let own_group = doc.groups.iter().any(|group| {
+        let own_group = self.tab.doc.groups.iter().any(|group| {
             group.members.len() == owned.len() && group.members.iter().all(|id| owned.contains(id))
         });
-        (own_group && owned.contains(&curve)).then(|| (figure, figure.members.clone()))
+        (own_group && owned.contains(&graphic.id)).then(|| (figure, figure.members.clone()))
     }
 
     fn uv_figure_edit(&mut self, id: u64, edit: FigureEdit) {
