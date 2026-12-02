@@ -74,20 +74,6 @@ fn review_pairs_name_proposed_maps_instead_of_drawing_ids() {
 }
 
 #[test]
-fn reaction_preview_uses_the_shared_map_colours() {
-    let mut app = app();
-    app.tab.doc.atom_mut(1).unwrap().map_num = 17;
-    app.tab.doc.atom_mut(2).unwrap().map_num = 17;
-    let before = app.tab.doc.clone();
-    let preview = Preview::for_reaction(app.tab.doc.clone(), 3);
-    let drawing = preview.document.unwrap();
-    for atom in &drawing.atoms {
-        assert_eq!(atom.display.mapping.style.color, map_label_color(17));
-    }
-    assert_eq!(app.tab.doc, before);
-}
-
-#[test]
 fn review_thumbnail_frames_the_whole_reaction_under_review_only() {
     let mut app = app();
     // An unmatched reactant and a reagent belong to the reaction; a next

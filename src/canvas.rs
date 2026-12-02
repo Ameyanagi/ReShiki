@@ -90,13 +90,13 @@ use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 pub(crate) use paper::HINT_STRIP_HEIGHT_PX;
 pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
-pub(crate) use previews::BondChangeThumbnail;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
     ArrowPreview, DrawingThumbnail, OwnedDrawingPreview, PalettePreview, ScientificPreview,
     TemplateAnchorPreview, TemplateThumbnail,
 };
+pub(crate) use previews::{MapChip, PinPicker};
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},

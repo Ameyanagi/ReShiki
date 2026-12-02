@@ -144,7 +144,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
         &mut app,
         XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
     );
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let request = &run.ts.as_ref().unwrap().request;
@@ -174,7 +174,7 @@ async fn running_gxtb_search_and_refine_keep_saved_gfn2_rows_labeled() {
             &mut app,
             XtbAction::Ts(Action::Card(card::Action::FreeEnergy)),
         );
-        send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+        calculate(&mut app, arrow);
         finish_model(&mut app);
         let run = app.tab.xtb.run.as_ref().unwrap();
         let serial = run.serial;
@@ -210,7 +210,7 @@ async fn running_gxtb_search_and_refine_keep_saved_gfn2_rows_labeled() {
                 &mut app,
                 XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
             );
-            send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+            calculate(&mut app, arrow);
         }
         let live = app.xtb_live_ts().unwrap();
         assert_eq!(live.request.method, XtbMethod::GXtb);
