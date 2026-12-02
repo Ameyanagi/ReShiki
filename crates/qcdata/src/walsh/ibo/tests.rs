@@ -374,3 +374,40 @@ fn empty_occupied_space_is_a_completed_calculation_in_full_and_light_saves() {
         super::validate(&restored, 3).unwrap();
     }
 }
+
+#[test]
+fn an_axial_lone_pair_next_to_a_sigma_bond_does_not_get_a_pi_label() {
+    use super::{dense::Matrix, localize::IaoBasis};
+    use crate::walsh::overlap;
+
+    // Use the ethylene geometry and basis, with two synthetic occupied
+    // orbitals. The first two carbons lie on the x axis; each has s, px, py, pz.
+    let mut mol = Molecule::fixture("ethylene");
+    let basis = mol.frame.basis.as_ref().unwrap();
+    let n = mol.frame.channels[0].occupations.len();
+    let s = overlap::matrix(basis, &mol.xyz, basis, &mol.xyz, &|| false).unwrap();
+    let iao = IaoBasis::new(&s, n).unwrap();
+    for (tail, expected) in [(0.04_f64, "n C2"), (0.12, "σ C1–C2")] {
+        // A σ bond spans the two s orbitals. The second orbital is axial on
+        // C2 and has a transverse tail on C1. At 12% both qualify for the
+        // same two-center group, but C2 still has zero local π weight.
+        let occupied = Matrix::from_fn(n, 2, |ao, orbital| match (ao, orbital) {
+            (0 | 4, 0) => std::f64::consts::FRAC_1_SQRT_2,
+            (5, 1) => (1. - tail).sqrt(),
+            (2, 1) => tail.sqrt(),
+            _ => 0.,
+        });
+        let rows = iao.inverse_root.mul(&occupied);
+        let channel = &mut mol.frame.channels[0];
+        channel.occupations.fill(0.);
+        channel.occupations[..2].fill(2.);
+        for (dest, &value) in channel.coefficients[..2 * n].iter_mut().zip(rows.values()) {
+            *dest = value as f32;
+        }
+        let d = mol.localize();
+        let mut tracks: Vec<_> = d.ibos.iter().collect();
+        tracks.sort_by(|a, b| a.charges[1].total_cmp(&b.charges[1]));
+        assert_eq!(tracks[0].changes[0].character.name, "σ C1–C2");
+        assert_eq!(tracks[1].changes[0].character.name, expected);
+    }
+}

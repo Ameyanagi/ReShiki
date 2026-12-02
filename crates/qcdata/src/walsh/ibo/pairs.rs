@@ -1,6 +1,6 @@
 //! Resolve the σ and π components of a two-orbital bond before path tracking.
+use super::character;
 use super::dense::Matrix;
-use super::{IboKind, character};
 use crate::{BasisSet, walsh::character::pi_vector};
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -8,14 +8,10 @@ use std::collections::BTreeMap;
 /// The PM objective determines a localized bond subspace but its two
 /// individual orbitals can be bent hybrids. In each isolated two-orbital
 /// bond, diagonalize the angular |m|=1 projector on its two atoms. The
-/// lower and higher eigenvectors are σ and π respectively. This final
-/// rotation preserves the occupied projector, not necessarily the PM score.
-pub(super) fn resolve(
-    amps: &mut Matrix,
-    ao_atom: &[usize],
-    basis: &BasisSet,
-    xyz: &[[f64; 3]],
-) -> Vec<Option<([usize; 2], IboKind)>> {
+/// resulting orbitals have minimum and maximum transverse weight within
+/// the pair. Their individual populations and angular weights determine
+/// their labels after rotation.
+pub(super) fn resolve(amps: &mut Matrix, ao_atom: &[usize], basis: &BasisSet, xyz: &[[f64; 3]]) {
     let mut groups = BTreeMap::<[usize; 2], Vec<usize>>::new();
     let mut pops = vec![0.; xyz.len()];
     for j in 0..amps.ncols() {
@@ -31,7 +27,6 @@ pub(super) fn resolve(
             groups.entry([a.min(b), a.max(b)]).or_default().push(j);
         }
     }
-    let mut labels = vec![None; amps.ncols()];
     for (atoms, cols) in groups {
         let &[p, q] = cols.as_slice() else { continue };
         let [a, b] = atoms;
@@ -61,8 +56,5 @@ pub(super) fn resolve(
             amps[(k, p)] = c * x - s * y;
             amps[(k, q)] = s * x + c * y;
         }
-        labels[p] = Some((atoms, IboKind::Sigma));
-        labels[q] = Some((atoms, IboKind::Pi));
     }
-    labels
 }

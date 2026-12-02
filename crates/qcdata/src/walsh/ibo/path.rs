@@ -115,7 +115,7 @@ impl WalshDiagram {
                         _ => {}
                     }
                 }
-                let pair_labels = super::pairs::resolve(&mut amps, &ao_atom, basis, &xyz);
+                super::pairs::resolve(&mut amps, &ao_atom, basis, &xyz);
                 let ao = iao.inverse_root.mul(&amps);
                 let local_rows: Vec<f32> = ao.values().iter().map(|&x| x as f32).collect();
                 let (order, signs) = orient(&amps, old, &cross, &local_rows, &canceled)?;
@@ -126,17 +126,14 @@ impl WalshDiagram {
                     for (&a, &c) in ao_atom.iter().zip(&amplitudes) {
                         charges[a] += electrons as f32 * c * c;
                     }
-                    let label = match &pair_labels[j] {
-                        Some((pair, kind)) => character::bond(*pair, *kind, symbols),
-                        None => character::characterize(
-                            &amplitudes,
-                            &charges,
-                            electrons as f32,
-                            basis,
-                            &xyz,
-                            symbols,
-                        ),
-                    };
+                    let label = character::characterize(
+                        &amplitudes,
+                        &charges,
+                        electrons as f32,
+                        basis,
+                        &xyz,
+                        symbols,
+                    );
                     if old.is_none() {
                         tracks.push(IboTrack {
                             spin,

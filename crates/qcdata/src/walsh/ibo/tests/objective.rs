@@ -114,14 +114,7 @@ fn bent_bond_pair_resolves_to_the_same_axial_and_transverse_orbitals() {
                 c * pi - s * sigma
             }
         });
-        let labels = super::super::pairs::resolve(&mut amps, &ao_atom, &basis, &xyz);
-        assert_eq!(
-            labels,
-            [
-                Some(([0, 1], super::super::IboKind::Sigma)),
-                Some(([0, 1], super::super::IboKind::Pi))
-            ]
-        );
+        super::super::pairs::resolve(&mut amps, &ao_atom, &basis, &xyz);
         for atom in [0, 4] {
             assert!(
                 (amps[(atom, 0)].abs() - weight).abs() < 1e-12 && amps[(atom + 3, 0)].abs() < 1e-12

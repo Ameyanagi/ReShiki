@@ -6,7 +6,7 @@ pub(super) fn two_center(larger: f64, smaller: f64) -> bool {
     larger + smaller >= 0.85 && smaller >= 0.10
 }
 
-pub(super) fn bond([a, b]: [usize; 2], kind: IboKind, symbols: &[&str]) -> IboCharacter {
+fn bond([a, b]: [usize; 2], kind: IboKind, symbols: &[&str]) -> IboCharacter {
     let (prefix, dash) = if kind == IboKind::Pi {
         ("π", "=")
     } else {

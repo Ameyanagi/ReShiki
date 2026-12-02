@@ -97,12 +97,13 @@ less than 10%. A two-center bond has at least 85% on the pair and at least
 10% on the smaller partner. When **two** localized orbitals occupy the same
 bond, bent mixtures can obscure σ and π labels. Before overlap tracking,
 the calculation diagonalizes the bond-axis π projector within this
-two-orbital subspace. The eigenvectors with lower and higher transverse
-weight receive the σ and π labels. This rotation preserves their combined
-electron density and can change the PM score of the displayed orbitals.
-For a single bond orbital, π character requires more than 60% local π
-weight on each atom. The projector includes transverse p and pure d
-components with $|m|=1$ about the interatomic axis. Multicenter labels
+two-orbital subspace. This rotation preserves their combined electron density
+and can change the PM score of the displayed orbitals. If a third orbital
+qualifies on the same atom pair, as can happen with a polarized lone pair
+or a triple bond, all orbitals in that group keep their PM orientation for
+that frame. Each orbital is then classified from its final populations.
+A two-center π label requires more than 60% local π weight on each atom.
+The projector includes transverse p and pure d components with $|m|=1$ about the interatomic axis. Multicenter labels
 name up to three atoms and the cache retains the full distribution.
 
 The three single-point fixtures in `ibo-gfn2.json` came from the GFN2-xTB
@@ -121,7 +122,8 @@ symbols, sampled geometries, path indices, arc lengths, occupations, energies
 and canonical AO coefficient rows **before** any tracking. The GFN2 basis is
 identical across each path and stored once. These inputs replay the actual
 worker’s one-thread calculation in ordinary qcdata CI. The tests check every
-rank’s endpoint names, electron redistribution and maximum-change frames.
+rank’s endpoint names and electron redistribution. They also check the
+maximum-change frames for tracks whose population change exceeds 0.05 e.
 The opt-in checks below independently recompute the single points.
 
 The ranking measures the **largest change in this orbital’s atomic population
