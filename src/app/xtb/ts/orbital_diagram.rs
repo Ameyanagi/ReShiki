@@ -159,6 +159,18 @@ impl Plot {
             .filter(|(_, t)| t.channel == 0)
     }
 
+    /// Energy-order rank of a track at a sample.
+    pub(crate) fn level(&self, track: &CharacterTrack, sample: usize) -> usize {
+        track.levels[sample] as usize
+    }
+
+    /// The track at a rank of the first spin channel.
+    pub(crate) fn track_at(&self, sample: usize, rank: usize) -> Option<usize> {
+        self.tracks()
+            .find(|(_, t)| self.level(t, sample) == rank)
+            .map(|(id, _)| id)
+    }
+
     pub(crate) fn track_energy(&self, track: &CharacterTrack, sample: usize) -> f64 {
         self.energy(sample, track.levels[sample] as usize)
     }
@@ -409,36 +421,62 @@ impl Chart {
         Axes::new(size, self.plot.span, self.range)
     }
 
-    /// Crossing circles win over lines; the nearest line within reach wins.
+    /// Crossing circles win over lines; otherwise the nearest visible line within
+    /// reach wins. A solid energy-order segment belongs to the track at that rank
+    /// on its nearer sample; a dashed segment belongs to its own track.
     pub(crate) fn pick(&self, axes: &Axes, point: Point) -> Option<Hit> {
-        if !axes.plot.expand(PICK).contains(point) {
+        if !axes.plot.contains(point) {
             return None;
         }
-        for i in self.plot.crossings() {
-            let (x, e) = self.plot.crossing_point(i);
+        let plot = &self.plot;
+        for i in plot.crossings() {
+            let (x, e) = plot.crossing_point(i);
             if Point::new(axes.x(x), axes.y(e)).distance(point) <= 8. {
                 return Some(Hit::Crossing(i));
             }
         }
-        self.plot
-            .tracks()
-            .filter_map(|(id, track)| {
-                let points: Vec<_> = (0..self.plot.samples())
-                    .map(|k| {
-                        Point::new(
-                            axes.x(self.plot.coordinate(k)),
-                            axes.y(self.plot.track_energy(track, k)),
-                        )
-                    })
-                    .collect();
-                let d = points
-                    .windows(2)
-                    .map(|w| distance_to_segment(point, w[0], w[1]))
-                    .fold(f32::INFINITY, f32::min);
-                (d <= PICK).then_some((id, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| Hit::Track(id))
+        let at = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
+        let mut best: Option<(f32, usize)> = None;
+        let mut consider = |d: f32, id: Option<usize>| {
+            if let Some(id) = id
+                && d <= PICK
+                && best.is_none_or(|(nearest, _)| d < nearest)
+            {
+                best = Some((d, id));
+            }
+        };
+        for k in 1..plot.samples() {
+            let (x0, x1) = (axes.x(plot.coordinate(k - 1)), axes.x(plot.coordinate(k)));
+            if point.x < x0.min(x1) - PICK || point.x > x0.max(x1) + PICK {
+                continue;
+            }
+            let nearer = if (point.x - x0).abs() <= (point.x - x1).abs() {
+                k - 1
+            } else {
+                k
+            };
+            for rank in 0..plot.levels() {
+                let d = distance_to_segment(
+                    point,
+                    at(k - 1, plot.energy(k - 1, rank)),
+                    at(k, plot.energy(k, rank)),
+                );
+                if d <= PICK {
+                    consider(d, plot.track_at(nearer, rank));
+                }
+            }
+            for (id, track) in plot.tracks() {
+                if plot.level(track, k - 1) != plot.level(track, k) {
+                    let d = distance_to_segment(
+                        point,
+                        at(k - 1, plot.track_energy(track, k - 1)),
+                        at(k, plot.track_energy(track, k)),
+                    );
+                    consider(d, Some(id));
+                }
+            }
+        }
+        best.map(|(_, id)| Hit::Track(id))
     }
 
     pub(crate) fn hover_text(&self, axes: &Axes, point: Point) -> Option<String> {
@@ -755,38 +793,31 @@ impl canvas::Program<Message> for Chart {
                 );
                 Some(canvas::Action::publish(send(Action::Range(range))).and_capture())
             }
+            // Movement decides: a drag pans; a click selects a line or seeks.
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let at = cursor.position_in(bounds)?;
-                match self.pick(&axes, at) {
-                    Some(Hit::Track(id)) => Some(
-                        canvas::Action::publish(send(Action::Select(
-                            (self.selected != Some(id)).then_some(id),
-                        )))
-                        .and_capture(),
-                    ),
-                    Some(Hit::Crossing(_)) => Some(canvas::Action::capture()),
-                    None => {
-                        state.drag = Some(Drag {
-                            start: at,
-                            range: self.range,
-                            moved: false,
-                        });
-                        Some(canvas::Action::capture())
-                    }
-                }
+                state.drag = Some(Drag {
+                    start: at,
+                    range: self.range,
+                    moved: false,
+                });
+                Some(canvas::Action::capture())
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 let drag = state.drag.take()?;
                 if drag.moved {
                     return Some(canvas::Action::capture());
                 }
-                let frame = self.seek(&axes, drag.start.x)?;
-                Some(
-                    canvas::Action::publish(Message::Xtb(crate::app::xtb::Action::Ts(
-                        TsAction::IrcSeek(frame),
-                    )))
-                    .and_capture(),
-                )
+                let message = match self.pick(&axes, drag.start) {
+                    Some(Hit::Track(id)) => {
+                        send(Action::Select((self.selected != Some(id)).then_some(id)))
+                    }
+                    Some(Hit::Crossing(_)) => return Some(canvas::Action::capture()),
+                    None => Message::Xtb(crate::app::xtb::Action::Ts(TsAction::IrcSeek(
+                        self.seek(&axes, drag.start.x)?,
+                    ))),
+                };
+                Some(canvas::Action::publish(message).and_capture())
             }
             _ => None,
         }
