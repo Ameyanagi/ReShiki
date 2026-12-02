@@ -40,6 +40,15 @@ impl Default for StepOptions {
 }
 
 impl StepOptions {
+    pub(super) fn without_barrier(self) -> Self {
+        Self {
+            reaction_energy: true,
+            barrier: false,
+            free_barrier: false,
+            ..self
+        }
+    }
+
     pub fn any(self) -> bool {
         self.reaction_energy || self.barrier || self.free_energy || self.free_barrier
     }

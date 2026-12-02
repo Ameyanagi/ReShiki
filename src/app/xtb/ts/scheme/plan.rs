@@ -137,6 +137,12 @@ pub(in crate::app::xtb::ts) struct Step {
 }
 
 impl Step {
+    pub fn skipped_barrier(&self) -> Option<&str> {
+        self.notes
+            .iter()
+            .find_map(|note| note.strip_prefix(super::BARRIER_SKIPPED).map(str::trim))
+    }
+
     pub fn has_added_copies(&self) -> bool {
         let added = |terms: &[Term], drawn: &[DrawnTerm]| {
             terms

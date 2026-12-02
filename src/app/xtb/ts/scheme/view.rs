@@ -259,6 +259,14 @@ impl App {
             if state.busy() {
                 content = content.push(self.xtb_scheme_progress(state, true));
             } else {
+                if state
+                    .plan
+                    .steps
+                    .iter()
+                    .any(|step| step.skipped_barrier().is_some())
+                {
+                    content = content.push(line(state.completion_summary(), Tone::Warning));
+                }
                 for (name, value) in [
                     ("Overall ΔE", overall(state, false)),
                     ("Overall ΔG", overall(state, true)),

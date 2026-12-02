@@ -133,7 +133,7 @@ fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
     ))));
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(
-        state.options[0],
+        state.reviewed_step(0).unwrap().0,
         StepOptions {
             reaction_energy: true,
             barrier: false,
@@ -246,4 +246,48 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(state.reviews.as_ref().unwrap().retry, Some(0));
     assert_eq!(launch(state).frame.hash(), current.frame.hash());
+}
+
+#[test]
+fn completion_counts_requested_barriers_and_explains_each_skip() {
+    let (doc, plan) = Plan::example();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = plan.arrows;
+    let _ = app.update(send(Action::Open));
+    let _ = app.update(send(Action::Run));
+    for index in 0..2 {
+        let _ = app.xtb_scheme_skip_barrier_with_note(
+            index,
+            Some("Barrier skipped: no bond change".into()),
+        );
+        app.tab.xtb.ts_review = None;
+        let id = app
+            .tab
+            .xtb
+            .scheme
+            .as_ref()
+            .unwrap()
+            .reviews
+            .as_ref()
+            .unwrap()
+            .id;
+        let _ = app.update(send(Action::Next(id)));
+    }
+    let state = app.tab.xtb.scheme.as_mut().unwrap();
+    state.work.steps.fill(run::StepStatus::Done);
+    let finish = state.work.completion_event();
+    let _ = app.update(send(Action::Event(Box::new(finish))));
+    assert_eq!(
+        app.status,
+        "Scheme complete · 0 of 2 barriers · 2 skipped (no bond change)"
+    );
+    let state = app.tab.xtb.scheme.as_ref().unwrap();
+    assert!(state.options.iter().all(|options| options.barrier));
+    assert!(state.plan.steps.iter().all(|step| {
+        step.notes
+            .iter()
+            .any(|note| note == "Barrier skipped: no bond change")
+    }));
 }

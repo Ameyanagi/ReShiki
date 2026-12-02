@@ -327,6 +327,7 @@ async fn atom_map_review_preparation_has_progress_and_cancel_in_the_card() {
         pending: VecDeque::from([1]),
         active: Some(0),
         inputs: vec![Ok(None); 2],
+        skipped: Default::default(),
         retry: None,
     });
     state.work.error = Some("Could not save the completed results".into());
