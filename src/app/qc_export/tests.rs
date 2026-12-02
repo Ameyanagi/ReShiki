@@ -94,7 +94,7 @@ fn metal_basis_row_follows_the_exported_molecule() {
     assert!(app.metal_basis_field(dialog, &Model::Missing).is_some());
     assert_eq!(
         dialog.metal_basis_note(),
-        Some("GAMESS: metal ECPs not supported here")
+        Some("GAMESS: no heavy-atom ECPs here")
     );
     send(&mut app, Action::Program(Program::Xyz));
     assert!(
@@ -164,6 +164,26 @@ fn switching_programs_replaces_unsupported_heavy_atom_presets() {
     let dialog = app.qc_export.as_ref().unwrap();
     assert_eq!(dialog.metal_basis, "UGBS / none");
     assert_eq!(dialog.metal_basis_substitution, None);
+}
+
+#[test]
+fn dialog_suggests_an_override_when_the_main_basis_lacks_a_heavy_atom() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Field(Field::Basis, "6-31G(d)".into()));
+    let dialog = app.qc_export.as_ref().unwrap();
+    let sources = app.qc_sources(dialog);
+    let (_, source) = dialog.selected_source(&sources).unwrap();
+    let Model::Ready { mut frame, stale } = app.qc_model(dialog, Some(source)) else {
+        panic!("expected a frame");
+    };
+    frame.numbers[0] = 46;
+    let model = Model::Ready { frame, stale };
+    let output = App::qc_output_for(dialog, source, model, app.appearance.energy_unit).unwrap();
+    assert!(
+        output
+            .warnings
+            .contains(&"6-31G(d) has no Pd. Pick a heavy-atom basis.".into())
+    );
 }
 
 #[test]

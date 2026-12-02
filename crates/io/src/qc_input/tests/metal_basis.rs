@@ -160,6 +160,26 @@ fn orca_removes_a_global_ecp_for_an_all_electron_def2_override() {
 }
 
 #[test]
+fn orca_finds_the_main_orbital_basis_after_auxiliary_keywords() {
+    let frame = tris_bipyridine_ruthenium();
+    let mut config = settings(Program::Orca, Job::SinglePoint);
+    config.metal_basis = "x2c-TZVPall / none".into();
+    for basis in ["def2-SVP/C def2-SVP", "def2/J def2/JK def2-SVP"] {
+        config.basis = basis.into();
+        let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+        assert!(output.main.text.contains("DelECP Ru\n"), "{basis}");
+    }
+
+    config.basis = "def2-SVP/C".into();
+    config.extra = "X2C x2c-SVPall".into();
+    let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+    assert!(!output.main.text.contains("DelECP"));
+    config.extra = "X2C def2-SVP".into();
+    let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+    assert!(output.main.text.contains("DelECP Ru\n"));
+}
+
+#[test]
 fn typed_metal_basis_and_ecp_names_pass_through() {
     let frame = tris_bipyridine_ruthenium();
     let mut config = settings(Program::Gaussian, Job::SinglePoint);
@@ -356,13 +376,38 @@ fn unrecognized_heavy_atom_basis_requires_an_explicit_ecp_choice() {
     let frame = tris_bipyridine_ruthenium();
     for program in [Program::Gaussian, Program::Orca] {
         let mut config = settings(program, Job::SinglePoint);
-        config.metal_basis = "MyBasis".into();
+        for selection in ["MyBasis", "MyBasis / none"] {
+            config.metal_basis = selection.into();
+            assert_eq!(
+                write(&config, &geometry(&frame), "ruthenium", GENERATOR)
+                    .unwrap_err()
+                    .to_string(),
+                "MyBasis needs an ECP for Ru. Enter MyBasis / ECP."
+            );
+        }
+        config.metal_basis = "MyBasis /".into();
         assert_eq!(
             write(&config, &geometry(&frame), "ruthenium", GENERATOR)
                 .unwrap_err()
                 .to_string(),
-            "Enter Basis / ECP, or Basis / none"
+            "For Ru, enter Basis / ECP or Basis / none."
         );
+    }
+}
+
+#[test]
+fn an_unknown_basis_on_iron_accepts_both_implicit_and_explicit_none() {
+    let frame = Frame {
+        numbers: vec![26, 6, 1],
+        ..water()
+    };
+    for program in [Program::Gaussian, Program::Orca] {
+        let mut config = settings(program, Job::SinglePoint);
+        config.metal_basis = "MyBasis".into();
+        let implicit = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
+        config.metal_basis = "MyBasis / none".into();
+        let explicit = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
+        assert_eq!(implicit.main, explicit.main);
     }
 }
 
@@ -373,16 +418,23 @@ fn uncovered_main_basis_warns_when_left_on_heavy_atoms() {
         for basis in ["6-31G(d)", "cc-pVTZ"] {
             let mut config = settings(program, Job::SinglePoint);
             config.basis = basis.into();
-            config.metal_basis = "Same as main".into();
-            let warning = format!("{basis} has no Ru; pick a heavy-atom basis.");
-            let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
-            assert_eq!(
-                output.warnings.contains(&warning),
-                program != Program::Gamess
-            );
+            for (selection, ending) in [("", "."), ("Same as main", ". Pick a heavy-atom basis.")] {
+                config.metal_basis = selection.into();
+                let warning = format!("{basis} has no Ru{ending}");
+                let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+                assert_eq!(
+                    output.warnings.contains(&warning),
+                    program != Program::Gamess
+                );
+            }
             config.metal_basis = "LANL2DZ".into();
             let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
-            assert!(!output.warnings.contains(&warning));
+            assert!(
+                output
+                    .warnings
+                    .iter()
+                    .all(|warning| !warning.contains("has no Ru"))
+            );
         }
     }
 }
@@ -403,7 +455,7 @@ fn basis_free_methods_skip_the_heavy_atom_basis() {
             !output
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("pick a heavy-atom basis"))
+                .any(|warning| warning.contains("has no Ru"))
         );
     }
 }
@@ -486,7 +538,7 @@ fn valence_only_bases_reject_an_explicit_none_on_affected_atoms() {
         let error = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!("{basis} needs an ECP for {symbol}")
+            format!("{basis} needs an ECP for {symbol}. Enter {basis} / ECP.")
         );
     }
 
@@ -553,7 +605,7 @@ fn explicit_def2_ecps_only_apply_past_krypton() {
         .unwrap()
         .main
         .text;
-    assert!(text.ends_with("Fe Ru 0\nDef2TZVP\n****\n\nRu 0\nDef2TZVP\n\n"));
+    assert!(text.ends_with("Fe Ru 0\nDef2TZVP\n****\n\nRu 0\ndef2\n\n"));
 
     config.program = Program::Orca;
     config.metal_basis = "def2-TZVP / def2-ECP".into();
@@ -564,7 +616,123 @@ fn explicit_def2_ecps_only_apply_past_krypton() {
     assert!(text.contains("%basis\n  NewGTO Fe \"def2-TZVP\" end\n  NewGTO Ru \"def2-TZVP\" end\n  NewECP Ru \"def2-ECP\" end\nend\n"));
     config.metal_basis = "LANL2TZ / def2-ECP".into();
     let error = write(&config, &geometry(&frame), "mixed-metals", GENERATOR).unwrap_err();
-    assert_eq!(error.to_string(), "LANL2TZ needs an ECP for Fe");
+    assert_eq!(
+        error.to_string(),
+        "LANL2TZ needs an ECP for Fe. Enter LANL2TZ / ECP."
+    );
+}
+
+#[test]
+fn typed_ecp_aliases_use_each_programs_spelling() {
+    let frame = tris_bipyridine_ruthenium();
+    for (basis, alias, gaussian, orca) in [
+        ("def2-TZVP", "def2-ECP", "def2", "def2-ECP"),
+        ("def2-TZVP", "def2-SD", "def2", "def2-ECP"),
+        ("def2-TZVP", "def2", "def2", "def2-ECP"),
+        ("def2-TZVP", "QZV", "def2", "def2-ECP"),
+        ("def2-TZVP", "def2-TZVP", "def2", "def2-ECP"),
+        ("LANL2DZ", "LANL2DZ", "LANL2DZ", "HayWadt"),
+        ("LANL2DZ", "lAnL2", "LANL2DZ", "HayWadt"),
+        ("LANL2DZ", "HayWadt", "LANL2DZ", "HayWadt"),
+    ] {
+        let mut config = settings(Program::Gaussian, Job::SinglePoint);
+        config.metal_basis = format!("{basis} / {alias}");
+        let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+        assert!(
+            output.main.text.ends_with(&format!("Ru 0\n{gaussian}\n\n")),
+            "{alias}"
+        );
+        config.program = Program::Orca;
+        let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+        assert!(
+            output
+                .main
+                .text
+                .contains(&format!("NewECP Ru \"{orca}\" end\n")),
+            "{alias}"
+        );
+    }
+}
+
+#[test]
+fn common_heavy_atom_bases_check_element_coverage() {
+    for (program, basis, number, symbol, supported) in [
+        (Program::Gaussian, "6-31G(d)", 46, "Pd", false),
+        (Program::Gaussian, "3-21G", 54, "Xe", true),
+        (Program::Gaussian, "3-21G", 55, "Cs", false),
+        (Program::Orca, "3-21G", 55, "Cs", true),
+        (Program::Orca, "3-21G", 56, "Ba", false),
+        (Program::Orca, "cc-pVTZ", 44, "Ru", false),
+        (Program::Orca, "cc-pVTZ", 39, "Y", true),
+        (Program::Orca, "cc-pVTZ", 47, "Ag", true),
+        (Program::Orca, "aug-cc-pVTZ", 39, "Y", false),
+        (Program::Orca, "aug-cc-pVTZ", 79, "Au", true),
+    ] {
+        let frame = Frame {
+            numbers: vec![number, 6, 1],
+            ..water()
+        };
+        let mut config = settings(program, Job::SinglePoint);
+        config.metal_basis = basis.into();
+        let output = write(&config, &geometry(&frame), "metal", GENERATOR);
+        if supported {
+            assert!(output.is_ok(), "{program:?} {basis} {symbol}: {output:?}");
+        } else {
+            let error = output.unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: no {basis} for {symbol}.", program.label())),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn relativistic_heavy_atom_bases_warn_if_their_hamiltonian_is_missing() {
+    let frame = tris_bipyridine_ruthenium();
+    for (program, basis, hamiltonian, extra) in [
+        (Program::Orca, "SARC-ZORA-TZVP", "ZORA", "zora"),
+        (Program::Orca, "SARC-DKH-TZVP", "DKH", "DKH2"),
+        (Program::Orca, "x2c-TZVPall / none", "X2C", "X2C"),
+        (Program::Orca, "cc-pVTZ-DK", "DKH", "DKH2"),
+        (
+            Program::Gaussian,
+            "cc-pVTZ-DK",
+            "DKH",
+            "Int=(DKH2,Grid=UltraFine)",
+        ),
+    ] {
+        let mut config = settings(program, Job::SinglePoint);
+        config.metal_basis = basis.into();
+        let name = basis.split_once(" / ").map_or(basis, |(name, _)| name);
+        let message = format!("{name} needs a {hamiltonian} keyword.");
+        let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+        assert!(output.warnings.contains(&message), "{:?}", output.warnings);
+        config.extra = extra.into();
+        let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+        assert!(!output.warnings.contains(&message));
+    }
+
+    let iron = Frame {
+        numbers: vec![26, 6, 1],
+        ..water()
+    };
+    let mut config = settings(Program::Orca, Job::SinglePoint);
+    config.metal_basis = "ZORA-def2-TZVP".into();
+    config.extra = "TightSCF # ZORA".into();
+    let output = write(&config, &geometry(&iron), "iron", GENERATOR).unwrap();
+    assert!(
+        output
+            .warnings
+            .contains(&"ZORA-def2-TZVP needs a ZORA keyword.".into())
+    );
+    config.basis = "def2-SVP ZORA".into();
+    let output = write(&config, &geometry(&iron), "iron", GENERATOR).unwrap();
+    assert!(
+        !output
+            .warnings
+            .contains(&"ZORA-def2-TZVP needs a ZORA keyword.".into())
+    );
 }
 
 #[test]

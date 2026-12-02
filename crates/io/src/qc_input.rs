@@ -20,7 +20,7 @@ mod xyz;
 mod tests;
 
 pub use hess::{read_orca_hess, write_orca_hess};
-pub use metal_basis::{GAMESS_METAL_BASIS_NOTE, metal_elements};
+pub use metal_basis::{GAMESS_METAL_BASIS_NOTE, SAME_AS_MAIN, metal_elements};
 pub use sdf::{SdfEntry, write_sdf};
 pub use solvation::{Solvation, Solvent};
 pub use xyz::{parse_xyz, write_irc_xyz, write_xyz_trajectory, write_xyz_trajectory_with_comments};
@@ -448,7 +448,7 @@ pub fn write(
     if program != Program::Gamess
         && !method.builtin_basis
         && !metal_basis::has_selection(&settings.metal_basis)
-        && let Some(warning) = metal_basis::main_basis_warning(program, basis, &frame.numbers)
+        && let Some(warning) = metal_basis::main_basis_warning(settings, &frame.numbers)
     {
         warnings.push(warning);
     }
@@ -543,6 +543,11 @@ pub fn write(
         }
         Program::Xyz => xyz::frame(frame, &title),
     };
+    if !method.builtin_basis
+        && let Some(warning) = metal_basis::relativistic_basis_warning(settings, &frame.numbers)
+    {
+        warnings.push(warning);
+    }
     Ok(Output {
         main: File { name, text },
         companions,

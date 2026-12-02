@@ -1,7 +1,9 @@
 //! Metal-basis selections and element groups shared by calculation input writers.
-use super::{ELEMENTS, Error, Program};
+use super::{ELEMENTS, Error, Program, Settings, orca};
 
-pub const GAMESS_METAL_BASIS_NOTE: &str = "GAMESS: metal ECPs not supported here";
+pub const GAMESS_METAL_BASIS_NOTE: &str = "GAMESS: no heavy-atom ECPs here";
+/// The input dialog's explicit choice to leave the main basis on heavy atoms.
+pub const SAME_AS_MAIN: &str = "Same as main";
 
 pub(super) fn is_metal_basis_element(number: u8) -> bool {
     // The 3d block and all elements past Kr, including the f block.
@@ -34,8 +36,6 @@ pub(super) fn symbols(numbers: &[u8], separator: &str) -> String {
         .join(separator)
 }
 
-const ECP_PROMPT: &str = "Enter Basis / ECP, or Basis / none";
-
 pub(super) struct MetalBasis<'a> {
     pub basis: &'a str,
     ecp: Option<&'a str>,
@@ -43,8 +43,8 @@ pub(super) struct MetalBasis<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Ecp<'a> {
-    pub name: &'a str,
-    pub applies_to: fn(u8) -> bool,
+    name: &'a str,
+    applies_to: fn(u8) -> bool,
 }
 
 impl<'a> Ecp<'a> {
@@ -55,11 +55,33 @@ impl<'a> Ecp<'a> {
     pub(super) fn applies(self, number: u8) -> bool {
         (self.applies_to)(number)
     }
+
+    pub(super) fn name_for(self, program: Program) -> &'a str {
+        let name = self.name;
+        if is_def2_ecp(name) {
+            match program {
+                Program::Gaussian => "def2",
+                Program::Orca => "def2-ECP",
+                _ => name,
+            }
+        } else if matches!(
+            name.to_ascii_uppercase().as_str(),
+            "LANL2DZ" | "LANL2" | "HAYWADT"
+        ) {
+            match program {
+                Program::Gaussian => "LANL2DZ",
+                Program::Orca => "HayWadt",
+                _ => name,
+            }
+        } else {
+            name
+        }
+    }
 }
 
 pub(super) fn has_selection(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && !text.eq_ignore_ascii_case("Same as main")
+    !text.is_empty() && !text.eq_ignore_ascii_case(SAME_AS_MAIN)
 }
 
 impl<'a> MetalBasis<'a> {
@@ -72,7 +94,10 @@ impl<'a> MetalBasis<'a> {
             (basis.trim(), Some(ecp.trim()))
         });
         if basis.is_empty() || ecp == Some("") || text.contains(['\n', '\r', '"']) {
-            return Err(Error::Invalid(ECP_PROMPT.into()));
+            let atoms = symbols(metals, ", ");
+            return Err(Error::Invalid(format!(
+                "For {atoms}, enter Basis / ECP or Basis / none."
+            )));
         }
         let basis = match basis.to_ascii_uppercase().as_str() {
             "SDD" => "SDD",
@@ -92,14 +117,7 @@ impl<'a> MetalBasis<'a> {
     ) -> Result<Option<Ecp<'a>>, Error> {
         let basis = self.basis;
         let selected = match self.ecp {
-            Some(name) if name.eq_ignore_ascii_case("none") => {
-                if automatic.is_none() && !is_all_electron_basis(program, basis) {
-                    return Err(Error::Invalid(format!(
-                        "{basis}: use a known all-electron basis with / none"
-                    )));
-                }
-                None
-            }
+            Some(name) if name.eq_ignore_ascii_case("none") => None,
             Some(name) => {
                 let applies: fn(u8) -> bool = if is_def2_ecp(name) {
                     past_krypton
@@ -108,24 +126,23 @@ impl<'a> MetalBasis<'a> {
                 };
                 Some(Ecp::new(name, applies))
             }
-            None if automatic.is_none()
-                && elements.iter().copied().any(past_krypton)
-                && !is_all_electron_basis(program, basis) =>
-            {
-                return Err(Error::Invalid(ECP_PROMPT.into()));
-            }
             None => automatic,
         };
-        if let Some(required) = automatic {
-            let missing: Vec<_> = elements
-                .iter()
-                .copied()
-                .filter(|&z| required.applies(z) && !selected.is_some_and(|ecp| ecp.applies(z)))
-                .collect();
-            if !missing.is_empty() {
-                let atoms = symbols(&missing, ", ");
-                return Err(Error::Invalid(format!("{basis} needs an ECP for {atoms}")));
-            }
+        let requires_ecp: fn(u8) -> bool = match automatic {
+            Some(known) => known.applies_to,
+            None if is_all_electron_basis(program, basis) => |_| false,
+            None => past_krypton,
+        };
+        let missing: Vec<_> = elements
+            .iter()
+            .copied()
+            .filter(|&z| requires_ecp(z) && !selected.is_some_and(|ecp| ecp.applies(z)))
+            .collect();
+        if !missing.is_empty() {
+            let atoms = symbols(&missing, ", ");
+            return Err(Error::Invalid(format!(
+                "{basis} needs an ECP for {atoms}. Enter {basis} / ECP."
+            )));
         }
         Ok(selected)
     }
@@ -199,15 +216,16 @@ pub(super) fn is_all_electron_basis(program: Program, basis: &str) -> bool {
     }
 }
 
-pub(super) fn main_basis_warning(program: Program, basis: &str, numbers: &[u8]) -> Option<String> {
+/// Coverage shared by the main-basis diagnostic and the heavy-atom overrides.
+pub(super) fn common_basis_coverage(program: Program, basis: &str) -> impl Fn(u8) -> bool + use<> {
     let upper = basis.to_ascii_uppercase();
-    let basis_name = upper.split_ascii_whitespace().next()?;
-    let cc_name = basis_name.strip_prefix("AUG-").unwrap_or(basis_name);
-    let last = if basis_name.starts_with("3-21") {
+    let upper = upper.as_str();
+    let cc_name = upper.strip_prefix("AUG-").unwrap_or(upper);
+    let last = if upper.starts_with("3-21") {
         if program == Program::Orca { 55 } else { 54 }
     } else if ["6-31", "6-21", "4-31"]
         .iter()
-        .any(|prefix| basis_name.starts_with(prefix))
+        .any(|prefix| upper.starts_with(prefix))
         || matches!(
             cc_name,
             "CC-PVDZ" | "CC-PVTZ" | "CC-PVQZ" | "CC-PV5Z" | "CC-PV6Z"
@@ -215,27 +233,90 @@ pub(super) fn main_basis_warning(program: Program, basis: &str, numbers: &[u8]) 
     {
         36
     } else {
-        return None;
+        u8::MAX
     };
-    let exceptions: &[u8] = match (program, basis_name) {
+    let exceptions: &[u8] = match (program, upper) {
         (Program::Orca, "CC-PVTZ") => &[39, 47, 79],
         (Program::Orca, "AUG-CC-PVTZ") => &[47, 79],
         _ => &[],
     };
-    let unsupported = unique_elements(
-        numbers
-            .iter()
-            .copied()
-            .filter(|&z| z > last && !exceptions.contains(&z)),
-    );
+    move |z| z <= last || exceptions.contains(&z)
+}
+
+pub(super) fn main_basis_warning(settings: &Settings, numbers: &[u8]) -> Option<String> {
+    let basis = if settings.program == Program::Orca {
+        orca::orbital_basis(&settings.basis, &settings.extra)?
+    } else {
+        settings.basis.split_ascii_whitespace().next()?
+    };
+    let covers = common_basis_coverage(settings.program, basis);
+    let unsupported = unique_elements(numbers.iter().copied().filter(|&z| !covers(z)));
     if unsupported.is_empty() {
         return None;
     }
-    let label = basis.split_ascii_whitespace().next()?;
     let elements = symbols(&unsupported, ", ");
-    Some(format!(
-        "{label} has no {elements}; pick a heavy-atom basis."
-    ))
+    let advice = if settings
+        .metal_basis
+        .trim()
+        .eq_ignore_ascii_case(SAME_AS_MAIN)
+    {
+        " Pick a heavy-atom basis."
+    } else {
+        ""
+    };
+    Some(format!("{basis} has no {elements}.{advice}"))
+}
+
+pub(super) fn relativistic_basis_warning(settings: &Settings, numbers: &[u8]) -> Option<String> {
+    let basis = settings.metal_basis.split('/').next()?.trim();
+    let upper = basis.to_ascii_uppercase();
+    let name = upper.strip_prefix("MA-").unwrap_or(&upper);
+    let name = name
+        .strip_prefix("SARC-")
+        .or_else(|| name.strip_prefix("SARC2-"))
+        .unwrap_or(name);
+    let (hamiltonian, keywords): (&str, &[&str]) = if name.starts_with("ZORA-") {
+        ("ZORA", &["ZORA"])
+    } else if name.starts_with("X2C-") {
+        ("X2C", &["X2C", "DLU-X2C"])
+    } else if name.starts_with("DKH-")
+        || name.starts_with("SAPPORO-DKH")
+        || name.ends_with("-DK")
+        || name.ends_with("-DK3")
+    {
+        ("DKH", &["DKH", "DKH1", "DKH2"])
+    } else {
+        return None;
+    };
+    if !numbers.iter().copied().any(is_metal_basis_element) {
+        return None;
+    }
+    let matches = |word: &str| keywords.iter().any(|key| word.eq_ignore_ascii_case(key));
+    let present = match settings.program {
+        Program::Orca => [&settings.method, &settings.basis, &settings.extra]
+            .into_iter()
+            .flat_map(|input| orca::input_keywords(input))
+            .any(matches),
+        Program::Gaussian if hamiltonian == "DKH" => settings
+            .extra
+            .split('!')
+            .next()
+            .unwrap_or_default()
+            .split('"')
+            .step_by(2)
+            .flat_map(|segment| {
+                segment
+                    .split(|c: char| c.is_ascii_whitespace() || matches!(c, '=' | '(' | ')' | ','))
+            })
+            .any(|word| {
+                matches(word)
+                    || ["DKH0", "DKHSO", "DouglasKrollHess"]
+                        .iter()
+                        .any(|key| word.eq_ignore_ascii_case(key))
+            }),
+        _ => return None,
+    };
+    (!present).then(|| format!("{basis} needs a {hamiltonian} keyword."))
 }
 
 pub(super) fn lanl2dz_covers(number: u8) -> bool {

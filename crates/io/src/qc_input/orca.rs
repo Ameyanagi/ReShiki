@@ -2,8 +2,8 @@
 use std::fmt::Write;
 
 use super::metal_basis::{
-    Ecp, MetalBasis, element_symbol, is_all_electron_basis, is_def2_basis, is_recontracted_def2,
-    lanl2dz_covers, past_krypton, symbols,
+    Ecp, MetalBasis, common_basis_coverage, element_symbol, is_all_electron_basis, is_def2_basis,
+    is_recontracted_def2, lanl2dz_covers, past_krypton, symbols,
 };
 use super::{
     Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, Solvation,
@@ -18,12 +18,32 @@ pub(super) fn has_orbital_basis(extra: &str) -> bool {
     input_keywords(extra).any(is_orbital_basis)
 }
 
-fn input_keywords(input: &str) -> impl Iterator<Item = &str> {
+pub(super) fn input_keywords(input: &str) -> impl Iterator<Item = &str> {
     let code = input.split('#').next().unwrap_or_default();
     code.split('"')
         .step_by(2)
         .flat_map(str::split_ascii_whitespace)
         .take_while(|keyword| !keyword.starts_with('%'))
+}
+
+pub(super) fn orbital_basis<'a>(basis: &'a str, extra: &'a str) -> Option<&'a str> {
+    let not_auxiliary = |&keyword: &&str| {
+        !keyword.rsplit_once('/').is_some_and(|(_, suffix)| {
+            ["C", "J", "JK"]
+                .iter()
+                .any(|auxiliary| suffix.eq_ignore_ascii_case(auxiliary))
+        })
+    };
+    input_keywords(basis)
+        .chain(input_keywords(extra))
+        .filter(not_auxiliary)
+        .find(|keyword| {
+            is_orbital_basis(keyword)
+                || is_all_electron_basis(Program::Orca, keyword)
+                || basis_ecp(keyword).is_some()
+        })
+        // Keep a manually supplied basis even when it is outside the known catalog.
+        .or_else(|| input_keywords(basis).find(not_auxiliary))
 }
 
 fn is_orbital_basis(keyword: &str) -> bool {
@@ -342,7 +362,12 @@ fn write_metal_basis(text: &mut String, settings: &Settings, frame: &Frame) -> R
         }
         _ => |_| true,
     };
-    let unsupported: Vec<_> = metals.iter().copied().filter(|&z| !covers(z)).collect();
+    let common_covers = common_basis_coverage(Program::Orca, basis);
+    let unsupported: Vec<_> = metals
+        .iter()
+        .copied()
+        .filter(|&z| !covers(z) || !common_covers(z))
+        .collect();
     if !unsupported.is_empty() {
         let elements = symbols(&unsupported, ", ");
         let alternative = if recontracted_def2 {
@@ -364,16 +389,7 @@ fn write_metal_basis(text: &mut String, settings: &Settings, frame: &Frame) -> R
     }
     let ecp = selection.resolve_ecp(basis_ecp(basis), Program::Orca, &metals)?;
     let extra = &settings.extra;
-    let main = input_keywords(&settings.basis)
-        .next()
-        .or_else(|| {
-            input_keywords(extra).find(|basis| {
-                is_orbital_basis(basis)
-                    || is_all_electron_basis(Program::Orca, basis)
-                    || basis_ecp(basis).is_some()
-            })
-        })
-        .unwrap_or("def2-SVP");
+    let main = orbital_basis(&settings.basis, extra).unwrap_or("def2-SVP");
     let no_ecp = input_keywords(&settings.basis)
         .chain(input_keywords(extra))
         .any(|keyword| keyword.eq_ignore_ascii_case("NoECP"));
@@ -383,7 +399,7 @@ fn write_metal_basis(text: &mut String, settings: &Settings, frame: &Frame) -> R
         let element = element_symbol(number);
         let _ = writeln!(text, "  NewGTO {element} \"{basis}\" end");
         if let Some(ecp) = ecp.filter(|ecp| ecp.applies(number)) {
-            let ecp = ecp.name;
+            let ecp = ecp.name_for(Program::Orca);
             let _ = writeln!(text, "  NewECP {element} \"{ecp}\" end");
         } else if main_ecp.is_some_and(|ecp| ecp.applies(number)) {
             let _ = writeln!(text, "  DelECP {element}");
@@ -399,7 +415,7 @@ fn metal_basis_alternative(metals: &[u8]) -> &'static str {
     } else if metals.iter().copied().all(orca_lanl2dz_covers) {
         "Use LANL2DZ."
     } else {
-        "Enter Basis / ECP, or Basis / none"
+        "Choose a basis that covers those elements."
     }
 }
 

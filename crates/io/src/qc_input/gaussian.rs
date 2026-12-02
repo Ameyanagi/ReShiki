@@ -2,8 +2,8 @@
 use std::{borrow::Cow, fmt::Write};
 
 use super::metal_basis::{
-    Ecp, MetalBasis, is_def2_basis, is_metal_basis_element, lanl2dz_covers, past_krypton, symbols,
-    unique_elements,
+    Ecp, MetalBasis, common_basis_coverage, is_def2_basis, is_metal_basis_element, lanl2dz_covers,
+    past_krypton, symbols, unique_elements,
 };
 use super::{
     Dispersion, Error, Frame, Job, Method, Program, Settings, metal_elements, single_line,
@@ -119,7 +119,8 @@ fn mixed_basis(
         _ if is_def2_basis(basis) => def2_covers,
         _ => |_| true,
     };
-    check_coverage(&metals, basis, covers)?;
+    let common_covers = common_basis_coverage(Program::Gaussian, basis);
+    check_coverage(&metals, basis, |z| covers(z) && common_covers(z))?;
     let metal_ecp = selection.resolve_ecp(basis_ecp(basis), Program::Gaussian, &metals)?;
     let main_elements = unique_elements(
         frame
@@ -150,7 +151,7 @@ fn mixed_basis(
             .collect();
         if !elements.is_empty() {
             let elements = symbols(&elements, " ");
-            let ecp = basis_name(ecp.name);
+            let ecp = ecp.name_for(Program::Gaussian);
             let _ = writeln!(text, "{elements} 0\n{ecp}");
             has_ecp = true;
         }

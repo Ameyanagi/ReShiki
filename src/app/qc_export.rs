@@ -13,7 +13,7 @@ use iced::widget::{Space, column, container, rich_text, row, scrollable, span, t
 use iced::{Alignment, Border, Color, Element, Font, Length, Task};
 use reshiki::models3d::Display;
 use reshiki::qc_input::{
-    self, Geometry, Job, Output, Program, Settings, Solvation, Solvent, Template,
+    self, Geometry, Job, Output, Program, SAME_AS_MAIN, Settings, Solvation, Solvent, Template,
 };
 use reshiki::qcdata::{Frame, FrameHash};
 use std::borrow::Cow;
@@ -28,7 +28,6 @@ const ERROR: Color = Color::from_rgb8(185, 28, 28);
 const METHOD: &str = "qc-export-method";
 const BASIS: &str = "qc-export-basis";
 const METAL_BASIS: &str = "qc-export-metal-basis";
-const SAME_AS_MAIN: &str = "Same as main";
 const GAUSSIAN_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "SDD", "LANL2DZ", "def2-TZVP"];
 const ORCA_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "LANL2DZ", "def2-TZVP", "LANL2TZ(f)"];
 const METHOD_PRESETS: [(&str, bool); 10] = [
@@ -469,6 +468,8 @@ impl Dialog {
             },
             metal_basis: if self.metal_basis_note().is_some() {
                 String::new()
+            } else if self.metal_basis.trim().is_empty() {
+                SAME_AS_MAIN.into()
             } else {
                 self.metal_basis.clone()
             },
