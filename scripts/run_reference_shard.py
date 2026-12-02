@@ -98,6 +98,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "file_size"): 0,
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
+    ("reshiki-qcdata", "uv_vis"): 0,
 }
 
 
