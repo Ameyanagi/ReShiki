@@ -75,13 +75,7 @@ fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
     assert!(super::super::super::view::presentation(&result.result, Some(&session)).reliable());
 }
 
-#[test]
-fn stereo_distinguishes_a_rotamer_when_both_endpoint_graphs_are_the_same() {
-    let (launch, mut done) = completion();
-    let template = Frame {
-        numbers: vec![6, 9, 17, 35, 53],
-        ..(*launch.frame).clone()
-    };
+fn tetrahedral_enantiomers() -> [ts::Minimum; 2] {
     let a = ts::Minimum {
         positions: bohr(&[
             [0., 0., 0.],
@@ -96,6 +90,17 @@ fn stereo_distinguishes_a_rotamer_when_both_endpoint_graphs_are_the_same() {
     for xyz in b.positions.as_chunks_mut::<3>().0 {
         xyz[0] *= -1.;
     }
+    [a, b]
+}
+
+#[test]
+fn stereo_distinguishes_a_rotamer_when_both_endpoint_graphs_are_the_same() {
+    let (launch, mut done) = completion();
+    let template = Frame {
+        numbers: vec![6, 9, 17, 35, 53],
+        ..(*launch.frame).clone()
+    };
+    let [a, b] = tetrahedral_enantiomers();
     done.report.reactant = a.clone();
     done.report.product = b.clone();
     done.report.connects = false;
@@ -510,4 +515,90 @@ fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_ar
         found.attempts[1].report.reactant.positions,
         observed.positions
     );
+}
+
+#[test]
+fn one_stereo_unassigned_drawing_keeps_both_measured_enantiomers_and_their_connection() {
+    use crate::app::xtb::ts::scheme::run::{Drawings, References};
+    use reshiki::document::{Document, Point};
+
+    let mut doc = Document::default();
+    let carbon = doc.add_atom("C", Point::default());
+    for (symbol, x, y) in [
+        ("F", 42., 0.),
+        ("Cl", 0., 42.),
+        ("Br", -42., 0.),
+        ("I", 0., -42.),
+    ] {
+        let atom = doc.add_atom(symbol, Point::new(x, y));
+        doc.add_bond(carbon, atom, 1, "plain");
+    }
+    let drawings = Drawings::new(&doc);
+    let (launch, done) = completion();
+    let frame = Frame {
+        numbers: vec![6, 9, 17, 35, 53],
+        ..(*launch.frame).clone()
+    };
+    let [first, mirror] = tetrahedral_enantiomers();
+    let refs = References::new(&drawings);
+    let label = refs.identify(&frame, &first).unwrap();
+    assert_eq!(refs.identify(&frame, &mirror), Some(label));
+
+    for first_is_reactant in [false, true] {
+        let mut initial = done.report.clone();
+        initial.reactant = first.clone();
+        initial.product = mirror.clone();
+        if !first_is_reactant {
+            initial.reactant.positions[3] += 20.; // Dissociate F from the reactant.
+        }
+        initial.product.positions[12] += 20.; // Dissociate I from the product.
+        initial.ts = ts::Minimum {
+            energy: -4.,
+            ..first.clone()
+        };
+        initial.path = vec![
+            initial.reactant.clone(),
+            initial.ts.clone(),
+            initial.product.clone(),
+        ];
+        for (branch, end) in initial
+            .irc
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .zip([&first, &mirror])
+        {
+            branch.end = end.clone();
+            branch.path = vec![end.clone()];
+            branch.reached = ts::Reached::Other;
+        }
+        assert!(follows_single_irc(&frame, &mut initial));
+        let mut engine = TestEngine {
+            report: initial.clone(),
+            frame: &frame,
+            references: References::new(&drawings),
+        };
+        let found = discovery::discover(
+            &frame.numbers,
+            (initial, ()),
+            &discovery::Options {
+                accept_endpoint_conformers: true,
+                max_searches: 1,
+                ..Default::default()
+            },
+            &mut engine,
+        )
+        .unwrap();
+        let (a, b) = if first_is_reactant { (0, 2) } else { (2, 3) };
+        assert_eq!(found.minima.len(), b + 1);
+        assert_eq!(found.minima[a], first);
+        assert_eq!(found.minima[b], mirror);
+        assert_eq!(found.drawn.get(&b), Some(&label));
+        if !first_is_reactant {
+            assert_eq!(found.drawn.get(&a), Some(&label));
+        }
+        assert_eq!(found.edges.len(), 1);
+        let edge = &found.edges[0];
+        assert!([(a, b), (b, a)].contains(&(edge.reactant, edge.product)));
+    }
 }

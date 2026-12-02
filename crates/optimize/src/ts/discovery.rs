@@ -14,7 +14,7 @@ use crate::{
 /// Independent limits for the complete discovery, including the initial search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
-    /// Accept the IRC endpoint classification for conformers in a drawn reaction.
+    /// Accept the IRC classification of conformers at the two original endpoints.
     pub accept_endpoint_conformers: bool,
     pub max_searches: usize,
     pub max_minima: usize,
@@ -123,7 +123,7 @@ pub struct Report<T> {
     pub error: Option<TsError>,
     /// Stable IDs into this list are used throughout the report.
     pub minima: Vec<Minimum>,
-    /// Route node to the matching species in the caller's drawing.
+    /// Route node to its drawing label. Multiple measured minima can share a label.
     pub drawn: BTreeMap<usize, usize>,
     /// Ordered route, starting at minimum 0 and ending at minimum 1.
     pub order: Vec<usize>,
@@ -614,30 +614,6 @@ impl<T> Planner<'_, T> {
                 canonical = Some(normalized);
             }
         }
-        let resolved = canonical.as_ref().unwrap_or(&minimum);
-        let label = backend.drawn_species(resolved);
-        if self.options.accept_endpoint_conformers
-            && let Some(label) = label
-        {
-            for (id, end) in self.result.minima.iter().take(2).enumerate() {
-                if same_graph(self.numbers, resolved, end)
-                    && backend.drawn_species(end) == Some(label)
-                {
-                    return Some(id);
-                }
-            }
-        }
-        let known = label.and_then(|label| {
-            self.result
-                .drawn
-                .iter()
-                .find_map(|(&node, &drawn)| (drawn == label).then_some(node))
-        });
-        if let Some(node) = known
-            && same_graph(self.numbers, resolved, &self.result.minima[node])
-        {
-            return Some(node);
-        }
         if self.result.minima.len() >= self.options.max_minima {
             self.result
                 .diagnostics
@@ -645,10 +621,13 @@ impl<T> Planner<'_, T> {
             return None;
         }
         let id = self.result.minima.len();
-        // Keep an independently verified minimum reached with a different
-        // atom correspondence. Its edges belong to this mapping.
-        if known.is_none()
-            && let Some(label) = label
+        let resolved = canonical.as_ref().unwrap_or(&minimum);
+        // A drawing with unspecified stereo can label multiple minima in the
+        // same atom correspondence. Other correspondences remain unlabelled.
+        if let Some(label) = backend.drawn_species(resolved)
+            && self.result.drawn.iter().all(|(&node, &other)| {
+                other != label || same_graph(self.numbers, resolved, &self.result.minima[node])
+            })
         {
             self.result.drawn.insert(id, label);
         }
@@ -688,6 +667,12 @@ impl<T> Planner<'_, T> {
                 break;
             }
         }
+        let accept_conformers = self.options.accept_endpoint_conformers;
+        let original_endpoint = |reached| match reached {
+            Reached::Reactant if accept_conformers && reactant < 2 => Some(reactant),
+            Reached::Product if accept_conformers && product < 2 => Some(product),
+            _ => None,
+        };
         let mut branch_ids = None;
         let mut reason = if !report.saddle_converged {
             "The transition-state optimization did not converge".to_string()
@@ -707,14 +692,8 @@ impl<T> Planner<'_, T> {
                 .all(|b| b.path.first().is_some_and(|p| p.energy < report.ts.energy))
             {
                 let [first, second] = branches.each_ref().map(|branch| {
-                    if self.options.accept_endpoint_conformers {
-                        match branch.reached {
-                            Reached::Reactant => return Some(reactant),
-                            Reached::Product => return Some(product),
-                            Reached::Other => {}
-                        }
-                    }
-                    self.minimum(&branch.end, None, backend)
+                    original_endpoint(branch.reached)
+                        .or_else(|| self.minimum(&branch.end, None, backend))
                 });
                 for id in [first, second].into_iter().flatten() {
                     insertions.push((id, progress(&report.path, &self.result.minima[id])));
@@ -794,11 +773,7 @@ impl<T> Planner<'_, T> {
                         // Registry geometries can come from a different segment.
                         // A rotamer is the same structure for a single arrow. Its
                         // measured IRC end and energy remain part of the trace.
-                        let classified = self.options.accept_endpoint_conformers
-                            && branch.reached != Reached::Other;
-                        let labelled_conformer = self.result.drawn.contains_key(&id)
-                            && !same_minimum(self.numbers, minimum, &branch.end);
-                        if !classified && !labelled_conformer {
+                        if original_endpoint(branch.reached) != Some(id) {
                             branch.end = Minimum {
                                 positions: mapping::superpose(
                                     &branch.end.positions,

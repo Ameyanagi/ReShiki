@@ -1283,6 +1283,53 @@ fn a_second_correspondence_to_the_same_label_keeps_its_own_unlabelled_minimum() 
 }
 
 #[test]
+fn a_followup_irc_must_verify_a_previously_discovered_intermediate() {
+    let [start, first, second, end] = [
+        point(4., 0.),
+        point(1., -1.),
+        point(1.2, -1.),
+        point(7., -2.),
+    ];
+    let mut initial = connected(&start, &end);
+    initial.irc.as_mut().unwrap()[1].end = first.clone();
+    let mut followup = connected(&first, &end);
+    let branch = &mut followup.irc.as_mut().unwrap()[0];
+    branch.end = second.clone();
+    branch.path = vec![second.clone()];
+    // This end matches the local reactant's bond graph, but reaches a different minimum.
+    branch.reached = Reached::Reactant;
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&first), coordinate(&second)]],
+        reports: [followup].into(),
+        ..Default::default()
+    };
+    let found = discover(
+        &NUMBERS,
+        (initial, 0),
+        &Options {
+            accept_endpoint_conformers: true,
+            max_searches: 2,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(found.order, [0, 2, 3, 1]);
+    assert_eq!(found.minima[2..], [first, second]);
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0), (3, 0)]));
+    assert_eq!(
+        found
+            .edges
+            .iter()
+            .map(|e| (e.reactant, e.product))
+            .collect::<Vec<_>>(),
+        [(0, 2), (3, 1)]
+    );
+    assert_eq!(found.gaps.len(), 1);
+    assert_eq!((found.gaps[0].reactant, found.gaps[0].product), (2, 3));
+}
+
+#[test]
 fn the_next_search_prefers_a_gap_between_identified_drawn_species() {
     let [a, unnamed, named, b] = [point(0., 0.), point(1., -1.), point(2., -2.), point(4., 0.)];
     let initial = candidate(
