@@ -17,6 +17,7 @@ use std::sync::Arc;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod evidence;
 pub(crate) mod figure;
+mod localized;
 pub(in crate::app::xtb) mod surfaces;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -47,6 +48,14 @@ pub(crate) enum Action {
     Settle,
     /// A path orbital's meshes finished building, or could not be built.
     Surface(String, Result<surfaces::Built, String>),
+    /// Show the localized orbitals instead of the canonical diagram.
+    Localized(bool),
+    /// Select a ranked localized track, or clear the selection.
+    SelectLocalized(Option<usize>),
+    /// List the localized tracks that change little.
+    MoreLocalized(bool),
+    /// Draw the candidate curly arrows on the reactant.
+    PlaceArrows,
     /// The reactant, TS and product thumbnail scenes are ready.
     Pictures(Result<surfaces::Pictures, String>),
 }
@@ -57,22 +66,38 @@ fn send(action: Action) -> Message {
     )))
 }
 
-/// What the Path tab shows for one path's diagram. A different path starts fresh.
+/// What the Path tab shows for one path's diagram. A different path starts
+/// fresh except for the Canonical | Localized choice.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct View {
     cache: reshiki::qcdata::walsh::OrbitalCache,
     pub(super) range: Option<(f64, f64)>,
     pub(super) selected: Option<usize>,
     pub(super) pinned: Option<usize>,
+    pub(super) localized: bool,
+    /// The selected localized track, by rank.
+    pub(super) ibo: Option<usize>,
+    pub(super) more: bool,
 }
 
 impl View {
+    /// The orbital on the 3D path animation.
+    pub(super) fn shown(&self) -> Option<surfaces::Orbital> {
+        if self.localized {
+            self.ibo.map(surfaces::Orbital::Localized)
+        } else {
+            self.selected.map(surfaces::Orbital::Canonical)
+        }
+    }
+
     fn of(&self, path: &IrcPath) -> Self {
         if self.cache.shares(&path.orbitals) {
             self.clone()
         } else {
+            // The Canonical | Localized choice carries over to the next path.
             Self {
                 cache: path.orbitals.clone(),
+                localized: self.localized,
                 ..Self::default()
             }
         }
@@ -321,6 +346,14 @@ fn bond_name(label: &OrbitalLabel) -> String {
     } else {
         label.name.clone()
     }
+}
+
+/// Every palette color, so a theme of the same darkness still redraws a cache.
+fn palette_key(theme: &Theme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    format!("{:?}", theme.palette()).hash(&mut hash);
+    hash.finish()
 }
 
 /// Plot area and energy window, shared by drawing and picking.
@@ -582,12 +615,7 @@ impl Chart {
             selected: self.selected,
             pinned: self.pinned,
             size: [size.width.to_bits(), size.height.to_bits()],
-            palette: {
-                use std::hash::{Hash, Hasher};
-                let mut hash = std::hash::DefaultHasher::new();
-                format!("{:?}", theme.palette()).hash(&mut hash);
-                hash.finish()
-            },
+            palette: palette_key(theme),
             stale: self.stale,
         }
     }
@@ -1005,6 +1033,15 @@ impl App {
                 }
             }
             Action::Unpin => view.pinned = None,
+            Action::Localized(on) => view.localized = on,
+            Action::SelectLocalized(rank) => {
+                view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
+            }
+            Action::MoreLocalized(more) => view.more = more,
+            Action::PlaceArrows => {
+                self.xtb_place_curly_arrows(attachment, &plot);
+                return crate::app::focus_drawing();
+            }
             Action::Place => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 self.xtb_place_orbital_diagram(&result, attachment, &plot, &view);
@@ -1069,13 +1106,48 @@ impl App {
                 .on_press_maybe(interactive.then(|| send(action)))
         };
         let mut title = String::from("Orbitals");
-        if chart.plot.unrestricted() {
+        if chart.plot.unrestricted() && !view.localized {
             title.push_str(" (α)");
         }
+        let mode = |id: &'static str, name: &'static str, label: &'static str, on: bool| {
+            let active = view.localized == on;
+            accessible_command(id, name, label)
+                .padding([2, 6])
+                .checked(active)
+                .style(crate::app::workspace::control(active))
+                .on_press(send(Action::Localized(on)))
+        };
         // Two short rows fit the 320 pt inspector.
+        let switch = row![
+            text(title).size(12).width(Length::Fill),
+            mode(
+                "xtb-orbitals-canonical",
+                "Show canonical orbitals",
+                "Canonical",
+                false
+            ),
+            mode(
+                "xtb-orbitals-localized",
+                "Show localized orbitals",
+                "Localized",
+                true
+            ),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
+        if view.localized {
+            return Some(
+                column![
+                    switch,
+                    self.xtb_localized_orbitals(&chart, &view, result, interactive)
+                ]
+                .spacing(4)
+                .into(),
+            );
+        }
         let header = column![
+            switch,
             row![
-                text(title).size(12).width(Length::Fill),
                 accessible_command(
                     "xtb-orbitals-frontier",
                     "Zoom to HOMO−4 … LUMO+4",
@@ -1085,10 +1157,6 @@ impl App {
                 .checked(frontier)
                 .style(crate::app::workspace::control(frontier))
                 .on_press(send(Action::Frontier)),
-            ]
-            .spacing(4)
-            .align_y(iced::Alignment::Center),
-            row![
                 command(
                     "xtb-orbitals-place",
                     "Place the orbital diagram in the drawing",
@@ -1116,7 +1184,7 @@ impl App {
         let mut thumbnails = view.selected.and_then(|track| {
             self.tab.xtb.path_surfaces.thumbnails(
                 &chart.plot.diagram,
-                track,
+                surfaces::Orbital::Canonical(track),
                 self.tab.xtb.orbitals.appearance().0,
             )
         });

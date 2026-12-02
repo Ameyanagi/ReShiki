@@ -1,0 +1,504 @@
+//! Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
+//! Each changing track has a sparkline on the shared path axis; the selected
+//! one is shown in 3D.
+use super::{Action, Axes, Chart, Plot, View, send, surfaces};
+use crate::app::workspace::{accessible_command, control, muted_text};
+use crate::app::xtb::tone::{Tone, line};
+use crate::app::{App, Message};
+use iced::widget::canvas::{self, Path, Stroke};
+use iced::widget::{column, text};
+use iced::{Element, Length, Point, Rectangle, Renderer, Theme, mouse};
+use reshiki::arrow_anchors::{self, Pick};
+use reshiki::arrows::{ArrowStyle, Preset};
+use reshiki::document::Document;
+use reshiki::qcdata::walsh::{IboCharacter, IboKind, IboStatus, IboTrack, WalshDiagram};
+use reshiki::qcdata::{CalcResult, Spin};
+use std::sync::Arc;
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+mod tests;
+
+pub(super) const NOTE: &str = "IBO-style localized xTB orbitals (Pipek–Mezey on Löwdin populations of the xTB valence basis). Values are xTB-specific.";
+const CAPTION: &str = "Ranked by the largest change in this orbital’s atomic population.";
+/// Rows listed before "Show more".
+const TOP: usize = 5;
+/// Smaller changes, in e, stay collapsed.
+const LISTED_CHANGE: f32 = 0.1;
+const SPARK_HEIGHT: f32 = 16.;
+
+/// "π C1=C2 → σ C1–C6 · 0.95 e".
+pub(super) fn label(track: &IboTrack) -> String {
+    let name = |c: Option<&reshiki::qcdata::walsh::IboChange>| {
+        c.map_or_else(String::new, |c| c.character.name.clone())
+    };
+    let (first, last) = (name(track.changes.first()), name(track.changes.last()));
+    let mut label = if first == last {
+        first
+    } else {
+        format!("{first} → {last}")
+    };
+    match track.spin {
+        Some(Spin::Alpha) => label.push_str(" (α)"),
+        Some(Spin::Beta) => label.push_str(" (β)"),
+        None => {}
+    }
+    format!("{label} · {:.2} e", track.transferred_charge)
+}
+
+/// Tracks listed before "Show more": the top few that change by at least 0.1 e.
+pub(super) fn listed(diagram: &WalshDiagram) -> usize {
+    diagram
+        .ibos
+        .iter()
+        .take(TOP)
+        .take_while(|t| t.transferred_charge >= LISTED_CHANGE)
+        .count()
+}
+
+/// The calculation's zero-based IRC frames, numbered as the scrubber shows them.
+pub(super) fn plain(warning: &str) -> String {
+    let warning = warning
+        .replace("IBOs unavailable", "Localized orbitals unavailable")
+        .replace("IBO-style localization", "Localization");
+    let mut out = String::with_capacity(warning.len());
+    let mut rest = warning.as_str();
+    while let Some(at) = rest.find("frame ") {
+        let (head, tail) = rest.split_at(at + "frame ".len());
+        out.push_str(head);
+        let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (number, after) = tail.split_at(digits);
+        match number.parse::<usize>() {
+            Ok(n) => out.push_str(&(n + 1).to_string()),
+            Err(_) => out.push_str(number),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One track's population change along the path, drawn on the diagram's x axis.
+pub(super) struct Spark {
+    pub diagram: Arc<WalshDiagram>,
+    pub rank: usize,
+    pub span: (f64, f64),
+    /// The change, in e, at full height; shared by the whole list.
+    pub scale: f32,
+    /// Coordinate of the frame shown by the path scrubber.
+    pub cursor: Option<f64>,
+    pub selected: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SparkState {
+    cache: canvas::Cache,
+    key: std::cell::Cell<Option<SparkKey>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SparkKey {
+    diagram: usize,
+    rank: usize,
+    size: [u32; 2],
+    scale: u32,
+    selected: bool,
+    palette: u64,
+}
+
+impl Spark {
+    /// Each sample's coordinate and its change from the first sample's populations, in e.
+    pub(super) fn values(&self) -> Vec<(f64, f32)> {
+        let d = &self.diagram;
+        let Some(track) = d.ibos.get(self.rank) else {
+            return vec![];
+        };
+        let atoms = track.charges.len().checked_div(d.frames.len()).unwrap_or(0);
+        let Some(first) = track.charges.get(..atoms).filter(|_| atoms > 0) else {
+            return vec![];
+        };
+        d.frames
+            .iter()
+            .zip(track.charges.chunks_exact(atoms))
+            .map(|(frame, charges)| {
+                let change = first.iter().zip(charges).map(|(a, b)| (a - b).abs());
+                (frame.coordinate, 0.5 * change.sum::<f32>())
+            })
+            .collect()
+    }
+}
+
+impl canvas::Program<Message> for Spark {
+    type State = SparkState;
+
+    fn draw(
+        &self,
+        state: &SparkState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let size = bounds.size();
+        let axes = Axes::new(size, self.span, (0., 1.));
+        let key = SparkKey {
+            diagram: Arc::as_ptr(&self.diagram) as usize,
+            rank: self.rank,
+            size: [size.width.to_bits(), size.height.to_bits()],
+            scale: self.scale.to_bits(),
+            selected: self.selected,
+            palette: super::palette_key(theme),
+        };
+        if state.key.get() != Some(key) {
+            state.cache.clear();
+            state.key.set(Some(key));
+        }
+        let muted = crate::appearance::muted(theme);
+        let fixed = state.cache.draw(renderer, size, |frame| {
+            let bottom = size.height - 2.;
+            let height = (size.height - 4.).max(1.);
+            frame.stroke(
+                &Path::line(
+                    Point::new(axes.x(self.span.0), bottom),
+                    Point::new(axes.x(self.span.1), bottom),
+                ),
+                Stroke::default()
+                    .with_width(1.)
+                    .with_color(muted.scale_alpha(0.5)),
+            );
+            let values = self.values();
+            if values.len() < 2 {
+                return;
+            }
+            let line = Path::new(|p| {
+                for (i, &(coordinate, change)) in values.iter().enumerate() {
+                    let at = Point::new(
+                        axes.x(coordinate),
+                        bottom - (change / self.scale).clamp(0., 1.) * height,
+                    );
+                    if i == 0 {
+                        p.move_to(at);
+                    } else {
+                        p.line_to(at);
+                    }
+                }
+            });
+            let color = if self.selected {
+                theme.palette().primary
+            } else {
+                theme.palette().text.scale_alpha(0.7)
+            };
+            frame.stroke(
+                &line,
+                Stroke::default()
+                    .with_width(if self.selected { 2. } else { 1.4 })
+                    .with_color(color),
+            );
+        });
+        let Some(cursor) = self.cursor else {
+            return vec![fixed];
+        };
+        let mut overlay = canvas::Frame::new(renderer, size);
+        let x = axes.x(cursor);
+        overlay.stroke(
+            &Path::line(Point::new(x, 0.), Point::new(x, size.height)),
+            Stroke::default().with_width(1.).with_color(muted),
+        );
+        vec![fixed, overlay.into_geometry()]
+    }
+}
+
+/// "Becomes σ C1–C6 at frame 65." with one-based frames, as on the scrubber.
+fn changes_text(track: &IboTrack) -> Option<String> {
+    let later: Vec<_> = track
+        .changes
+        .iter()
+        .skip(1)
+        .map(|c| format!("{} at frame {}", c.character.name, c.frame + 1))
+        .collect();
+    (!later.is_empty()).then(|| format!("Becomes {}.", later.join(", then ")))
+}
+
+impl App {
+    /// The Localized view of the Path tab's orbital section.
+    pub(super) fn xtb_localized_orbitals(
+        &self,
+        chart: &Chart,
+        view: &View,
+        result: &Arc<CalcResult>,
+        interactive: bool,
+    ) -> Element<'static, Message> {
+        let d = &chart.plot.diagram;
+        let small = |s: String| text(s).size(11).style(muted_text);
+        let mut section = column![small(NOTE.into())].spacing(4);
+        match d.ibo_status() {
+            IboStatus::NotRun => {
+                section = section.push(text("Not computed for this path yet.").size(12));
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if super::irc::saved(result)
+                    .is_some_and(|path| !self.tab.xtb.walsh.busy(&path.orbitals))
+                {
+                    section = section.push(
+                        accessible_command(
+                            "xtb-ibo-compute",
+                            "Compute localized path orbitals",
+                            "Compute",
+                        )
+                        .padding([2, 6])
+                        .on_press_maybe(interactive.then(|| {
+                            Message::Xtb(crate::app::xtb::Action::Ts(super::super::Action::Walsh(
+                                super::super::walsh::Action::Compute(result.clone()),
+                            )))
+                        })),
+                    );
+                }
+                #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+                let _ = result;
+                return section.into();
+            }
+            IboStatus::Unavailable => {
+                if let Some(warning) = &d.ibo_warning {
+                    section = section.push(line(plain(warning), Tone::Warning));
+                }
+                return section.into();
+            }
+            IboStatus::Complete => {}
+        }
+        if let Some(warning) = &d.ibo_warning {
+            section = section.push(line(plain(warning), Tone::Warning));
+        }
+        if d.ibos.is_empty() {
+            return section
+                .push(text("No occupied orbitals to localize.").size(12))
+                .into();
+        }
+        let arrows = (0..d.ibos.len())
+            .filter(|&r| d.curly_arrow(r).is_some())
+            .count();
+        section = section.push(
+            accessible_command(
+                "xtb-ibo-arrows",
+                "Draw candidate curly arrows from the orbital tracks on the reactant",
+                "Place curly arrows",
+            )
+            .padding([2, 6])
+            .style(control(false))
+            .on_press_maybe((interactive && arrows > 0).then(|| send(Action::PlaceArrows))),
+        );
+        section = section.push(small(CAPTION.into()));
+        let listed = listed(d);
+        let shown = if view.more { d.ibos.len() } else { listed };
+        if shown == 0 {
+            section = section.push(text("No orbital changes by 0.1 e or more.").size(12));
+        }
+        // Rows share one scale so their heights compare.
+        let scale = d
+            .ibos
+            .first()
+            .map_or(LISTED_CHANGE, |t| t.transferred_charge.max(LISTED_CHANGE));
+        for (rank, track) in d.ibos.iter().enumerate().take(shown) {
+            let selected = view.ibo == Some(rank);
+            let spark = iced::widget::Canvas::new(Spark {
+                diagram: d.clone(),
+                rank,
+                span: chart.plot.span,
+                scale,
+                cursor: chart.cursor,
+                selected,
+            })
+            .width(Length::Fill)
+            .height(SPARK_HEIGHT);
+            let name = label(track);
+            section = section.push(
+                reshiki::accessibility::button(
+                    format!("xtb-ibo-{rank}"),
+                    name.clone(),
+                    // Only the text is inset: the sparkline keeps the shared path axis.
+                    column![
+                        iced::widget::container(text(name).size(12)).padding([0, 4]),
+                        spark
+                    ]
+                    .spacing(1),
+                )
+                .padding([3, 0])
+                .width(Length::Fill)
+                .checked(selected)
+                .style(control(selected))
+                .on_press_maybe(
+                    interactive.then(|| send(Action::SelectLocalized((!selected).then_some(rank)))),
+                ),
+            );
+            if !selected {
+                continue;
+            }
+            if let Some(changes) = changes_text(track) {
+                section = section.push(small(changes));
+            }
+            if !d.has_coefficients() {
+                section = section.push(small(
+                    "No 3D data in this light save. Compute path orbitals again to see it.".into(),
+                ));
+            } else if let Some(thumbnails) = self.tab.xtb.path_surfaces.thumbnails(
+                d,
+                surfaces::Orbital::Localized(rank),
+                self.tab.xtb.orbitals.appearance().0,
+            ) {
+                let ends = chart.plot.ends;
+                section = section.push(reshiki::accessibility::image(
+                    "xtb-ibo-thumbnails",
+                    "The selected localized orbital at the reactant, transition state and product",
+                    iced::widget::Canvas::new(surfaces::Strip {
+                        thumbnails,
+                        labels: [ends[0], "TS‡", ends[1]],
+                    })
+                    .width(Length::Fill)
+                    .height(78),
+                ));
+            }
+        }
+        if d.ibos.len() > listed {
+            let (label, name) = if view.more {
+                ("Show fewer".to_owned(), "Hide the small changes".to_owned())
+            } else {
+                (
+                    format!("Show {} more", d.ibos.len() - listed),
+                    "List the orbitals that change less".to_owned(),
+                )
+            };
+            section = section.push(
+                accessible_command("xtb-ibo-more", name, label)
+                    .padding([2, 6])
+                    .on_press(send(Action::MoreLocalized(!view.more))),
+            );
+        }
+        if view.ibo.is_none() {
+            section = section.push(small("Click an orbital to see it on the 3D path.".into()));
+        }
+        section.into()
+    }
+}
+
+/// The drawn source and destination of one candidate arrow. A bond that does not
+/// exist yet is pointed at through its new partner atom, as drawn by hand.
+fn picks(
+    doc: &Document,
+    drawn: &[Option<u64>],
+    from: &IboCharacter,
+    to: &IboCharacter,
+) -> Result<(Pick, Pick), String> {
+    let atoms = |c: &IboCharacter| -> Result<Vec<u64>, String> {
+        c.atoms
+            .iter()
+            .map(|&i| {
+                drawn
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .filter(|&id| doc.atom(id).is_some())
+                    .ok_or_else(|| format!("atom {} is not drawn", i + 1))
+            })
+            .collect()
+    };
+    let bond = |a: u64, b: u64| {
+        doc.bond_between(a, b).map(|_| Pick::Bond {
+            a: a.min(b),
+            b: a.max(b),
+            fraction: 0.5,
+        })
+    };
+    let start = atoms(from)?;
+    let source = match (from.kind, start.as_slice()) {
+        (IboKind::LonePair, &[a]) => Pick::Atom(a),
+        (IboKind::Sigma | IboKind::Pi, &[a, b]) => {
+            bond(a, b).ok_or_else(|| format!("{} is not a drawn bond", from.name))?
+        }
+        _ => return Err(format!("{} is spread over several atoms", from.name)),
+    };
+    let target = match (to.kind, atoms(to)?.as_slice()) {
+        (IboKind::LonePair, &[a]) => Pick::Atom(a),
+        (IboKind::Sigma | IboKind::Pi, &[a, b]) => match bond(a, b) {
+            Some(pick) => pick,
+            None if start.contains(&a) && !start.contains(&b) => Pick::Atom(b),
+            None if start.contains(&b) && !start.contains(&a) => Pick::Atom(a),
+            None => return Err(format!("{} shares no atom with {}", to.name, from.name)),
+        },
+        _ => return Err(format!("{} is spread over several atoms", to.name)),
+    };
+    Ok((source, target))
+}
+
+impl App {
+    /// Draws every candidate arrow that maps to drawn atoms of the reactant as
+    /// editable curly arrows, in one undo step.
+    pub(super) fn xtb_place_curly_arrows(&mut self, attachment: u64, plot: &Plot) {
+        let d = &plot.diagram;
+        let atoms = d
+            .ibos
+            .first()
+            .and_then(|t| t.charges.len().checked_div(d.frames.len()))
+            .unwrap_or(0);
+        let Some(drawn) = self
+            .tab
+            .doc
+            .science
+            .attachment(attachment)
+            .map(|link| link.atoms.clone())
+            .filter(|drawn| drawn.len() == atoms)
+        else {
+            self.xtb_set_palette_status(
+                crate::app::xtb::palette::StatusKind::Palette,
+                "No arrows placed: the path atoms no longer match the drawing",
+                true,
+            );
+            return;
+        };
+        let mut doc = self.tab.doc.clone();
+        let (mut placed, mut skipped) = (vec![], vec![]);
+        for rank in 0..d.ibos.len() {
+            let Some((from, to)) = d.curly_arrow(rank) else {
+                continue;
+            };
+            match picks(&doc, &drawn, from, to).and_then(|(source, target)| {
+                arrow_anchors::create(
+                    &mut doc,
+                    &source,
+                    &target,
+                    Preset::Curved,
+                    ArrowStyle::preset(Preset::Curved),
+                )
+            }) {
+                Ok(id) => placed.push(id),
+                Err(why) => skipped.push(format!("{} → {}: {why}", from.name, to.name)),
+            }
+        }
+        let details = skipped.join("\n");
+        if placed.is_empty() {
+            self.xtb_set_palette_status(
+                crate::app::xtb::palette::StatusKind::Palette,
+                format!("No candidate arrows could be placed\n{details}"),
+                true,
+            );
+            return;
+        }
+        let before = std::mem::replace(&mut self.tab.doc, doc);
+        self.changed(before);
+        if self.error {
+            return;
+        }
+        let n = placed.len();
+        self.set_selection(placed);
+        self.tool = crate::canvas::Tool::Select;
+        let mut status = format!(
+            "Placed {n} candidate arrow{} from the orbital tracks",
+            if n == 1 { "" } else { "s" }
+        );
+        if !skipped.is_empty() {
+            status.push_str(&format!(" · {} skipped", skipped.len()));
+        }
+        status.push_str(" · ⌘Z undoes");
+        if !skipped.is_empty() {
+            status.push('\n');
+            status.push_str(&details);
+        }
+        self.xtb_set_palette_status(crate::app::xtb::palette::StatusKind::Palette, status, false);
+    }
+}

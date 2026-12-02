@@ -1,0 +1,586 @@
+//! The Localized view on the real GFN2-xTB Claisen path: list, selection, 3D key,
+//! warnings, cancel, and candidate curly arrows on the drawn reactant.
+use super::super::tests::{act, app_with_diagram, drive, path_surface};
+use super::*;
+use crate::app::xtb::Action as XtbAction;
+use crate::app::xtb::ts::{Action as TsAction, irc};
+use reshiki::arrow_anchors::Target;
+use reshiki::qcdata::walsh::OrbitalFrame;
+use reshiki::qcdata::{BasisSet, IrcPath};
+use std::sync::LazyLock;
+
+/// The 30 replayed worker spectra of the Claisen IRC, localized as the job does.
+static CLAISEN: LazyLock<WalshDiagram> = LazyLock::new(|| {
+    #[derive(serde::Deserialize)]
+    struct Capture {
+        frames: Vec<OrbitalFrame>,
+        basis: BasisSet,
+        symbols: Vec<String>,
+        xyz: Vec<Vec<[f64; 3]>>,
+    }
+    let raw = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/qcdata/tests/fixtures/ibo-claisen-spectra.json.zlib"
+    ));
+    let json = miniz_oxide::inflate::decompress_to_vec_zlib(raw).unwrap();
+    let mut capture: Capture = serde_json::from_slice(&json).unwrap();
+    let indices: Vec<_> = capture.frames.iter().map(|f| f.path_index).collect();
+    for f in &mut capture.frames {
+        f.basis = Some(capture.basis.clone());
+    }
+    let mut d = WalshDiagram::new(capture.frames);
+    let symbols: Vec<_> = capture.symbols.iter().map(String::as_str).collect();
+    d.localize(
+        |i| Some(capture.xyz[indices.binary_search(&i).ok()?].clone()),
+        &symbols,
+        || false,
+    )
+    .unwrap();
+    d
+});
+
+/// The drawn Claisen reaction whose stored result carries the real IRC and its
+/// localized orbitals. Attachment atoms 1–6 are the drawn C1, C2, O3, C4, C5, C6.
+fn claisen_app() -> (App, Arc<CalcResult>) {
+    let (mut app, _) = app_with_diagram();
+    let stored = &mut app.tab.doc.science.results[0];
+    let search = Arc::make_mut(&mut stored.result)
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    let path: IrcPath = super::super::evidence::claisen();
+    path.orbitals.publish(Arc::new(CLAISEN.clone()));
+    search.irc = Some(path);
+    let result = stored.result.clone();
+    app.drawing_revised(false);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(0))));
+    assert!(Arc::ptr_eq(&app.xtb_orbital_path().unwrap().0, &result));
+    (app, result)
+}
+
+fn view(app: &App, result: &CalcResult) -> View {
+    app.tab.xtb.orbital_diagram.of(irc::saved(result).unwrap())
+}
+
+/// Drawing atom of each one-based Claisen atom number, checked by element.
+fn drawn(app: &App) -> [u64; 6] {
+    let stored = &app.tab.doc.science.results[0];
+    let link = app.tab.doc.science.attachment(stored.attachment).unwrap();
+    std::array::from_fn(|i| {
+        let id = link.atoms[i].unwrap();
+        let element = &app.tab.doc.atom(id).unwrap().element;
+        assert_eq!(element, if i == 2 { "O" } else { "C" }, "atom {}", i + 1);
+        id
+    })
+}
+
+#[test]
+fn the_claisen_list_names_the_three_changing_bonds_first_and_collapses_the_rest() {
+    let d = &*CLAISEN;
+    assert_eq!(listed(d), 5);
+    let labels: Vec<_> = d.ibos.iter().take(5).map(label).collect();
+    assert_eq!(
+        labels,
+        [
+            "π C5=C6 → π C4=C5 · 0.99 e",
+            "π C1=C2 → σ C1–C6 · 0.95 e",
+            "σ O3–C4 → π C2=O3 · 0.81 e",
+            "n O3 · 0.18 e",
+            "σ C2–O3 · 0.11 e",
+        ]
+    );
+    assert_eq!(d.ibos.len() - listed(d), 12);
+    assert_eq!(
+        changes_text(&d.ibos[1]).as_deref(),
+        Some("Becomes delocalized C1–C2–C6 at frame 57, then σ C1–C6 at frame 65.")
+    );
+    // The sparkline starts at zero and ends at the endpoint redistribution.
+    let spark = Spark {
+        diagram: Arc::new(d.clone()),
+        rank: 1,
+        span: (0., 1.),
+        scale: 1.,
+        cursor: None,
+        selected: false,
+    };
+    let values = spark.values();
+    assert_eq!(values.len(), 30);
+    assert_eq!(values[0].1, 0.);
+    assert!((values[29].1 - d.ibos[1].transferred_charge).abs() < 1e-4);
+}
+
+#[test]
+fn switching_to_localized_selects_a_track_on_the_3d_path_and_back_restores_canonical() {
+    let (mut app, result) = claisen_app();
+    assert!(!view(&app, &result).localized);
+    act(&mut app, Action::Localized(true));
+    assert!(view(&app, &result).localized);
+    assert!(
+        app.xtb_orbital_diagram(&result, Some(0), 200., true, false)
+            .is_some()
+    );
+    act(&mut app, Action::SelectLocalized(Some(1)));
+    let v = view(&app, &result);
+    assert_eq!(v.shown(), Some(surfaces::Orbital::Localized(1)));
+    // The 3D path shows this localized orbital's phase-aligned row at the nearest sample.
+    let path = irc::saved(&result).unwrap();
+    let d = path.orbitals.get().unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    let frame = path.orbital_frame(d.frames[0].path_index).unwrap();
+    let key = surfaces::key(&d, surfaces::Orbital::Localized(1), 0, iso, &frame).unwrap();
+    assert_eq!(path_surface(&mut app), Some(key.clone()));
+    assert_ne!(
+        Some(key),
+        surfaces::key(&d, surfaces::Orbital::Localized(0), 0, iso, &frame)
+    );
+    // Out-of-range ranks are ignored; a second click clears the selection.
+    act(&mut app, Action::SelectLocalized(Some(99)));
+    assert_eq!(view(&app, &result).ibo, None);
+    act(&mut app, Action::SelectLocalized(Some(1)));
+    act(&mut app, Action::MoreLocalized(true));
+    assert!(view(&app, &result).more);
+    // Canonical keeps its own selection: none here, so the surface goes.
+    act(&mut app, Action::Localized(false));
+    assert_eq!(view(&app, &result).shown(), None);
+    assert_eq!(path_surface(&mut app), None);
+    act(&mut app, Action::Localized(true));
+    assert_eq!(
+        view(&app, &result).shown(),
+        Some(surfaces::Orbital::Localized(1))
+    );
+    // Another path keeps the Localized choice but none of this path's selection.
+    let mut other = app.tab.xtb.orbital_diagram.clone();
+    other.cache = reshiki::qcdata::walsh::OrbitalCache::default();
+    let fresh = other.of(irc::saved(&result).unwrap());
+    assert!(fresh.localized && fresh.ibo.is_none() && !fresh.more);
+}
+
+#[test]
+fn warnings_use_scrubber_frame_numbers_and_unavailable_paths_show_the_reason() {
+    assert_eq!(
+        plain("IBOs unavailable: fractional occupations at frame 47"),
+        "Localized orbitals unavailable: fractional occupations at frame 48"
+    );
+    assert_eq!(
+        plain(
+            "IBO-style localization depends on path direction at frame 120 (beta spin): fresh endpoint score 3.100000, continued score 3.000000"
+        ),
+        "Localization depends on path direction at frame 121 (beta spin): fresh endpoint score 3.100000, continued score 3.000000"
+    );
+    let (app, result) = claisen_app();
+    let path = irc::saved(&result).unwrap();
+    let mut d = CLAISEN.clone();
+    d.ibos.clear();
+    d.ibo_warning = Some("IBOs unavailable: fractional occupations at frame 47".into());
+    assert_eq!(d.ibo_status(), IboStatus::Unavailable);
+    path.orbitals.publish(Arc::new(d));
+    let mut app = app;
+    act(&mut app, Action::Localized(true));
+    assert!(
+        app.xtb_orbital_diagram(&result, Some(0), 200., true, false)
+            .is_some()
+    );
+}
+
+#[test]
+fn an_older_cache_without_localized_orbitals_can_compute_them_and_cancel() {
+    use crate::app::xtb::ts::walsh::Action as Walsh;
+    let walsh = |app: &mut App, action| {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Walsh(action))));
+    };
+    let (mut app, result) = claisen_app();
+    let cache = irc::saved(&result).unwrap().orbitals.clone();
+    let mut d = CLAISEN.clone();
+    d.ibos.clear();
+    assert_eq!(d.ibo_status(), IboStatus::NotRun);
+    cache.publish(Arc::new(d));
+    assert!(!app.tab.xtb.walsh.busy(&cache));
+    walsh(&mut app, Walsh::Compute(result.clone()));
+    assert!(app.tab.xtb.walsh.busy(&cache), "a NotRun cache reruns");
+    walsh(&mut app, Walsh::Cancel(cache.clone()));
+    // The cancel reaches the worker; its late message publishes nothing.
+    assert_eq!(cache.get().unwrap().ibo_status(), IboStatus::NotRun);
+    // A complete cache with coefficients starts no job.
+    let (mut fresh, result) = claisen_app();
+    walsh(&mut fresh, Walsh::Compute(result));
+    let cache = irc::saved(&fresh.xtb_orbital_path().unwrap().0)
+        .unwrap()
+        .orbitals
+        .clone();
+    assert!(!fresh.tab.xtb.walsh.busy(&cache));
+}
+
+fn arrows(app: &App) -> Vec<(Vec<u64>, Vec<u64>)> {
+    app.tab
+        .doc
+        .arrows
+        .iter()
+        .filter_map(|a| {
+            let ends = |t: &Target| t.atoms().collect::<Vec<_>>();
+            Some((
+                ends(&a.start_anchor.as_ref()?.target),
+                ends(&a.end_anchor.as_ref()?.target),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn place_curly_arrows_draws_the_three_claisen_arrows_on_the_reactant_in_one_undo_step() {
+    let (mut app, result) = claisen_app();
+    let [c1, c2, o3, c4, c5, c6] = drawn(&app);
+    let before = app.tab.doc.arrows.len();
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::PlaceArrows);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(
+        app.status,
+        "Placed 3 candidate arrows from the orbital tracks · ⌘Z undoes"
+    );
+    let sorted = |[a, b]: [u64; 2]| vec![a.min(b), a.max(b)];
+    assert_eq!(
+        arrows(&app),
+        [
+            (sorted([c5, c6]), sorted([c4, c5])),
+            (sorted([c1, c2]), vec![c6]),
+            (sorted([o3, c4]), sorted([c2, o3])),
+        ]
+    );
+    let placed: Vec<_> = app.tab.doc.arrows[before..].iter().map(|a| a.id).collect();
+    assert_eq!(app.tab.selected, placed);
+    assert!(
+        app.tab.doc.arrows[before..]
+            .iter()
+            .all(|a| a.kind == Preset::Curved.kind())
+    );
+    // All three arrows are one edit.
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.arrows.len(), before);
+    let _ = result;
+}
+
+#[tokio::test]
+async fn placing_arrows_returns_focus_to_the_drawing() {
+    use iced::advanced::widget::operation::Focusable;
+    use iced::futures::StreamExt;
+    struct Focus(bool);
+    impl Focusable for Focus {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let (mut app, _) = claisen_app();
+    let task = app.xtb_orbital_diagram_action(Action::PlaceArrows);
+    let mut stream = iced_runtime::task::into_stream(task).expect("focus task");
+    let Some(iced_runtime::Action::Widget(mut operation)) = stream.next().await else {
+        panic!("placing must return focus to the drawing");
+    };
+    let mut list = Focus(true);
+    operation.focusable(None, Rectangle::default(), &mut list);
+    assert!(!list.is_focused());
+    assert_eq!(arrows(&app).len(), 3);
+}
+
+#[test]
+fn arrows_through_undrawn_atoms_are_skipped_and_named() {
+    let (mut app, result) = claisen_app();
+    let [_, c2, o3, c4, _, _] = drawn(&app);
+    let attachment = app.tab.doc.science.results[0].attachment;
+    let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    // C6 hidden from the link: both arrows that touch it are skipped.
+    let link = app
+        .tab
+        .doc
+        .science
+        .attachments
+        .iter_mut()
+        .find(|l| l.id == attachment)
+        .unwrap();
+    link.atoms[5] = None;
+    app.xtb_place_curly_arrows(attachment, &plot);
+    assert!(!app.error);
+    assert_eq!(
+        app.status,
+        "Placed 1 candidate arrow from the orbital tracks · 2 skipped · ⌘Z undoes\n\
+         π C5=C6 → π C4=C5: atom 6 is not drawn\n\
+         π C1=C2 → σ C1–C6: atom 6 is not drawn"
+    );
+    let sorted = |a: u64, b: u64| vec![a.min(b), a.max(b)];
+    assert_eq!(arrows(&app), [(sorted(o3, c4), sorted(c2, o3))]);
+    // A link of a different length cannot be read at all and changes nothing.
+    let doc = app.tab.doc.clone();
+    let link = app
+        .tab
+        .doc
+        .science
+        .attachments
+        .iter_mut()
+        .find(|l| l.id == attachment)
+        .unwrap();
+    link.atoms.pop();
+    let doc_arrows = doc.arrows.len();
+    app.xtb_place_curly_arrows(attachment, &plot);
+    assert!(app.error);
+    assert_eq!(
+        app.status,
+        "No arrows placed: the path atoms no longer match the drawing"
+    );
+    assert_eq!(app.tab.doc.arrows.len(), doc_arrows);
+}
+
+#[test]
+fn scrubbing_the_localized_list_rebuilds_no_sparkline() {
+    let (mut app, result) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::MoreLocalized(true));
+    let frames = irc::saved(&result).unwrap().steps();
+    let mut samples = vec![];
+    for round in 0..3 {
+        for frame in 0..frames {
+            let started = std::time::Instant::now();
+            std::hint::black_box(app.xtb_orbital_diagram(&result, Some(frame), 200., true, false));
+            if round > 0 {
+                samples.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "LOCALIZED_VIEW,17 rows,frames={},median_ms {:.4},p95_ms {:.4}",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[samples.len() * 95 / 100]
+    );
+}
+
+/// The panel at the 320 pt inspector width (288 pt of content), the Claisen
+/// thumbnails, the sparkline draw cost, and the drawing with placed arrows.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter; set RESHIKI_ORBITAL_EVIDENCE_DIR for PNGs"]
+async fn manual_claisen_localized_panel_and_arrows() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    use iced::widget::canvas::Program;
+    use reshiki::models3d::surface::draw;
+    let (mut app, result) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    // Prebuild the three thumbnail meshes of rank 2, as the background builder does.
+    let path = irc::saved(&result).unwrap();
+    let d = path.orbitals.get().unwrap();
+    let plot = Plot::new(path).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    let started = std::time::Instant::now();
+    for k in [0, plot.ts, plot.samples() - 1] {
+        let frame = path.orbital_frame(d.frames[k].path_index).unwrap();
+        let key = surfaces::key(&d, surfaces::Orbital::Localized(1), k, iso, &frame).unwrap();
+        let (row, basis) = surfaces::row(&d, surfaces::Orbital::Localized(1), k).unwrap();
+        let row: Vec<f64> = row.iter().map(|&c| f64::from(c)).collect();
+        let points: Vec<_> = frame
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|x| x as f32))
+            .collect();
+        let meshes = crate::app::xtb::orbitals::compute::meshes(basis, &row, &points, iso).unwrap();
+        draw::register_path(key, meshes.0);
+    }
+    eprintln!("three localized meshes: {:?}", started.elapsed());
+    let task = app.update(send(Action::SelectLocalized(Some(1))));
+    let ready = |app: &App| {
+        app.tab
+            .xtb
+            .path_surfaces
+            .thumbnails(&d, surfaces::Orbital::Localized(1), iso)
+            .is_some()
+    };
+    drive(&mut app, task, ready).await;
+    assert!(ready(&app));
+
+    let width = 288.;
+    let mut view: Element<'_, Message> = iced::widget::container(
+        app.xtb_orbital_diagram(&result, Some(path.ts_index), 200., true, false)
+            .unwrap(),
+    )
+    .width(width)
+    .into();
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tree = Tree::new(view.as_widget());
+    let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, 2000.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+            self.0.push((content.to_owned(), bounds));
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    let find = |name: &str| {
+        texts
+            .0
+            .iter()
+            .find(|(t, _)| t == name)
+            .map(|(_, b)| *b)
+            .unwrap_or_else(|| panic!("{name}: {:?}", texts.0))
+    };
+    let title = find("Orbitals");
+    assert!(title.height < 20., "the title stays on one line: {title:?}");
+    assert!(!title.intersects(&find("Canonical")));
+    assert!((find("Localized").y - title.y).abs() < 6., "one header row");
+    assert!(find("Place curly arrows").height < 20.);
+    for name in [NOTE, CAPTION, "π C1=C2 → σ C1–C6 · 0.95 e", "Show 12 more"] {
+        find(name);
+    }
+    for (text, bounds) in &texts.0 {
+        assert!(bounds.x + bounds.width <= width + 0.5, "{text}: {bounds:?}");
+    }
+
+    // Sparkline draw: the first frame fills the cache; scrubbing only moves the cursor.
+    let spark = |cursor| Spark {
+        diagram: d.clone(),
+        rank: 1,
+        span: plot.span,
+        scale: 1.,
+        cursor: Some(cursor),
+        selected: true,
+    };
+    let state = SparkState::default();
+    let bounds = Rectangle::with_size(iced::Size::new(width, SPARK_HEIGHT));
+    let mut timing = vec![];
+    for cached in [false, true] {
+        let mut samples = vec![];
+        for (i, &c) in path.arc_lengths_sqrt_amu_bohr.iter().enumerate() {
+            if !cached {
+                state.key.set(None);
+            }
+            let started = std::time::Instant::now();
+            std::hint::black_box(spark(c).draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Unavailable,
+            ));
+            if i >= 4 {
+                samples.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        timing.push(format!(
+            "SPARK,cached={cached},frames={},median_ms {:.4},p95_ms {:.4}",
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100]
+        ));
+    }
+    let timing = timing.join("\n");
+    eprintln!("{timing}");
+
+    let Some(dir) = std::env::var_os("RESHIKI_ORBITAL_EVIDENCE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("claisen-localized-timing.txt"), &timing).unwrap();
+    // Settle button states as a live frame does.
+    let viewport = Rectangle::with_size(node.size());
+    view.as_widget_mut().update(
+        &mut tree,
+        &iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        )),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut iced::advanced::Shell::new(&mut vec![]),
+        &viewport,
+    );
+    let size = node.size();
+    renderer.reset(Rectangle::with_size(size));
+    view.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(size),
+    );
+    let physical = iced::Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+    let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+    image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+        .unwrap()
+        .save(dir.join("claisen-localized.png"))
+        .unwrap();
+    drop(view);
+
+    // The reactant as chemists draw it for a [3,3] shift: a hexagon open at C1···C6.
+    let atoms = drawn(&app);
+    let length = app.tab.doc.drawing_style.bond_length_world;
+    let center = app.tab.doc.atom(atoms[0]).unwrap().position;
+    for (k, &id) in atoms.iter().enumerate() {
+        let angle = (30. + 60. * k as f32).to_radians();
+        app.tab.doc.atom_mut(id).unwrap().position = reshiki::document::Point::new(
+            center.x + length * angle.cos(),
+            center.y - length * angle.sin(),
+        );
+    }
+    act(&mut app, Action::PlaceArrows);
+    assert_eq!(arrows(&app).len(), 3, "{}", app.status);
+    let source = &app.tab.doc;
+    let doc = reshiki::document::Document {
+        drawing_style: source.drawing_style.clone(),
+        atoms: source
+            .atoms
+            .iter()
+            .filter(|a| atoms.contains(&a.id))
+            .cloned()
+            .collect(),
+        bonds: source
+            .bonds
+            .iter()
+            .filter(|b| atoms.contains(&b.a) && atoms.contains(&b.b))
+            .cloned()
+            .collect(),
+        arrows: source
+            .arrows
+            .iter()
+            .filter(|a| a.start_anchor.is_some())
+            .cloned()
+            .collect(),
+        ..Default::default()
+    };
+    let png = reshiki::export::publication(
+        &app.engine,
+        doc,
+        "png",
+        false,
+        false,
+        reshiki::export::Background::Canvas,
+        300,
+        reshiki::export::FILE_PIXELS,
+    )
+    .await
+    .unwrap();
+    std::fs::write(dir.join("claisen-arrows.png"), png.bytes).unwrap();
+}
