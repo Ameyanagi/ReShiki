@@ -274,3 +274,36 @@ fn turned_cell_caption_outlines_clip_the_same_glyph_layout_without_changing_ordi
     assert_eq!(scene::selection_bounds(&doc, &[1]), Some(source.bounds()));
     assert_eq!(doc.annotations[0], source);
 }
+
+#[test]
+fn selection_halo_uses_atom_centers_when_only_the_offset_rail_is_visible() {
+    use reshiki::scene::{self, Primitive};
+
+    reshiki::style::add_font(
+        include_bytes!("../../../crates/model/fonts/LiberationSans-Regular.ttf").to_vec(),
+    )
+    .unwrap();
+    let mut doc = Document::default();
+    doc.drawing_style.font_family = "Liberation Sans".into();
+    // Match the 45-degree crowded N=N in the scene regression.
+    let component = doc.drawing_style.bond_length_world * 0.75 * std::f32::consts::FRAC_1_SQRT_2;
+    let first = World::default();
+    let last = World::new(component, component);
+    let a = doc.add_atom("N", first);
+    let b = doc.add_atom("N", last);
+    doc.add_bond(a, b, 2, "plain");
+    doc.bonds[0].double_position = reshiki::bonds::DoublePosition::Right;
+
+    let rails: Vec<_> = scene::primitives(&doc)
+        .into_iter()
+        .filter_map(|part| match part {
+            Primitive::Line(start, end, _) => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    let [(start, end)] = rails.as_slice() else {
+        panic!("Expected only the offset stroke, got {rails:?}");
+    };
+    assert!(start.y > start.x && end.y > end.x);
+    assert_eq!(Markers::new(&doc, &[a, b]).bonds, [(first, last)]);
+}
