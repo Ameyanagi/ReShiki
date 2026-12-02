@@ -1,8 +1,8 @@
 //! Localize and phase-align each occupied spin space across successive IRC geometries.
 use super::super::{WalshDiagram, overlap, tracking};
+use super::dense::Matrix;
 use super::{IboTrack, channels, character, invalid, localize, occupied_rows};
 use crate::{BasisSet, Error, Spin};
-use faer::Mat;
 
 struct Previous {
     spin: Option<Spin>,
@@ -92,11 +92,8 @@ impl WalshDiagram {
                 let occupied = iao.occupied(&spectrum.coefficients, &rows)?;
                 let mut amps = starting_orbitals(&occupied, &iao, basis, old, &cross)?;
                 localize::jacobi(&mut amps, &ao_atom, atoms, &canceled)?;
-                let ao = &iao.inverse_root * &amps;
-                let local_rows: Vec<f32> = ao
-                    .col_iter()
-                    .flat_map(|col| col.iter().map(|x| *x as f32))
-                    .collect();
+                let ao = iao.inverse_root.mul(&amps);
+                let local_rows: Vec<f32> = ao.values().iter().map(|&x| x as f32).collect();
                 let (order, signs) = orient(&amps, old, &cross, &local_rows, &canceled)?;
                 let mut aligned = Vec::with_capacity(n * count);
                 for (i, (&j, sign)) in order.iter().zip(signs).enumerate() {
@@ -146,23 +143,30 @@ impl WalshDiagram {
 }
 
 fn starting_orbitals(
-    occupied: &Mat<f64>,
+    occupied: &Matrix,
     iao: &localize::IaoBasis,
     basis: &BasisSet,
     old: Option<&Previous>,
     cross: &[f64],
-) -> Result<Mat<f64>, Error> {
+) -> Result<Matrix, Error> {
     let (n, count) = (occupied.nrows(), occupied.ncols());
     Ok(if let Some(p) = old {
         // Project the preceding IBOs onto this occupied space.
         // The closest orthogonal rotation preserves continuity
         // between equivalent local maxima (e.g. aromatic systems).
-        let old_ao = Mat::from_fn(n, count, |i, j| f64::from(p.rows[j * n + i]));
-        let metric = Mat::from_fn(n, n, |i, j| cross[i * n + j]);
-        let projected = occupied.transpose() * &iao.inverse_root * metric.transpose() * old_ao;
-        let svd = projected.svd().map_err(|_| invalid())?;
-        if svd.S()[count - 1] > 1e-6 {
-            occupied * (svd.U() * svd.V().transpose())
+        let old_ao = Matrix::from_fn(n, count, |i, j| f64::from(p.rows[j * n + i]));
+        let metric = Matrix::from_fn(n, n, |i, j| cross[i * n + j]);
+        let projected = occupied
+            .transpose()
+            .mul(&iao.inverse_root)
+            .mul(&metric.transpose())
+            .mul(&old_ao);
+        let row_major = projected.transpose();
+        let (rotation, smallest) =
+            tracking::polar(row_major.values(), count).ok_or_else(invalid)?;
+        if smallest > 1e-6 {
+            let rotation = Matrix::from_fn(count, count, |i, j| rotation[i * count + j]);
+            occupied.mul(&rotation)
         } else {
             localize::seed(occupied, &basis.shells)?
         }
@@ -172,7 +176,7 @@ fn starting_orbitals(
 }
 
 fn orient(
-    amps: &Mat<f64>,
+    amps: &Matrix,
     old: Option<&Previous>,
     cross: &[f64],
     local_rows: &[f32],

@@ -3,13 +3,9 @@ use super::{OrbitalFrame, Spectrum, WalshDiagram};
 use crate::{Error, Spin};
 use serde::{Deserialize, Serialize};
 
-// The IBO data and cache readers are available in every build. Only the
-// numerical calculation needs the xTB linear algebra dependency.
-#[cfg(any(test, feature = "xtb"))]
 mod character;
-#[cfg(any(test, feature = "xtb"))]
+mod dense;
 mod localize;
-#[cfg(any(test, feature = "xtb"))]
 mod path;
 #[cfg(test)]
 mod tests;
@@ -111,7 +107,6 @@ impl IboTrack {
         (from != to && transfer(first, last) >= 0.25 * self.electrons()).then_some((from, to))
     }
 
-    #[cfg(any(test, feature = "xtb"))]
     fn record(
         &mut self,
         label: IboCharacter,

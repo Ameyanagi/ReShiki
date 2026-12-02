@@ -1,6 +1,6 @@
 //! Fourth-power intrinsic bond localization in the xTB valence space.
+use super::dense::{Eigen, Matrix};
 use crate::Error;
-use faer::{Mat, Side};
 
 /// Use the actual xTB AO basis (including its polarization shells) as the
 /// reference. Both basis projections in Knizia (JCTC 2013, Eq. 1) are then
@@ -10,46 +10,44 @@ use faer::{Mat, Side};
 /// This is a basis-specific valence population analysis. xTB's omitted core
 /// electrons have neither coefficient rows nor IAO populations.
 pub(super) struct IaoBasis {
-    root: Mat<f64>,
-    pub inverse_root: Mat<f64>,
+    root: Matrix,
+    pub inverse_root: Matrix,
 }
 
 impl IaoBasis {
     pub fn new(overlap: &[f64], n: usize) -> Result<Self, Error> {
-        let metric = Mat::from_fn(n, n, |i, j| overlap[i * n + j]);
-        let eigen = metric
-            .self_adjoint_eigen(Side::Lower)
-            .map_err(|_| Error::Invalid("Could not diagonalize the AO overlap".into()))?;
-        let s = eigen.S().column_vector();
-        if (0..n).any(|i| !s[i].is_finite() || s[i] <= 1e-9 * s[n - 1]) {
+        let metric = Matrix::from_fn(n, n, |i, j| overlap[i * n + j]);
+        let eigen = Eigen::symmetric(metric)?;
+        if eigen.values[0] <= 1e-9 * eigen.values[n - 1] {
             return Err(Error::Invalid(
                 "Linearly dependent xTB reference basis".into(),
             ));
         }
-        let u = eigen.U();
-        let root = Mat::from_fn(n, n, |i, j| u[(i, j)] * s[j].sqrt()) * u.transpose();
-        let inverse_root = Mat::from_fn(n, n, |i, j| u[(i, j)] / s[j].sqrt()) * u.transpose();
+        let root = eigen.recompose(f64::sqrt);
+        let inverse_root = eigen.recompose(|x| 1. / x.sqrt());
         Ok(Self { root, inverse_root })
     }
 
-    pub fn occupied(&self, coefficients: &[f32], rows: &[usize]) -> Result<Mat<f64>, Error> {
+    pub fn occupied(&self, coefficients: &[f32], rows: &[usize]) -> Result<Matrix, Error> {
         let n = self.root.nrows();
-        let ao = Mat::from_fn(n, rows.len(), |i, j| {
+        let ao = Matrix::from_fn(n, rows.len(), |i, j| {
             f64::from(coefficients[rows[j] * n + i])
         });
-        let amps = &self.root * ao;
+        let amps = self.root.mul(&ao);
         // Remove accumulated f32/overlap roundoff inside the occupied space.
         // The polar factor preserves its span. A large correction would mean
         // the supplied coefficients and metric describe different bases.
-        let svd = amps
-            .thin_svd()
-            .map_err(|_| Error::Invalid("Invalid occupied space".into()))?;
-        if (0..rows.len()).any(|i| (svd.S()[i] - 1.).abs() > 0.01) {
+        let gram = Eigen::symmetric(amps.transpose().mul(&amps))?;
+        if gram
+            .values
+            .iter()
+            .any(|&v| !(0.99_f64.powi(2)..=1.01_f64.powi(2)).contains(&v))
+        {
             return Err(Error::Invalid(
                 "Occupied rows do not fit the AO overlap metric".into(),
             ));
         }
-        Ok(svd.U() * svd.V().transpose())
+        Ok(amps.mul(&gram.recompose(|x| 1. / x.sqrt())))
     }
 }
 
@@ -58,7 +56,7 @@ impl IaoBasis {
 /// canonical MOs, and preserves sigma/pi symmetry in planar molecules.
 /// Complete unresolved eigenspaces using pivoted projections of individual
 /// IAOs (atom/AO order breaks otherwise physically undetermined ties).
-pub(super) fn seed(occupied: &Mat<f64>, shells: &[crate::Shell]) -> Result<Mat<f64>, Error> {
+pub(super) fn seed(occupied: &Matrix, shells: &[crate::Shell]) -> Result<Matrix, Error> {
     let weights: Vec<_> = shells
         .iter()
         .enumerate()
@@ -70,46 +68,48 @@ pub(super) fn seed(occupied: &Mat<f64>, shells: &[crate::Shell]) -> Result<Mat<f
             std::iter::repeat_n(weight, shell.n_functions())
         })
         .collect();
-    let weighted = Mat::from_fn(occupied.nrows(), occupied.ncols(), |i, j| {
+    let weighted = Matrix::from_fn(occupied.nrows(), occupied.ncols(), |i, j| {
         weights[i] * occupied[(i, j)]
     });
-    let op = occupied.transpose() * weighted;
-    let eig = op
-        .self_adjoint_eigen(Side::Lower)
-        .map_err(|_| Error::Invalid("Could not seed IBOs".into()))?;
-    let mut basis = occupied * eig.U();
+    let eig = Eigen::symmetric(occupied.transpose().mul(&weighted))?;
+    let mut basis = occupied.mul(&eig.vectors);
     let mut first = 0;
     while first < basis.ncols() {
         let mut end = first + 1;
-        while end < basis.ncols() && eig.S()[end] - eig.S()[first] < 1e-7 {
+        while end < basis.ncols() && eig.values[end] - eig.values[first] < 1e-7 {
             end += 1;
         }
         if end > first + 1 {
-            let block = basis.as_ref().subcols(first, end - first);
-            let mut residual = block.transpose().to_owned();
-            let mut rotation = Mat::zeros(end - first, end - first);
-            for j in 0..rotation.ncols() {
+            let size = end - first;
+            let block = Matrix::from_fn(basis.nrows(), size, |i, j| basis[(i, first + j)]);
+            let mut residual = block.transpose();
+            let mut rotation = Matrix::from_fn(size, size, |_, _| 0.);
+            for j in 0..size {
+                let norm2 = |i| residual.col(i).iter().map(|x| x * x).sum::<f64>();
                 let mut pivot = 0;
                 for i in 1..residual.ncols() {
-                    if residual.col(i).squared_norm_l2()
-                        > residual.col(pivot).squared_norm_l2() + 1e-8
-                    {
+                    if norm2(i) > norm2(pivot) + 1e-8 {
                         pivot = i;
                     }
                 }
-                let norm = residual.col(pivot).norm_l2();
-                for i in 0..rotation.nrows() {
+                let norm = norm2(pivot).sqrt();
+                for i in 0..size {
                     rotation[(i, j)] = residual[(i, pivot)] / norm;
                 }
                 let v = rotation.col(j);
-                let remaining = &residual - v * (v.transpose() * &residual);
-                residual = remaining;
+                for k in 0..residual.ncols() {
+                    let dot: f64 = v.iter().zip(residual.col(k)).map(|(x, y)| x * y).sum();
+                    for i in 0..size {
+                        residual[(i, k)] -= v[i] * dot;
+                    }
+                }
             }
-            let resolved = block * rotation;
-            basis
-                .as_mut()
-                .subcols_mut(first, end - first)
-                .copy_from(&resolved);
+            let resolved = block.mul(&rotation);
+            for j in 0..size {
+                for i in 0..basis.nrows() {
+                    basis[(i, first + j)] = resolved[(i, j)];
+                }
+            }
         }
         first = end;
     }
@@ -188,7 +188,7 @@ impl Harmonics {
 }
 
 pub(super) fn jacobi(
-    amps: &mut Mat<f64>,
+    amps: &mut Matrix,
     ao_atom: &[usize],
     atoms: usize,
     canceled: &impl Fn() -> bool,
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn rotated_pair_reaches_the_fourth_power_maximum() {
         let (s, c) = 0.314_f64.sin_cos();
-        let mut x = faer::mat![[c, s], [-s, c]];
+        let mut x = Matrix::from_fn(2, 2, |i, j| [[c, s], [-s, c]][i][j]);
         jacobi(&mut x, &[0, 1], 2, &|| false).unwrap();
         let value: f64 = (0..2)
             .flat_map(|i| (0..2).map(move |j| (i, j)))
@@ -248,12 +248,14 @@ mod tests {
     }
     #[test]
     fn reference_iaos_are_metric_orthonormal() {
-        let s = faer::mat![[1., 0.3], [0.3, 1.]];
-        let a = IaoBasis::new(&[1., 0.3, 0.3, 1.], 2).unwrap();
-        assert!(
-            (a.inverse_root.transpose() * s * &a.inverse_root - Mat::<f64>::identity(2, 2))
-                .norm_l2()
-                < 1e-12
-        );
+        let metric = [1., 0.3, 0.3, 1.];
+        let s = Matrix::from_fn(2, 2, |i, j| metric[i * 2 + j]);
+        let a = IaoBasis::new(&metric, 2).unwrap();
+        let gram = a.inverse_root.transpose().mul(&s).mul(&a.inverse_root);
+        for j in 0..2 {
+            for i in 0..2 {
+                assert!((gram[(i, j)] - f64::from(u8::from(i == j))).abs() < 1e-12);
+            }
+        }
     }
 }

@@ -87,9 +87,19 @@ atomic population concentration within each occupied space. Benzene has
 three delocalized π IBOs centered on alternating carbons. [Knizia, JCTC
 2013](https://doi.org/10.1021/ct400687b)
 
+Character labels use fractions of one IBO’s occupation. A lone pair has
+at least 95% on one atom, or at least 85% there when every other atom has
+less than 10%. A two-center bond has at least 85% on the pair and at
+least 10% on the smaller partner. A π label requires transverse p
+amplitudes to account for more than 60% of each atom’s squared amplitudes.
+The remaining distributions get multicenter labels naming up to three
+atoms. A proposed arrow requires a change in endpoint character and at
+least 25% of the orbital’s charge to move between the endpoints.
+
 For the Claisen regression, 30 single points sample the 121 traced frames
 from `claisen-irc.json`. The worker single points, canonical tracking and
-IBO analysis together took 5.85 s in a debug build on Apple silicon. Atom numbers in the names are one-based. The IRC
+IBO analysis together took 4.03 s in a debug build on Apple silicon.
+Atom numbers in the names are one-based. The IRC
 frame indices below are zero-based. Transferred charge is half the largest
 sum of absolute atomic population differences between any two samples of
 the same IBO. This counts each redistributed electron once.
@@ -131,7 +141,7 @@ refinement gave one imaginary frequency of −352.2 cm⁻¹ in both Hessian
 checks. The IRC reached both requested endpoints. The trace excludes
 the separately relaxed minima. The full search took 55.6 s in a debug
 build on Apple silicon. Sampling 30 frames through the orbital worker took
-6.77 s. The two proposed arrows were σ C2–Br3 → n Br3 (0.7518 e) and
+2.38 s. The two proposed arrows were σ C2–Br3 → n Br3 (0.7518 e) and
 n Cl1 → σ Cl1–C2 (0.7277 e). Both maxima span traced frames 0–91.
 
 Run the two reaction checks and the full/light storage measurement with a
