@@ -1,4 +1,5 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
+use super::scheme::PathSource;
 use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
 use crate::app::{App, Message};
 use reshiki::document::{Document, Point};
@@ -220,14 +221,8 @@ impl App {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
-        let single = arrow
-            .or_else(|| self.xtb_selected_reaction())
-            .and_then(|arrow| self.xtb_ts_card_result(arrow).found())
-            .is_some_and(|result| self.xtb_single_path_for(result));
-        if (single || (arrow.is_none() && self.xtb_scheme_selected()))
-            && self.xtb_scheme_profile_available()
-        {
-            self.xtb_place_scheme_profile();
+        if arrow.is_none() && self.xtb_scheme_selected() && self.xtb_scheme_profile_available() {
+            self.xtb_place_path_profile(PathSource::Scheme);
             return;
         }
         if arrow.is_none()
@@ -248,6 +243,16 @@ impl App {
                 _ => None,
             })
             .or_else(|| self.xtb_review_target());
+        if let Some(result) = arrow
+            .and_then(|arrow| self.xtb_ts_card_result(arrow).found())
+            .cloned()
+        {
+            self.xtb_restore_single_path(&result);
+            if self.xtb_single_path_for(&result) {
+                self.xtb_place_path_profile(PathSource::Single);
+                return;
+            }
+        }
         let doc = &self.tab.doc;
         let Some(reaction) = arrow.and_then(|id| reactions::preview(doc, id).ok()) else {
             self.status = "Select a reaction arrow with a calculated energy".into();

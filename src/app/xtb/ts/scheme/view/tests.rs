@@ -276,7 +276,7 @@ async fn path_keeps_partial_energies_and_one_failure_reason_with_retry() {
     second.error = Some(reason.into());
     state.work.report.steps = vec![Some(first), Some(second)];
     state.work.error = Some("The xTB worker could not start".into());
-    let snapshot = ui.inspect(app.xtb_scheme_path(true));
+    let snapshot = ui.inspect(app.xtb_discovered_path(PathSource::Scheme, true));
     assert_eq!(
         snapshot
             .texts
@@ -305,7 +305,10 @@ async fn path_keeps_partial_energies_and_one_failure_reason_with_retry() {
     );
     assert!(snapshot.semantics.duplicate_ids.is_empty());
     assert!(matches!(
-        ui.activate(app.xtb_scheme_path(true), "xtb-scheme-retry-1"),
+        ui.activate(
+            app.xtb_discovered_path(PathSource::Scheme, true),
+            "xtb-scheme-retry-1"
+        ),
         Some(Message::Xtb(xtb::Action::Ts(
             super::super::super::Action::Scheme(Action::Retry(1))
         )))

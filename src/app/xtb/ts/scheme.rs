@@ -37,6 +37,21 @@ pub(crate) enum Quantity {
     FreeBarrier,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PathSource {
+    Single,
+    Scheme,
+}
+
+impl PathSource {
+    fn state(self, xtb: &xtb::State) -> Option<&State> {
+        match self {
+            Self::Single => xtb.single_path.as_ref(),
+            Self::Scheme => xtb.scheme.as_ref(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Open,
@@ -47,8 +62,8 @@ pub(crate) enum Action {
     Cancel,
     Retry(usize),
     Next(u64),
-    Place,
-    PlaceDiscovered,
+    Place(PathSource),
+    PlaceDiscovered(PathSource),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Event(Box<run::Event>),
 }
@@ -199,15 +214,7 @@ impl App {
         &mut self,
         result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
     ) {
-        if self.xtb_single_path_for(result)
-            || self.tab.xtb.scheme.as_ref().is_some_and(|state| {
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                if state.pending_save.is_some() {
-                    return true;
-                }
-                state.sheet || state.busy() || state.plan.steps.len() > 1
-            })
-        {
+        if self.xtb_single_path_for(result) {
             return;
         }
         let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
@@ -240,7 +247,7 @@ impl App {
         let mut work = run::State::default();
         work.report.steps.push(Some(value));
         work.steps.push(run::StepStatus::Done);
-        self.tab.xtb.scheme = Some(State {
+        self.tab.xtb.single_path = Some(State {
             options: vec![StepOptions {
                 free_energy: free,
                 free_barrier: free,
@@ -263,25 +270,30 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_single_path_for(&self, result: &reshiki::qcdata::CalcResult) -> bool {
-        let Some(state) = &self.tab.xtb.scheme else {
+        let Some(state) = &self.tab.xtb.single_path else {
             return false;
         };
-        state.epoch == self.tab.file_epoch
-            && state.plan.steps.len() == 1
-            && super::saved_search(result).and_then(|s| s.arrow)
-                == state.plan.arrows.first().copied()
-            && state
-                .work
-                .step(0)
-                .and_then(|step| step.ts.as_ref())
-                .is_some_and(|ts| {
-                    ts.transition_state_id()
-                        .is_some_and(|id| Some(id) == result.transition_state_id())
-                })
+        state
+            .work
+            .step(0)
+            .and_then(|step| step.ts.as_deref())
+            .is_some_and(|ts| {
+                std::ptr::eq(ts, result)
+                    || ts.transition_state_id().is_some_and(|id| {
+                        Some(id) == result.transition_state_id()
+                            && super::saved_search(result).and_then(|s| s.arrow)
+                                == state.plan.arrows.first().copied()
+                    })
+            })
+            && self.xtb_path_current(PathSource::Single)
     }
 
     pub(in crate::app) fn xtb_scheme_current(&self) -> bool {
-        let Some(state) = &self.tab.xtb.scheme else {
+        self.xtb_path_current(PathSource::Scheme)
+    }
+
+    fn xtb_path_current(&self, source: PathSource) -> bool {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return false;
         };
         if state.epoch != self.tab.file_epoch {
@@ -599,6 +611,17 @@ impl App {
                 _ => None,
             });
         }
+        match action {
+            Action::Place(source) => {
+                self.xtb_place_path_profile(source);
+                return Task::none();
+            }
+            Action::PlaceDiscovered(source) => {
+                self.xtb_place_discovered_scheme(source);
+                return Task::none();
+            }
+            _ => {}
+        }
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();
         };
@@ -648,8 +671,6 @@ impl App {
             {
                 return self.xtb_scheme_next();
             }
-            Action::Place => self.xtb_place_scheme_profile(),
-            Action::PlaceDiscovered => self.xtb_place_discovered_scheme(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Event(event) => {
                 if !state.work.accepts(&event) {

@@ -2,6 +2,7 @@
 //! placement, link editing and undo path as a single-arrow energy profile.
 use super::plan::preview;
 use super::{
+    PathSource,
     plan::{Level, Plan, Term, sum_energy},
     run::{Report, StepValue},
 };
@@ -388,9 +389,9 @@ fn side_geometry(
 }
 
 impl App {
-    pub(in crate::app) fn xtb_scheme_profile_for(&self, gibbs: bool) -> Option<EnergyProfile> {
-        let state = self.tab.xtb.scheme.as_ref()?;
-        if !self.xtb_scheme_current() {
+    fn xtb_path_profile_for(&self, source: PathSource, gibbs: bool) -> Option<EnergyProfile> {
+        let state = source.state(&self.tab.xtb)?;
+        if !self.xtb_path_current(source) {
             return None;
         }
         build(
@@ -402,13 +403,13 @@ impl App {
         )
     }
 
-    pub(in crate::app) fn xtb_scheme_profile(&self) -> Option<EnergyProfile> {
-        let state = self.tab.xtb.scheme.as_ref()?;
-        self.xtb_scheme_profile_for(default_gibbs(
-            &state.plan,
-            &state.work.report,
-            &state.options,
-        )?)
+    pub(in crate::app::xtb) fn xtb_path_profile(
+        &self,
+        source: PathSource,
+    ) -> Option<EnergyProfile> {
+        let state = source.state(&self.tab.xtb)?;
+        let gibbs = default_gibbs(&state.plan, &state.work.report, &state.options)?;
+        self.xtb_path_profile_for(source, gibbs)
     }
 
     pub(in crate::app) fn xtb_scheme_profile_available(&self) -> bool {
@@ -425,17 +426,14 @@ impl App {
         &self,
         figure: &EnergyProfile,
     ) -> Vec<Arc<CalcResult>> {
-        let Some(state) = &self.tab.xtb.scheme else {
-            return vec![];
-        };
-        if !self.xtb_scheme_current() || !state.follows(&self.tab.doc, figure) {
-            return vec![];
-        }
-        state
-            .work
-            .report
-            .steps
-            .iter()
+        [PathSource::Single, PathSource::Scheme]
+            .into_iter()
+            .filter_map(|source| {
+                let state = source.state(&self.tab.xtb)?;
+                (state.follows(&self.tab.doc, figure) && self.xtb_path_current(source))
+                    .then_some(state)
+            })
+            .flat_map(|state| &state.work.report.steps)
             .flatten()
             .flat_map(|value| {
                 value.ts.iter().cloned().chain(
@@ -447,11 +445,11 @@ impl App {
             .collect()
     }
 
-    pub(in crate::app) fn xtb_place_scheme_profile(&mut self) {
+    pub(in crate::app) fn xtb_place_path_profile(&mut self, source: PathSource) {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
-        let Some(fresh) = self.xtb_scheme_profile() else {
+        let Some(fresh) = self.xtb_path_profile(source) else {
             self.status = "Complete the scheme energies to place a profile".into();
             self.error = false;
             return;
@@ -464,7 +462,7 @@ impl App {
             self.error = true;
             return;
         }
-        let Some(state) = &self.tab.xtb.scheme else {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return;
         };
         if let Some(id) = self.tab.doc.graphics.iter().find_map(|g| {
@@ -508,8 +506,8 @@ impl App {
     /// Call once after a run completes. Authored position, style, model layout,
     /// view rotation, and detached figures retain the single-step behavior.
     pub(in crate::app) fn xtb_refresh_scheme_profile(&mut self, before: Document) {
-        let electronic = self.xtb_scheme_profile_for(false);
-        let gibbs = self.xtb_scheme_profile_for(true);
+        let electronic = self.xtb_path_profile_for(PathSource::Scheme, false);
+        let gibbs = self.xtb_path_profile_for(PathSource::Scheme, true);
         let Some(state) = &self.tab.xtb.scheme else {
             return;
         };

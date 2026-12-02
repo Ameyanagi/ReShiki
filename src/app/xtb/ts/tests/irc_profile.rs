@@ -399,7 +399,9 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
     }
 }
 
-pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
+pub(in crate::app::xtb::ts) fn canceled_path_fixture(
+    setup: impl FnOnce(&mut App, u64),
+) -> (App, u64, Document) {
     use crate::app::xtb::ts::scheme::run::DrawnSpecies;
     let (mut doc, arrow) = card::tests::claisen();
     let atoms = doc.reactions[0].products[0].atoms.clone();
@@ -418,6 +420,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
         label: "Resting state".into(),
     };
     let mut app = reaction_app(doc, arrow);
+    setup(&mut app, arrow);
     send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
     finish_model(&mut app);
     let run = app.tab.xtb.run.as_ref().unwrap();
@@ -428,7 +431,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
     report.frames[2].positions_angstrom[0][2] += 0.5;
     report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
     report.extras.connects = false;
-    let summary = "1 verified step · unresolved gap: Search cancelled";
+    let summary = "1 verified step · Search cancelled";
     report
         .extras
         .diagnostics
@@ -483,7 +486,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
 
 #[test]
 fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_path() {
-    let (mut app, arrow, before) = canceled_path_fixture();
+    let (mut app, arrow, before) = canceled_path_fixture(|_, _| {});
     assert_eq!(app.tab.doc.atoms, before.atoms);
     assert_eq!(app.tab.doc.arrows, before.arrows);
     assert_eq!(app.tab.doc.graphics, before.graphics);
@@ -492,7 +495,7 @@ fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_pa
         panic!("missing arrow result")
     };
     assert!(app.xtb_single_path_for(result));
-    let path = app.xtb_scheme_profile().unwrap();
+    let path = app.xtb_path_profile(scheme::PathSource::Single).unwrap();
     assert_eq!(path.states[2].label, "Resting state");
     assert!(!path.steps[0].unresolved && path.steps[1].unresolved);
     assert_eq!(

@@ -463,7 +463,7 @@ fn app() -> App {
 fn placement_preserves_authored_layout_and_is_one_undoable_edit() {
     let mut app = app();
     let before = app.tab.doc.clone();
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert!(!app.error, "{}", app.status);
     let placed = app.tab.doc.clone();
     assert_eq!(&placed.atoms[..before.atoms.len()], before.atoms);
@@ -486,7 +486,7 @@ fn placement_preserves_authored_layout_and_is_one_undoable_edit() {
     assert_eq!(app.tab.doc, placed);
     // The command explicitly places copies. A repeat adds another complete
     // editable chain and never updates or replaces the previously placed one.
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models.len(), placed.models.len() + 3);
     assert_eq!(&app.tab.doc.atoms[..placed.atoms.len()], placed.atoms);
@@ -502,11 +502,11 @@ fn no_discovery_and_busy_or_stale_source_cannot_place_a_scheme() {
     let mut app = app();
     let original = app.tab.doc.clone();
     app.tab.busy = true;
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert_eq!(app.tab.doc, original);
     app.tab.busy = false;
     app.tab.file_epoch += 1;
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert_eq!(app.tab.doc, original);
 }
 

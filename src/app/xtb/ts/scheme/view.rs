@@ -1,6 +1,6 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
 use super::run::{StepOptions, StepStatus, StepValue};
-use super::{Action, BARRIER_SKIPPED, Quantity, State, send};
+use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style};
 use crate::app::help::{Placement, modal};
 use crate::app::models3d::thumbnail::Thumbnail;
@@ -341,7 +341,9 @@ impl App {
                     .on_press(send(Action::Cancel)),
                 );
             } else if self.xtb_scheme_current() && self.xtb_scheme_profile_available() {
-                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place-card"));
+                content = content.push(
+                    self.xtb_scheme_place_button("xtb-scheme-place-card", PathSource::Scheme),
+                );
             }
         }
         crate::app::inspector::card(container(content).padding(10).width(Length::Fill))
@@ -454,23 +456,31 @@ impl App {
         content.into()
     }
 
-    fn xtb_scheme_place_button(&self, id: &'static str) -> Element<'_, Message> {
+    fn xtb_scheme_place_button(
+        &self,
+        id: &'static str,
+        source: PathSource,
+    ) -> Element<'_, Message> {
         accessible_command(
             id,
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
-        .on_press(send(Action::Place))
+        .on_press(send(Action::Place(source)))
         .into()
     }
 
-    pub(in crate::app::xtb) fn xtb_scheme_path(&self, inspector: bool) -> Element<'_, Message> {
-        let Some(state) = &self.tab.xtb.scheme else {
+    pub(in crate::app::xtb) fn xtb_discovered_path(
+        &self,
+        source: PathSource,
+        inspector: bool,
+    ) -> Element<'_, Message> {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return Space::new().into();
         };
         let unit = self.appearance.energy_unit;
-        let current = self.xtb_scheme_current();
-        let profile = self.xtb_scheme_profile();
+        let current = self.xtb_path_current(source);
+        let profile = self.xtb_path_profile(source);
         let has_profile = profile.is_some();
         let mut content = column![line(
             format!(
@@ -672,7 +682,7 @@ impl App {
             );
         } else if current {
             if has_profile {
-                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place"));
+                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place", source));
             }
             if super::drawing::available(&state.work.report) {
                 content = content.push(
@@ -681,7 +691,7 @@ impl App {
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
-                    .on_press(send(Action::PlaceDiscovered)),
+                    .on_press(send(Action::PlaceDiscovered(source))),
                 );
             }
         }
