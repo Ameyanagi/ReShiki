@@ -482,7 +482,9 @@ impl App {
             }
         }
         if marked {
-            section = section.push(small("#n = atom n of the calculation (not drawn)".into()));
+            section = section.push(small(
+                "#n = atom n of the calculation (no unique map number)".into(),
+            ));
         }
         if d.ibos.len() > listed {
             let (label, name) = if view.more {
@@ -580,13 +582,19 @@ fn reactant_atoms(
     if !holds(&reaction.products) {
         return None;
     }
-    let numbered: std::collections::HashMap<u32, u64> = reaction
+    // A map number used twice on the reactant side names no single atom.
+    let mut numbered = std::collections::HashMap::new();
+    for (number, id) in reaction
         .reactants
         .iter()
         .flat_map(|p| &p.atoms)
         .filter_map(|&id| Some((doc.atom(id)?.map_num, id)))
         .filter(|&(number, _)| number != 0)
-        .collect();
+    {
+        if numbered.insert(number, id).is_some() {
+            return None;
+        }
+    }
     let mapped: Vec<_> = linked
         .iter()
         .map(|id| numbered.get(&doc.atom((*id)?)?.map_num).copied())

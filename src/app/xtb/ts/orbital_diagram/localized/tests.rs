@@ -678,6 +678,28 @@ fn an_attachment_outside_the_reaction_is_not_mapped_by_number() {
 }
 
 #[test]
+fn a_map_number_repeated_on_the_reactant_maps_nothing_from_the_product() {
+    let (mut app, _) = claisen_app();
+    let product = product_start(&mut app);
+    let linked: Vec<_> = product.iter().map(|&id| Some(id)).collect();
+    let reaction = app.tab.doc.reactions[0].clone();
+    assert!(super::reactant_atoms(&app.tab.doc, &reaction, &linked).is_some());
+    // Two reactant atoms carry map 1: the product's atom 1 names neither.
+    let doc = &app.tab.doc;
+    let c2 = reaction.reactants[0]
+        .atoms
+        .iter()
+        .copied()
+        .find(|&id| doc.atom(id).unwrap().map_num == 2)
+        .unwrap();
+    app.tab.doc.atom_mut(c2).unwrap().map_num = 1;
+    assert_eq!(
+        super::reactant_atoms(&app.tab.doc, &reaction, &linked),
+        None
+    );
+}
+
+#[test]
 fn place_arrows_checks_the_shown_result_and_its_freshness() {
     let (mut app, _) = claisen_app();
     act(&mut app, Action::Localized(true));
@@ -1023,7 +1045,7 @@ fn atoms_without_a_drawn_map_number_carry_a_marked_calculation_index() {
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
 async fn the_marked_index_is_explained_only_when_a_row_shows_one() {
-    let caption = "#n = atom n of the calculation (not drawn)";
+    let caption = "#n = atom n of the calculation (no unique map number)";
     let (mut app, result) = claisen_app();
     act(&mut app, Action::Localized(true));
     let texts = panel_texts(&app, &result).await;
