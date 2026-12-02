@@ -2,12 +2,90 @@
 use std::fmt::Write;
 
 use super::{
-    Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, single_line,
-    write_atoms, write_orca_hess, xyz,
+    Dispersion, Error, File, Frame, Geometry, Job, Method, Program, Settings, Solvation,
+    single_line, write_atoms, write_orca_hess, xyz,
 };
 
 pub(super) fn maxcore(settings: &Settings) -> u64 {
     u64::from(settings.memory_gb) * 768 / u64::from(settings.cores)
+}
+
+pub(super) fn has_orbital_basis(extra: &str) -> bool {
+    let code = extra.split('#').next().unwrap_or_default();
+    code.split('"')
+        .step_by(2)
+        .flat_map(str::split_ascii_whitespace)
+        .take_while(|keyword| !keyword.starts_with('%'))
+        .any(is_orbital_basis)
+}
+
+fn is_orbital_basis(keyword: &str) -> bool {
+    let upper = keyword.to_ascii_uppercase();
+    let keyword = upper.as_str();
+    if matches!(keyword, "STO-3G" | "3-21G") {
+        return true;
+    }
+    if let Some(name) = keyword.strip_prefix("DEF2-") {
+        return matches!(
+            name,
+            "SV(P)"
+                | "SVP"
+                | "TZVP"
+                | "TZVP(-F)"
+                | "TZVPP"
+                | "QZVP"
+                | "QZVPP"
+                | "SVPD"
+                | "TZVPD"
+                | "TZVPPD"
+                | "QZVPD"
+                | "QZVPPD"
+        );
+    }
+    if let Some(name) = keyword.strip_prefix("MA-DEF2-") {
+        return matches!(
+            name,
+            "SV(P)" | "SVP" | "MSVP" | "TZVP" | "TZVP(-F)" | "TZVPP" | "QZVPP"
+        );
+    }
+    let unaugmented = keyword.strip_prefix("AUG-").unwrap_or(keyword);
+    if let Some(order) = unaugmented.strip_prefix("PCSEG-") {
+        return matches!(order, "0" | "1" | "2" | "3" | "4");
+    }
+    if let Some(size) = ["CC-PV", "CC-PCV", "CC-PWCV"]
+        .into_iter()
+        .find_map(|prefix| unaugmented.strip_prefix(prefix))
+    {
+        let size = size.strip_suffix("-F12").unwrap_or(size);
+        let size = size.strip_suffix("-PP").unwrap_or(size);
+        return matches!(size, "DZ" | "TZ" | "QZ" | "5Z" | "6Z");
+    }
+    let Some(pople) = keyword
+        .strip_prefix("6-311")
+        .or_else(|| keyword.strip_prefix("6-31"))
+    else {
+        return false;
+    };
+    let pople = pople
+        .strip_prefix("++")
+        .or_else(|| pople.strip_prefix('+'))
+        .unwrap_or(pople);
+    matches!(
+        pople,
+        "G" | "G*"
+            | "G**"
+            | "G(D)"
+            | "G(D,P)"
+            | "G(2D)"
+            | "G(2D,P)"
+            | "G(2D,2P)"
+            | "G(2DF)"
+            | "G(2DF,2P)"
+            | "G(2DF,2PD)"
+            | "G(3DF)"
+            | "G(3DF,2P)"
+            | "G(3DF,3PD)"
+    )
 }
 
 fn is_coupled_cluster(base: &str) -> bool {
@@ -16,12 +94,29 @@ fn is_coupled_cluster(base: &str) -> bool {
         .any(|prefix| base.starts_with(prefix))
 }
 
+fn has_auxiliary_basis(keywords: &str) -> bool {
+    keywords
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .any(|word| {
+            word.eq_ignore_ascii_case("AutoAux")
+                || word
+                    .rsplit_once('/')
+                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
+        })
+}
+
 pub(super) fn warn_about_method(
     settings: &Settings,
     method: &Method,
     method_name: &str,
     warnings: &mut Vec<String>,
 ) {
+    if method.requires_single_point() {
+        return;
+    }
     let base = method.base.to_ascii_uppercase();
     if is_coupled_cluster(&base)
         && matches!(
@@ -33,13 +128,13 @@ pub(super) fn warn_about_method(
             "ORCA has no analytic gradients for {method_name}; add NumGrad under Extra keywords."
         ));
     }
-    if base.contains("RI-") || base.contains("RIMP2") || base.starts_with("DLPNO") {
-        let extra = settings.extra.to_ascii_uppercase();
-        if !extra.contains("/C") && !extra.contains("AUTOAUX") {
-            warnings.push(format!(
-                "{method_name} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
-            ));
-        }
+    if (base.contains("RI-") || base.contains("RIMP2") || base.starts_with("DLPNO"))
+        && !has_auxiliary_basis(&settings.extra)
+        && !has_auxiliary_basis(&settings.basis)
+    {
+        warnings.push(format!(
+            "{method_name} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
+        ));
     }
 }
 
@@ -76,8 +171,15 @@ pub(super) fn write(
         None => "",
     });
     let basis = single_line(settings.basis.trim());
-    if !method.composite && !basis.is_empty() {
+    if !method.builtin_basis && !basis.is_empty() {
         let _ = write!(text, " {basis}");
+    }
+    let extra = single_line(settings.extra.trim());
+    if method.requires_single_point()
+        && !has_auxiliary_basis(&basis)
+        && !has_auxiliary_basis(&extra)
+    {
+        text.push_str(" AutoAux");
     }
     text.push_str(match settings.job {
         Job::SinglePoint => " SP",
@@ -97,7 +199,9 @@ pub(super) fn write(
             " Freq"
         });
     }
-    let extra = single_line(settings.extra.trim());
+    if let Solvation::Cpcm(solvent) = settings.solvation {
+        let _ = write!(text, " CPCM({solvent})");
+    }
     if !extra.is_empty() {
         let _ = write!(text, " {extra}");
     }
@@ -108,6 +212,9 @@ pub(super) fn write(
         let _ = writeln!(text, "%pal nprocs {cores} end");
     }
     let _ = writeln!(text, "%maxcore {}", maxcore(settings));
+    if let Solvation::Smd(solvent) = settings.solvation {
+        let _ = writeln!(text, "%cpcm\n  smd true\n  SMDsolvent \"{solvent}\"\nend");
+    }
 
     let has_companions = endpoints.is_some()
         || (matches!(settings.job, Job::TransitionState | Job::Irc)
