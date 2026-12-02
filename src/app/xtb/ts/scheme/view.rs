@@ -540,6 +540,13 @@ impl App {
                         .spacing(8),
                     );
                 }
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if let Some(result) = &value.ts
+                    && let Some(controls) =
+                        self.xtb_walsh_controls(result, format!("xtb-step-{index}-orbitals"))
+                {
+                    step = step.push(controls);
+                }
                 if let Some(path) = &value.discovered {
                     let label = |node: usize| {
                         let position = path.order.iter().position(|id| *id == node)?;
@@ -592,6 +599,13 @@ impl App {
                                 detail.push_str(&format!(" · ΔG‡ {}", unit.format(barrier)));
                             }
                             step = step.push(line(detail, Tone::Good));
+                            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                            if let Some(controls) = self.xtb_walsh_controls(
+                                &segment.ts,
+                                format!("xtb-segment-{index}-{}-orbitals", segment.reactant),
+                            ) {
+                                step = step.push(controls);
+                            }
                         }
                     }
                     for gap in &path.gaps {

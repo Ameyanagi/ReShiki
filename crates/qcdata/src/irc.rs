@@ -37,6 +37,10 @@ pub struct IrcPath {
     /// climbing image to the IRC end distances. Retained when NEB geometries are omitted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub neb_arc_lengths_sqrt_amu_bohr: Vec<f64>,
+    #[serde(default, skip_serializing_if = "crate::walsh::OrbitalCache::is_empty")]
+    pub orbitals: crate::walsh::OrbitalCache,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orbital_geometries: Vec<crate::walsh::SampleGeometry>,
     pub ts_index: usize,
     /// Negative and positive end classifications, respectively.
     pub reached: [IrcEndpoint; 2],
@@ -62,6 +66,8 @@ impl IrcPath {
             trajectory,
             arc_lengths_sqrt_amu_bohr,
             neb_arc_lengths_sqrt_amu_bohr: Vec::new(),
+            orbitals: Default::default(),
+            orbital_geometries: Vec::new(),
             ts_index,
             reached,
             completed,
@@ -302,6 +308,22 @@ impl IrcPath {
         {
             return Err(Error::Invalid("invalid ordered IRC path".into()));
         }
+        if self.orbital_geometries.len() > crate::walsh::MAX_SAMPLES
+            || self
+                .orbital_geometries
+                .windows(2)
+                .any(|w| w[0].path_index >= w[1].path_index)
+            || self.orbital_geometries.iter().any(|s| {
+                s.path_index >= steps
+                    || s.positions_angstrom.len() != self.trajectory.numbers.len() * 3
+                    || s.positions_angstrom.iter().any(|x| !x.is_finite())
+            })
+        {
+            return Err(Error::Invalid("Invalid orbital sample geometry".into()));
+        }
+        if let Some(diagram) = self.orbitals.get() {
+            diagram.validate(self)?;
+        }
         Ok(())
     }
 
@@ -338,7 +360,13 @@ impl IrcPath {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.trajectory.heap_bytes()
+        self.orbitals.get().map_or(0, |d| d.heap_bytes())
+            + self
+                .orbital_geometries
+                .iter()
+                .map(|s| size_of_val(s.positions_angstrom.as_slice()) + size_of_val(s))
+                .sum::<usize>()
+            + self.trajectory.heap_bytes()
             + size_of_val(self.arc_lengths_sqrt_amu_bohr.as_slice())
             + size_of_val(self.neb_arc_lengths_sqrt_amu_bohr.as_slice())
             + self
@@ -349,7 +377,8 @@ impl IrcPath {
                 .sum::<usize>()
     }
 
-    pub(crate) fn light(&self) -> Self {
+    /// Scalar path, orbital diagram and geometries needed to regenerate sampled coefficients.
+    pub fn light(&self) -> Self {
         let path = &self.trajectory;
         Self {
             trajectory: Trajectory {
@@ -367,6 +396,20 @@ impl IrcPath {
             },
             arc_lengths_sqrt_amu_bohr: self.arc_lengths_sqrt_amu_bohr.clone(),
             neb_arc_lengths_sqrt_amu_bohr: self.neb_arc_lengths_sqrt_amu_bohr.clone(),
+            orbitals: self.orbitals.light(),
+            orbital_geometries: self
+                .orbital_sample_indices()
+                .into_iter()
+                .filter_map(|path_index| {
+                    Some(crate::walsh::SampleGeometry {
+                        path_index,
+                        positions_angstrom: self
+                            .orbital_frame(path_index)?
+                            .positions_angstrom
+                            .into_flattened(),
+                    })
+                })
+                .collect(),
             ts_index: self.ts_index,
             reached: self.reached,
             completed: self.completed,

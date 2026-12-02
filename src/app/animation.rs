@@ -266,6 +266,8 @@ mod tests {
         use IrcEndpoint::{Other, Product, Reactant};
 
         let mut path = IrcPath {
+            orbitals: Default::default(),
+            orbital_geometries: vec![],
             trajectory: reshiki::qcdata::Trajectory {
                 energies_hartree: vec![0.; 3],
                 numbers: vec![1],

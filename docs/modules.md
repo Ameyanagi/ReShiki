@@ -282,6 +282,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
+- `src/app/xtb/ts/walsh.rs`: Independent, cancelable orbital jobs.
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.
 - `src/app/xtb/vibrations/mode_list.rs`
@@ -1137,6 +1138,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/structure.rs`: Conservative geometry observations, independent of numerical convergence.
 - `crates/qcdata/src/vibrational.rs`
 - `crates/qcdata/src/vibrational/symmetry.rs`
+- `crates/qcdata/src/walsh.rs`: Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.
 
 ## reshiki-web
 
@@ -1157,6 +1159,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: Bounds for the Calculate card's SCF overrides.
+- `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 
 ## reshiki-xtb-worker
 

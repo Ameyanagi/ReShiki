@@ -775,6 +775,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 Action::TsEvent(..)
+                | Action::Ts(super::xtb::ts::Action::Walsh(
+                    super::xtb::ts::walsh::Action::Done(..)
+                    | super::xtb::ts::walsh::Action::Progress(..),
+                ))
                 | Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Event(_),
                 )) => Some(Completion::Xtb),
