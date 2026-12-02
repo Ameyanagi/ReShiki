@@ -8,6 +8,8 @@ use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod chemistry;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(super) use chemistry::calculation;
 #[cfg(test)]
 mod tests;
 

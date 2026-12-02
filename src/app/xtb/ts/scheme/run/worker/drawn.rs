@@ -1,6 +1,6 @@
 //! Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
 use super::*;
-use crate::app::xtb::ts::{card, review::species};
+use crate::app::xtb::ts::{card, review::species, scheme::plan::calculation};
 use reshiki::chemistry::{
     document,
     graph::{Atom, Bond, Graph},
@@ -10,72 +10,71 @@ use reshiki_optimize::ts::{self, Minimum};
 use std::cell::OnceCell;
 
 #[derive(Clone, Default)]
-pub(in crate::app::xtb::ts) struct Drawings(Arc<[Drawing]>);
+pub(in crate::app::xtb::ts) struct Drawings(Arc<Structures>);
 
-struct Drawing {
-    atoms: Vec<u64>,
+#[derive(Default)]
+struct Structures {
     chemistry: Document,
-    label: Option<String>,
+    molecules: Vec<(Vec<u64>, Option<String>)>,
 }
 
 impl Drawings {
     pub(in crate::app::xtb::ts) fn new(doc: &Document) -> Self {
         let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
-        let mut owner = BTreeMap::new();
-        let mut groups: Vec<_> = reshiki::reactions::molecules(doc, &ids)
+        let mut excluded = reshiki::models3d::crystal::analysis_atoms(doc);
+        excluded.extend(reshiki::generic::atom_references(doc));
+        let molecules = reshiki::reactions::molecules(doc, &ids)
             .into_iter()
-            .enumerate()
-            .map(|(i, atoms)| {
-                owner.extend(atoms.iter().map(|&id| (id, i)));
+            .filter(|atoms| !atoms.iter().any(|id| excluded.contains(id)))
+            .map(|atoms| {
                 let label = card::compound_label(doc, &atoms)
                     .or_else(|| card::molecule_name(doc, &atoms))
                     .map(str::to_owned);
-                Drawing {
-                    atoms,
-                    label,
-                    chemistry: Document {
-                        version: doc.version,
-                        ..Default::default()
-                    },
-                }
+                (atoms, label)
             })
             .collect();
-        for atom in &doc.atoms {
-            if let Some(group) = owner.get(&atom.id).and_then(|&i| groups.get_mut(i)) {
-                group.chemistry.atoms.push(atom.clone());
-            }
-        }
-        for bond in &doc.bonds {
-            if let Some(&i) = owner.get(&bond.a)
-                && owner.get(&bond.b) == Some(&i)
-                && let Some(group) = groups.get_mut(i)
-            {
-                group.chemistry.bonds.push(bond.clone());
-            }
-        }
-        Self(groups.into())
+        Self(Arc::new(Structures {
+            chemistry: Document {
+                version: doc.version,
+                atoms: doc.atoms.clone(),
+                bonds: doc.bonds.clone(),
+                abbreviations: doc.abbreviations.clone(),
+                ..Default::default()
+            },
+            molecules,
+        }))
     }
 }
 
 #[derive(Default)]
 pub(in crate::app::xtb::ts) struct References<'a> {
-    drawings: &'a [Drawing],
-    species: OnceCell<Vec<Candidate<'a>>>,
+    structures: Option<&'a Structures>,
+    species: OnceCell<Vec<Candidate>>,
 }
 
 impl<'a> References<'a> {
     pub(in crate::app::xtb::ts) fn new(source: &'a Drawings) -> Self {
         Self {
-            drawings: &source.0,
+            structures: Some(&source.0),
             species: OnceCell::new(),
         }
     }
 
-    fn candidates(&self) -> &[Candidate<'a>] {
+    fn candidates(&self) -> &[Candidate] {
         self.species.get_or_init(|| {
-            self.drawings
+            let Some(source) = self.structures else {
+                return vec![];
+            };
+            source
+                .molecules
                 .iter()
-                .filter_map(Candidate::from_drawing)
+                .filter_map(|(atoms, label)| {
+                    Candidate::from_drawing(
+                        calculation(&source.chemistry, atoms),
+                        atoms,
+                        label.as_deref(),
+                    )
+                })
                 .collect()
         })
     }
@@ -124,12 +123,15 @@ impl<'a> References<'a> {
                 if c.defined_stereo == 0 {
                     return true;
                 }
+                // Connectivity gives one atom correspondence. In a symmetric molecule
+                // another correspondence can respect the drawn stereo even if this
+                // one fails; in that case the minimum can remain unlabelled.
                 let atoms: Option<Vec<_>> = ranks
                     .iter()
                     .map(|&rank| c.drawing_ids.get(rank).copied())
                     .collect();
                 atoms.is_some_and(|atoms| {
-                    science::stereo_changes(c.drawing, &atoms, &geometry)
+                    science::stereo_changes(&c.drawing, &atoms, &geometry)
                         .is_ok_and(|changes| changes.is_empty())
                 })
             })
@@ -138,20 +140,19 @@ impl<'a> References<'a> {
     }
 }
 
-struct Candidate<'a> {
+struct Candidate {
     graph: Graph,
     drawing_ids: Vec<Option<u64>>,
-    drawing: &'a Document,
+    drawing: Document,
     charge: i32,
     spin: u32,
     defined_stereo: usize,
     source: DrawnSpecies,
 }
 
-impl<'a> Candidate<'a> {
-    fn from_drawing(input: &'a Drawing) -> Option<Self> {
-        let drawing = &input.chemistry;
-        let prepared = document::prepare(drawing).ok()?;
+impl Candidate {
+    fn from_drawing(drawing: Document, ids: &[u64], label: Option<&str>) -> Option<Self> {
+        let prepared = document::prepare(&drawing).ok()?;
         let state = &prepared.state;
         // Relative and unsupported stereo cannot identify a drawn stereoisomer.
         if state.metadata.groups.iter().any(|group| group.kind != 0)
@@ -205,14 +206,14 @@ impl<'a> Candidate<'a> {
         for (rank, id) in ranks.into_iter().zip(sources) {
             *drawing_ids.get_mut(rank)? = id;
         }
-        let (charge, spin) = science::drawn_state(drawing, *input.atoms.first()?);
-        let label = match &input.label {
-            Some(label) => label.clone(),
+        let (charge, spin) = science::drawn_state(&drawing, *ids.first()?);
+        let label = match label {
+            Some(label) => label.to_owned(),
             None => species::formula(&species::prepared_counts(&prepared).ok()?),
         };
         let source = DrawnSpecies {
-            baseline: science::baseline(drawing, &input.atoms),
-            atoms: input.atoms.clone(),
+            baseline: science::baseline(&drawing, ids),
+            atoms: ids.to_vec(),
             label,
         };
         Some(Self {
@@ -313,6 +314,43 @@ mod tests {
         let frame = frame(vec![17, 17], vec![[0., 0., 0.], [1.99, 0., 0.]]);
         let id = refs.identify(&frame, &minimum(&frame)).unwrap();
         assert_eq!(refs.identity(id).unwrap().atoms, [a, b]);
+    }
+
+    #[test]
+    fn a_generic_species_cannot_label_a_concrete_minimum() {
+        let mut doc = Document::default();
+        let a = doc.add_atom("Cl", Point::default());
+        let b = doc.add_atom("Cl", Point::new(42., 0.));
+        doc.add_bond(a, b, 1, "plain");
+        doc.generic
+            .alternatives
+            .push(reshiki::generic::AlternativeSite {
+                atom: a,
+                choices: ["Cl", "Br"]
+                    .map(|symbol| reshiki::generic::Alternative::Element {
+                        symbol: symbol.into(),
+                        isotope: 0,
+                    })
+                    .into(),
+                excluded: false,
+            });
+        let drawings = Drawings::new(&doc);
+        let references = References::new(&drawings);
+        let chlorine = frame(vec![17, 17], vec![[0., 0., 0.], [1.99, 0., 0.]]);
+        assert_eq!(references.identify(&chlorine, &minimum(&chlorine)), None);
+
+        let c = doc.add_atom("Cl", Point::new(0., 100.));
+        let d = doc.add_atom("Cl", Point::new(42., 100.));
+        doc.add_bond(c, d, 1, "plain");
+        doc.contract(&[c, d], "Cl2", "").unwrap();
+        let drawings = Drawings::new(&doc);
+        let references = References::new(&drawings);
+        let id = references.identify(&chlorine, &minimum(&chlorine)).unwrap();
+        assert_eq!(references.identity(id).unwrap().atoms, [c, d]);
+        assert_eq!(
+            references.candidates()[id].drawing.abbreviations,
+            doc.abbreviations
+        );
     }
 
     #[test]
