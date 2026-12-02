@@ -1,4 +1,7 @@
 //! The orbital correlation diagram as editable pen paths and text, linked to its path result.
+// Frame, level and track indices come from a diagram that passed
+// `WalshDiagram::validate` (saved files) or was built consistently by the worker.
+#![allow(clippy::indexing_slicing)]
 use super::{Plot, View};
 use crate::app::xtb::vibrations::figure::annotation;
 use reshiki::document::{Annotation, Document, Point};

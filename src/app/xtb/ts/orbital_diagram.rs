@@ -1,6 +1,9 @@
 //! Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 //! Reactant left, product right. Solid lines keep energy order; dashed lines
 //! follow orbital character where it differs.
+// Frame, level and track indices come from a diagram that passed
+// `WalshDiagram::validate` (saved files) or was built consistently by the worker.
+#![allow(clippy::indexing_slicing)]
 use super::{Action as TsAction, irc};
 use crate::app::energy_plot::profile::{LEFT, RIGHT};
 use crate::app::workspace::accessible_command;
@@ -14,10 +17,11 @@ use reshiki::qcdata::walsh::{
 use reshiki::qcdata::{CalcResult, HARTREE_TO_EV, IrcPath};
 use std::sync::Arc;
 
-pub(crate) mod figure;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod evidence;
-#[cfg(test)]
+pub(crate) mod figure;
+// Uses the xTB path fixtures.
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
 
 /// Levels below the HOMO and above the LUMO in the frontier window.
@@ -736,6 +740,10 @@ impl canvas::Program<Message> for Chart {
                     mouse::ScrollDelta::Lines { y, .. } => f64::from(*y),
                     mouse::ScrollDelta::Pixels { y, .. } => f64::from(*y) / 40.,
                 };
+                // Showing every level already: let the panel scroll instead.
+                if lines <= 0. && self.range == self.full {
+                    return None;
+                }
                 let range = zoomed(
                     self.range,
                     self.full,

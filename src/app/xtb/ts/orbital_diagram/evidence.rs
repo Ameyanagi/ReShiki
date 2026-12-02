@@ -40,10 +40,7 @@ async fn render(chart: &Chart, size: Size, file: &std::path::Path) {
     // Twice the UI scale, as on a Retina display.
     let scale = 2.;
     let bounds = Rectangle::with_size(size);
-    let physical = iced::Size::new(
-        (size.width * scale) as u32,
-        (size.height * scale) as u32,
-    );
+    let physical = iced::Size::new((size.width * scale) as u32, (size.height * scale) as u32);
     renderer.reset(bounds);
     for layer in chart.draw(
         &ChartState::default(),
