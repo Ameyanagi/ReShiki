@@ -833,7 +833,11 @@ impl App {
                 )
             })
         };
-        let refusal = match state.batch.as_ref().filter(|batch| batch.arrow == arrow) {
+        // Like a summary, a running batch speaks only for unchanged chemistry.
+        let refusal = match state.batch.as_ref().filter(|batch| {
+            batch.arrow == arrow
+                && snapshot(doc, arrow, &batch.species).as_ref() == Some(&batch.snapshot)
+        }) {
             Some(batch) => batch.barrier_refusal.as_deref(),
             None => summary.and_then(|summary| summary.barrier_refusal.as_deref()),
         };

@@ -423,6 +423,34 @@ impl Dialog {
             && self.plan == Err(TsPlanError::NoChange)
     }
 
+    /// A map with no bond changes needs its own energy-only run: a barrier
+    /// review or a full set of pins does not choose energy alone. Energy
+    /// runs accept either kind.
+    fn map_accepted(&self) -> bool {
+        if self.energy_only() {
+            self.energy_accepted
+        } else if self.mode == Mode::Energy {
+            self.accepted || self.energy_accepted
+        } else {
+            self.accepted
+        }
+    }
+
+    /// Runs only the energy batch and leaves the drawing's map alone.
+    fn energy_alone(&self) -> bool {
+        self.energy_only() || (self.mode == Mode::Energy && self.energy_accepted)
+    }
+
+    fn free_energy_line(&self) -> Option<&'static str> {
+        self.free_energy.then_some(if self.scheme.is_some() {
+            "Calculate the barrier free energy at 298.15 K"
+        } else if self.mode == Mode::TransitionState && !self.energy_only() {
+            "Report ΔG and ΔG‡ at 298.15 K"
+        } else {
+            "Report ΔG at 298.15 K"
+        })
+    }
+
     fn run_label(&self) -> String {
         if self.scheme.is_some() {
             return "Accept atom map".into();
@@ -612,10 +640,7 @@ impl Dialog {
         self.explicit
             || self.unmapped_isotope_hydrogen
             || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
-            // A map run as energy only reruns that way while it has no bond
-            // changes; it never stands in for a barrier review.
-            || (!(self.accepted || self.energy_accepted && self.energy_only())
-                && (first_run || unsure || hydrogens))
+            || (!self.map_accepted() && (first_run || unsure || hydrogens))
             || self.validate().is_err()
     }
 
@@ -1391,9 +1416,11 @@ impl App {
         }
         // Energy alone needs no map, so it writes none.
         let energy_only = dialog.energy_only();
-        let proposal = dialog.mapping.proposal().filter(|_| !energy_only);
-        // The reviewed map, which energy alone does not write to the drawing.
-        let key = (dialog.needs_review() && dialog.mode == Mode::TransitionState)
+        let energy_alone = dialog.energy_alone();
+        let proposal = dialog.mapping.proposal().filter(|_| !energy_alone);
+        // The map this run used, remembered (or refreshed) even though
+        // energy alone does not write it to the drawing.
+        let key = (dialog.mode == Mode::TransitionState || energy_alone)
             .then(|| {
                 let source = dialog.detached(&self.tab.doc).ok()?;
                 let doc = match dialog.mapping.proposal() {
@@ -1403,7 +1430,13 @@ impl App {
                 map_key(&doc, arrow)
             })
             .flatten();
-        let result = dialog.detached(&self.tab.doc).and_then(|source| {
+        // Energy alone adds only inferred roles, without any pin edits.
+        let source = if energy_alone {
+            with_roles(&self.tab.doc, arrow).map_err(str::to_owned)
+        } else {
+            dialog.detached(&self.tab.doc)
+        };
+        let result = source.and_then(|source| {
             if let Some(proposal) = proposal {
                 proposal.apply(&source, true).map(Some)
             } else {
@@ -1436,7 +1469,7 @@ impl App {
             self.tab
                 .xtb
                 .ts_card
-                .accept_reviewed_map(scope, key, energy_only);
+                .accept_reviewed_map(scope, key, energy_alone);
         }
         match dialog.mode {
             Mode::TransitionState if !energy_only => {

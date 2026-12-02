@@ -233,17 +233,8 @@ impl App {
                 );
             }
         }
-        if dialog.free_energy {
-            content = content.push(line(
-                if dialog.scheme.is_some() {
-                    "Calculate the barrier free energy at 298.15 K"
-                } else if dialog.mode == Mode::TransitionState {
-                    "Report ΔG and ΔG‡ at 298.15 K"
-                } else {
-                    "Report ΔG at 298.15 K"
-                },
-                Tone::Muted,
-            ));
+        if let Some(free_energy) = dialog.free_energy_line() {
+            content = content.push(line(free_energy, Tone::Muted));
         }
         if dialog.mode == Mode::Energy {
             if let Some(reason) = barrier_refusal {
