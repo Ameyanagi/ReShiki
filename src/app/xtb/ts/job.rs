@@ -352,17 +352,31 @@ fn run(
         seconds: started.elapsed().as_secs_f64(),
         trace,
     };
+    finish_search(launch, request, done, thermo, &mut workers, cancel, tx)
+}
+
+fn finish_search(
+    launch: &Launch,
+    request: &super::Request,
+    done: Completion,
+    thermo: ThermoScope,
+    workers: &mut [Worker],
+    cancel: &Cancel,
+    tx: &mpsc::UnboundedSender<Event>,
+) -> Result<Report, Failure> {
     if thermo == ThermoScope::SaddleOnly || follows_irc(&done.report) {
-        discovery::complete_scheme(launch, request, done, &mut workers, cancel, tx)
+        discovery::complete_scheme(launch, request, done, workers, cancel, tx)
     } else {
         complete(launch, done)
     }
 }
 
 fn follows_irc(report: &TsReport) -> bool {
-    // The initial IRC classifier can accept a different conformer with the
-    // same bond graph. Verify both ends against the strict minimum registry.
-    report.irc.is_some()
+    report.irc.as_ref().is_some_and(|branches| {
+        branches
+            .iter()
+            .any(|branch| branch.reached == ts::Reached::Other && !branch.path.is_empty())
+    })
 }
 
 struct WorkerCheck<'a> {

@@ -2,6 +2,49 @@ use super::super::tests::completion;
 use super::*;
 
 #[test]
+fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
+    let (launch, mut done) = completion();
+    done.endpoint_thermo = Some(
+        endpoint_thermochemistry(&launch.frame, &done.report, &done.masses, |_, _| {
+            let mut minimum = completion().1.checked.unwrap();
+            minimum.vibrations.as_mut().unwrap().frequencies_cm1 = vec![300.];
+            Ok(minimum)
+        })
+        .unwrap(),
+    );
+    for branch in done.report.irc.as_mut().unwrap() {
+        branch.end.positions[5] += 0.15;
+        branch.path = vec![branch.end.clone()];
+    }
+    let (tx, mut events) = mpsc::unbounded();
+    let result = finish_search(
+        &launch,
+        &request(),
+        done,
+        ThermoScope::Endpoints,
+        &mut [],
+        &Cancel::default(),
+        &tx,
+    )
+    .unwrap();
+    assert!(
+        events.try_recv().is_err(),
+        "ordinary IRC started path discovery"
+    );
+    assert_eq!(result.result.status, qcdata::Status::Converged);
+    assert!(result.result.thermo.is_some());
+    assert!(
+        result
+            .extras
+            .endpoint_thermo
+            .unwrap()
+            .iter()
+            .all(Option::is_some)
+    );
+    assert_eq!(result.result.trajectory.unwrap().energies_hartree.len(), 3);
+}
+
+#[test]
 fn local_changes_follow_observed_endpoints_instead_of_global_edits() {
     let (_, mut done) = completion();
     done.report.reactant.positions = vec![0., 0., 0., 0., 0., 1.4];
