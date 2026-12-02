@@ -625,6 +625,7 @@ impl<'de> Deserialize<'de> for Science {
 /// reused IDs never link again; data no attachment needs goes with them.
 pub fn prune(doc: &mut Document) {
     if doc.science.is_empty() {
+        unlink_spectra(doc);
         return;
     }
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
@@ -656,6 +657,18 @@ pub fn prune(doc: &mut Document) {
     }
     science.collect_garbage();
     doc.science = science;
+    unlink_spectra(doc);
+}
+
+/// A spectrum whose attachment is gone is not linked: a later calculation
+/// may reuse the freed ID for another molecule.
+fn unlink_spectra(doc: &mut Document) {
+    let kept: HashSet<u64> = doc.science.attachments.iter().map(|a| a.id).collect();
+    for uv in doc.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        if uv.attachment.is_some_and(|id| !kept.contains(&id)) {
+            uv.attachment = None;
+        }
+    }
 }
 
 /// The chemistry digest 3D models use, plus each linked atom's singlet

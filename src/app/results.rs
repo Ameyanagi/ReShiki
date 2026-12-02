@@ -828,7 +828,10 @@ fn completion(message: &Message) -> Option<Completion> {
                     Some(Completion::Xtb)
                 }
                 Action::Vibrations(..) => None,
-                Action::UvVis(super::xtb::uv_vis::Action::Copied(..)) => Some(Completion::Xtb),
+                Action::UvVis(
+                    super::xtb::uv_vis::Action::Copied(..)
+                    | super::xtb::uv_vis::Action::FileChosen(..),
+                ) => Some(Completion::Xtb),
                 Action::UvVis(..) => None,
             }
         }

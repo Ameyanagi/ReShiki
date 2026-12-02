@@ -183,12 +183,17 @@ fn companion(
     Ok(Some((orbitals, order)))
 }
 
+/// The same atoms at the same positions. Isotopes count only when both
+/// files name them: a Gaussian log has none, while its checkpoint does.
 fn same_geometry(a: &Frame, b: &Frame) -> bool {
+    let named = |f: &Frame| f.isotopes.iter().any(|&i| i != 0);
     a.numbers == b.numbers
-        && (0..a.numbers.len()).all(|i| {
-            a.isotopes.get(i).copied().unwrap_or_default()
-                == b.isotopes.get(i).copied().unwrap_or_default()
-        })
+        && (!named(a)
+            || !named(b)
+            || (0..a.numbers.len()).all(|i| {
+                a.isotopes.get(i).copied().unwrap_or_default()
+                    == b.isotopes.get(i).copied().unwrap_or_default()
+            }))
         && a.positions_angstrom
             .iter()
             .flatten()
@@ -318,4 +323,27 @@ fn compare_orbitals(
         }
     }
     Ok(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isotopes_count_only_when_both_files_name_them() {
+        let frame = |isotopes: Vec<u16>| Frame {
+            numbers: vec![8, 1, 1],
+            positions_angstrom: vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+            isotopes,
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        };
+        // A log without isotopes and a checkpoint of heavy water.
+        assert!(same_geometry(&frame(vec![]), &frame(vec![0, 2, 2])));
+        assert!(same_geometry(&frame(vec![0, 0, 0]), &frame(vec![0, 2, 2])));
+        // Both name isotopes: they must agree.
+        assert!(!same_geometry(&frame(vec![0, 1, 2]), &frame(vec![0, 2, 2])));
+    }
 }

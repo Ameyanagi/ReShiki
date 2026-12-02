@@ -190,20 +190,9 @@ impl App {
         if self.refuse_model_view_geometry() {
             return;
         }
-        let part = editing::selection(&self.tab.doc, &self.tab.selected);
         let before = self.tab.doc.clone();
-        self.tab.selected = editing::append(&mut self.tab.doc, &part, Point::new(28.0, 28.0));
-        // A duplicate stays in its drawing, so its spectra keep their molecule.
-        let links = part
-            .graphics
-            .iter()
-            .filter_map(|g| Some(g.uv.as_deref()?.attachment));
-        let copies = (self.tab.doc.graphics.iter_mut())
-            .filter(|g| self.tab.selected.contains(&g.id))
-            .filter_map(|g| g.uv.as_deref_mut());
-        for (copy, link) in copies.zip(links) {
-            copy.attachment = link;
-        }
+        let ids = self.tab.selected.clone();
+        self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
         self.changed(before);
         self.tool = Tool::Select;
     }

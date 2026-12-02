@@ -945,10 +945,15 @@ async fn update_from(app: &mut App, curve: u64, name: &str, text: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, text).unwrap();
-    let picked = crate::app::files::read_paths(vec![path], crate::app::import::open_limit)
-        .await
-        .map(|files| files.into_iter().next().map(|f| (f.path, f.contents)));
-    uv(app, Action::FileChosen(curve, picked));
+    // The chooser's read, then the background check and the routed answer.
+    let picked = crate::app::files::read_paths(vec![path], crate::app::import::open_limit);
+    let task = app.uv_file_task(curve, picked);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
 }
 
 #[tokio::test]
@@ -1400,4 +1405,145 @@ async fn update_from_file_compares_with_the_geometry_the_spectrum_shows() {
     )
     .await;
     assert!(!app.error, "{}", app.status);
+}
+
+/// An ORCA optimization of water from `start` to `end` with TD-DFT states
+/// at the converged geometry.
+fn orca_water_opt(start: &str, end: &str) -> String {
+    let td = orca_water(end, 0.07, 0.3);
+    let td = &td[td.find("TD-DFT EXCITED STATES").unwrap()..];
+    format!(
+        "                         * O   R   C   A *\nProgram Version 6.1.1\nINPUT FILE\n|  1> ! CAM-B3LYP def2-TZVP Opt\n|  2> %tddft NRoots 2 end\n|  3> * xyz 0 1\n****END OF INPUT****\n
+                        *****************************
+                        * Geometry Optimization Run *
+                        *****************************
+
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+{start}
+
+FINAL SINGLE POINT ENERGY -76.390
+
+                    ***********************HURRAY********************
+                    ***        THE OPTIMIZATION HAS CONVERGED     ***
+                    *************************************************
+
+                  ***********************************************************
+                  *  FINAL ENERGY EVALUATION AT THE STATIONARY POINT        *
+                  ***********************************************************
+
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+{end}
+
+{td}"
+    )
+}
+
+#[test]
+fn a_figure_whose_molecule_was_deleted_never_relinks_to_a_reused_attachment() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let own = figure.attachment.unwrap();
+    let source = app.tab.doc.science.results[0].clone();
+    let attachment = app.tab.doc.science.attachment(own).unwrap().clone();
+    // Delete the water: its attachment goes with it.
+    let before = app.tab.doc.clone();
+    let atoms: Vec<_> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    app.tab.doc.delete(&atoms);
+    app.changed(before);
+    assert!(app.tab.doc.science.attachment(own).is_none());
+    // The same calculation, attached to a new water, takes the freed ID.
+    let o = app.tab.doc.add_atom("O", Point::new(300., 0.));
+    app.tab
+        .doc
+        .science
+        .attachments
+        .push(reshiki::science::Attachment {
+            atoms: vec![Some(o), None, None],
+            baseline: reshiki::science::baseline(&app.tab.doc, &[o]),
+            ..attachment
+        });
+    app.tab.doc.science.results.push(source);
+    let figure = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    let Link::Outdated(why, None) = link(&app.tab.doc, figure, &Keys::default()) else {
+        panic!("the figure of a deleted molecule is not linked");
+    };
+    assert_eq!(why, "Not linked to a molecule");
+}
+
+#[test]
+fn a_command_drag_copy_keeps_its_molecule_like_duplicate() {
+    let mut app = opened();
+    placed(&mut app);
+    let ids = app.tab.selected.clone();
+    app.edit(crate::canvas::Edit::Duplicate(ids, 90., 0.));
+    let (_, copy, _) = app.selected_uv_figure().expect("the copy is selected");
+    assert_eq!(
+        copy.attachment,
+        app.tab.doc.science.results.first().map(|s| s.attachment)
+    );
+}
+
+#[tokio::test]
+async fn update_from_file_takes_a_rerun_that_optimized_its_geometry() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let start = "O 0.0 0.0 0.05\nH 0.9900 0.0 0.0\nH -0.24 0.9266 0.0";
+    let end = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    update_from(
+        &mut app,
+        curve,
+        "opt-rerun.out",
+        &orca_water_opt(start, end),
+    )
+    .await;
+    assert!(!app.error, "{}", app.status);
+    let (_, updated, _) = app.selected_uv_figure().unwrap();
+    assert_eq!(updated.bands, [[7.0, 0.07], [8.5, 0.3]]);
+}
+
+#[tokio::test]
+async fn a_file_read_while_another_drawing_is_in_front_updates_its_own_figure() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let source = app.tab.id;
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-tabs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rerun-tabs.out");
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    let task = app.uv_file_task(
+        curve,
+        crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
+    );
+    // Another drawing comes to the front while the file is read.
+    app.add_tab();
+    let front = app.tab.id;
+    assert_ne!(front, source);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    assert!(
+        app.tab.doc.graphics.is_empty(),
+        "the front drawing is untouched"
+    );
+    app.select_tab(app.tab_index(source).unwrap());
+    let figure = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    assert_eq!(figure.bands, [[7.0, 0.06], [8.5, 0.25]]);
 }

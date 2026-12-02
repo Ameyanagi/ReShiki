@@ -519,8 +519,7 @@ impl App {
                 }
             }
             Edit::Duplicate(ids, dx, dy) => {
-                let part = editing::selection(&self.tab.doc, &ids);
-                let copy = editing::append(&mut self.tab.doc, &part, Point::new(dx, dy));
+                let copy = editing::duplicate(&mut self.tab.doc, &ids, Point::new(dx, dy));
                 if !copy.is_empty() {
                     self.tab.selected = copy;
                 }

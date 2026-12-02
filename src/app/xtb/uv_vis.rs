@@ -57,7 +57,9 @@ pub(crate) enum Action {
     Figure(u64, FigureEdit),
     /// Choose a Gaussian or ORCA output to update a placed figure from.
     UpdateFromFile(u64),
-    FileChosen(u64, Result<Option<(std::path::PathBuf, Vec<u8>)>, String>),
+    /// A chosen output, read and checked off the UI thread; routed to the
+    /// drawing whose figure asked.
+    FileChosen(u64, Result<Option<Box<FileUpdate>>, String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -603,6 +605,86 @@ fn same_shape(a: &reshiki::qcdata::Frame, b: &reshiki::qcdata::Frame) -> bool {
         })
 }
 
+/// A rerun's output, read and checked against the figure's molecule and
+/// displayed geometry.
+#[derive(Clone, Debug)]
+pub(crate) struct FileUpdate {
+    name: String,
+    result: CalcResult,
+    /// The geometry the result starts from: its attachment's frame.
+    input: reshiki::qcdata::Frame,
+    /// The job's other geometries.
+    others: Vec<reshiki::qcdata::Frame>,
+    warnings: Vec<String>,
+    /// The displayed geometry it was checked against, or none for a detached figure.
+    checked: Option<reshiki::qcdata::FrameHash>,
+}
+
+/// Parse an output and check it against the figure: excited states for the
+/// same molecule and, when the figure shows a geometry, the same element,
+/// bonds and shape at every position of the result's final geometry.
+fn prepare_update(
+    path: &std::path::Path,
+    contents: &[u8],
+    molecule: &str,
+    shown: Option<&reshiki::qcdata::Frame>,
+) -> Result<FileUpdate, String> {
+    let name = crate::app::import::name(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = reshiki::qcread::read_with_companions(path, contents);
+    #[cfg(target_arch = "wasm32")]
+    let file = reshiki::qcread::read(&name, contents);
+    let file = file.map_err(|e| format!("Could not read {name}\n{e}"))?;
+    let job = file
+        .default_job()
+        .and_then(|index| file.jobs.get(index))
+        .ok_or_else(|| format!("{name} has no calculation"))?;
+    let result = job
+        .result
+        .clone()
+        .filter(|r| !r.excited_states.is_empty())
+        .ok_or_else(|| format!("{name} has no excited states"))?;
+    let step = |hash| {
+        job.steps
+            .iter()
+            .map(|s| &s.frame)
+            .find(|f| f.hash() == hash)
+    };
+    let frame = step(result.frame)
+        .ok_or_else(|| format!("{name} has no geometry for its excited states"))?;
+    let input = step(result.input_frame.unwrap_or(result.frame))
+        .ok_or_else(|| format!("{name} has no starting geometry"))?
+        .clone();
+    if molecule.is_empty() || frame_key(frame).as_deref() != Some(molecule) {
+        return Err(format!(
+            "{name} is for a different molecule than the spectrum"
+        ));
+    }
+    if let Some(shown) = shown
+        && (frame.numbers != shown.numbers
+            || !same_bonds(frame, shown)
+            || !same_shape(frame, shown))
+    {
+        return Err(format!(
+            "{name} lists the atoms in another order · open it normally to attach it"
+        ));
+    }
+    let others = job
+        .steps
+        .iter()
+        .map(|step| step.frame.clone())
+        .filter(|f| f.hash() != input.hash())
+        .collect();
+    Ok(FileUpdate {
+        name,
+        result,
+        input,
+        others,
+        warnings: file.warnings,
+        checked: shown.map(reshiki::qcdata::Frame::hash),
+    })
+}
+
 /// "water.out (CAM-B3LYP/def2-TZVP)" or "xTB (GFN2-xTB)".
 fn describe(result: &CalcResult) -> String {
     let source = match &result.provenance.source {
@@ -708,36 +790,26 @@ impl App {
             }
             Action::Figure(id, edit) => self.uv_figure_edit(id, edit),
             Action::UpdateFromFile(id) => {
-                return Task::perform(
+                return self.uv_file_task(
+                    id,
                     crate::app::files::pick(
                         "Update the spectrum from a Gaussian or ORCA output",
                         Some(("Gaussian or ORCA output", &["out", "log"])),
                         false,
                         crate::app::import::open_limit,
                     ),
-                    move |picked| {
-                        send(Action::FileChosen(
-                            id,
-                            picked.map(|files| {
-                                files
-                                    .into_iter()
-                                    .next()
-                                    .map(|file| (file.path, file.contents))
-                            }),
-                        ))
-                    },
                 );
             }
-            Action::FileChosen(id, picked) => match picked {
-                Ok(Some((path, contents))) => {
-                    if let Err(why) = self.uv_update_from_file(id, &path, &contents) {
+            Action::FileChosen(id, update) => match update {
+                Ok(Some(update)) => {
+                    if let Err(why) = self.uv_update_from_file(id, *update) {
                         self.status = why;
                         self.error = true;
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.status = format!("Could not read the file\n{error}");
+                    self.status = error;
                     self.error = true;
                 }
             },
@@ -1007,15 +1079,44 @@ impl App {
         }
     }
 
-    /// Attach a rerun's output to the figure's molecule and redraw the figure
-    /// from it, as one Undo step. The file must hold excited states for the
-    /// same molecule, with its atoms in the order of the figure's calculation.
-    pub(in crate::app) fn uv_update_from_file(
-        &mut self,
+    /// Read and check the file `picked` names off the UI thread, against the
+    /// figure as it is now; the answer goes to this drawing.
+    pub(in crate::app) fn uv_file_task(
+        &self,
         id: u64,
-        path: &std::path::Path,
-        contents: &[u8],
-    ) -> Result<(), String> {
+        picked: impl std::future::Future<Output = Result<Vec<crate::app::files::Picked>, String>>
+        + iced_runtime::futures::MaybeSend
+        + 'static,
+    ) -> Task<Message> {
+        let Some((_, figure, _)) = self.selected_uv_figure().filter(|(c, ..)| *c == id) else {
+            return Task::none();
+        };
+        let doc = &self.tab.doc;
+        let molecule = figure.molecule.clone();
+        let shown = own(doc, figure)
+            .and_then(|(_, stored)| doc.science.frame(&stored.result.frame))
+            .cloned();
+        let tab = self.tab.id;
+        Task::perform(
+            async move {
+                let Some(file) = picked.await?.into_iter().next() else {
+                    return Ok(None);
+                };
+                let (path, contents) = (file.path, file.contents);
+                reshiki::task::spawn_blocking(move || {
+                    prepare_update(&path, &contents, &molecule, shown.as_deref())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|update| Some(Box::new(update)))
+            },
+            move |update| Message::Tab(tab, Box::new(send(Action::FileChosen(id, update)))),
+        )
+    }
+
+    /// Attach a checked rerun to the figure's molecule and redraw the figure
+    /// from it, as one Undo step; a detached figure only takes its states.
+    fn uv_update_from_file(&mut self, id: u64, update: FileUpdate) -> Result<(), String> {
         let Some((curve, stored, members)) = self.selected_uv_figure() else {
             return Err(OWNERSHIP_ERROR.into());
         };
@@ -1023,37 +1124,20 @@ impl App {
             return Ok(());
         }
         let stored = stored.clone();
-        let name = crate::app::import::name(path);
-        #[cfg(not(target_arch = "wasm32"))]
-        let file = reshiki::qcread::read_with_companions(path, contents);
-        #[cfg(target_arch = "wasm32")]
-        let file = reshiki::qcread::read(&name, contents);
-        let file = file.map_err(|e| format!("Could not read {name}\n{e}"))?;
-        let job = file
-            .default_job()
-            .and_then(|index| file.jobs.get(index))
-            .ok_or_else(|| format!("{name} has no calculation"))?;
-        let result = job
-            .result
-            .clone()
-            .filter(|r| !r.excited_states.is_empty())
-            .ok_or_else(|| format!("{name} has no excited states"))?;
-        let frame = job
-            .steps
-            .iter()
-            .map(|step| &step.frame)
-            .find(|frame| frame.hash() == result.frame)
-            .ok_or_else(|| format!("{name} has no geometry for its excited states"))?;
+        let FileUpdate {
+            name,
+            result,
+            input,
+            others,
+            warnings,
+            checked,
+        } = update;
         let doc = &self.tab.doc;
-        if stored.molecule.is_empty()
-            || frame_key(frame).as_deref() != Some(stored.molecule.as_str())
-        {
-            return Err(format!(
-                "{name} is for a different molecule than the spectrum"
-            ));
+        let calculated = own(doc, &stored);
+        if calculated.map(|(_, s)| s.result.frame) != checked {
+            return Err("The spectrum changed while the file was read · choose it again".into());
         }
-        let warnings = file.warnings.clone();
-        let Some((_, calculated)) = own(doc, &stored) else {
+        let Some((_, calculated)) = calculated else {
             // Detached: take the file's states without attaching it.
             let before = doc.clone();
             let mut figure = stored.clone();
@@ -1074,39 +1158,19 @@ impl App {
             }
             return Ok(());
         };
-        // The spectrum's geometry is its result's: an optimization moves the
-        // atoms from the start the attachment keeps for the atom mapping.
-        let shown_frame = doc
-            .science
-            .frame(&calculated.result.frame)
-            .ok_or("The spectrum's calculation has no geometry in the drawing")?;
         let own = doc
             .science
             .attachment(calculated.attachment)
             .filter(|a| a.freshness(doc) == Freshness::Current)
             .ok_or("The spectrum's molecule is no longer as calculated in the drawing")?;
-        // The file's atom order must map onto the drawing's atoms: the same
-        // element and bonds at every position, and the same shape.
-        if frame.numbers != shown_frame.numbers
-            || !same_bonds(frame, shown_frame)
-            || !same_shape(frame, shown_frame)
-        {
-            return Err(format!(
-                "{name} lists the atoms in another order · open it normally to attach it"
-            ));
-        }
+        // The attachment maps frame atoms to drawing atoms; the result's own
+        // start geometry is the input it belongs to.
         let atoms: Vec<_> = own.atoms.iter().flatten().copied().collect();
         let launch = science::Launch {
-            frame: Arc::new(frame.clone()),
+            frame: Arc::new(input),
             atoms: own.atoms.clone(),
             baseline: science::baseline(doc, &atoms),
         };
-        let others = job
-            .steps
-            .iter()
-            .map(|step| step.frame.clone())
-            .filter(|f| f.hash() != frame.hash())
-            .collect();
         let before = doc.clone();
         let attached = science::attach(&mut self.tab.doc, &launch, others, result)
             .map_err(|e| format!("Could not attach {name}\n{e}"))?;

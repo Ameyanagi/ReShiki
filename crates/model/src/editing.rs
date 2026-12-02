@@ -479,6 +479,26 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
 /// inserted part's [`Document::all_ids`], the source `all_ids()` order
 /// remapped, so the remap is `zip(source.all_ids(), returned)`. On failure
 /// nothing is inserted and the result is empty.
+/// Copy `ids` within the same drawing (Duplicate, or a Command-drag): unlike
+/// a paste, copied spectra keep their molecule links.
+pub fn duplicate(doc: &mut Document, ids: &[u64], offset: Point) -> Vec<u64> {
+    let part = selection(doc, ids);
+    let copy = append(doc, &part, offset);
+    let links = part
+        .graphics
+        .iter()
+        .filter_map(|g| Some(g.uv.as_deref()?.attachment));
+    let copies = doc
+        .graphics
+        .iter_mut()
+        .filter(|g| copy.contains(&g.id))
+        .filter_map(|g| g.uv.as_deref_mut());
+    for (copied, link) in copies.zip(links) {
+        copied.attachment = link;
+    }
+    copy
+}
+
 pub fn append(doc: &mut Document, source: &Document, offset: Point) -> Vec<u64> {
     append_in_mode(doc, source, offset, AppendMode::Ordinary)
 }
