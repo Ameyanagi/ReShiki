@@ -32,7 +32,8 @@ pub(in crate::app::xtb) struct State {
     pub(in crate::app::xtb) status: Option<(u64, Status, String)>,
     automatic_maps: Vec<(Scope, TsPlan)>,
     /// Maps run from the review sheet; a rerun with any of them skips it.
-    reviewed_maps: Vec<(Scope, super::review::MapKey)>,
+    /// Flagged when the run was energy only, which skips only energy reruns.
+    reviewed_maps: Vec<(Scope, super::review::MapKey, bool)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -71,19 +72,30 @@ impl State {
     }
 
     /// Keeps the 64 most recently run maps of the open file.
-    pub(super) fn accept_reviewed_map(&mut self, scope: Scope, key: super::review::MapKey) {
-        self.reviewed_maps
-            .retain(|(at, kept)| at.0 == scope.0 && (*at != scope || *kept != key));
-        self.reviewed_maps.push((scope, key));
+    pub(super) fn accept_reviewed_map(
+        &mut self,
+        scope: Scope,
+        key: super::review::MapKey,
+        energy_only: bool,
+    ) {
+        self.reviewed_maps.retain(|(at, kept, energy)| {
+            at.0 == scope.0 && (*at != scope || *kept != key || *energy != energy_only)
+        });
+        self.reviewed_maps.push((scope, key, energy_only));
         if self.reviewed_maps.len() > 64 {
             self.reviewed_maps.remove(0);
         }
     }
 
-    pub(super) fn reviewed_map(&self, scope: Scope, key: &super::review::MapKey) -> bool {
+    pub(super) fn reviewed_map(
+        &self,
+        scope: Scope,
+        key: &super::review::MapKey,
+        energy_only: bool,
+    ) -> bool {
         self.reviewed_maps
             .iter()
-            .any(|(at, accepted)| *at == scope && accepted == key)
+            .any(|(at, kept, energy)| *at == scope && kept == key && *energy == energy_only)
     }
 }
 

@@ -356,8 +356,10 @@ pub(in crate::app::xtb) struct Dialog {
     changes: Result<Changes, TsPlanError>,
     plan: Result<TsPlan, TsPlanError>,
     pins: Pins,
-    /// The user already ran this map, or pinned all of it.
+    /// The user already ran a barrier with this map, or pinned all of it.
     accepted: bool,
+    /// The user already ran this map with Run energy only.
+    energy_accepted: bool,
     /// Older files carry map numbers of unknown origin, which pins may re-solve.
     legacy: bool,
 }
@@ -610,7 +612,10 @@ impl Dialog {
         self.explicit
             || self.unmapped_isotope_hydrogen
             || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
-            || (!self.accepted && (first_run || unsure || hydrogens))
+            // A map run as energy only reruns that way while it has no bond
+            // changes; it never stands in for a barrier review.
+            || (!(self.accepted || self.energy_accepted && self.energy_only())
+                && (first_run || unsure || hydrogens))
             || self.validate().is_err()
     }
 
@@ -970,12 +975,12 @@ impl App {
         species::ignored(&self.tab.doc, &reaction).map(|text| line(text, Tone::Muted))
     }
 
-    fn xtb_map_reviewed(&self, doc: &Document, arrow: u64) -> bool {
+    fn xtb_map_reviewed(&self, doc: &Document, arrow: u64, energy_only: bool) -> bool {
         map_key(doc, arrow).is_some_and(|key| {
             self.tab
                 .xtb
                 .ts_card
-                .reviewed_map((self.tab.file_epoch, arrow), &key)
+                .reviewed_map((self.tab.file_epoch, arrow), &key, energy_only)
         })
     }
 
@@ -1144,7 +1149,8 @@ impl App {
         let edit_species = species::validate(&inputs).is_err();
         let [left, right] = sides(&source, arrow);
         // A map the user pinned in full needs no review.
-        let accepted = self.xtb_map_reviewed(&source, arrow)
+        let energy_accepted = self.xtb_map_reviewed(&source, arrow, true);
+        let accepted = self.xtb_map_reviewed(&source, arrow, false)
             || left.iter().chain(&right).all(|id| {
                 source
                     .atom(*id)
@@ -1178,6 +1184,7 @@ impl App {
             pictures: None,
             pins: Pins::default(),
             accepted,
+            energy_accepted,
             legacy: left.iter().chain(&right).any(|id| {
                 source
                     .atom(*id)
@@ -1256,11 +1263,12 @@ impl App {
                 dialog.mapping = match result {
                     Ok((source, candidate, proposal)) => {
                         dialog.refresh(&source, &candidate);
-                        dialog.accepted = map_key(&candidate, dialog.arrow).is_some_and(|key| {
-                            self.tab
-                                .xtb
-                                .ts_card
-                                .reviewed_map((self.tab.file_epoch, dialog.arrow), &key)
+                        let scope = (self.tab.file_epoch, dialog.arrow);
+                        let key = map_key(&candidate, dialog.arrow);
+                        let card = &self.tab.xtb.ts_card;
+                        [dialog.accepted, dialog.energy_accepted] = [false, true].map(|energy| {
+                            key.as_ref()
+                                .is_some_and(|key| card.reviewed_map(scope, key, energy))
                         });
                         if dialog.energy_fallback && dialog.mode == Mode::Energy {
                             Mapping::Drawing
@@ -1384,6 +1392,17 @@ impl App {
         // Energy alone needs no map, so it writes none.
         let energy_only = dialog.energy_only();
         let proposal = dialog.mapping.proposal().filter(|_| !energy_only);
+        // The reviewed map, which energy alone does not write to the drawing.
+        let key = (dialog.needs_review() && dialog.mode == Mode::TransitionState)
+            .then(|| {
+                let source = dialog.detached(&self.tab.doc).ok()?;
+                let doc = match dialog.mapping.proposal() {
+                    Some(proposal) => proposal.apply(&source, true).ok()?,
+                    None => source.into_owned(),
+                };
+                map_key(&doc, arrow)
+            })
+            .flatten();
         let result = dialog.detached(&self.tab.doc).and_then(|source| {
             if let Some(proposal) = proposal {
                 proposal.apply(&source, true).map(Some)
@@ -1411,15 +1430,13 @@ impl App {
         {
             self.tab.xtb.ts_card.accept_automatic_map(scope, plan);
         }
-        // Only a barrier run reviews the bonds a search would change.
-        if dialog.needs_review()
-            && dialog.mode == Mode::TransitionState
-            && !energy_only
-            && let Some(key) = with_roles(&self.tab.doc, arrow)
-                .ok()
-                .and_then(|doc| map_key(&doc, arrow))
-        {
-            self.tab.xtb.ts_card.accept_reviewed_map(scope, key);
+        // Only a barrier run reviews the bonds a search would change; an
+        // energy-only run is remembered apart.
+        if let Some(key) = key {
+            self.tab
+                .xtb
+                .ts_card
+                .accept_reviewed_map(scope, key, energy_only);
         }
         match dialog.mode {
             Mode::TransitionState if !energy_only => {

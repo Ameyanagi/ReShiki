@@ -1969,22 +1969,6 @@ fn only_a_barrier_run_counts_as_reviewing_its_map() {
         "the first barrier run shows its map"
     );
     assert!(!app.xtb_running());
-
-    // Run energy only leaves the map unreviewed too.
-    use crate::app::xtb::ts::card::tests::{assign, molecule};
-    let mut doc = Document::default();
-    let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
-    let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
-    let arrow = assign(&mut doc, &[&left], &[&right]);
-    let mut app = self::app(doc, arrow);
-    for _ in 0..2 {
-        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
-        assert!(app.ts_review_visible());
-        assert_eq!(sheet(&app).run_label(), "Run energy only");
-        let _ = app.update(send(Action::Accept));
-        assert!(app.tab.xtb.energy_state.in_progress());
-        let _ = app.update(Message::Xtb(XtbAction::Cancel));
-    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2038,10 +2022,10 @@ fn reviewed_maps_keep_the_most_recent_64_per_file() {
     let mut card = crate::app::xtb::ts::card::State::default();
     let key = |i: u64| -> MapKey { (vec![(i, i + 1)], vec![], [String::new(), String::new()]) };
     for i in 0..65 {
-        card.accept_reviewed_map((0, 1), key(i));
+        card.accept_reviewed_map((0, 1), key(i), false);
     }
-    assert!(!card.reviewed_map((0, 1), &key(0)));
-    assert!((1..65).all(|i| card.reviewed_map((0, 1), &key(i))));
+    assert!(!card.reviewed_map((0, 1), &key(0), false));
+    assert!((1..65).all(|i| card.reviewed_map((0, 1), &key(i), false)));
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2080,4 +2064,44 @@ fn a_no_change_note_outlives_energy_results_until_the_chemistry_changes() {
     assert!(app.xtb_energy_result(arrow, None).0.is_some());
     app.tab.doc.atoms[0].isotope = 18;
     assert_eq!(app.xtb_energy_result(arrow, None).1, None);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn an_energy_only_map_reruns_its_energy_without_the_sheet() {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let calculate = |app: &mut App, arrow| {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    };
+    // Ethylene onto itself stands in for an E/Z isomerization.
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let mut app = app(doc, arrow);
+    calculate(&mut app, arrow);
+    assert_eq!(sheet(&app).run_label(), "Run energy only");
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    calculate(&mut app, arrow);
+    assert!(!app.ts_review_open(), "the energy-only map reruns directly");
+    assert!(app.tab.xtb.energy_state.in_progress());
+    assert!(app.xtb_live_ts().is_none());
+
+    // Once the map has bond changes, its first barrier run is reviewed.
+    let (doc, arrow, _, right) = degenerate_cope();
+    let mut app = self::app(doc, arrow);
+    calculate(&mut app, arrow);
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    calculate(&mut app, arrow);
+    assert!(!app.ts_review_open());
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    for (&id, number) in right.iter().zip([3, 2, 1, 6, 5, 4]) {
+        app.tab.doc.atom_mut(id).unwrap().map_num = number;
+    }
+    app.tab.revision += 1;
+    calculate(&mut app, arrow);
+    assert!(app.ts_review_visible(), "a barrier was never reviewed");
+    assert!(sheet(&app).run_label().starts_with("Run: "));
 }

@@ -16,4 +16,4 @@ issues: []
 - A single reaction whose map has no bond changes now opens the sheet. Pin a
   pair to set the reaction, as for a degenerate Cope rearrangement, or choose
   **Run energy only** for ΔE alone, as for an E/Z isomerization or two
-  conformers.
+  conformers. A rerun of that map runs the energy again without the sheet.
