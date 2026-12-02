@@ -77,7 +77,14 @@ impl OrbitalOrder {
 }
 
 /// Pair only the default result: a same-stem checkpoint represents the final job.
-pub(super) fn pair(file: &mut super::QcFile, path: &std::path::Path, extensions: &[&str]) {
+/// `truncated_print`: the program may print only some orbital energies
+/// (ORCA prints the occupied levels and ten virtuals by default).
+pub(super) fn pair(
+    file: &mut super::QcFile,
+    path: &std::path::Path,
+    extensions: &[&str],
+    truncated_print: bool,
+) {
     let Some(job) = file.default_job().and_then(|i| file.jobs.get_mut(i)) else {
         return;
     };
@@ -96,6 +103,7 @@ pub(super) fn pair(file: &mut super::QcFile, path: &std::path::Path, extensions:
                     &orbitals,
                     &order,
                     &result.excited_states,
+                    truncated_print,
                 ) {
                     Ok(note) => {
                         if let Some(note) = note {
@@ -195,24 +203,70 @@ fn beta_energies(orbitals: &Orbitals) -> Option<&[f64]> {
     }
 }
 
-/// Check a companion against the orbital energies the output printed. ORCA's
-/// default output prints the occupied levels and only the first ten virtuals,
-/// so the printed levels must match the companion's lowest ones. An output
-/// that printed none was matched by geometry, charge and multiplicity only:
-/// the companion is used, with that note.
+/// Check a companion against the orbital energies the output printed. With
+/// `truncated_print` (ORCA's default prints the occupied levels and the first
+/// ten virtuals), the printed levels must match the companion's lowest ones,
+/// and an output that printed none is matched by geometry, charge and
+/// multiplicity, with that note. Otherwise every level must be printed and
+/// match. Either way, every printed pair must exist in the companion, in its
+/// own spin channel.
 fn compare_orbitals(
     output: Option<&Orbitals>,
     companion: &Orbitals,
     order: &OrbitalOrder,
     states: &[ExcitedState],
+    truncated_print: bool,
 ) -> Result<Option<&'static str>, Error> {
     // Gaussian prints five decimals in the log. ORCA's E(Eh) column prints six.
     const TOLERANCE_HARTREE: f64 = 1e-4;
     let close = |a: f64, b: f64| (a - b).abs() <= TOLERANCE_HARTREE;
-    let Some(output) = output.filter(|o| !o.alpha.energies_hartree.is_empty()) else {
-        return Ok(Some(
-            "matched by geometry, charge and multiplicity only · the output prints no orbital energies",
+    let pairs = || {
+        states
+            .iter()
+            .flat_map(|state| &state.configurations)
+            .flat_map(|configuration| [configuration.from, configuration.to])
+    };
+    if matches!(companion.beta, Beta::Restricted)
+        && pairs().any(|orbital| orbital.spin == Some(Spin::Beta))
+    {
+        return Err(Error::Invalid(
+            "It has no beta orbitals for the output's beta pairs".into(),
         ));
+    }
+    let printed = output.filter(|o| !o.alpha.energies_hartree.is_empty());
+    let note = match printed {
+        None if truncated_print => Some(
+            "matched by geometry, charge and multiplicity only · the output prints no orbital energies",
+        ),
+        None => {
+            return Err(Error::Invalid(
+                "The output has no orbital energies to verify this companion".into(),
+            ));
+        }
+        Some(_) => None,
+    };
+    let energy = |orbitals: &Orbitals, spin: Option<Spin>, row: u32| {
+        let alpha = orbitals.alpha.energies_hartree.as_slice();
+        let levels = match spin {
+            Some(Spin::Beta) => beta_energies(orbitals).unwrap_or(alpha),
+            _ => alpha,
+        };
+        levels.get(row as usize).copied()
+    };
+    let Some(output) = printed else {
+        // Nothing to compare: each pair must still name a companion orbital.
+        return if pairs().all(|orbital| {
+            order
+                .row(orbital)
+                .and_then(|row| energy(companion, orbital.spin, row))
+                .is_some()
+        }) {
+            Ok(note)
+        } else {
+            Err(Error::Invalid(
+                "The output's transition pairs name orbitals it does not have".into(),
+            ))
+        };
     };
     for (spin, output, companion) in [
         (
@@ -224,7 +278,7 @@ fn compare_orbitals(
     ] {
         match (output, companion) {
             (None, None) => {}
-            (Some(a), Some(b)) if a.len() <= b.len() => {
+            (Some(a), Some(b)) if a.len() == b.len() || truncated_print && a.len() < b.len() => {
                 if !a.iter().zip(b).all(|(&a, &b)| close(a, b)) {
                     return Err(Error::Invalid(format!(
                         "Its {spin} orbital energies differ from the output"
@@ -241,14 +295,6 @@ fn compare_orbitals(
 
     // Sorted spectra alone cannot detect a different source ordering. Check the
     // orbital energies at the indices actually used by the transition pairs.
-    let energy = |orbitals: &Orbitals, spin: Option<Spin>, row: u32| {
-        let alpha = orbitals.alpha.energies_hartree.as_slice();
-        let levels = match spin {
-            Some(Spin::Beta) => beta_energies(orbitals).unwrap_or(alpha),
-            _ => alpha,
-        };
-        levels.get(row as usize).copied()
-    };
     for orbital in states
         .iter()
         .flat_map(|state| &state.configurations)
@@ -261,7 +307,7 @@ fn compare_orbitals(
         // A virtual past the printed ones has nothing to compare with.
         let matches = match (reported, paired) {
             (Some(a), Some(b)) => close(a, b),
-            (None, Some(_)) => true,
+            (None, Some(_)) => truncated_print,
             _ => false,
         };
         if !matches {
@@ -271,5 +317,5 @@ fn compare_orbitals(
             ));
         }
     }
-    Ok(None)
+    Ok(note)
 }

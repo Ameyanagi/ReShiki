@@ -846,25 +846,13 @@ fn gaussian_td_pairs_only_a_matching_checkpoint() {
 
     let shifted = orbital_row("virt.", &[energies[5] + 0.01, energies[6]]);
     let shortened = orbital_row("virt.", &energies[5..6]);
-    // The printed levels must match the companion's lowest ones; fewer
-    // printed levels pair, and none pairs by geometry with a note.
-    for (case, note) in [
-        (source.replace(&virtuals, &shortened), None),
-        (
-            source.replace(&format!("{occupied}\n{virtuals}\n"), ""),
-            Some("matched by geometry, charge and multiplicity only"),
-        ),
-    ] {
-        let file = crate::qcread::read_with_companions(&path, case.as_bytes()).unwrap();
-        let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
-        assert!(orbitals.is_some_and(|orbitals| orbitals.basis.is_some()));
-        match note {
-            Some(note) => assert!(file.warnings.iter().any(|w| w.contains(note))),
-            None => assert!(file.warnings.is_empty(), "{:?}", file.warnings),
-        }
-    }
     for (case, reason) in [
         (source.replace(&virtuals, &shifted), "orbital energies"),
+        (source.replace(&virtuals, &shortened), "orbital count"),
+        (
+            source.replace(&format!("{occupied}\n{virtuals}\n"), ""),
+            "orbital energies",
+        ),
         (
             source
                 .replace(&format!("{occupied}\n{virtuals}\n"), "")

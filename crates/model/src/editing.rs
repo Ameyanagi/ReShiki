@@ -102,6 +102,11 @@ pub(crate) fn selection_with_diagrams(
 ) -> Document {
     let mut part = selection_part(doc, ids);
     part.science = crate::science::for_figures_from(&part, &doc.science, stationary);
+    // A copied spectrum is not bound to the source's molecule: attachment IDs
+    // mean other molecules in another drawing.
+    for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        uv.attachment = None;
+    }
     part
 }
 

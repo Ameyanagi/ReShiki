@@ -1585,6 +1585,14 @@ CPCM MODEL
 /// of its orbital energies (ORCA's default prints the occupied levels and
 /// ten virtuals), with the first one shifted by `shift` hartree.
 fn default_print_pair(printed: Option<usize>, shift: f64) -> crate::qcread::QcFile {
+    default_print_pair_with(printed, shift, " 7a -> 8a : 0.9824 (c= 0.99116)")
+}
+
+fn default_print_pair_with(
+    printed: Option<usize>,
+    shift: f64,
+    pair: &str,
+) -> crate::qcread::QcFile {
     use std::fmt::Write as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("formaldehyde.out");
@@ -1627,7 +1635,7 @@ fn default_print_pair(printed: Option<usize>, shift: f64) -> crate::qcread::QcFi
             "{spectrum}
 TD-DFT/TDA EXCITED STATES (SINGLETS)
 STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
- 7a -> 8a : 0.9824 (c= 0.99116)
+{pair}
 
 ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
  State Energy Wavelength fosc T2 TX TY TZ
@@ -1703,4 +1711,34 @@ fn range_separated_and_other_common_functionals_name_the_method() {
         assert_eq!(job.method.as_deref(), Some(method), "{keyword}");
         assert_eq!(job.basis.as_deref(), Some("def2-SVPD"), "{keyword}");
     }
+}
+
+#[test]
+fn a_companion_must_hold_every_printed_pair_in_its_spin() {
+    // A restricted Molden has no beta set for an explicit beta pair.
+    for (printed, pair) in [
+        (Some(18), " 7b -> 8b : 0.9824"),
+        (None, " 7b -> 8b : 0.9824"),
+    ] {
+        let file = default_print_pair_with(printed, 0., pair);
+        let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
+        assert!(
+            orbitals.is_none_or(|o| o.basis.is_none()),
+            "{printed:?}: {:?}",
+            file.warnings
+        );
+        assert!(
+            file.warnings.iter().any(|w| w.contains("beta")),
+            "{:?}",
+            file.warnings
+        );
+    }
+    // Without printed energies, a pair past the companion's orbitals still refuses it.
+    let file = default_print_pair_with(None, 0., " 7a -> 500a : 0.9824");
+    let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
+    assert!(
+        orbitals.is_none_or(|o| o.basis.is_none()),
+        "{:?}",
+        file.warnings
+    );
 }

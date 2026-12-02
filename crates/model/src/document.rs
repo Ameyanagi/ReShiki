@@ -1116,6 +1116,13 @@ impl Document {
         crate::models3d::prune(self);
         self.arrows.retain(|a| !ids.contains(&a.id));
         self.graphics.retain(|a| !ids.contains(&a.id));
+        // A spectrum missing any of its objects owns none: a later object
+        // could reuse a deleted ID, and rebuilding would delete it.
+        for uv in self.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+            if uv.members.iter().any(|id| ids.contains(id)) {
+                uv.members.clear();
+            }
+        }
         for mo in self.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
             if mo.molecule.is_some_and(|id| ids.contains(&id)) {
                 mo.molecule = None;

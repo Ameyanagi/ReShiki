@@ -211,7 +211,7 @@ impl App {
         let (id, figure, _) = self.selected_uv_figure()?;
         let edit = move |edit| send(Action::Figure(id, edit));
         let mut link = Column::new().spacing(4);
-        match super::link(&self.tab.doc, figure) {
+        match super::link(&self.tab.doc, figure, &self.tab.xtb.uv_vis.keys) {
             Link::Current(warning) => {
                 link = link.push(text("Linked to the calculation").size(11));
                 if let Some(warning) = warning {

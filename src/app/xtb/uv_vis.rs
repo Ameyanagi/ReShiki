@@ -88,6 +88,7 @@ pub(crate) struct State {
     pub card: (u64, String, String),
     /// What an opened output said about its orbital companions, this session.
     companions: Vec<(Weak<CalcResult>, Vec<String>)>,
+    pub(crate) keys: Keys,
     chart: RefCell<Option<(Key, Arc<Chart>)>>,
 }
 
@@ -102,6 +103,7 @@ impl Default for State {
             selected: None,
             card: (0, String::new(), String::new()),
             companions: Vec::new(),
+            keys: Keys::default(),
             chart: RefCell::new(None),
         }
     }
@@ -142,7 +144,7 @@ pub(crate) struct Chart {
 }
 
 /// Its group gained or lost objects, which a rebuild would delete or miss.
-const OWNERSHIP_ERROR: &str = "Spectrum group changed · ungroup what you added";
+const OWNERSHIP_ERROR: &str = "Spectrum objects changed · place a new spectrum";
 const RANGE_ERROR: &str = "Use 50–2000 nm with To at least 20 nm above From.";
 
 impl State {
@@ -427,6 +429,32 @@ pub(crate) struct Update {
     pub attachment: u64,
 }
 
+/// Each result's molecule key, worked out once per result: perceiving the
+/// molecule takes milliseconds, which a view must not spend on every frame.
+#[derive(Default)]
+pub(crate) struct Keys(RefCell<Vec<(Weak<CalcResult>, Option<String>)>>);
+
+impl Keys {
+    /// The key of the molecule the calculation itself was for, from its own
+    /// geometry, charge and multiplicity: never the molecule as drawn now.
+    pub(crate) fn of(&self, doc: &Document, stored: &Stored) -> Option<String> {
+        let mut keys = self.0.borrow_mut();
+        if let Some((_, key)) = keys
+            .iter()
+            .find(|(weak, _)| super::is(weak, &stored.result))
+        {
+            return key.clone();
+        }
+        keys.retain(|(weak, _)| weak.strong_count() > 0);
+        let key = doc
+            .science
+            .frame(&stored.result.frame)
+            .and_then(|f| frame_key(f));
+        keys.push((Arc::downgrade(&stored.result), key.clone()));
+        key
+    }
+}
+
 /// Whether a placed figure still shows its calculation (with a warning when
 /// its strongest state is off the plot), and the result to update from.
 pub(crate) enum Link {
@@ -442,12 +470,9 @@ fn molecule(doc: &Document, attachment: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Whether an attachment's molecule, as drawn now, is the figure's molecule.
-fn same_molecule(doc: &Document, figure: &UvFigure, attachment: u64) -> bool {
-    let atoms = molecule(doc, attachment);
-    !figure.molecule.is_empty()
-        && !atoms.is_empty()
-        && science::molecule_key(doc, &atoms).as_deref() == Some(figure.molecule.as_str())
+/// Whether a result's calculation was for the figure's molecule.
+fn same_molecule(doc: &Document, figure: &UvFigure, keys: &Keys, stored: &Stored) -> bool {
+    !figure.molecule.is_empty() && keys.of(doc, stored).as_deref() == Some(figure.molecule.as_str())
 }
 
 /// The newest result with excited states for the figure's molecule, from
@@ -457,6 +482,7 @@ fn same_molecule(doc: &Document, figure: &UvFigure, attachment: u64) -> bool {
 fn newest_for<'a>(
     doc: &'a Document,
     figure: &UvFigure,
+    keys: &Keys,
     near: Option<&[u64]>,
     after: usize,
 ) -> Option<&'a Stored> {
@@ -467,23 +493,16 @@ fn newest_for<'a>(
                     .iter()
                     .any(|a| atoms.contains(a))
             })
-            && same_molecule(doc, figure, s.attachment)
+            && same_molecule(doc, figure, keys, s)
     })
 }
 
-fn update(stored: &Stored) -> Update {
-    Update {
-        result: Arc::clone(&stored.result),
-        attachment: stored.attachment,
-    }
-}
-
-pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
+/// The figure's own result: its key on its attachment, else (after a copy)
+/// its key for the same molecule.
+fn own<'a>(doc: &'a Document, figure: &UvFigure, keys: &Keys) -> Option<(usize, &'a Stored)> {
     let results = &doc.science.results;
     let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
-    // Its own molecule first: duplicated molecules share result keys. Pasting
-    // renumbers attachments, so the same molecule on another attachment counts.
-    let own = results
+    results
         .iter()
         .enumerate()
         .rev()
@@ -493,16 +512,29 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure) -> Link {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(_, s)| keyed(s) && same_molecule(doc, figure, s.attachment))
-        });
-    let Some((index, stored)) = own else {
+                .find(|(_, s)| keyed(s) && same_molecule(doc, figure, keys, s))
+        })
+}
+
+fn update(stored: &Stored) -> Update {
+    Update {
+        result: Arc::clone(&stored.result),
+        attachment: stored.attachment,
+    }
+}
+
+pub(crate) fn link(doc: &Document, figure: &UvFigure, keys: &Keys) -> Link {
+    let keyed = |s: &&Stored| science::result_key(&s.result) == figure.result;
+    let Some((index, stored)) = own(doc, figure, keys) else {
         return Link::Outdated(
             "Outdated · its calculation is not in this file",
-            newest_for(doc, figure, None, 0).map(update),
+            newest_for(doc, figure, keys, None, 0).map(update),
         );
     };
     let atoms = molecule(doc, stored.attachment);
-    if let Some(newer) = newest_for(doc, figure, Some(&atoms), index + 1).filter(|s| !keyed(s)) {
+    if let Some(newer) =
+        newest_for(doc, figure, keys, Some(&atoms), index + 1).filter(|s| !keyed(s))
+    {
         return Link::Outdated(
             "Outdated · the molecule has a newer calculation",
             Some(update(newer)),
@@ -531,6 +563,24 @@ fn frame_key(frame: &reshiki::qcdata::Frame) -> Option<String> {
     let atoms: Vec<_> = drawing.atoms.iter().map(|a| a.id).collect();
     let graph = science::molecule_key(&drawing, &atoms)?;
     Some(format!("{graph} {} {}", frame.charge, frame.multiplicity))
+}
+
+/// Whether two geometries of the same atoms, in the same order, have the
+/// same bonds between the same positions.
+fn same_bonds(a: &reshiki::qcdata::Frame, b: &reshiki::qcdata::Frame) -> bool {
+    let bonds = |frame| -> Option<std::collections::BTreeSet<(usize, usize)>> {
+        let (drawing, _) = crate::app::frames_import::drawing(frame).ok()?;
+        let index = |id| drawing.atoms.iter().position(|a| a.id == id);
+        drawing
+            .bonds
+            .iter()
+            .map(|bond| {
+                let (i, j) = (index(bond.a)?, index(bond.b)?);
+                Some((i.min(j), i.max(j)))
+            })
+            .collect()
+    };
+    bonds(a).is_some_and(|a| Some(a) == bonds(b))
 }
 
 /// "water.out (CAM-B3LYP/def2-TZVP)" or "xTB (GFN2-xTB)".
@@ -585,8 +635,13 @@ impl App {
         });
         figure.method = method(&shown.stored.result);
         figure.attachment = Some(shown.stored.attachment);
-        let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
-        figure.molecule = science::molecule_key(&self.tab.doc, &atoms).unwrap_or_default();
+        figure.molecule = self
+            .tab
+            .xtb
+            .uv_vis
+            .keys
+            .of(&self.tab.doc, shown.stored)
+            .unwrap_or_default();
         figure.trim_text();
         Some((shown, figure))
     }
@@ -900,7 +955,9 @@ impl App {
                 (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
             }
             FigureEdit::Update => {
-                let Link::Outdated(_, Some(newer)) = link(&self.tab.doc, &figure) else {
+                let Link::Outdated(_, Some(newer)) =
+                    link(&self.tab.doc, &figure, &self.tab.xtb.uv_vis.keys)
+                else {
                     return;
                 };
                 let (fresh, _) = bands(&newer.result);
@@ -968,21 +1025,22 @@ impl App {
             .find(|frame| frame.hash() == result.frame)
             .ok_or_else(|| format!("{name} has no geometry for its excited states"))?;
         let doc = &self.tab.doc;
-        let own = stored
-            .attachment
-            .filter(|&a| same_molecule(doc, &stored, a))
-            .and_then(|a| doc.science.attachment(a))
-            .ok_or("The spectrum's molecule is no longer in the drawing")?;
-        let own_frame = doc
-            .science
-            .frame(&own.frame)
-            .ok_or("The spectrum's molecule is no longer in the drawing")?;
-        if frame_key(frame).is_none() || frame_key(frame) != frame_key(own_frame) {
+        if stored.molecule.is_empty()
+            || frame_key(frame).as_deref() != Some(stored.molecule.as_str())
+        {
             return Err(format!(
                 "{name} is for a different molecule than the spectrum"
             ));
         }
-        if frame.numbers != own_frame.numbers {
+        let keys = &self.tab.xtb.uv_vis.keys;
+        let (own, own_frame) = own(doc, &stored, keys)
+            .and_then(|(_, s)| doc.science.attachment(s.attachment))
+            .and_then(|a| Some((a, doc.science.frame(&a.frame)?)))
+            .filter(|(a, _)| a.freshness(doc) == Freshness::Current)
+            .ok_or("The spectrum's molecule is no longer as calculated in the drawing")?;
+        // The file's atom order must map onto the drawing's atoms: the same
+        // element and the same bonds at every position.
+        if frame.numbers != own_frame.numbers || !same_bonds(frame, own_frame) {
             return Err(format!(
                 "{name} lists the atoms in another order than the spectrum's calculation"
             ));
@@ -1000,6 +1058,7 @@ impl App {
             .filter(|f| f.hash() != frame.hash())
             .collect();
         let before = doc.clone();
+        let warnings = file.warnings.clone();
         let attached = science::attach(&mut self.tab.doc, &launch, others, result)
             .map_err(|e| format!("Could not attach {name}\n{e}"))?;
         let newer = self
@@ -1010,6 +1069,7 @@ impl App {
             .last()
             .map(|s| Arc::clone(&s.result))
             .ok_or("Could not attach the file")?;
+        self.tab.xtb.uv_vis.remember_companions(&newer, &warnings);
         let mut figure = stored.clone();
         let (fresh, _) = bands(&newer);
         (figure.result, figure.bands) = (fresh.result, fresh.bands);

@@ -317,7 +317,10 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
         assert!(texts.contains(&title), "{title} in {texts:?}");
     }
     assert!(app.uv_figure_card().is_some());
-    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &Keys::default()),
+        Link::Current(None)
+    ));
     app.tab.doc.validate().unwrap();
     let saved = Document::from_json(&serde_json::to_vec(&app.tab.doc).unwrap()).unwrap();
     assert_eq!(
@@ -358,7 +361,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     result.excited_states[1].oscillator_strength = Some(0.1);
     rerun.result = Arc::new(result);
     app.tab.doc.science.results.push(rerun);
-    let Link::Outdated(why, Some(_)) = link(&app.tab.doc, &figure) else {
+    let Link::Outdated(why, Some(_)) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("a newer calculation outdates the figure");
     };
     assert_eq!(why, "Outdated · the molecule has a newer calculation");
@@ -369,7 +372,10 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let (_, updated, _) = app.selected_uv_figure().unwrap();
     assert_eq!(updated.bands, [[7.0, 0.1], [8.5, 0.2]]);
     assert_eq!(updated.method, "PBE0");
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, updated, &Keys::default()),
+        Link::Current(None)
+    ));
     assert!(
         app.status
             .starts_with("Updated the UV-Vis spectrum from axtb (PBE0)"),
@@ -381,7 +387,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     app.tab.doc.science.results.clear();
     let (_, figure, _) = app.selected_uv_figure().unwrap();
     assert!(matches!(
-        link(&app.tab.doc, figure),
+        link(&app.tab.doc, figure, &Keys::default()),
         Link::Outdated(_, None)
     ));
 
@@ -394,7 +400,7 @@ fn a_moved_molecule_outdates_the_figure() {
     let (_, figure) = placed(&mut app);
     let atom = app.tab.doc.atoms[0].id;
     app.tab.doc.atom_mut(atom).unwrap().element = "S".into();
-    let Link::Outdated(why, None) = link(&app.tab.doc, &figure) else {
+    let Link::Outdated(why, None) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("an edited molecule outdates the figure");
     };
     assert_eq!(why, "Outdated · the molecule changed since the calculation");
@@ -552,7 +558,7 @@ fn update_finds_a_newer_result_of_the_same_atoms_under_another_attachment() {
     reopened.id = 99;
     app.tab.doc.science.attachments.push(reopened);
     rerun(&mut app, 99, "PBE0", 0.1);
-    let Link::Outdated(_, Some(newer)) = link(&app.tab.doc, &figure) else {
+    let Link::Outdated(_, Some(newer)) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("the reopened output outdates the figure");
     };
     assert_eq!(newer.attachment, 99);
@@ -561,7 +567,10 @@ fn update_finds_a_newer_result_of_the_same_atoms_under_another_attachment() {
     let (_, updated, _) = app.selected_uv_figure().unwrap();
     assert_eq!(updated.attachment, Some(99));
     assert_eq!(updated.method, "PBE0");
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, updated, &Keys::default()),
+        Link::Current(None)
+    ));
     assert!(app.status.contains("from axtb (PBE0)"), "{}", app.status);
 
     // With its own result gone, Update still finds the molecule's newest one.
@@ -569,7 +578,7 @@ fn update_finds_a_newer_result_of_the_same_atoms_under_another_attachment() {
     app.tab.doc.science.results.retain(|s| s.attachment != 99);
     rerun(&mut app, own, "B3LYP", 0.15);
     app.tab.doc.science.results.remove(0);
-    let Link::Outdated(why, Some(newer)) = link(&app.tab.doc, &updated) else {
+    let Link::Outdated(why, Some(newer)) = link(&app.tab.doc, &updated, &Keys::default()) else {
         panic!("a missing result offers the molecule's newest one");
     };
     assert_eq!(why, "Outdated · its calculation is not in this file");
@@ -596,17 +605,26 @@ fn a_figure_follows_its_own_molecule_among_duplicates() {
     assert_eq!(figure.attachment, Some(first));
     // A rerun of the copy leaves this figure current.
     rerun(&mut app, second, "PBE0", 0.1);
-    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &Keys::default()),
+        Link::Current(None)
+    ));
     // The same result again on its own molecule is not newer.
     let again = app.tab.doc.science.results[0].clone();
     app.tab.doc.science.results.push(again);
-    assert!(matches!(link(&app.tab.doc, &figure), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &Keys::default()),
+        Link::Current(None)
+    ));
     rerun(&mut app, first, "PBE0", 0.1);
     rerun(&mut app, first, "PBE0", 0.1);
     app.set_selection(app.tab.selected.clone());
     uv(&mut app, Action::Figure(curve, FigureEdit::Update));
     let (_, updated, _) = app.selected_uv_figure().unwrap();
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, updated, &Keys::default()),
+        Link::Current(None)
+    ));
 }
 
 #[test]
@@ -626,7 +644,10 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     uv(&mut app, Action::Figure(curve, FigureEdit::Update));
     let (curve, updated, _) = app.selected_uv_figure().unwrap();
     assert!(updated.to_nm >= HC_EV_NM / 5.0, "{updated:?}");
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, updated, &Keys::default()),
+        Link::Current(None)
+    ));
 
     // A typed range is kept, with a warning when the strongest state leaves it.
     uv(
@@ -641,7 +662,7 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     let (curve, fixed, _) = app.selected_uv_figure().unwrap();
     assert!(!fixed.auto_range);
     assert_eq!((fixed.from_nm, fixed.to_nm), (120., 200.));
-    let Link::Current(Some(warning)) = link(&app.tab.doc, fixed) else {
+    let Link::Current(Some(warning)) = link(&app.tab.doc, fixed, &Keys::default()) else {
         panic!("the strongest state is off the plot");
     };
     assert_eq!(
@@ -659,7 +680,10 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     uv(&mut app, Action::Figure(curve, FigureEdit::Fit));
     let (_, fitted, _) = app.selected_uv_figure().unwrap();
     assert!(fitted.auto_range);
-    assert!(matches!(link(&app.tab.doc, fitted), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, fitted, &Keys::default()),
+        Link::Current(None)
+    ));
 }
 
 #[test]
@@ -804,6 +828,7 @@ fn a_new_molecule_on_a_reused_attachment_id_is_not_offered() {
     let (_, figure) = placed(&mut app);
     let own = figure.attachment.unwrap();
     let mut source = (*app.tab.doc.science.results[0].result).clone();
+    let ammonia = own_frame(&mut app, |frame| frame.numbers[0] = 7);
     // Delete the source molecule and its calculation; a new molecule's
     // calculation gets the freed attachment ID.
     let atoms: Vec<_> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
@@ -816,12 +841,15 @@ fn a_new_molecule_on_a_reused_attachment_id_is_not_offered() {
     app.tab.doc.science.attachments.retain(|a| a.id != own);
     app.tab.doc.science.attachments.push(attachment);
     source.provenance.method = Some("ammonia".into());
+    // The new calculation is of its own geometry.
+    source.frame = ammonia;
+    source.input_frame = None;
     app.tab.doc.science.results.push(reshiki::science::Stored {
         attachment: own,
         keep_full: false,
         result: Arc::new(source),
     });
-    let Link::Outdated(_, newer) = link(&app.tab.doc, &figure) else {
+    let Link::Outdated(_, newer) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("its calculation is gone");
     };
     assert!(newer.is_none(), "an unrelated molecule is not offered");
@@ -843,8 +871,24 @@ fn a_larger_complex_sharing_an_atom_is_not_offered() {
     );
     app.tab.doc.science.attachments.push(complex);
     rerun(&mut app, 77, "complex", 0.3);
+    // The complex's calculation has the sodium ion in its geometry.
+    let frame = own_frame(&mut app, |frame| {
+        frame.numbers.push(11);
+        frame.positions_angstrom.push([2.4, 0., 0.]);
+        frame.charge = 1;
+        if !frame.isotopes.is_empty() {
+            frame.isotopes.push(0);
+        }
+    });
+    let stored = app.tab.doc.science.results.last_mut().unwrap();
+    let mut result = (*stored.result).clone();
+    (result.frame, result.input_frame) = (frame, None);
+    stored.result = Arc::new(result);
     assert!(
-        matches!(link(&app.tab.doc, &figure), Link::Current(None)),
+        matches!(
+            link(&app.tab.doc, &figure, &Keys::default()),
+            Link::Current(None)
+        ),
         "a complex that shares atoms is not a newer calculation of the molecule"
     );
 }
@@ -953,7 +997,10 @@ async fn update_from_file_attaches_a_rerun_of_the_same_molecule() {
     assert_eq!(app.tab.doc.science.results.len(), results + 1);
     let (_, updated, _) = app.selected_uv_figure().unwrap();
     assert_eq!(updated.bands, [[7.0, 0.06], [8.5, 0.25]]);
-    assert!(matches!(link(&app.tab.doc, updated), Link::Current(None)));
+    assert!(matches!(
+        link(&app.tab.doc, updated, &Keys::default()),
+        Link::Current(None)
+    ));
     // Attaching and redrawing are one Undo step.
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc.science.results.len(), results);
@@ -983,4 +1030,223 @@ async fn a_rejected_companion_names_what_did_not_match_instead_of_asking_for_it(
         "{hint}"
     );
     assert!(!hint.contains("put the .molden"), "{hint}");
+}
+
+#[test]
+fn a_new_line_reusing_a_deleted_members_id_is_never_rebuilt() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let (.., members) = app.selected_uv_figure().unwrap();
+    app.tab.doc.groups.retain(|g| g.members != members);
+    // Delete the spectrum's highest-ID line; a new line takes the freed ID.
+    let highest = *members
+        .iter()
+        .filter(|&&id| {
+            app.tab
+                .doc
+                .graphics
+                .iter()
+                .any(|g| g.id == id && g.kind == GraphicKind::Line)
+        })
+        .max()
+        .unwrap();
+    assert_eq!(highest, *members.iter().max().unwrap());
+    app.tab.doc.delete(&[highest]);
+    let line = app.tab.doc.next_id();
+    assert_eq!(line, highest, "the freed ID is reused");
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            line,
+            GraphicKind::Line,
+            Point::new(0., -50.),
+            Point::new(40., -50.),
+            Default::default(),
+            reshiki::graphics::BracketSides::Both,
+            false,
+        ));
+    let group = app.tab.doc.next_id();
+    app.tab.doc.groups.push(reshiki::grouping::Group {
+        id: group,
+        members: members.clone(),
+        integral: false,
+        layout: None,
+    });
+    app.set_selection(members);
+    uv(&mut app, Action::Figure(curve, FigureEdit::Energy(true)));
+    let kept = app.tab.doc.graphics.iter().find(|g| g.id == line).unwrap();
+    assert_eq!(kept.origin, Point::new(0., -50.), "the user's line is kept");
+    assert!(app.error);
+    assert_eq!(app.status, OWNERSHIP_ERROR);
+}
+
+#[test]
+fn update_never_offers_a_result_for_what_the_molecule_was_in_between() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let own = figure.attachment.unwrap();
+    // O → S, a hydrogen sulfide result, then S → O again.
+    let o = app.tab.doc.atoms[0].id;
+    app.tab.doc.atom_mut(o).unwrap().element = "S".into();
+    let mut attachment = app.tab.doc.science.attachment(own).unwrap().clone();
+    let mut frame = (**app.tab.doc.science.frame(&attachment.frame).unwrap()).clone();
+    frame.numbers[0] = 16;
+    let frame = Arc::new(frame);
+    app.tab.doc.science.frames.push(Arc::clone(&frame));
+    attachment.id = 88;
+    attachment.frame = frame.hash();
+    attachment.baseline = reshiki::science::baseline(&app.tab.doc, &[o]);
+    app.tab.doc.science.attachments.push(attachment);
+    let mut stored = app.tab.doc.science.results[0].clone();
+    let mut result = (*stored.result).clone();
+    result.frame = frame.hash();
+    result.input_frame = None;
+    result.provenance.method = Some("sulfide".into());
+    stored.result = Arc::new(result);
+    stored.attachment = 88;
+    app.tab.doc.science.results.push(stored);
+    app.tab.doc.atom_mut(o).unwrap().element = "O".into();
+    assert!(
+        matches!(
+            link(&app.tab.doc, &figure, &Keys::default()),
+            Link::Current(None)
+        ),
+        "the sulfide result is not a newer calculation of water"
+    );
+}
+
+/// Acetaldehyde: methyl C, carbonyl C, O, then the hydrogens.
+const ACETALDEHYDE: [(&str, [f64; 3]); 7] = [
+    ("C", [0.000, 0.000, 0.000]),
+    ("C", [1.500, 0.000, 0.000]),
+    ("O", [2.110, 1.050, 0.000]),
+    ("H", [2.050, -0.950, 0.000]),
+    ("H", [-0.380, 1.020, 0.000]),
+    ("H", [-0.380, -0.510, 0.880]),
+    ("H", [-0.380, -0.510, -0.880]),
+];
+
+fn coordinates(rows: &[(&str, [f64; 3])]) -> String {
+    rows.iter()
+        .map(|(symbol, [x, y, z])| format!("{symbol} {x:.4} {y:.4} {z:.4}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn update_from_file_refuses_atoms_swapped_between_different_sites() {
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-acetal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("acetaldehyde.out");
+    std::fs::write(&path, orca_water(&coordinates(&ACETALDEHYDE), 0.06, 0.25)).unwrap();
+    let (mut app, _) = App::new();
+    let opened = crate::app::files::read(path).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    send(
+        &mut app,
+        XtbAction::Palette(palette::Action::View(View::UvVis)),
+    );
+    let (curve, _) = placed(&mut app);
+    let results = app.tab.doc.science.results.len();
+    // The methyl and carbonyl carbons trade rows, with their coordinates.
+    let mut swapped = ACETALDEHYDE;
+    swapped.swap(0, 1);
+    update_from(
+        &mut app,
+        curve,
+        "swapped.out",
+        &orca_water(&coordinates(&swapped), 0.06, 0.25),
+    )
+    .await;
+    assert!(app.error, "{}", app.status);
+    assert_eq!(
+        app.status,
+        "swapped.out lists the atoms in another order than the spectrum's calculation"
+    );
+    assert_eq!(app.tab.doc.science.results.len(), results);
+}
+
+#[test]
+fn a_copied_figure_does_not_keep_its_source_molecule_link() {
+    let mut app = opened();
+    placed(&mut app);
+    let part = reshiki::editing::selection(&app.tab.doc, &app.tab.selected);
+    let figure = part.graphics.iter().find_map(|g| g.uv.as_deref()).unwrap();
+    assert_eq!(figure.attachment, None);
+    // Pasted into another drawing without the calculation, it is not linked.
+    let (mut other, _) = App::new();
+    let before = other.tab.doc.clone();
+    reshiki::editing::append(&mut other.tab.doc, &part, Point::default());
+    other.changed(before);
+    let pasted = other
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    assert!(matches!(
+        link(&other.tab.doc, pasted, &Keys::default()),
+        Link::Outdated(_, None)
+    ));
+}
+
+#[tokio::test]
+async fn update_from_file_keeps_the_rerun_companion_notes() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-{}-rerun2.out", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rerun2.molden"),
+        include_bytes!("../../../../tests/fixtures/qc/orca/orca611_h2co_tddft.molden"),
+    )
+    .unwrap();
+    update_from(
+        &mut app,
+        curve,
+        "rerun2.out",
+        &orca_water(water, 0.06, 0.25),
+    )
+    .await;
+    assert!(!app.error, "{}", app.status);
+    let result = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let hint = app.xtb_uv_shape_hint(&result);
+    assert!(hint.contains("rerun2.molden"), "{hint}");
+}
+
+/// A copy of the first calculation's geometry, edited and stored, by hash.
+fn own_frame(
+    app: &mut App,
+    edit: impl FnOnce(&mut reshiki::qcdata::Frame),
+) -> reshiki::qcdata::FrameHash {
+    let hash = app.tab.doc.science.results[0].result.frame;
+    let mut frame = (**app.tab.doc.science.frame(&hash).unwrap()).clone();
+    edit(&mut frame);
+    let frame = Arc::new(frame);
+    let hash = frame.hash();
+    app.tab.doc.science.frames.push(frame);
+    hash
+}
+
+/// What the Properties card's link check costs: the first look at a result
+/// perceives its molecule; later views reuse the key.
+#[test]
+#[ignore = "Timing; run in release with --nocapture"]
+fn manual_link_cost() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let keys = Keys::default();
+    let started = std::time::Instant::now();
+    let _ = link(&app.tab.doc, &figure, &keys);
+    let first = started.elapsed();
+    let started = std::time::Instant::now();
+    for _ in 0..1000 {
+        let _ = link(&app.tab.doc, &figure, &keys);
+    }
+    let warm = started.elapsed() / 1000;
+    println!("LINK first {first:?}, cached {warm:?} per view");
 }
