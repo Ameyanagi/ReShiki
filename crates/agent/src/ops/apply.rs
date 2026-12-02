@@ -18,7 +18,7 @@ use super::{
     catalog::arguments,
     error::{ErrorKind, OpError},
     exec::Context,
-    ids,
+    ids, live,
     policy::{Access, Effect},
     result::ToolResult,
     set::{self, Set},
@@ -74,19 +74,46 @@ pub const APPLY: ToolSpec = ToolSpec {
     }),
 };
 
+pub const ATTACH_APPLY: ToolSpec = ToolSpec {
+    description: "Insert or replace from a readable source drawing, delete objects, or set properties without changing IDs. Shared tabs require Edit access, base_revision, and a nonempty idempotency_key. Live changes land as one Undo step owned by the user. Undo and redo are available for scratch drawings.",
+    input_schema: attach_schema,
+    ..APPLY
+};
+
+fn attach_schema() -> Value {
+    schema_for(true)
+}
+
 fn schema() -> Value {
+    schema_for(false)
+}
+
+fn schema_for(attached: bool) -> Value {
+    let (edit, base, key) = if attached {
+        (
+            "Insert copies a source below the drawing or replaces ids. Delete removes ids. Set updates properties and preserves IDs. Undo and redo step through scratch history.",
+            "The last revision you saw. Required for shared tabs and for all scratch edits except insert without ids.",
+            "Required for shared tabs. Use a nonempty key unique to this exact edit to replay its result safely.",
+        )
+    } else {
+        (
+            "insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps.",
+            "The last revision you saw. Required except for insert without ids. A mismatch gives stale.",
+            "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key.",
+        )
+    };
     json!({
         "type": "object",
         "properties": {
             "document": handle_schema(),
-            "edit": {"type": "string", "enum": ["insert", "delete", "set", "undo", "redo"], "description": "insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps."},
+            "edit": {"type": "string", "enum": ["insert", "delete", "set", "undo", "redo"], "description": edit},
             "source": described(nullable(handle_schema()), "The document to copy for insert. Null for other edits."),
             "ids": described(nullable(ids_schema()), "Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits."),
-            "base_revision": described(nullable(revision_schema()), "The last revision you saw. Required except for insert without ids. A mismatch gives stale."),
+            "base_revision": described(nullable(revision_schema()), base),
             "idempotency_key": described(nullable(json!({
                 "type": "string",
                 "maxLength": Budgets::default().max_idempotency_key_bytes,
-            })), "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key."),
+            })), key),
             "set": set::schema(),
         },
         "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key", "set"],
@@ -170,7 +197,7 @@ pub(super) fn digest(args: &Value) -> u64 {
 ///   undo and redo. A replacement is guarded by its revision while an addition
 ///   may land on whatever the drawing is now; a deleted ID can be reused, and
 ///   a blind retried undo must not undo twice.
-pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
+pub(crate) fn decode(args: Value, budgets: &Budgets, attached: bool) -> Result<Apply, OpError> {
     let digest = digest(&args);
     let Arguments {
         document,
@@ -181,7 +208,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         idempotency_key,
         set,
     } = arguments(args)?;
-    let key = checked_key(idempotency_key, digest, budgets)?;
+    let mut key = checked_key(idempotency_key, digest, budgets)?;
     if let Some(ids) = &ids {
         ids::check_count(ids, budgets)?;
     }
@@ -216,7 +243,19 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         Action::Insert { ids, .. } => !ids.is_empty(),
         Action::Delete { .. } | Action::Set(_) | Action::Step { .. } => true,
     };
-    if guarded && base_revision.is_none() {
+    let live = attached && live::is_tab(&document);
+    if live {
+        if matches!(action, Action::Step { .. }) {
+            // A shared tab cannot step history or replay a history receipt.
+            key = None;
+        } else {
+            if base_revision.is_none() {
+                return Err(OpError::invalid("base_revision is required for live edits")
+                    .param("base_revision"));
+            }
+            require_live_key(key.as_ref())?;
+        }
+    } else if guarded && base_revision.is_none() {
         return Err(if edit == Kind::Set {
             OpError::invalid(SET_BASE).param("base_revision")
         } else {
@@ -248,6 +287,15 @@ pub(super) fn checked_key(
         )));
     }
     Ok(key.map(|key| IdempotencyKey { key, digest }))
+}
+
+pub(super) fn require_live_key(key: Option<&IdempotencyKey>) -> Result<(), OpError> {
+    if key.is_none_or(|key| key.key.is_empty()) {
+        return Err(
+            OpError::invalid("idempotency_key is required for live edits").param("idempotency_key"),
+        );
+    }
+    Ok(())
 }
 
 /// The envelope value of an apply.
@@ -495,9 +543,13 @@ pub(super) async fn commit(
     store: Arc<dyn Documents>,
     who: Principal,
     document: DocHandle,
+    source: Option<DocHandle>,
     prepare: impl FnOnce(&dyn Documents, &Req) -> Result<Prepared, OpError> + Send + 'static,
 ) -> Result<ToolResult, OpError> {
-    let req = ctx.request(who, Access::Edit);
+    let req = Req {
+        source,
+        ..ctx.request(who, Access::Edit)
+    };
     let prepared = {
         let (store, req) = (Arc::clone(&store), req.clone());
         ctx.blocking(move || prepare(store.as_ref(), &req)).await?
@@ -700,7 +752,11 @@ pub(crate) async fn apply(
     let document = apply.document.clone();
     let key = apply.key.clone();
     let handle = document.clone();
-    commit(ctx, store, who, document, move |store, req| {
+    let source = match &apply.action {
+        Action::Insert { source, .. } => Some(source.clone()),
+        _ => None,
+    };
+    commit(ctx, store, who, document, source, move |store, req| {
         prepare(store, req, &handle, key.as_ref(), || {
             edit(store, req, versions, apply)
         })

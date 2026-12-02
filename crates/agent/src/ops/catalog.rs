@@ -19,6 +19,8 @@ use super::{
     read_output::{self, ReadOutput},
     render::{self, Render},
     schema::{self, Schema},
+    selection::{self, Selection},
+    wire::DocHandle,
 };
 use crate::tool_spec::ToolSpec;
 use serde::de::DeserializeOwned;
@@ -51,6 +53,39 @@ pub const SPECS: &[ToolSpec] = &[
 
 /// The operation tools a host serves without a calculation hook.
 pub const BASE_SPECS: &[ToolSpec] = SPECS.split_at(SPECS.len() - 1).0;
+
+/// The attach catalog is also the dispatch allowlist. File tools are only
+/// present in the headless catalog.
+const ATTACH_SPECS: &[ToolSpec] = &[
+    documents::ATTACH_INFO,
+    documents::NEW,
+    documents::ATTACH_LIST,
+    documents::CLOSE,
+    import::IMPORT,
+    selection::SELECTION,
+    inspect::INSPECT,
+    analyze::ANALYZE,
+    predict_nmr::PREDICT_NMR,
+    render::RENDER,
+    export::EXPORT,
+    compose::COMPOSE,
+    apply::ATTACH_APPLY,
+    label_atoms::ATTACH_LABEL_ATOMS,
+    convert::CONVERT,
+    naming::NAME,
+    schema::SCHEMA,
+    export_input::EXPORT_INPUT,
+    calculate::ATTACH_CALCULATE,
+];
+
+pub(super) fn specs(attached: bool, calculations: bool) -> &'static [ToolSpec] {
+    match (attached, calculations) {
+        (false, false) => BASE_SPECS,
+        (false, true) => SPECS,
+        (true, false) => ATTACH_SPECS.split_at(ATTACH_SPECS.len() - 1).0,
+        (true, true) => ATTACH_SPECS,
+    }
+}
 
 /// What every entry of [`RESULTS`] shares, stated once.
 pub const RESULT_CONVENTIONS: &str = concat!(
@@ -334,6 +369,7 @@ pub(crate) enum Op {
     DocumentClose(Close),
     Import(Import),
     Inspect(Inspect),
+    Selection(Selection),
     Analyze(Analyze),
     PredictNmr(PredictNmr),
     Render(Render),
@@ -348,7 +384,10 @@ pub(crate) enum Op {
     Schema(Schema),
     ExportInput(ExportInput),
     ReadOutput(ReadOutput),
-    Calculate(CalcRequest),
+    Calculate {
+        args: CalcRequest,
+        document: Option<DocHandle>,
+    },
 }
 
 /// Decodes `args` for `tool`, with every input budget check, before any work
@@ -358,13 +397,21 @@ pub(crate) fn decode(
     args: Value,
     budgets: &Budgets,
     has_calculations: bool,
+    attached: bool,
 ) -> Option<Result<Op, OpError>> {
+    if !specs(attached, has_calculations)
+        .iter()
+        .any(|spec| spec.name == tool)
+    {
+        return None;
+    }
     Some(match tool {
         "info" => documents::decode_none(args).map(|()| Op::Info),
         "document_new" => documents::decode_none(args).map(|()| Op::DocumentNew),
         "document_list" => documents::decode_none(args).map(|()| Op::DocumentList),
         "document_close" => documents::decode_close(args).map(Op::DocumentClose),
         "import" => import::decode(args, budgets).map(Op::Import),
+        "selection" => selection::decode(args).map(Op::Selection),
         "inspect" => inspect::decode(args, budgets).map(Op::Inspect),
         "analyze" => analyze::decode(args, budgets).map(Op::Analyze),
         "predict_nmr" => predict_nmr::decode(args, budgets).map(Op::PredictNmr),
@@ -373,14 +420,15 @@ pub(crate) fn decode(
         "file_open" => files::decode_open(args).map(Op::FileOpen),
         "file_save" => files::decode_save(args).map(Op::FileSave),
         "compose" => compose::decode(args).map(|compose| Op::Compose(Box::new(compose))),
-        "apply" => apply::decode(args, budgets).map(Op::Apply),
-        "label_atoms" => label_atoms::decode(args, budgets).map(Op::LabelAtoms),
+        "apply" => apply::decode(args, budgets, attached).map(Op::Apply),
+        "label_atoms" => label_atoms::decode(args, budgets, attached).map(Op::LabelAtoms),
         "convert" => convert::decode(args, budgets).map(Op::Convert),
         "name" => naming::decode(args).map(Op::Name),
         "schema" => schema::decode(args).map(Op::Schema),
         "export_input" => export_input::decode(args, budgets).map(Op::ExportInput),
         "read_output" => read_output::decode(args, budgets).map(Op::ReadOutput),
-        "calculate" if has_calculations => calculate::decode(args, budgets).map(Op::Calculate),
+        "calculate" => calculate::decode_for_host(args, budgets, attached)
+            .map(|(args, document)| Op::Calculate { args, document }),
         _ => return None,
     })
 }
@@ -389,7 +437,7 @@ pub(crate) fn decode(
 /// schema and decoder contract tests. `Err` carries the decoder's message.
 #[doc(hidden)]
 pub fn decode_check(tool: &str, args: Value) -> Result<(), String> {
-    match decode(tool, args, &Budgets::default(), true) {
+    match decode(tool, args, &Budgets::default(), true, false) {
         None => Err(format!("Unknown tool {tool}")),
         Some(decoded) => decoded.map(drop).map_err(|error| error.message),
     }

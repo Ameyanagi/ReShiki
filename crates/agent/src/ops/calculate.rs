@@ -147,6 +147,44 @@ pub const CALCULATE: ToolSpec = ToolSpec {
     }),
 };
 
+pub const ATTACH_CALCULATE: ToolSpec = ToolSpec {
+    description: "Calculate energy, optimize or compute frequencies from the first XYZ frame (Å). Requires a readable document handle. Only in builds with xTB.",
+    input_schema: attach_schema,
+    ..CALCULATE
+};
+
+fn attach_schema() -> Value {
+    let mut schema = schema();
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.insert("document".into(), super::wire::handle_schema());
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.push(json!("document"));
+    }
+    schema
+}
+
+pub(super) fn decode_for_host(
+    mut args: Value,
+    budgets: &Budgets,
+    attached: bool,
+) -> Result<(CalcRequest, Option<super::wire::DocHandle>), OpError> {
+    let document = if attached {
+        let document = args
+            .as_object_mut()
+            .and_then(|args| args.remove("document"))
+            .ok_or_else(|| {
+                OpError::invalid("document is required in attach mode").param("document")
+            })?;
+        let document = serde_json::from_value(document)
+            .map_err(|error| OpError::invalid(error.to_string()).param("document"))?;
+        Some(document)
+    } else {
+        None
+    };
+    Ok((decode(args, budgets)?, document))
+}
+
 fn schema() -> Value {
     json!({
         "type": "object",

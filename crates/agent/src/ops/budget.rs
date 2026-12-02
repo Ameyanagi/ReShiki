@@ -117,6 +117,23 @@ impl Default for Budgets {
 }
 
 impl Budgets {
+    pub const ATTACH_RETAINED_BYTES: usize = 8 * MIB;
+    pub const ATTACH_CONNECTION_TICKETS: usize = 8;
+    pub const ATTACH_APP_TICKETS: usize = 32;
+
+    /// Operation budgets for an explicitly attached connection.
+    pub fn attach() -> Self {
+        let max_request_bytes = 4 * MIB;
+        Self {
+            max_request_bytes,
+            max_text_bytes: max_request_bytes,
+            max_cdx_base64: max_request_bytes,
+            max_objects: 20_000,
+            queue: Self::ATTACH_CONNECTION_TICKETS - 2,
+            ..Self::default()
+        }
+    }
+
     /// Every limit is positive, every import argument fits in a request, and
     /// the default render size is within the render limits.
     pub fn validate(&self) -> Result<(), String> {

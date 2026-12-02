@@ -10,6 +10,7 @@ use super::{
     catalog::arguments,
     error::{ErrorKind, OpError},
     exec::Context,
+    live,
     policy::Effect,
     result::ToolResult,
     store::{Applied, Documents, IdempotencyKey, Receipt, Req},
@@ -38,6 +39,11 @@ pub const LABEL_ATOMS: ToolSpec = ToolSpec {
         idempotent: true,
         open_world: false,
     }),
+};
+
+pub const ATTACH_LABEL_ATOMS: ToolSpec = ToolSpec {
+    description: "Write predict_nmr rows onto atoms as atom numbers. Shared tabs require Edit access, base_revision, and a nonempty idempotency_key. Live changes land as one Undo step owned by the user.",
+    ..LABEL_ATOMS
 };
 
 fn schema() -> Value {
@@ -103,7 +109,11 @@ pub(crate) struct LabelAtoms {
 /// Decodes the arguments before any work runs: the shape, the idempotency
 /// key, the row count, the format, then the decimals: 0 to [`MAX_DECIMALS`],
 /// and 2 for null, as for rows that do not name their nucleus.
-pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<LabelAtoms, OpError> {
+pub(crate) fn decode(
+    args: Value,
+    budgets: &Budgets,
+    attached: bool,
+) -> Result<LabelAtoms, OpError> {
     let digest = apply::digest(&args);
     let Arguments {
         document,
@@ -114,6 +124,9 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<LabelAtoms, OpErr
         idempotency_key,
     } = arguments(args)?;
     let key = apply::checked_key(idempotency_key, digest, budgets)?;
+    if attached && live::is_tab(&document) {
+        apply::require_live_key(key.as_ref())?;
+    }
     if rows.len() > budgets.max_ids {
         return Err(OpError::new(
             ErrorKind::Budget,
@@ -229,7 +242,7 @@ pub(crate) async fn label_atoms(
     let document = args.document.clone();
     let key = args.key.clone();
     let handle = document.clone();
-    apply::commit(ctx, store, who, document, move |store, req| {
+    apply::commit(ctx, store, who, document, None, move |store, req| {
         apply::prepare(store, req, &handle, key.as_ref(), || {
             edit(store, req, versions, args)
         })

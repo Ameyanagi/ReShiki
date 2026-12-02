@@ -13,7 +13,7 @@ use super::{
     exec::CancelToken,
     policy::{Access, HandleKind},
     result::ToolResult,
-    wire::{DocHandle, Principal, Revision},
+    wire::{DocHandle, ObjectId, Principal, Revision},
 };
 pub use crate::document::Document;
 use crate::{atom_labels::refresh::Refresh, transaction::Reconciled};
@@ -30,6 +30,9 @@ pub struct Req {
     /// The requested level for snapshots. Edit-only calls require
     /// [`Access::Edit`] regardless of this field.
     pub access: Access,
+    /// For an insertion, the source whose Read grant must still hold when
+    /// replaying a receipt or claiming the edit.
+    pub source: Option<DocHandle>,
     /// The executor's cancellation signal, including during an effect.
     pub cancel: CancelToken,
     /// The executor's absolute deadline, when representable.
@@ -42,6 +45,7 @@ impl Req {
         Self {
             who,
             access,
+            source: None,
             cancel: CancelToken::default(),
             deadline: None,
         }
@@ -85,6 +89,15 @@ pub struct Snapshot {
     pub revision: Revision,
 }
 
+/// The drawing and canvas selection from the same store read.
+#[derive(Debug)]
+pub struct Selected {
+    pub snapshot: Snapshot,
+    pub ids: Vec<u64>,
+    /// The selected bond's two endpoint IDs.
+    pub bond: Option<(u64, u64)>,
+}
+
 /// What an undo, or with `redo` a redo, would restore.
 #[derive(Debug, Clone)]
 pub struct StepTarget {
@@ -104,6 +117,17 @@ pub struct Listed {
     pub revision: Revision,
     /// [`objects`](super::budget::objects) in the current document.
     pub objects: usize,
+    pub tab: Option<ListedTab>,
+}
+
+/// Extra metadata for an open app tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTab {
+    pub title: String,
+    pub active: bool,
+    pub dirty: bool,
+    pub selected: bool,
+    pub access: Access,
 }
 
 /// The mutation a [`Change`] makes.
@@ -173,6 +197,31 @@ pub trait Documents: Send + Sync {
 
     /// The current document, for the requested access.
     fn snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError>;
+
+    /// A snapshot for inspect. A live store can project an ID-scoped
+    /// snapshot before copying the drawing.
+    fn inspect_snapshot(
+        &self,
+        req: &Req,
+        handle: &DocHandle,
+        _ids: Option<&[ObjectId]>,
+    ) -> Result<Snapshot, OpError> {
+        self.snapshot(req, handle)
+    }
+
+    /// The current drawing and its selection. Scratch has no canvas selection.
+    fn selection(&self, req: &Req, handle: &DocHandle) -> Result<Selected, OpError> {
+        Ok(Selected {
+            snapshot: self.snapshot(req, handle)?,
+            ids: Vec::new(),
+            bond: None,
+        })
+    }
+
+    /// Reads a scratch document to use its drawing style.
+    fn scratch_snapshot(&self, req: &Req, handle: &DocHandle) -> Result<Snapshot, OpError> {
+        self.snapshot(req, handle)
+    }
 
     /// What an undo, or with `redo` a redo, would restore. Needs
     /// [`Access::Edit`].
