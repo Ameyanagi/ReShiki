@@ -1,4 +1,4 @@
-//! Scheme-only discovery on the geometries evaluated by the native TS search.
+//! Elementary-step discovery on the geometries evaluated by the native TS search.
 
 use super::*;
 use reshiki_optimize::{
@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 #[derive(Clone, Debug)]
 pub(in crate::app::xtb::ts) struct Discovered {
+    pub drawn: std::collections::BTreeMap<usize, super::super::scheme::run::DrawnSpecies>,
     pub minima: Vec<ts::Minimum>,
     pub minimum_gibbs_corrections_hartree: Vec<Option<f64>>,
     pub order: Vec<usize>,
@@ -45,6 +46,7 @@ pub(super) fn complete_scheme(
     launch: &Launch,
     request: &super::super::Request,
     done: Completion,
+    scope: ThermoScope,
     workers: &mut [Worker],
     cancel: &Cancel,
     tx: &mpsc::UnboundedSender<Event>,
@@ -52,7 +54,7 @@ pub(super) fn complete_scheme(
     let Completion {
         report,
         checked,
-        endpoint_thermo: _,
+        endpoint_thermo,
         method,
         engine,
         changes,
@@ -67,13 +69,19 @@ pub(super) fn complete_scheme(
         evaluations,
         seconds,
     };
+    let drawn_ends = [report.reactant.clone(), report.product.clone()];
     let complete = |report: TsReport, analysis: Analysis, changes: Changes| {
+        let endpoint_thermo = if [&report.reactant, &report.product] == drawn_ends.each_ref() {
+            endpoint_thermo.clone()
+        } else {
+            None
+        };
         complete_with_thermo(
             launch,
             Completion {
                 report,
                 checked: analysis.checked,
-                endpoint_thermo: None,
+                endpoint_thermo,
                 method,
                 engine: engine.clone(),
                 changes,
@@ -87,6 +95,8 @@ pub(super) fn complete_scheme(
     };
     let mut original = complete(report.clone(), initial.clone(), changes)?;
     let mut backend = Native {
+        single_arrow: scope == ThermoScope::Endpoints,
+        references: super::super::scheme::run::References::new(&request.drawings),
         workers,
         frame: &launch.frame,
         numbers: &launch.frame.numbers,
@@ -101,7 +111,10 @@ pub(super) fn complete_scheme(
     let found = discovery::discover(
         &launch.frame.numbers,
         (report, initial),
-        &discovery::Options::default(),
+        &discovery::Options {
+            accept_endpoint_conformers: scope == ThermoScope::Endpoints,
+            ..Default::default()
+        },
         &mut backend,
     )
     .map_err(failed)?;
@@ -152,6 +165,17 @@ pub(super) fn complete_scheme(
                 .find_map(|(positions, correction)| {
                     (positions == &minimum.positions).then_some(*correction)
                 })
+                .or_else(|| {
+                    let index = drawn_ends.iter().position(|end| end == minimum)?;
+                    Some(
+                        endpoint_thermo
+                            .as_ref()?
+                            .corrections
+                            .get(index)?
+                            .as_ref()?
+                            .gibbs_correction_hartree,
+                    )
+                })
         })
         .collect();
     let mut attempts: Vec<_> = found.attempts.into_iter().map(Some).collect();
@@ -168,7 +192,7 @@ pub(super) fn complete_scheme(
         local.extras.diagnostics.push((
             "Discovered elementary step".into(),
             format!(
-                "Mapped minima {} → {}; independently checked saddle and both relaxed IRC ends",
+                "The transition state passed the frequency check. Its reaction path connects structures {} and {}.",
                 edge.reactant + 1,
                 edge.product + 1
             ),
@@ -202,7 +226,13 @@ pub(super) fn complete_scheme(
         }
     }
     add_diagnostics(&mut original, &diagnostics);
+    let drawn = found
+        .drawn
+        .into_iter()
+        .filter_map(|(node, index)| Some((node, backend.references.identity(index)?)))
+        .collect();
     original.discovered = Some(Discovered {
+        drawn,
         minima: found.minima,
         minimum_gibbs_corrections_hartree,
         order: found.order,
@@ -224,32 +254,56 @@ pub(super) fn complete_scheme(
 fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Report<T>) {
     for (index, gap) in found.gaps.iter().enumerate() {
         original.extras.diagnostics.push((
-            format!("Path discovery gap {}", index + 1),
+            format!("Gap {} in the reaction path", index + 1),
             gap.reason.clone(),
         ));
+    }
+    if found.minima.len() > 2 {
+        let steps = found.edges.len();
+        let summary = if let Some(gap) = found.gaps.first() {
+            format!(
+                "{steps} verified step{} · {}",
+                if steps == 1 { "" } else { "s" },
+                gap.reason
+            )
+        } else if found.minima.len() == 3 {
+            format!("Found an intermediate · path has {steps} steps")
+        } else {
+            format!(
+                "Found {} intermediates · path has {steps} steps",
+                found.order.len().saturating_sub(2)
+            )
+        };
+        original
+            .extras
+            .diagnostics
+            .push((super::super::view::DISCOVERED_PATH.into(), summary));
     }
     let reason = if let Some(error) = &found.error {
         original
             .extras
             .diagnostics
-            .push(("Path discovery stopped".into(), error.to_string()));
-        Some(format!("Path discovery stopped: {error}"))
+            .push(("Reaction path incomplete".into(), error.to_string()));
+        Some(discovery::failure_reason(error))
     } else if found.cancelled {
-        Some("Path discovery canceled".into())
+        Some("Reaction path search canceled".into())
     } else if found.minima.len() > 2 {
         // An initial global saddle cannot supply an overall barrier for the
         // independently verified elementary steps of a discovered path.
-        Some("The reaction resolves into elementary steps; inspect the discovered path".into())
+        Some("Found an intermediate. See the steps in the Path tab.".into())
     } else if !found.gaps.is_empty()
         || !found
             .edges
             .iter()
             .any(|edge| edge.reactant == 0 && edge.product == 1)
     {
-        Some(found.gaps.first().map_or_else(
-            || "IRC did not verify a connection between the requested minima".into(),
-            |gap| format!("The requested minima were not verified: {}", gap.reason),
-        ))
+        original.extras.connects = false;
+        matches!(original.result.status, qcdata::Status::Converged).then(|| {
+            found.gaps.first().map_or_else(
+                || "The reaction path did not connect the two drawn structures".into(),
+                |gap| gap.reason.clone(),
+            )
+        })
     } else {
         None
     };
@@ -287,6 +341,8 @@ fn local_changes(numbers: &[u8], report: &TsReport) -> Result<Changes, Failure> 
 }
 
 struct Native<'a> {
+    single_arrow: bool,
+    references: super::super::scheme::run::References<'a>,
     workers: &'a mut [Worker],
     frame: &'a Frame,
     numbers: &'a [u8],
@@ -307,6 +363,10 @@ struct MinimumCheck {
 
 impl discovery::Backend for Native<'_> {
     type Verification = Analysis;
+
+    fn drawn_species(&self, minimum: &ts::Minimum) -> Option<usize> {
+        self.references.identify(self.frame, minimum)
+    }
 
     fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
         let outcome = self.minimize(seed, &Options::default())?;
@@ -431,13 +491,16 @@ impl discovery::Backend for Native<'_> {
             tx: self.tx,
             trace: &trace,
         };
-        let (report, checked) = ts::search_with_verification(
+        let (mut report, checked) = ts::search_with_verification(
             self.workers,
             &search,
             observe,
             || control(self.cancel, self.tx),
             |worker, positions, imaginary| check.verify(worker, positions, imaginary),
         )?;
+        if self.single_arrow {
+            follows_single_irc(self.frame, &mut report);
+        }
         let mut trace = trace.into_inner();
         trace.finish();
         let evaluations = self
@@ -464,8 +527,15 @@ impl discovery::Backend for Native<'_> {
     }
 
     fn on_event(&mut self, event: discovery::Event) -> ControlFlow<()> {
-        if let discovery::Event::Relaxing { .. } = event
-            && send(self.tx, self.cancel, Event::Stage(Stage::Endpoints)).is_err()
+        let label = match event {
+            discovery::Event::Relaxing { .. } => Some("Checking a possible intermediate".into()),
+            discovery::Event::Searching { attempt, .. } => {
+                Some(format!("Following the path · search {attempt}"))
+            }
+            _ => None,
+        };
+        if let Some(label) = label
+            && send(self.tx, self.cancel, Event::Discovery(label)).is_err()
         {
             return ControlFlow::Break(());
         }

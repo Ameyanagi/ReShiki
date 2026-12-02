@@ -1,4 +1,5 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
+use super::scheme::PathSource;
 use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
 use crate::app::{App, Message};
 use reshiki::document::{Document, Point};
@@ -223,19 +224,18 @@ impl App {
             return;
         }
         if arrow.is_none() && self.xtb_scheme_selected() && self.xtb_scheme_profile_available() {
-            self.xtb_place_scheme_profile();
+            self.xtb_place_path_profile(PathSource::Scheme);
             return;
         }
-        if arrow.is_none()
-            && let Some(graphic) = self.selected_energy_profile()
-            && graphic
-                .energy_profile
-                .as_ref()
-                .is_some_and(|profile| profile.steps.len() > 1)
-        {
-            self.select_energy_profile(graphic.id);
-            return;
-        }
+        let selected_path = self
+            .selected_energy_profile()
+            .filter(|g| {
+                arrow.is_none()
+                    && g.energy_profile
+                        .as_deref()
+                        .is_some_and(|p| p.steps.len() > 1)
+            })
+            .map(|g| g.id);
         let arrow = arrow
             .or_else(|| self.selected_reaction_arrow().map(|arrow| arrow.id))
             .or_else(|| match self.tab.selected.as_slice() {
@@ -244,6 +244,30 @@ impl App {
                 _ => None,
             })
             .or_else(|| self.xtb_review_target());
+        if let Some(arrow) = arrow
+            && let Some(result) = self.xtb_ts_card_result(arrow).found().cloned()
+        {
+            self.xtb_restore_single_path(&result);
+            if self.xtb_single_path_for(&result) {
+                if let Some(id) = selected_path {
+                    self.xtb_select_single_path_profile(id);
+                    return;
+                }
+                // The arrow card can show newer endpoint energies after a failed rerun.
+                if self
+                    .xtb_resolve_reaction(&self.tab.doc, arrow, None)
+                    .batch
+                    .is_none()
+                {
+                    self.xtb_place_path_profile(PathSource::Single);
+                    return;
+                }
+            }
+        }
+        if let Some(id) = selected_path {
+            self.select_energy_profile(id);
+            return;
+        }
         let doc = &self.tab.doc;
         let Some(reaction) = arrow.and_then(|id| reactions::preview(doc, id).ok()) else {
             self.status = "Select a reaction arrow with a calculated energy".into();

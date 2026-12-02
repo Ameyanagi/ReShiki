@@ -130,11 +130,33 @@ fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
     assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
     finish_model(&mut app);
     complete(&mut app);
+    rerun_with_failed_barrier(&mut app, arrow);
+}
+
+#[test]
+fn place_uses_the_new_endpoint_energy_after_a_discovered_path_and_a_failed_rerun() {
+    let (mut app, arrow, _) = irc_profile::canceled_path_fixture(|_, _| {});
+    rerun_with_failed_barrier(&mut app, arrow);
+    app.xtb_place_energy_profile(Some(arrow));
+    let profile = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(profile.steps.len(), 1);
+    assert!(profile.steps[0].transition.is_none());
+    assert_eq!(profile.states.last().unwrap().energy_kcal, 0.);
+    let path = app.xtb_path_profile(scheme::PathSource::Single).unwrap();
+    assert_eq!(path.steps.len(), 2);
+}
+
+fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
     let previous = Arc::clone(&app.xtb_shown().unwrap().stored.result);
-    calculate(&mut app, arrow);
+    calculate(app, arrow);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     send(
-        &mut app,
+        app,
         XtbAction::TsEvent(
             serial,
             Event::Done(Err(state::Failure::Other("test TS worker failed".into()))),
@@ -147,7 +169,7 @@ fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
     assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
     for _ in 0..2 {
         if app.tab.model_job.is_some() {
-            finish_model(&mut app);
+            finish_model(app);
         }
         let positions = app
             .tab
@@ -302,6 +324,7 @@ fn example_report(launch: &Launch) -> Arc<job::Report> {
         transition_state: None,
     });
     let extras = Extras {
+        discovered_path: None,
         endpoint_energies_hartree: [-5., -5.02],
         endpoint_thermo: None,
         neb_converged: true,
@@ -2494,7 +2517,7 @@ fn cancel_drops_generation_and_a_late_finish_cannot_attach() {
     assert!(app.tab.doc.models.is_empty());
 }
 
-mod irc_profile;
+pub(super) mod irc_profile;
 mod placed_profile;
 mod refine;
 pub(in crate::app) use irc_profile::finished as finished_irc;

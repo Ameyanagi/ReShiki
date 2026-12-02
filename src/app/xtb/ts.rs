@@ -82,6 +82,8 @@ pub(super) struct Request {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    drawings: scheme::run::Drawings,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
     retry: Option<Retry>,
 }
@@ -142,6 +144,7 @@ pub(super) struct Live {
     pub request: Request,
     pub energies: Vec<f64>,
     reused_path: bool,
+    pub(super) discovery: Option<String>,
     irc_skipped: bool,
     stage: Stage,
     stage_started: Instant,
@@ -162,6 +165,7 @@ impl Live {
             request,
             energies: Vec::new(),
             reused_path,
+            discovery: None,
             irc_skipped: false,
             stage: if reused_path {
                 Stage::Saddle
@@ -223,6 +227,9 @@ impl Live {
             .get(self.stage.step_index())
             .copied()
             .unwrap_or_default();
+        if let Some(discovery) = &self.discovery {
+            return format!("{discovery} · {label}");
+        }
         if self.stage == Stage::Neb
             && let Some(iteration) = self.iteration
         {
@@ -264,6 +271,7 @@ impl Live {
 /// Worker data for storing the result and previewing the NEB band in this session.
 #[derive(Clone, Debug)]
 struct Extras {
+    discovered_path: Option<Arc<scheme::run::DiscoveredPath>>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     endpoint_energies_hartree: [f64; 2],
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -836,6 +844,8 @@ impl App {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                drawings: scheme::run::Drawings::new(&self.tab.doc),
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 images,
                 retry,
             }),
@@ -962,6 +972,7 @@ impl App {
         };
         match event {
             Event::Stage(stage) => live.advance(stage, Instant::now()),
+            Event::Discovery(label) => live.discovery = Some(label),
             Event::IrcSkipped => live.irc_skipped = true,
             Event::Neb {
                 iteration,
@@ -981,6 +992,7 @@ impl App {
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
                 };
+                let path = scheme::run::DiscoveredPath::from_search(&report, &request);
                 let job::Report {
                     mut result,
                     frames,
@@ -1022,6 +1034,7 @@ impl App {
                         context: Some(request.context),
                     }));
                 }
+                extras.discovered_path = path.map(Arc::new);
                 let session = Rc::new(Session {
                     extras,
                     arrow: request.arrow,

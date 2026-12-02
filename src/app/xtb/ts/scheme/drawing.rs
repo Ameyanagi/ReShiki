@@ -1,4 +1,5 @@
 //! Detached, editable copies of the minima and confirmed connections in a search.
+use super::PathSource;
 use super::run::{DiscoveredPath, Report};
 use crate::app::{App, Request, frames_import};
 use reshiki::{
@@ -244,7 +245,7 @@ fn row(
         } else if position + 1 == path.order.len() {
             format!("Step {} · Product", step + 1)
         } else {
-            format!("I{}.{}", step + 1, position)
+            value.label(host, step, position)
         };
         let (atoms, right) = match minimum(host, &value.frame) {
             Ok(part) => {
@@ -412,11 +413,11 @@ pub(super) fn build(doc: &Document, report: &Report) -> Result<Placed, String> {
 }
 
 impl App {
-    pub(in crate::app) fn xtb_place_discovered_scheme(&mut self) {
-        if self.tab.busy || self.tab.drawing_edit_active() || !self.xtb_scheme_current() {
+    pub(in crate::app) fn xtb_place_discovered_scheme(&mut self, source: PathSource) {
+        if self.tab.busy || self.tab.drawing_edit_active() || !self.xtb_path_current(source) {
             return;
         }
-        let Some(state) = &self.tab.xtb.scheme else {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return;
         };
         if state.busy() {

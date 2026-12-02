@@ -398,3 +398,229 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
         );
     }
 }
+
+const CANCELED_PATH: &str = "1 verified step · Search cancelled";
+
+fn partial_path_report(launch: &Launch, source: Option<scheme::run::DrawnSpecies>) -> job::Report {
+    let local = connected_report(launch);
+    let mut report = Arc::unwrap_or_clone(example_report(launch));
+    report.frames[2].positions_angstrom[0][2] += 0.5;
+    report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
+    report.extras.connects = false;
+
+    report
+        .extras
+        .diagnostics
+        .push((view::DISCOVERED_PATH.into(), CANCELED_PATH.into()));
+    report.result.status = Status::NotConverged {
+        reason: CANCELED_PATH.into(),
+    };
+    let minima = [
+        (&report.frames[1], -5.),
+        (&report.frames[2], -5.02),
+        (&local.frames[2], -5.01),
+    ]
+    .map(|(frame, energy)| reshiki_optimize::ts::Minimum {
+        positions: job::bohr(&frame.positions_angstrom),
+        energy,
+    })
+    .to_vec();
+    report.discovered = Some(job::Discovered {
+        minima,
+        minimum_gibbs_corrections_hartree: vec![None; 3],
+        drawn: source.map(|source| (2, source)).into_iter().collect(),
+        order: vec![0, 2, 1],
+        edges: vec![job::DiscoveredEdge {
+            reactant: 0,
+            product: 2,
+            report: Arc::new(local),
+        }],
+        gaps: vec![job::DiscoveredGap {
+            reactant: 2,
+            product: 1,
+            reason: "Search cancelled".into(),
+        }],
+        diagnostics: vec![],
+    });
+    report
+}
+
+pub(in crate::app::xtb::ts) fn canceled_path_fixture(
+    setup: impl FnOnce(&mut App, u64),
+) -> (App, u64, Document) {
+    use crate::app::xtb::ts::scheme::run::DrawnSpecies;
+    let (mut doc, arrow) = card::tests::claisen();
+    let atoms = doc.reactions[0].products[0].atoms.clone();
+    let copy = reshiki::editing::selection(&doc, &atoms);
+    let resting: Vec<_> = reshiki::editing::append_preserving_layout(
+        &mut doc,
+        &copy,
+        reshiki::document::Point::new(0., 240.),
+    )
+    .into_iter()
+    .filter(|&id| doc.atom(id).is_some())
+    .collect();
+    let source = DrawnSpecies {
+        baseline: reshiki::science::baseline(&doc, &resting),
+        atoms: resting,
+        label: "Resting state".into(),
+    };
+    let mut app = reaction_app(doc, arrow);
+    setup(&mut app, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let launch = run.launch.as_ref().unwrap();
+    let report = partial_path_report(launch, Some(source));
+    let before = app.tab.doc.clone();
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Discovery("Following the path · search 2".into()),
+        ),
+    );
+    assert!(app.status.contains("search 2"));
+    send(&mut app, XtbAction::Cancel);
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
+    );
+    assert!(app.status.contains(CANCELED_PATH), "{}", app.status);
+    (app, arrow, before)
+}
+
+#[test]
+fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_path() {
+    let (mut app, arrow, before) = canceled_path_fixture(|_, _| {});
+    assert_eq!(app.tab.doc.atoms, before.atoms);
+    assert_eq!(app.tab.doc.arrows, before.arrows);
+    assert_eq!(app.tab.doc.graphics, before.graphics);
+    assert!(!app.xtb_scheme_selected());
+    let card::ArrowResult::Found(result) = app.xtb_ts_card_result(arrow) else {
+        panic!("missing arrow result")
+    };
+    assert!(app.xtb_single_path_for(result));
+    let path = app.xtb_path_profile(scheme::PathSource::Single).unwrap();
+    assert_eq!(path.states[2].label, "Resting state");
+    assert!(!path.steps[0].unresolved && path.steps[1].unresolved);
+    assert_eq!(
+        app.tab.doc.science.results.len(),
+        2,
+        "local and arrow evidence"
+    );
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    assert_eq!(app.tab.doc.graphics.len(), before.graphics.len() + 1);
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .last()
+            .unwrap()
+            .energy_profile
+            .as_deref()
+            .unwrap()
+            .states,
+        path.states
+    );
+}
+
+#[test]
+fn rerunning_a_single_arrow_updates_the_placed_barrier_and_closes_the_gap_in_one_edit() {
+    let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    app.xtb_place_energy_profile(Some(arrow));
+    let id = app.tab.selected[0];
+    let graphic = app.tab.doc.graphics.last_mut().unwrap();
+    graphic.origin = graphic.origin.offset(35., 15.);
+    let placed = graphic.energy_profile.as_deref_mut().unwrap();
+    placed.models = reshiki::graphics::EnergyProfileModels::RowAbove;
+    assert!(placed.steps[1].unresolved);
+    let old_barrier = placed.states[1].energy_kcal;
+    select(&mut app, arrow);
+    let before = app.tab.doc.clone();
+    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    if app.tab.model_job.is_some() {
+        finish_model(&mut app);
+    }
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let launch = run.launch.as_ref().unwrap();
+    let mut report = partial_path_report(launch, None);
+    let path = report.discovered.as_mut().unwrap();
+    let first = &path.edges[0].report;
+    let middle = Launch {
+        frame: Arc::new(first.frames[2].clone()),
+        ..launch.clone()
+    };
+    let second = connected_report(&middle);
+    report.frames[2] = second.frames[2].clone();
+    report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
+    path.minima[1].positions = job::bohr(&report.frames[2].positions_angstrom);
+    path.minima[0].energy -= 0.01;
+    path.gaps.clear();
+    path.edges.push(job::DiscoveredEdge {
+        reactant: 2,
+        product: 1,
+        report: Arc::new(second),
+    });
+    let summary = "Found an intermediate · path has 2 steps";
+    report.result.status = Status::NotConverged {
+        reason: summary.into(),
+    };
+    report.extras.diagnostics.last_mut().unwrap().1 = summary.into();
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
+    );
+
+    let fresh = app.xtb_path_profile(scheme::PathSource::Single).unwrap();
+    assert!(fresh.steps.iter().all(|s| !s.unresolved));
+    assert!((fresh.states[1].energy_kcal - old_barrier - 0.01 * KCAL_PER_HARTREE).abs() < 1e-8);
+    let graphic = app.tab.doc.graphics.last().unwrap();
+    let placed = graphic.energy_profile.as_deref().unwrap();
+    assert_eq!(graphic.id, id);
+    assert_eq!(graphic.origin, before.graphics.last().unwrap().origin);
+    assert_eq!(
+        placed.models,
+        reshiki::graphics::EnergyProfileModels::RowAbove
+    );
+    assert_eq!(placed.steps[1].unresolved, fresh.steps[1].unresolved);
+    assert_eq!(placed.states, fresh.states);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn place_repairs_a_stale_linked_path_figure_and_repeated_place_only_selects_it() {
+    let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    app.xtb_place_energy_profile(Some(arrow));
+    let id = app.tab.selected[0];
+    let graphic = app.tab.doc.graphics.last_mut().unwrap();
+    let placed = graphic.energy_profile.as_deref_mut().unwrap();
+    let barrier = placed.states[1].energy_kcal;
+    placed.states[1].energy_kcal += 2.;
+    placed.rotation = [0., 1., 0., 0.];
+    let stale = app.tab.doc.clone();
+    for target in [Some(arrow), None] {
+        app.set_selection(vec![id]);
+        for _ in 0..2 {
+            app.xtb_place_energy_profile(target);
+            assert_eq!(app.tab.doc.graphics.len(), stale.graphics.len());
+            assert_eq!(app.tab.selected, [id]);
+            let placed = app
+                .selected_energy_profile()
+                .unwrap()
+                .energy_profile
+                .as_deref()
+                .unwrap();
+            assert_eq!(placed.states[1].energy_kcal, barrier);
+            assert_eq!(placed.rotation, [0., 1., 0., 0.]);
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, stale);
+    }
+}

@@ -133,7 +133,7 @@ fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
     ))));
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(
-        state.options[0],
+        state.reviewed_step(0).unwrap().0,
         StepOptions {
             reaction_energy: true,
             barrier: false,
@@ -246,4 +246,243 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(state.reviews.as_ref().unwrap().retry, Some(0));
     assert_eq!(launch(state).frame.hash(), current.frame.hash());
+}
+
+fn finish_scheme_with_skips(reasons: [&str; 2]) -> App {
+    let (doc, plan) = Plan::example();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = plan.arrows;
+    let _ = app.update(send(Action::Open));
+    let _ = app.update(send(Action::Run));
+    for (index, reason) in reasons.into_iter().enumerate() {
+        let _ = app.xtb_scheme_reviewed(index, Err(reason.into()));
+        app.tab.xtb.ts_review = None;
+        let id = app
+            .tab
+            .xtb
+            .scheme
+            .as_ref()
+            .unwrap()
+            .reviews
+            .as_ref()
+            .unwrap()
+            .id;
+        let _ = app.update(send(Action::Next(id)));
+    }
+    let state = app.tab.xtb.scheme.as_mut().unwrap();
+    state.work.steps.fill(run::StepStatus::Done);
+    let finish = state.work.completion_event();
+    let _ = app.update(send(Action::Event(Box::new(finish))));
+    app
+}
+
+#[test]
+fn completion_counts_requested_barriers_and_explains_each_skip() {
+    let no_change = reshiki::reactions::ts_plan::TsPlanError::NoChange.to_string();
+    let app = finish_scheme_with_skips([&no_change, review::NO_CHANGE_NOTE]);
+    assert_eq!(
+        app.status,
+        "Scheme complete · 0 of 2 barriers · 2 skipped (no bond change)"
+    );
+    let state = app.tab.xtb.scheme.as_ref().unwrap();
+    assert!(state.options.iter().all(|options| options.barrier));
+    assert!(state.plan.steps.iter().all(|step| {
+        step.notes
+            .iter()
+            .any(|note| note == "Barrier skipped: no bond change")
+    }));
+}
+
+#[test]
+fn hydrogenation_skips_keep_their_specific_reasons_when_the_scheme_finishes() {
+    for (reason, detail) in [
+        (CATALYST_NOTE, "needs the catalyst in the drawing"),
+        (ELEMENTARY_STEPS_NOTE, "needs explicit elementary steps"),
+    ] {
+        // In the example scheme the second step requires an added H₂.
+        let app = finish_scheme_with_skips([reason, reason]);
+        assert_eq!(
+            app.status,
+            format!("Scheme complete · 0 of 2 barriers · 2 skipped ({detail})")
+        );
+        let state = app.tab.xtb.scheme.as_ref().unwrap();
+        assert!(state.options.iter().all(|options| options.barrier));
+        for step in &state.plan.steps {
+            assert_eq!(step.skipped_barrier(), Some(detail));
+        }
+    }
+}
+
+fn finish_two_arrow_scheme(app: &mut App, first: u64) {
+    let doc = &mut app.tab.doc;
+    let mut back = doc.arrows[0].clone();
+    back.id = doc.next_id();
+    std::mem::swap(&mut back.start, &mut back.end);
+    let second = back.id;
+    doc.arrows.push(back);
+    let mut reverse = doc.reactions[0].clone();
+    reverse.arrow = second;
+    std::mem::swap(&mut reverse.reactants, &mut reverse.products);
+    doc.reactions.push(reverse);
+    app.tab.selected = vec![first, second];
+    let _ = app.update(send(Action::Open));
+    let _ = app.update(send(Action::Close));
+    let scheme = app.tab.xtb.scheme.as_mut().unwrap();
+    assert_eq!(scheme.plan.steps.len(), 2);
+    for &arrow in &scheme.plan.arrows {
+        let mut step = run::StepValue::empty(arrow, scheme.method);
+        step.energy = Some(-12.5);
+        scheme.work.steps.push(run::StepStatus::Done);
+        scheme.work.report.steps.push(Some(step));
+    }
+    app.tab.selected = vec![first];
+}
+
+#[test]
+fn restoring_a_single_path_preserves_setup_results_and_pending_save() {
+    use crate::app::xtb::ts::{card, tests::irc_profile::canceled_path_fixture};
+    let (mut app, arrow, _) = canceled_path_fixture(finish_two_arrow_scheme);
+    let card::ArrowResult::Found(result) = app.xtb_ts_card_result(arrow) else {
+        panic!("single-arrow result missing")
+    };
+    let result = result.clone();
+    let multi = app.tab.xtb.scheme.as_ref().unwrap().plan.clone();
+    let other = multi
+        .arrows
+        .iter()
+        .copied()
+        .find(|id| *id != arrow)
+        .unwrap();
+    let single = Plan::single(&app.tab.doc, other).unwrap();
+    for (sheet, save, several) in [
+        (true, None, false),
+        (false, None, true),
+        (false, Some(false), false),
+        (false, None, false),
+    ] {
+        app.tab.xtb.single_path = None;
+        let current = app.tab.xtb.scheme.as_mut().unwrap();
+        current.sheet = sheet;
+        current.pending_save = save;
+        current.plan = if several {
+            multi.clone()
+        } else {
+            single.clone()
+        };
+        let mut completed = run::StepValue::empty(current.plan.arrows[0], current.method);
+        completed.energy = Some(-12.5);
+        current.work.report.steps = vec![Some(completed)];
+        let arrows = current.plan.arrows.clone();
+        app.xtb_restore_single_path(&result);
+        assert!(app.xtb_single_path_for(&result));
+        let after = app.tab.xtb.scheme.as_ref().unwrap();
+        assert_eq!(after.sheet, sheet);
+        assert_eq!(after.pending_save, save);
+        assert_eq!(after.plan.arrows, arrows);
+        assert_eq!(
+            after.work.report.steps[0].as_ref().unwrap().energy,
+            Some(-12.5)
+        );
+    }
+}
+
+#[test]
+fn finished_scheme_and_single_arrow_keep_their_own_paths() {
+    use crate::app::xtb::ts::tests::irc_profile::canceled_path_fixture;
+    let (mut app, arrow, _) = canceled_path_fixture(finish_two_arrow_scheme);
+    let result = app.xtb_ts_card_result(arrow).found().unwrap().clone();
+    app.xtb_show_result(&result);
+    assert!(!app.xtb_scheme_palette_visible());
+    assert!(
+        app.xtb_single_path_for(&result),
+        "the Path tab fell back to the plain IRC"
+    );
+    app.xtb_place_energy_profile(Some(arrow));
+    let profile = app
+        .tab
+        .doc
+        .graphics
+        .last()
+        .unwrap()
+        .energy_profile
+        .as_ref()
+        .unwrap();
+    assert_eq!(profile.states[2].label, "Resting state");
+    assert_eq!(profile.steps.len(), 2);
+    assert!(profile.steps[1].unresolved);
+    let count = app.tab.doc.graphics.len();
+    app.tab.selected.clear();
+    app.xtb_show_result(&result);
+    app.xtb_place_energy_profile(None);
+    assert_eq!(app.tab.doc.graphics.len(), count);
+    assert_eq!(app.tab.selected, [app.tab.doc.graphics.last().unwrap().id]);
+    let scheme = app.tab.xtb.scheme.as_ref().unwrap();
+    assert_eq!(
+        scheme.work.steps,
+        [run::StepStatus::Done, run::StepStatus::Done]
+    );
+    assert!(
+        scheme
+            .work
+            .report
+            .steps
+            .iter()
+            .all(|s| s.as_ref().unwrap().energy == Some(-12.5))
+    );
+
+    let atom = app.tab.doc.reactions[0].reactants[0].atoms[0];
+    app.tab.doc.atom_mut(atom).unwrap().charge += 1;
+    app.tab.revision += 1;
+    assert!(!app.xtb_single_path_for(&result));
+    assert!(app.xtb_path_profile(PathSource::Single).is_none());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn single_arrow_path_tab_places_its_own_profile_and_editable_steps() {
+    use crate::app::xtb::ts::{
+        card::tests::ViewHarness, tests::irc_profile::canceled_path_fixture,
+    };
+    let ui = ViewHarness::new().await;
+    let (mut app, arrow, _) = canceled_path_fixture(finish_two_arrow_scheme);
+    let result = app.xtb_ts_card_result(arrow).found().unwrap().clone();
+    app.xtb_show_result(&result);
+    app.tab.xtb.palette.view = xtb::results::View::Path;
+    let path = app.xtb_inspector_palette().unwrap();
+    let snapshot = ui.inspect(path);
+    assert!(
+        snapshot
+            .texts
+            .iter()
+            .any(|row| row.contains("Reactant → Resting state"))
+    );
+    let place = ui
+        .activate(app.xtb_inspector_palette().unwrap(), "xtb-scheme-place")
+        .unwrap();
+    let steps = ui
+        .activate(
+            app.xtb_inspector_palette().unwrap(),
+            "xtb-scheme-place-discovered",
+        )
+        .unwrap();
+    let _ = app.update(place);
+    let profile = app
+        .tab
+        .doc
+        .graphics
+        .last()
+        .unwrap()
+        .energy_profile
+        .as_ref()
+        .unwrap();
+    assert_eq!(profile.states[2].label, "Resting state");
+    let count = app.tab.doc.atoms.len();
+    let _ = app.update(steps);
+    assert!(app.tab.doc.atoms.len() > count, "{}", app.status);
+    assert_eq!(
+        app.tab.xtb.scheme.as_ref().unwrap().work.report.steps.len(),
+        2
+    );
 }

@@ -65,6 +65,7 @@ fn input() -> TsInput {
 fn request() -> Request {
     let plan = plan();
     Request {
+        drawings: Default::default(),
         options: vec![StepOptions::default(); plan.steps.len()],
         inputs: vec![Ok(Some(input())); plan.steps.len()],
         plan,
@@ -1209,6 +1210,7 @@ fn partial_discovered_path() -> DiscoveredPath {
     DiscoveredPath {
         minima: (0..3)
             .map(|index| DiscoveredMinimum {
+                drawn: None,
                 frame: Arc::clone(&value.frame),
                 energy_hartree: -1. + index as f64 * 0.01,
                 gibbs_correction_hartree: None,

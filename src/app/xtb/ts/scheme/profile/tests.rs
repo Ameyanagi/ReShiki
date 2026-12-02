@@ -302,11 +302,11 @@ fn free_barriers_choose_available_electronic_levels_and_saddles() {
     Arc::make_mut(&mut value.result).thermo = None;
     assert!(overall(&state.plan, &state.work.report, false).is_none());
     assert!(overall(&state.plan, &state.work.report, true).is_none());
-    let figure = app.xtb_scheme_profile().unwrap();
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
     assert_eq!(figure.energy_kind, EnergyProfileKind::Electronic);
     assert_eq!(energies(&figure), [0., 10., -5., 15., -8.]);
     assert!(app.xtb_scheme_profile_available());
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     assert!(
         app.tab
             .doc
@@ -472,7 +472,7 @@ fn unavailable_saddles_do_not_hide_completed_minima_or_create_zero_barriers() {
 #[test]
 fn scheme_placement_skips_obstacles_selects_only_the_matching_chain_and_undoes_once() {
     let mut app = app();
-    let figure = app.xtb_scheme_profile().unwrap();
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
     let mut single = figure.clone();
     single.states.truncate(3);
     single.states[2].kind = Kind::Product;
@@ -520,7 +520,7 @@ fn scheme_placement_skips_obstacles_selects_only_the_matching_chain_and_undoes_o
 #[test]
 fn refreshed_scheme_keeps_its_authored_frame_style_models_and_one_undo() {
     let mut app = app();
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let graphic = app.tab.doc.graphics.last_mut().unwrap();
     graphic.origin = graphic.origin.offset(25., 40.);
     graphic.axis_x.x *= 1.2;
@@ -577,7 +577,7 @@ fn refreshed_scheme_keeps_its_authored_frame_style_models_and_one_undo() {
 #[test]
 fn linked_scheme_survives_native_reopen_and_becomes_stale_when_only_the_later_step_changes() {
     let mut app = app();
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
     let figure = reopened
         .graphics
@@ -610,10 +610,12 @@ fn free_only_scheme_places_gibbs_and_detached_figures_do_not_refresh() {
             free_barrier: true,
         });
     assert_eq!(
-        app.xtb_scheme_profile().unwrap().energy_kind,
+        app.xtb_path_profile(PathSource::Scheme)
+            .unwrap()
+            .energy_kind,
         EnergyProfileKind::Gibbs
     );
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     app.tab
         .doc
         .graphics
@@ -635,7 +637,7 @@ fn free_only_scheme_places_gibbs_and_detached_figures_do_not_refresh() {
 #[test]
 fn transient_irc_candidates_match_the_whole_chain_instead_of_only_its_first_arrow() {
     let mut app = app();
-    let expected = app.xtb_scheme_profile().unwrap();
+    let expected = app.xtb_path_profile(PathSource::Scheme).unwrap();
     let candidate = Arc::clone(&app.tab.xtb.scheme.as_ref().unwrap().work.report.species[0].result);
     app.tab.xtb.scheme.as_mut().unwrap().work.report.steps[0]
         .as_mut()
@@ -688,11 +690,11 @@ fn identical_branch_chemistry_keeps_placement_refresh_and_playback_on_the_select
         scheme.plan = plan;
     };
     run(&mut app, second);
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let original = app.tab.doc.graphics.last().unwrap().clone();
     let old = original.energy_profile.as_deref().unwrap();
     run(&mut app, branch);
-    let fresh = app.xtb_scheme_profile().unwrap();
+    let fresh = app.xtb_path_profile(PathSource::Scheme).unwrap();
     assert_eq!(old.steps[1].source_key, fresh.steps[1].source_key);
     assert_ne!(
         old.states.last().unwrap().label,
@@ -710,7 +712,7 @@ fn identical_branch_chemistry_keeps_placement_refresh_and_playback_on_the_select
     assert!(!profile::source_current(&app.tab.doc, &legacy));
     app.xtb_refresh_scheme_profile(app.tab.doc.clone());
     assert_eq!(app.tab.doc.graphics.last().unwrap(), &original);
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let placed = app.tab.doc.graphics.last().unwrap();
     assert_ne!(placed.id, original.id);
     assert_eq!(placed.energy_profile.as_deref(), Some(&fresh));
@@ -720,7 +722,7 @@ fn identical_branch_chemistry_keeps_placement_refresh_and_playback_on_the_select
 #[test]
 fn placing_gibbs_after_electronic_selects_the_matching_quantity() {
     let mut app = app();
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let electronic = app.tab.selected.clone();
     app.tab
         .xtb
@@ -734,7 +736,7 @@ fn placing_gibbs_after_electronic_selects_the_matching_quantity() {
             free_energy: true,
             free_barrier: true,
         });
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     let gibbs = app.tab.selected.clone();
     assert_ne!(gibbs, electronic);
     assert_eq!(
@@ -746,7 +748,7 @@ fn placing_gibbs_after_electronic_selects_the_matching_quantity() {
             .energy_kind,
         EnergyProfileKind::Gibbs
     );
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     assert_eq!(app.tab.selected, gibbs);
 }
 
@@ -816,7 +818,7 @@ fn rerun_upgrades_old_inference_keys_in_place_without_placing_a_second_figure() 
     scheme.work.report = report(&plan);
     scheme.plan = plan;
     let legacy = legacy_profile(&app.tab.doc, &arrows);
-    let fresh = app.xtb_scheme_profile().unwrap();
+    let fresh = app.xtb_path_profile(PathSource::Scheme).unwrap();
     assert_ne!(legacy.source_key, fresh.source_key);
     assert_ne!(legacy.steps[1].source_key, fresh.steps[1].source_key);
     let mut identified = legacy.clone();
@@ -861,7 +863,7 @@ fn rerun_upgrades_old_inference_keys_in_place_without_placing_a_second_figure() 
         reshiki::document::SCHEME_PROFILE_LINKS
     );
     app.tab.selected = arrows;
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     assert_eq!(app.tab.selected, [id]);
     assert_eq!(app.tab.doc.graphics.len(), 1);
 }
@@ -870,12 +872,12 @@ fn rerun_upgrades_old_inference_keys_in_place_without_placing_a_second_figure() 
 #[test]
 fn reopening_a_reordered_drawing_keeps_species_indices_for_retained_energies() {
     let mut app = app();
-    let figure = app.xtb_scheme_profile().unwrap();
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
     app.tab.doc.arrows.reverse();
     app.tab.revision += 1;
     let _ = app.update(super::super::open_message());
     assert!(app.scheme_sheet_visible());
-    assert_eq!(app.xtb_scheme_profile().unwrap(), figure);
+    assert_eq!(app.xtb_path_profile(PathSource::Scheme).unwrap(), figure);
 }
 
 #[test]
@@ -895,6 +897,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
     saddle.status = reshiki::qcdata::Status::Converged;
     saddle.energy_hartree = Some(origin + 7.0 / KCAL_PER_HARTREE);
     let node = |relative| DiscoveredMinimum {
+        drawn: None,
         frame: Arc::clone(&minimum.frame),
         energy_hartree: origin + relative / KCAL_PER_HARTREE,
         gibbs_correction_hartree: None,
@@ -919,8 +922,8 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
     value.discovered = Some(path);
     // A previous enclosing barrier must not be substituted for the missing local connection.
     value.barrier = Some(999.);
-    assert!(app.xtb_scheme_profile_for(true).is_none());
-    let p = app.xtb_scheme_profile_for(false).unwrap();
+    assert!(app.xtb_path_profile_for(PathSource::Scheme, true).is_none());
+    let p = app.xtb_path_profile_for(PathSource::Scheme, false).unwrap();
     assert_eq!(p.states[1].label, "TS1.1‡");
     assert_eq!(p.states[2].label, "I1.1");
     assert!((p.states[1].energy_kcal - 7.).abs() < 1e-8);
@@ -938,7 +941,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
             .unwrap()
             .follows(&app.tab.doc, &p)
     );
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     assert_eq!(
         app.tab.doc.file_version(),
         reshiki::document::ELEMENTARY_PROFILE_STEPS
@@ -969,7 +972,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
     path.minima[2].gibbs_correction_hartree = Some(3. / KCAL_PER_HARTREE);
     let expected =
         (path.minima[2].energy_hartree + 3. / KCAL_PER_HARTREE - gibbs_origin) * KCAL_PER_HARTREE;
-    let corrected = app.xtb_scheme_profile_for(true).unwrap();
+    let corrected = app.xtb_path_profile_for(PathSource::Scheme, true).unwrap();
     assert!((corrected.states[2].energy_kcal - expected).abs() < 1e-8);
     assert!(corrected.steps.iter().all(|step| step.irc.is_empty()));
 }
@@ -1072,7 +1075,7 @@ fn unverified_fallback_connections_stay_visibly_separate_after_native_reopen() {
         value.free_barrier = None;
         value.error = Some("Map needs review or the TS worker failed".into());
     }
-    app.xtb_place_scheme_profile();
+    app.xtb_place_path_profile(PathSource::Scheme);
     assert_eq!(
         app.tab.doc.file_version(),
         reshiki::document::ELEMENTARY_PROFILE_STEPS

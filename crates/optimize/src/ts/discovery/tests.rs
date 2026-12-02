@@ -82,6 +82,7 @@ fn connected(a: &Minimum, b: &Minimum) -> TsReport {
 
 #[derive(Default)]
 struct Mock {
+    drawn: Vec<Vec<f64>>,
     searches: Vec<(f64, f64)>,
     relaxations: Vec<f64>,
     reports: VecDeque<TsReport>,
@@ -100,6 +101,11 @@ struct Mock {
 impl Backend for Mock {
     type Verification = usize;
 
+    fn drawn_species(&self, seed: &Minimum) -> Option<usize> {
+        self.drawn
+            .iter()
+            .position(|group| group.contains(&coordinate(seed)))
+    }
     fn canonicalize(&mut self, seed: &Minimum) -> Result<Option<Minimum>, TsError> {
         self.normalizations.push(coordinate(seed));
         Ok((!self.normalization_unresolved).then(|| {
@@ -299,7 +305,7 @@ fn same_basin_irc_does_not_create_an_edge_or_repeat_a_search() {
     assert!(!report.complete());
     assert!(report.edges.is_empty());
     assert_eq!(report.gaps.len(), 1);
-    assert!(report.gaps[0].reason.contains("same minimum"));
+    assert!(report.gaps[0].reason.contains("same structure"));
     assert!(backend.searches.is_empty());
 }
 
@@ -438,12 +444,14 @@ fn fatal_backend_error_keeps_the_verified_edge_and_stops_other_gaps() {
             &mut backend,
         )
         .unwrap();
+        let reason = format!("Could not finish the reaction path ({error})");
         assert_eq!(report.error, Some(error));
         assert!(!report.cancelled);
         assert_eq!(report.edges.len(), 1);
         assert_eq!(report.gaps.len(), 2);
         assert_eq!(backend.searches.len(), 1);
-        assert!(report.gaps[1].reason.contains("stopped"));
+        assert_eq!(report.gaps[1].reason, reason);
+        assert!(report.diagnostics.contains(&reason));
     }
 }
 
@@ -1120,4 +1128,237 @@ fn resolving_a_later_reference_cannot_change_an_already_verified_edge() {
             .iter()
             .any(|text| text.contains("already linked minimum"))
     );
+}
+
+#[test]
+fn single_arrow_retains_a_rotamer_as_the_reactant_when_the_other_end_is_unexpected() {
+    let minimum = |z: f64, energy: f64| Minimum {
+        positions: vec![0., 0., 0., 2.8, 0., 0., 3.8, 2.6, 0., 4.7, 3.6, z],
+        energy,
+    };
+    let a = minimum(2.4, -4.);
+    let rotamer = minimum(-2.4, -3.999);
+    let mut middle = a.clone();
+    middle.positions[11] = 6.;
+    let mut b = middle.clone();
+    b.positions[0] = -7.;
+    let mut initial = connected(&a, &b);
+    initial.path = vec![a.clone(), a.clone(), b.clone()];
+    initial.ts = a.clone();
+    initial.ts.energy = -3.;
+    let branches = initial.irc.as_mut().unwrap();
+    for (branch, end) in branches.iter_mut().zip([rotamer.clone(), middle]) {
+        branch.path = vec![end.clone()];
+        branch.end = end;
+    }
+    branches[0].reached = Reached::Reactant;
+    let mut engine = Mock::default();
+    let found = discover(
+        &[6; 4],
+        (initial, 0),
+        &Options {
+            accept_endpoint_conformers: true,
+            max_searches: 1,
+            ..Default::default()
+        },
+        &mut engine,
+    )
+    .unwrap();
+    assert_eq!(
+        found.order,
+        [0, 2, 1],
+        "the reactant rotamer is not another intermediate"
+    );
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(
+        found.attempts[0].report.irc.as_ref().unwrap()[0].end,
+        rotamer
+    );
+}
+
+#[test]
+fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
+    let start = point(0., 0.);
+    let end = point(2., -2.);
+    let intermediate = point(1., -1.);
+    let initial = candidate(
+        start.clone(),
+        end.clone(),
+        vec![start.clone(), point(0.5, 10.), end.clone()],
+        Some([start, intermediate.clone()]),
+    );
+    let mut engine = Mock {
+        reports: [connected(&intermediate, &end)].into(),
+        drawn: vec![vec![coordinate(&intermediate)]],
+        ..Default::default()
+    };
+    let found = discover(&NUMBERS, (initial, 0), &Options::default(), &mut engine).unwrap();
+    assert_eq!(found.order, [0, 2, 1]);
+    assert!(found.complete());
+    assert_eq!(found.minima.len(), 3);
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0)]));
+    assert_eq!(
+        found.minima[2], intermediate,
+        "follow the measured IRC geometry of the labelled species"
+    );
+}
+
+#[test]
+fn labelling_the_verified_irc_step_needs_no_extra_relaxation() {
+    let [start, middle, end] = [point(0., 0.), point(1., -1.), point(2., -2.)];
+    let initial = candidate(
+        start.clone(),
+        end.clone(),
+        vec![start.clone(), point(0.5, 10.), end],
+        Some([start, middle.clone()]),
+    );
+    let mut engine = Mock {
+        drawn: vec![vec![coordinate(&middle)]],
+        ..Default::default()
+    };
+    let options = Options {
+        max_searches: 1,
+        max_relaxations: 4,
+        ..Default::default()
+    };
+    let found = discover(&NUMBERS, (initial, 0), &options, &mut engine).unwrap();
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(found.order, [0, 2, 1]);
+    assert_eq!(
+        found.drawn.get(&2),
+        Some(&0),
+        "labelling costs no relaxation"
+    );
+    assert_eq!(found.gaps.len(), 1);
+    assert!(
+        found
+            .diagnostics
+            .iter()
+            .all(|s| !s.contains("relaxation limit"))
+    );
+}
+
+#[test]
+fn a_second_correspondence_to_the_same_label_keeps_its_own_unlabelled_minimum() {
+    let point = |xs: [f64; 3], energy| Minimum {
+        positions: xs.into_iter().flat_map(|x| [x, 0., 0.]).collect(),
+        energy,
+    };
+    let a = point([0., 8., 16.], 0.);
+    let b = point([0., 2.8, 5.6], -0.1);
+    let first = point([0., 2.8, 12.], -0.2);
+    let second = point([0., 11., 2.8], -0.3);
+    let mut initial = connected(&a, &b);
+    initial.ts = a.clone();
+    initial.ts.energy = 1.;
+    initial.path = vec![a, initial.ts.clone(), b];
+    for (branch, end) in initial
+        .irc
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([&first, &second])
+    {
+        branch.end = end.clone();
+        branch.path = vec![end.clone()];
+    }
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&first), coordinate(&second)]],
+        ..Default::default()
+    };
+    let found = discover(
+        &[6; 3],
+        (initial, 0),
+        &Options {
+            max_searches: 1,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0)]));
+    assert_eq!(found.minima[2..], [first, second]);
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(found.gaps.len(), 2);
+}
+
+#[test]
+fn a_followup_irc_must_verify_a_previously_discovered_intermediate() {
+    let [start, first, second, end] = [
+        point(4., 0.),
+        point(1., -1.),
+        point(1.2, -1.),
+        point(7., -2.),
+    ];
+    let mut initial = connected(&start, &end);
+    initial.irc.as_mut().unwrap()[1].end = first.clone();
+    let mut followup = connected(&first, &end);
+    let branch = &mut followup.irc.as_mut().unwrap()[0];
+    branch.end = second.clone();
+    branch.path = vec![second.clone()];
+    // This end matches the local reactant's bond graph, but reaches a different minimum.
+    branch.reached = Reached::Reactant;
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&first), coordinate(&second)]],
+        reports: [followup].into(),
+        ..Default::default()
+    };
+    let found = discover(
+        &NUMBERS,
+        (initial, 0),
+        &Options {
+            accept_endpoint_conformers: true,
+            max_searches: 2,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(found.order, [0, 2, 3, 1]);
+    assert_eq!(found.minima[2..], [first, second]);
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0), (3, 0)]));
+    assert_eq!(
+        found
+            .edges
+            .iter()
+            .map(|e| (e.reactant, e.product))
+            .collect::<Vec<_>>(),
+        [(0, 2), (3, 1)]
+    );
+    assert_eq!(found.gaps.len(), 1);
+    assert_eq!((found.gaps[0].reactant, found.gaps[0].product), (2, 3));
+}
+
+#[test]
+fn the_next_search_prefers_a_gap_between_identified_drawn_species() {
+    let [a, unnamed, named, b] = [point(0., 0.), point(1., -1.), point(2., -2.), point(4., 0.)];
+    let initial = candidate(
+        a.clone(),
+        b.clone(),
+        vec![
+            a,
+            point(0.5, 8.),
+            unnamed,
+            point(1.5, 7.),
+            named.clone(),
+            point(3., 6.),
+            b.clone(),
+        ],
+        None,
+    );
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&named)]],
+        ..Default::default()
+    };
+    discover(
+        &NUMBERS,
+        (initial, 0),
+        &Options {
+            max_searches: 2,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(backend.searches, [(coordinate(&named), coordinate(&b))]);
 }

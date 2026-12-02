@@ -153,6 +153,7 @@ pub(crate) struct State {
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
+    single_path: Option<ts::scheme::State>,
     ts_sessions: ts::Sessions,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,
@@ -1277,6 +1278,18 @@ impl App {
             return Task::none();
         }
         let reaction_energy = self.tab.xtb.energy_state.stop("Reaction energy canceled");
+        #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+        if let Some(run) = self
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .filter(|r| r.ts.as_ref().is_some_and(|ts| ts.discovery.is_some()))
+        {
+            run.cancel.cancel();
+            self.status = "Stopping path search · keeping verified steps".into();
+            return Task::none();
+        }
         let Some(run) = self.tab.xtb.run.take() else {
             if reaction_energy {
                 self.status = "Reaction energy canceled".into();
@@ -1330,6 +1343,13 @@ impl App {
         let show_result =
             reaction_arrow.is_none_or(|arrow| self.xtb_palette_follows_live_ts(arrow));
         let mut doc = self.tab.doc.clone();
+        let mut notes = pending.notes.clone();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if pending.source_epoch == Some(self.tab.file_epoch)
+            && let Some(session) = &ts
+        {
+            notes.extend(session.store_segments(&mut doc, &pending.launch));
+        }
         let attached = match science::attach(
             &mut doc,
             &pending.launch,
@@ -1346,7 +1366,6 @@ impl App {
             pending.result.task,
             qcdata::Task::Optimize | qcdata::Task::Conformers
         );
-        let mut notes = pending.notes.clone();
         let same_file = pending.source_epoch == Some(self.tab.file_epoch);
         let moved = pending.generated.as_ref().is_some_and(|model| {
             !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
@@ -1452,6 +1471,21 @@ impl App {
             self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial);
         }
         let before = std::mem::replace(&mut self.tab.doc, doc);
+        let single_path = ts.as_deref().and_then(|session| {
+            let result = &self.tab.doc.science.results.last()?.result;
+            self.xtb_single_path_state(result, session)
+        });
+        if let Some(path) = &single_path
+            && reaction.is_some_and(|arrow| {
+                ts::bound_arrow(&before, arrow, &pending.launch.atoms).is_some()
+            })
+        {
+            path.refresh_linked_profiles(
+                &before,
+                &mut self.tab.doc.graphics,
+                self.appearance.energy_unit,
+            );
+        }
         self.changed_with_reaction_row(before, reaction.filter(|_| !moved));
         if self.error {
             self.xtb_store_failed(pending, self.status.clone());
@@ -1468,6 +1502,9 @@ impl App {
             self.tab.xtb.remember(&result, Arc::new(pending.info));
             if let Some(ts) = ts {
                 self.tab.xtb.ts_sessions.remember(&result, ts);
+                if let Some(path) = single_path {
+                    self.tab.xtb.single_path = Some(path);
+                }
                 if show_result && self.tabs.temporary_depth == 0 {
                     self.tab.xtb.palette.collapsed = false;
                 }

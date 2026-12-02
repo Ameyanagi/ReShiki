@@ -262,7 +262,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
 - `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, never a document shortcut.
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
-- `src/app/xtb/ts/job/discovery.rs`: Scheme-only discovery on the geometries evaluated by the native TS search.
+- `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
@@ -277,6 +277,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
+- `src/app/xtb/ts/scheme/run/worker/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
 - `src/app/xtb/ts/scheme/store.rs`: Attach finished calculations to their drawn molecules.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.

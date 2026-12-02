@@ -2,6 +2,7 @@
 //! the result tabs, and the footer with file sizes.
 use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
+use super::super::ts::scheme::PathSource;
 use super::super::{Action as XtbAction, Failed, state};
 use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
@@ -173,7 +174,7 @@ impl App {
             return Some(if collapsed {
                 header
             } else {
-                let path = self.xtb_scheme_path(inspector);
+                let path = self.xtb_discovered_path(PathSource::Scheme, inspector);
                 let body = if inspector {
                     path
                 } else {
@@ -305,6 +306,9 @@ impl App {
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
+            View::Path if self.xtb_single_path_for(&shown.stored.result) => {
+                self.xtb_discovered_path(PathSource::Single, inspector)
+            }
             View::Path => self.xtb_ts_path(&shown, inspector),
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
         };

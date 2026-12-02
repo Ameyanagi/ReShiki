@@ -30,7 +30,7 @@ mod view;
 pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
-const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
+pub(super) const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

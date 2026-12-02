@@ -31,6 +31,8 @@ use std::{
 
 mod discovery;
 pub(super) use discovery::Discovered;
+#[cfg(test)]
+pub(super) use discovery::{DiscoveredEdge, DiscoveredGap};
 
 const THERMO_TEMPERATURE_K: f64 = 298.15;
 
@@ -38,6 +40,7 @@ const THERMO_TEMPERATURE_K: f64 = 298.15;
 pub(crate) enum Event {
     Stage(Stage),
     IrcSkipped,
+    Discovery(String),
     Neb {
         iteration: usize,
         energies: Vec<f64>,
@@ -349,12 +352,87 @@ fn run(
         seconds: started.elapsed().as_secs_f64(),
         trace,
     };
-    match thermo {
-        ThermoScope::Endpoints => complete(launch, done),
-        ThermoScope::SaddleOnly => {
-            discovery::complete_scheme(launch, request, done, &mut workers, cancel, tx)
+    finish_search(launch, request, done, thermo, &mut workers, cancel, tx)
+}
+
+fn finish_search(
+    launch: &Launch,
+    request: &super::Request,
+    mut done: Completion,
+    thermo: ThermoScope,
+    workers: &mut [Worker],
+    cancel: &Cancel,
+    tx: &mpsc::UnboundedSender<Event>,
+) -> Result<Report, Failure> {
+    if thermo == ThermoScope::SaddleOnly || follows_single_irc(&launch.frame, &mut done.report) {
+        discovery::complete_scheme(launch, request, done, thermo, workers, cancel, tx)
+    } else {
+        complete(launch, done)
+    }
+}
+
+fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
+    let Some(branches) = &mut report.irc else {
+        return false;
+    };
+    if !branches
+        .iter()
+        .any(|b| b.reached == ts::Reached::Other && !b.path.is_empty())
+    {
+        return false;
+    }
+    let ends = [&report.reactant, &report.product].map(|m| {
+        (
+            m,
+            ts::bonds(&frame.numbers, &m.positions).ok(),
+            std::cell::OnceCell::new(),
+        )
+    });
+    let stereo = |point: &ts::Minimum| {
+        crate::app::frames_import::mapped_stereo(&Frame {
+            positions_angstrom: point
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|xyz| xyz.map(|v| v * ANGSTROM_PER_BOHR))
+                .collect(),
+            ..frame.clone()
+        })
+    };
+    let mut unexpected = false;
+    for branch in branches
+        .iter_mut()
+        .filter(|b| b.reached == ts::Reached::Other && !b.path.is_empty())
+    {
+        let graph = ts::bonds(&frame.numbers, &branch.end.positions).ok();
+        // RMSD alone can reject a rotamer when both endpoints have the same
+        // mapped graph. Only in that case compare the perceived 3D stereo.
+        let observed = std::cell::OnceCell::new();
+        let same = ends.each_ref().map(|(endpoint, bonds, signature)| {
+            graph.is_some()
+                && graph == *bonds
+                && observed
+                    .get_or_init(|| stereo(&branch.end))
+                    .as_ref()
+                    .is_some_and(|end| {
+                        signature.get_or_init(|| stereo(endpoint)).as_ref() == Some(end)
+                    })
+        });
+        match same {
+            [true, false] => branch.reached = ts::Reached::Reactant,
+            [false, true] => branch.reached = ts::Reached::Product,
+            [false, false] => unexpected = true,
+            // Chemically indistinguishable endpoints cannot identify a direction.
+            [true, true] => {}
         }
     }
+    report.connects = matches!(
+        branches.each_ref().map(|b| b.reached),
+        [ts::Reached::Reactant, ts::Reached::Product]
+            | [ts::Reached::Product, ts::Reached::Reactant]
+    );
+    unexpected
 }
 
 struct WorkerCheck<'a> {
@@ -696,6 +774,7 @@ struct Completion<C = Computed> {
     trace: SearchTrace,
 }
 
+#[derive(Clone)]
 struct EndpointThermo {
     corrections: [Option<qcdata::Thermo>; 2],
     diagnostics: Vec<(String, String)>,
@@ -992,6 +1071,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
             .collect();
     }
     let extras = Extras {
+        discovered_path: None,
         endpoint_energies_hartree: [report.reactant.energy, report.product.energy],
         endpoint_thermo: endpoint_corrections,
         saddle_converged: report.saddle_converged,

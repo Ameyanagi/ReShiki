@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(in crate::app::xtb::ts) mod drawn;
+
 pub(super) struct Request {
+    pub(super) drawings: Drawings,
     pub plan: Plan,
     pub options: Vec<StepOptions>,
     pub method: XtbMethod,
@@ -101,6 +104,7 @@ struct SpeciesJob<'a> {
 }
 
 struct TransitionJob<'a> {
+    drawings: Drawings,
     input: &'a TsInput,
     optimized: Option<Launch>,
     arrow: u64,
@@ -205,7 +209,8 @@ fn endpoint_value(
     minima: &Minima,
 ) -> StepValue {
     let mut value = StepValue::empty(step.arrow, request.method);
-    value.transition_state_requested = options.transition_state();
+    value.transition_state_requested =
+        options.transition_state() || step.skipped_barrier().is_some();
     let sum = |terms: &[super::super::plan::Term], free| {
         super::super::plan::sum_energy(terms.iter().copied(), |index| {
             species_energy(minima.values.get(&index)?, free)
@@ -334,7 +339,8 @@ fn calculate(
                 let mut value = endpoint_value(request, step, electronic, minima);
                 // Suppressing pending thermal quantities must not erase the
                 // original request to verify a transition-state connection.
-                value.transition_state_requested = options.transition_state();
+                value.transition_state_requested =
+                    options.transition_state() || step.skipped_barrier().is_some();
                 if value.energy.is_some() {
                     emit(EventKind::Endpoints { index, value });
                 }
@@ -471,6 +477,7 @@ fn calculate(
                 emit(EventKind::Progress(progress.clone()));
                 let result = backend.transition(
                     TransitionJob {
+                        drawings: request.drawings.clone(),
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,
@@ -494,6 +501,7 @@ fn calculate(
                             job::Event::Neb { iteration, .. } => {
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
+                            job::Event::Discovery(label) => progress.label = label,
                             job::Event::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
@@ -811,6 +819,7 @@ impl Backend for Native {
         progress: &mut dyn FnMut(job::Event),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
+            drawings,
             input,
             optimized,
             arrow,
@@ -847,6 +856,7 @@ impl Backend for Native {
             endpoint_complex: Some(input.plan.shape != (1, 1)),
         };
         let request = transition::Request {
+            drawings,
             endpoint_fallback: None,
             method,
             arrow,
@@ -882,60 +892,7 @@ impl Backend for Native {
                     job::Event::Done(result) => {
                         let report = result.map_err(|failure| failure.to_string())?;
                         let result = transition_result(&report, &request, false);
-                        let template = report
-                            .frames
-                            .first()
-                            .ok_or("The transition-state worker returned no geometry")?;
-                        let discovered = report.discovered.as_ref().map(|path| DiscoveredPath {
-                            minima: path
-                                .minima
-                                .iter()
-                                .zip(&path.minimum_gibbs_corrections_hartree)
-                                .map(|(minimum, &gibbs_correction_hartree)| DiscoveredMinimum {
-                                    frame: Arc::new(Frame {
-                                        positions_angstrom: minimum
-                                            .positions
-                                            .as_chunks::<3>()
-                                            .0
-                                            .iter()
-                                            .map(|xyz| {
-                                                xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR)
-                                            })
-                                            .collect(),
-                                        ..template.clone()
-                                    }),
-                                    energy_hartree: minimum.energy,
-                                    gibbs_correction_hartree,
-                                })
-                                .collect(),
-                            order: path.order.clone(),
-                            segments: path
-                                .edges
-                                .iter()
-                                .map(|edge| DiscoveredSegment {
-                                    reactant: edge.reactant,
-                                    product: edge.product,
-                                    ts: Arc::new(transition_result(&edge.report, &request, true)),
-                                    frames: edge
-                                        .report
-                                        .frames
-                                        .iter()
-                                        .cloned()
-                                        .map(Arc::new)
-                                        .collect(),
-                                })
-                                .collect(),
-                            gaps: path
-                                .gaps
-                                .iter()
-                                .map(|gap| DiscoveredGap {
-                                    reactant: gap.reactant,
-                                    product: gap.product,
-                                    reason: gap.reason.clone(),
-                                })
-                                .collect(),
-                            diagnostics: path.diagnostics.clone(),
-                        });
+                        let discovered = DiscoveredPath::from_search(&report, &request);
                         return Ok(TransitionComputed {
                             result: Arc::new(result),
                             frames: report.frames.iter().cloned().map(Arc::new).collect(),
@@ -947,6 +904,61 @@ impl Backend for Native {
                 }
             }
             Err("The transition-state worker ended before returning a result".into())
+        })
+    }
+}
+
+impl DiscoveredPath {
+    pub(in crate::app::xtb::ts) fn from_search(
+        report: &job::Report,
+        request: &transition::Request,
+    ) -> Option<Self> {
+        let template = report.frames.first()?;
+        report.discovered.as_ref().map(|path| DiscoveredPath {
+            minima: path
+                .minima
+                .iter()
+                .zip(&path.minimum_gibbs_corrections_hartree)
+                .enumerate()
+                .map(
+                    |(id, (minimum, &gibbs_correction_hartree))| DiscoveredMinimum {
+                        drawn: path.drawn.get(&id).cloned(),
+                        frame: Arc::new(Frame {
+                            positions_angstrom: minimum
+                                .positions
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .map(|xyz| xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR))
+                                .collect(),
+                            ..template.clone()
+                        }),
+                        energy_hartree: minimum.energy,
+                        gibbs_correction_hartree,
+                    },
+                )
+                .collect(),
+            order: path.order.clone(),
+            segments: path
+                .edges
+                .iter()
+                .map(|edge| DiscoveredSegment {
+                    reactant: edge.reactant,
+                    product: edge.product,
+                    ts: Arc::new(transition_result(&edge.report, request, true)),
+                    frames: edge.report.frames.iter().cloned().map(Arc::new).collect(),
+                })
+                .collect(),
+            gaps: path
+                .gaps
+                .iter()
+                .map(|gap| DiscoveredGap {
+                    reactant: gap.reactant,
+                    product: gap.product,
+                    reason: gap.reason.clone(),
+                })
+                .collect(),
+            diagnostics: path.diagnostics.clone(),
         })
     }
 }

@@ -8,6 +8,8 @@ use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod chemistry;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(super) use chemistry::calculation;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +140,12 @@ pub(in crate::app::xtb::ts) struct Step {
 }
 
 impl Step {
+    pub fn skipped_barrier(&self) -> Option<&str> {
+        self.notes
+            .iter()
+            .find_map(|note| note.strip_prefix(super::BARRIER_SKIPPED).map(str::trim))
+    }
+
     pub fn has_added_copies(&self) -> bool {
         let added = |terms: &[Term], drawn: &[DrawnTerm]| {
             terms
@@ -182,6 +190,14 @@ impl Plan {
     }
 
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
+        Self::read_path(doc, selected, false)
+    }
+
+    pub(super) fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
+        Self::read_path(doc, &[arrow], true)
+    }
+
+    fn read_path(doc: &Document, selected: &[u64], single: bool) -> Result<Self, String> {
         let selected: HashSet<_> = selected.iter().copied().collect();
         let mut plan = Self {
             arrows: Vec::new(),
@@ -223,7 +239,7 @@ impl Plan {
                 drawn_products,
             });
         }
-        if plan.steps.len() < 2 {
+        if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
         }
         let (order, cyclic) = order(&plan.steps)?;
@@ -248,10 +264,12 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
-        let drawn_candidates = plan.species.len();
-        let candidates = chemistry::candidates()?;
-        for index in 0..plan.steps.len() {
-            plan.balance(doc, index, drawn_candidates, &candidates)?;
+        if !single {
+            let drawn_candidates = plan.species.len();
+            let candidates = chemistry::candidates()?;
+            for index in 0..plan.steps.len() {
+                plan.balance(doc, index, drawn_candidates, &candidates)?;
+            }
         }
         for step in &plan.steps {
             plan.notes.extend(step.notes.iter().cloned());

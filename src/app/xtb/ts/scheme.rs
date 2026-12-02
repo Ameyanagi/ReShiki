@@ -38,6 +38,21 @@ pub(crate) enum Quantity {
     FreeBarrier,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PathSource {
+    Single,
+    Scheme,
+}
+
+impl PathSource {
+    fn state(self, xtb: &xtb::State) -> Option<&State> {
+        match self {
+            Self::Single => xtb.single_path.as_ref(),
+            Self::Scheme => xtb.scheme.as_ref(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Open,
@@ -48,8 +63,8 @@ pub(crate) enum Action {
     Cancel,
     Retry(usize),
     Next(u64),
-    Place,
-    PlaceDiscovered,
+    Place(PathSource),
+    PlaceDiscovered(PathSource),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Event(Box<run::Event>),
 }
@@ -76,6 +91,7 @@ struct MapReviews {
     active: Option<usize>,
     inputs: Vec<Result<Option<TsInput>, String>>,
     retry: Option<usize>,
+    skipped: std::collections::BTreeMap<usize, String>,
 }
 
 pub(in crate::app::xtb) struct State {
@@ -102,6 +118,7 @@ impl State {
         figure: &reshiki::graphics::EnergyProfile,
     ) -> bool {
         figure.linked
+            && (self.plan.arrows.len() > 1 || figure.steps.len() > 1)
             && figure.source == self.plan.arrows.first().copied()
             && super::profile::source_reactions(doc, figure).is_some_and(|steps| {
                 let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
@@ -115,20 +132,78 @@ impl State {
     }
 
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn reviewed_step(&self, index: usize) -> Option<(StepOptions, &[String])> {
-        Some((
-            *self.options.get(index)?,
-            &self.plan.steps.get(index)?.notes,
-        ))
+    pub(super) fn reviewed_step(&self, index: usize) -> Option<(StepOptions, Vec<String>)> {
+        let options = *self.options.get(index)?;
+        let mut notes = self.plan.steps.get(index)?.notes.clone();
+        if let Some(note) = self.reviews.as_ref().and_then(|r| r.skipped.get(&index)) {
+            notes.push(note.clone());
+            return Some((options.without_barrier(), notes));
+        }
+        Some((options, notes))
+    }
+
+    fn completion_summary(&self) -> String {
+        let done = self
+            .work
+            .steps
+            .iter()
+            .filter(|s| **s == run::StepStatus::Done)
+            .count();
+        let failed = self
+            .work
+            .steps
+            .iter()
+            .filter(|s| matches!(s, run::StepStatus::Failed(_)))
+            .count();
+        let skipped: Vec<_> = self
+            .plan
+            .steps
+            .iter()
+            .filter_map(plan::Step::skipped_barrier)
+            .collect();
+        let mut summary = self.work.error.clone().unwrap_or_else(|| {
+            if failed == 0 {
+                "Scheme complete".into()
+            } else {
+                format!("Scheme finished · {done} calculated · {failed} failed")
+            }
+        });
+        if !skipped.is_empty() {
+            let requested = self
+                .options
+                .iter()
+                .filter(|options| options.transition_state())
+                .count();
+            let verified = self
+                .work
+                .report
+                .steps
+                .iter()
+                .flatten()
+                .filter(|value| {
+                    value.discovered.as_ref().map_or_else(
+                        || value.barrier.is_some() || value.free_barrier.is_some(),
+                        |path| !path.segments.is_empty() && path.gaps.is_empty(),
+                    )
+                })
+                .count();
+            summary.push_str(&format!(
+                " · {verified} of {requested} barriers · {} skipped",
+                skipped.len()
+            ));
+            if let Some(first) = skipped.first()
+                && skipped.iter().all(|reason| reason == first)
+            {
+                summary.push_str(&format!(" ({first})"));
+            }
+        } else if self.work.error.is_none() && failed == 0 {
+            summary.push_str(&format!(" · {done} steps calculated"));
+        }
+        summary
     }
 
     fn discard_choices(&mut self) {
         if let Some((options, method)) = self.original.take() {
-            for (step, option) in self.plan.steps.iter_mut().zip(&options) {
-                if option.transition_state() {
-                    step.notes.retain(|note| !note.starts_with(BARRIER_SKIPPED));
-                }
-            }
             self.options = options;
             self.method = method;
         }
@@ -136,8 +211,92 @@ impl State {
 }
 
 impl App {
+    pub(in crate::app::xtb) fn xtb_restore_single_path(
+        &mut self,
+        result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
+    ) {
+        if self.xtb_single_path_for(result) {
+            return;
+        }
+        if let Some(session) = self.tab.xtb.ts_sessions.get(result)
+            && let Some(state) = self.xtb_single_path_state(result, session)
+        {
+            self.tab.xtb.single_path = Some(state);
+        }
+    }
+
+    pub(in crate::app::xtb) fn xtb_single_path_state(
+        &self,
+        result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
+        session: &super::Session,
+    ) -> Option<State> {
+        let path = session.extras.discovered_path.as_deref()?;
+        let arrow = session.arrow;
+        let search = super::saved_search(result)?;
+        if super::saved_search_stale(&self.tab.doc, search) {
+            return None;
+        }
+        let free = search.free_energy;
+        let mut plan = Plan::single(&self.tab.doc, arrow).ok()?;
+        plan.resolve_names(&self.tab.doc, |atoms| {
+            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
+        });
+        let mut value = run::StepValue::empty(arrow, search.method);
+        value.ts = Some(result.clone());
+        value.energy = super::view::reaction_energy_kcal(result);
+        value.gibbs = super::view::reaction_gibbs_kcal(result);
+        value.transition_state_requested = true;
+        value.discovered = Some(path.clone());
+        let mut work = run::State::default();
+        work.report.steps.push(Some(value));
+        work.steps.push(run::StepStatus::Done);
+        Some(State {
+            options: vec![StepOptions {
+                free_energy: free,
+                free_barrier: free,
+                ..Default::default()
+            }],
+            plan,
+            name_requests: vec![],
+            refresh_names: false,
+            method: search.method,
+            sheet: false,
+            original: None,
+            reviews: None,
+            work,
+            epoch: self.tab.file_epoch,
+            revision: self.tab.revision,
+            checked: Cell::default(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            pending_save: None,
+        })
+    }
+
+    pub(in crate::app) fn xtb_single_path_for(&self, result: &reshiki::qcdata::CalcResult) -> bool {
+        let Some(state) = &self.tab.xtb.single_path else {
+            return false;
+        };
+        state
+            .work
+            .step(0)
+            .and_then(|step| step.ts.as_deref())
+            .is_some_and(|ts| {
+                std::ptr::eq(ts, result)
+                    || ts.transition_state_id().is_some_and(|id| {
+                        Some(id) == result.transition_state_id()
+                            && super::saved_search(result).and_then(|s| s.arrow)
+                                == state.plan.arrows.first().copied()
+                    })
+            })
+            && self.xtb_path_current(PathSource::Single)
+    }
+
     pub(in crate::app) fn xtb_scheme_current(&self) -> bool {
-        let Some(state) = &self.tab.xtb.scheme else {
+        self.xtb_path_current(PathSource::Scheme)
+    }
+
+    fn xtb_path_current(&self, source: PathSource) -> bool {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return false;
         };
         if state.epoch != self.tab.file_epoch {
@@ -177,7 +336,7 @@ impl App {
         let Some(state) = &self.tab.xtb.scheme else {
             return false;
         };
-        if state.epoch != self.tab.file_epoch {
+        if state.epoch != self.tab.file_epoch || state.plan.arrows.len() < 2 {
             return false;
         }
         let mut selected_arrows = self
@@ -455,6 +614,17 @@ impl App {
                 _ => None,
             });
         }
+        match action {
+            Action::Place(source) => {
+                self.xtb_place_path_profile(source);
+                return Task::none();
+            }
+            Action::PlaceDiscovered(source) => {
+                self.xtb_place_discovered_scheme(source);
+                return Task::none();
+            }
+            _ => {}
+        }
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();
         };
@@ -504,8 +674,6 @@ impl App {
             {
                 return self.xtb_scheme_next();
             }
-            Action::Place => self.xtb_place_scheme_profile(),
-            Action::PlaceDiscovered => self.xtb_place_discovered_scheme(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Event(event) => {
                 if !state.work.accepts(&event) {
@@ -526,27 +694,7 @@ impl App {
                 let finished = event.finished();
                 if state.work.accept(*event) && finished {
                     if !draining {
-                        self.status = if let Some(reason) = &state.work.error {
-                            reason.clone()
-                        } else {
-                            let done = state
-                                .work
-                                .steps
-                                .iter()
-                                .filter(|s| matches!(s, run::StepStatus::Done))
-                                .count();
-                            let failed = state
-                                .work
-                                .steps
-                                .iter()
-                                .filter(|s| matches!(s, run::StepStatus::Failed(_)))
-                                .count();
-                            if failed == 0 {
-                                format!("Scheme complete · {done} steps calculated")
-                            } else {
-                                format!("Scheme finished · {done} calculated · {failed} failed")
-                            }
-                        };
+                        self.status = state.completion_summary();
                     }
                     self.xtb_store_scheme(true);
                 }
@@ -588,6 +736,7 @@ impl App {
         state.revision = self.tab.revision;
         state.reviews = Some(MapReviews {
             id: NEXT_REVIEW.fetch_add(1, Ordering::Relaxed),
+            skipped: Default::default(),
             pending: state
                 .options
                 .iter()
@@ -633,19 +782,24 @@ impl App {
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(reviews) = state.reviews.take() {
             state.original = None;
+            let mut effective = state.options.clone();
             for (index, (step, options)) in
-                state.plan.steps.iter_mut().zip(&state.options).enumerate()
+                state.plan.steps.iter_mut().zip(&mut effective).enumerate()
             {
-                if reviews.retry.is_none_or(|retry| retry == index) && options.transition_state() {
+                if reviews.retry.is_none_or(|retry| retry == index) {
                     step.notes.retain(|note| !note.starts_with(BARRIER_SKIPPED));
+                    if let Some(note) = reviews.skipped.get(&index) {
+                        step.notes.push(note.clone());
+                        *options = options.without_barrier();
+                    }
                 }
             }
             state
                 .work
-                .seed(&self.tab.doc, &state.plan, state.method, &state.options);
+                .seed(&self.tab.doc, &state.plan, state.method, &effective);
             let events = state.work.start(
-                &state.plan,
-                &state.options,
+                (&state.plan, &self.tab.doc),
+                &effective,
                 state.method,
                 reviews.inputs,
                 self.xtb.settings.threads(),
@@ -681,14 +835,18 @@ impl App {
                         })
                     })
                 });
-                let note = if added_hydrogen
+                let detail = if reason == super::review::NO_CHANGE_NOTE
+                    || reason == reshiki::reactions::ts_plan::TsPlanError::NoChange.to_string()
+                {
+                    "no bond change"
+                } else if added_hydrogen
                     && !matches!(reason.as_str(), CATALYST_NOTE | ELEMENTARY_STEPS_NOTE)
                 {
-                    "Barrier skipped: the map could not include the added H₂".into()
+                    "the map could not include the added H₂"
                 } else {
-                    let reason = reason.strip_prefix("Barrier ").unwrap_or(&reason);
-                    format!("{BARRIER_SKIPPED} {reason}")
+                    reason.strip_prefix("Barrier ").unwrap_or(&reason)
                 };
+                let note = format!("{BARRIER_SKIPPED} {detail}");
                 self.xtb_scheme_skip_barrier_with_note(index, Some(note))
             }
         }
@@ -706,25 +864,13 @@ impl App {
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();
         };
-        if !state
-            .reviews
-            .as_ref()
-            .is_some_and(|reviews| reviews.active == Some(index))
-        {
-            return Task::none();
-        }
-        let Some(options) = state.options.get_mut(index) else {
+        let Some(reviews) = state.reviews.as_mut().filter(|r| r.active == Some(index)) else {
             return Task::none();
         };
-        options.barrier = false;
-        options.free_barrier = false;
-        options.reaction_energy = true;
-        if let Some(note) = note
-            && let Some(step) = state.plan.steps.get_mut(index)
-        {
-            step.notes.retain(|note| !note.starts_with(BARRIER_SKIPPED));
-            step.notes.push(note);
-        }
+        reviews.skipped.insert(
+            index,
+            note.unwrap_or_else(|| format!("{BARRIER_SKIPPED} skipped during map review")),
+        );
         self.xtb_scheme_finish_review(index, Ok(None))
     }
 
