@@ -210,8 +210,16 @@ fn exact_single_step_uses_the_planners_corrected_irc_and_worker_acceptance() {
         }];
     }
     let (tx, _rx) = mpsc::unbounded();
-    let report =
-        complete_scheme(&launch, &request(), done, &mut [], &Cancel::default(), &tx).unwrap();
+    let report = complete_scheme(
+        &launch,
+        &request(),
+        done,
+        ThermoScope::SaddleOnly,
+        &mut [],
+        &Cancel::default(),
+        &tx,
+    )
+    .unwrap();
     assert_eq!(report.result.status, qcdata::Status::Converged);
     assert!(report.extras.connects);
     assert!(report.discovered.is_none());

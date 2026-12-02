@@ -365,7 +365,7 @@ fn finish_search(
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Result<Report, Failure> {
     if thermo == ThermoScope::SaddleOnly || follows_irc(&done.report) {
-        discovery::complete_scheme(launch, request, done, workers, cancel, tx)
+        discovery::complete_scheme(launch, request, done, thermo, workers, cancel, tx)
     } else {
         complete(launch, done)
     }

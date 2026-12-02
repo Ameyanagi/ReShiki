@@ -1131,6 +1131,52 @@ fn resolving_a_later_reference_cannot_change_an_already_verified_edge() {
 }
 
 #[test]
+fn single_arrow_retains_a_rotamer_as_the_reactant_when_the_other_end_is_unexpected() {
+    let minimum = |z: f64, energy: f64| Minimum {
+        positions: vec![0., 0., 0., 2.8, 0., 0., 3.8, 2.6, 0., 4.7, 3.6, z],
+        energy,
+    };
+    let a = minimum(2.4, -4.);
+    let rotamer = minimum(-2.4, -3.999);
+    let mut middle = a.clone();
+    middle.positions[11] = 6.;
+    let mut b = middle.clone();
+    b.positions[0] = -7.;
+    let mut initial = connected(&a, &b);
+    initial.path = vec![a.clone(), a.clone(), b.clone()];
+    initial.ts = a.clone();
+    initial.ts.energy = -3.;
+    let branches = initial.irc.as_mut().unwrap();
+    for (branch, end) in branches.iter_mut().zip([rotamer.clone(), middle]) {
+        branch.path = vec![end.clone()];
+        branch.end = end;
+    }
+    branches[0].reached = Reached::Reactant;
+    let mut engine = Mock::default();
+    let found = discover(
+        &[6; 4],
+        (initial, 0),
+        &Options {
+            accept_endpoint_conformers: true,
+            max_searches: 1,
+            ..Default::default()
+        },
+        &mut engine,
+    )
+    .unwrap();
+    assert_eq!(
+        found.order,
+        [0, 2, 1],
+        "the reactant rotamer is not another intermediate"
+    );
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(
+        found.attempts[0].report.irc.as_ref().unwrap()[0].end,
+        rotamer
+    );
+}
+
+#[test]
 fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
     let start = point(0., 0.);
     let end = point(2., -2.);

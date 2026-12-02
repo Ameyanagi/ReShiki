@@ -14,6 +14,8 @@ use crate::{
 /// Independent limits for the complete discovery, including the initial search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
+    /// Accept the IRC endpoint classification for conformers in a drawn reaction.
+    pub accept_endpoint_conformers: bool,
     pub max_searches: usize,
     pub max_minima: usize,
     /// Combined bound on minimum relaxation and tight identity normalization calls.
@@ -26,6 +28,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            accept_endpoint_conformers: false,
             max_searches: 24,
             max_minima: 12,
             max_relaxations: 32,
@@ -762,9 +765,16 @@ impl<T> Planner<'_, T> {
                 .iter()
                 .all(|b| b.path.first().is_some_and(|p| p.energy < report.ts.energy))
             {
-                let ends = branches.each_ref().map(|b| &b.end);
-                let first = self.minimum(ends[0], None, backend);
-                let second = self.minimum(ends[1], None, backend);
+                let [first, second] = branches.each_ref().map(|branch| {
+                    if self.options.accept_endpoint_conformers {
+                        match branch.reached {
+                            Reached::Reactant => return Some(reactant),
+                            Reached::Product => return Some(product),
+                            Reached::Other => {}
+                        }
+                    }
+                    self.minimum(&branch.end, None, backend)
+                });
                 for id in [first, second].into_iter().flatten() {
                     insertions.push((id, progress(&report.path, &self.result.minima[id])));
                 }
@@ -838,16 +848,22 @@ impl<T> Planner<'_, T> {
                         let minimum = &self.result.minima[id];
                         // Keep each IRC endpoint in its actual trace frame.
                         // Registry geometries can come from a different segment.
-                        branch.end = Minimum {
-                            positions: mapping::superpose(
-                                &branch.end.positions,
-                                &minimum.positions,
-                                &vec![1.; self.numbers.len()],
-                            ),
-                            energy: minimum.energy,
-                        };
-                        if let Some(last) = branch.energies.last_mut() {
-                            *last = minimum.energy;
+                        // A rotamer is the same structure for a single arrow. Its
+                        // measured IRC end and energy remain part of the trace.
+                        if !self.options.accept_endpoint_conformers
+                            || branch.reached == Reached::Other
+                        {
+                            branch.end = Minimum {
+                                positions: mapping::superpose(
+                                    &branch.end.positions,
+                                    &minimum.positions,
+                                    &vec![1.; self.numbers.len()],
+                                ),
+                                energy: minimum.energy,
+                            };
+                            if let Some(last) = branch.energies.last_mut() {
+                                *last = minimum.energy;
+                            }
                         }
                         branch.reached = if id == left {
                             Reached::Reactant

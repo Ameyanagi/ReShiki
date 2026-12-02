@@ -46,6 +46,7 @@ pub(super) fn complete_scheme(
     launch: &Launch,
     request: &super::super::Request,
     done: Completion,
+    scope: ThermoScope,
     workers: &mut [Worker],
     cancel: &Cancel,
     tx: &mpsc::UnboundedSender<Event>,
@@ -109,7 +110,10 @@ pub(super) fn complete_scheme(
     let found = discovery::discover(
         &launch.frame.numbers,
         (report, initial),
-        &discovery::Options::default(),
+        &discovery::Options {
+            accept_endpoint_conformers: scope == ThermoScope::Endpoints,
+            ..Default::default()
+        },
         &mut backend,
     )
     .map_err(failed)?;

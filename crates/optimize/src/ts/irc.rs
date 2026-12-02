@@ -556,6 +556,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rotamer_of_the_drawn_reactant_reaches_the_reactant() {
+        let minimum = |z| Minimum {
+            positions: vec![0., 0., 0., 2.8, 0., 0., 3.8, 2.6, 0., 4.7, 3.6, z],
+            energy: -1.,
+        };
+        let reactant = minimum(2.4);
+        let rotamer = minimum(-2.4);
+        let mut product = reactant.clone();
+        product.positions[0] = -7.;
+        let endpoints = [&reactant, &product];
+        let graphs = endpoints.map(|m| bonds(&[6; 4], &m.positions));
+        assert_eq!(
+            classify(&rotamer.positions, &[6; 4], endpoints, &graphs),
+            Reached::Reactant
+        );
+    }
+
     fn classify_pair(r: f64, ends: [f64; 2]) -> Reached {
         let endpoints = ends.map(pair);
         let graphs = endpoints.each_ref().map(|m| bonds(&[6, 6], &m.positions));
