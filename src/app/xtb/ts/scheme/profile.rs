@@ -693,8 +693,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.select_energy_profile(id);
-            self.status = "Placed the energy profile · ⌘Z removes it".into();
+            self.xtb_finish_energy_profile_placement(id);
         }
     }
 

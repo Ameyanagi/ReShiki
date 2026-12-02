@@ -1556,6 +1556,7 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
     assert_eq!(figure.source, Some(cycle));
     assert_eq!(figure.cycle_steps, [0, 1, 2]);
+    assert_eq!(figure.states.len(), 4);
     assert!(figure.steps.iter().all(|step| step.source.is_none()));
     assert_eq!(figure.states[1].energy_kcal, 0.);
     assert!(figure.states[0].energy_kcal > 0.);
@@ -1570,7 +1571,20 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     assert!(app.xtb_scheme_current());
     assert!(profile::source_current(&app.tab.doc, &figure));
 
-    app.xtb_place_path_profile(PathSource::Scheme);
+    app.inspector_open = false;
+    app.viewport = iced::Size::new(850., 460.);
+    app.guides.rulers = true;
+    app.tab.camera.zoom = 2.;
+    let _ = app.update(scheme::send(Action::Place(PathSource::Scheme)));
+    assert!(app.inspector_open);
+    assert_eq!(app.viewport.width, 850. - app.inspector_width());
+    assert!(app.tab.camera.zoom < 2.);
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    let visible = iced::Rectangle::with_size(paper.size());
+    for corner in [lo, hi] {
+        assert!(visible.contains(app.tab.camera.screen(corner, paper)));
+    }
     let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
     let placed = reopened
         .graphics

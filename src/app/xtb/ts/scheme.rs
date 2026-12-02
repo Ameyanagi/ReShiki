@@ -95,6 +95,13 @@ struct MapReviews {
     skipped: std::collections::BTreeMap<usize, String>,
 }
 
+pub(in crate::app::xtb) struct CycleSetupError {
+    cycle: u64,
+    epoch: u64,
+    revision: u64,
+    reason: String,
+}
+
 pub(in crate::app::xtb) struct State {
     plan: Plan,
     name_requests: Vec<(String, Vec<u64>)>,
@@ -425,6 +432,16 @@ impl App {
         self.xtb_can_open_scheme().then(open_message)
     }
 
+    pub(in crate::app::xtb) fn xtb_cycle_setup_error(&self) -> Option<&str> {
+        let notice = self.tab.xtb.cycle_setup_error.as_ref()?;
+        (notice.epoch == self.tab.file_epoch
+            && notice.revision == self.tab.revision
+            && self
+                .selected_cycle()
+                .is_some_and(|(id, _)| id == notice.cycle))
+        .then_some(notice.reason.as_str())
+    }
+
     pub(in crate::app) fn scheme_sheet_visible(&self) -> bool {
         self.tab
             .xtb
@@ -687,9 +704,29 @@ impl App {
             Err(reason) => {
                 self.status = reason;
                 self.error = true;
+                if let Some(cycle) = cycle {
+                    self.tab.xtb.cycle_setup_error = Some(CycleSetupError {
+                        cycle,
+                        epoch: self.tab.file_epoch,
+                        revision: self.tab.revision,
+                        reason: self.status.clone(),
+                    });
+                    let width = self.inspector_width();
+                    let viewport = self.viewport;
+                    self.xtb.page = Page::Xtb;
+                    let _ = self.show_inspector_tab(InspectorTab::Predict);
+                    self.preserve_inspector_page_position(width, viewport);
+                    return iced::widget::operation::snap_to(
+                        "inspector-content",
+                        iced::widget::operation::RelativeOffset::START,
+                    );
+                }
                 return Task::none();
             }
         };
+        if cycle.is_some() {
+            self.tab.xtb.cycle_setup_error = None;
+        }
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });

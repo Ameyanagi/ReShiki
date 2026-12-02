@@ -487,8 +487,7 @@ async fn single_arrow_path_tab_places_its_own_profile_and_editable_steps() {
     );
 }
 
-#[test]
-fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
+fn cycle_with_text_intermediate() -> (App, u64, u64) {
     let (mut app, _) = App::new();
     app.tab.busy = false;
     let structure = app.tab.doc.add_atom("C", Point::new(160., 60.));
@@ -502,12 +501,43 @@ fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
     });
     let (cycle, _) = reshiki::cycles::make(&mut app.tab.doc, &[structure, caption]).unwrap();
     app.tab.selected = vec![cycle];
+    (app, cycle, structure)
+}
+
+const CYCLE_TEXT_NOTICE: &str = "Draw a structure for “Resting state” to calculate this cycle";
+
+#[test]
+fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
+    let (mut app, cycle, structure) = cycle_with_text_intermediate();
+    app.inspector_open = false;
     let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
     let _ = app.update(command);
-    assert_eq!(
-        app.status,
-        "Draw a structure for “Resting state” to calculate this cycle"
-    );
+    assert_eq!(app.status, CYCLE_TEXT_NOTICE);
     assert!(app.error);
     assert!(!app.scheme_sheet_visible());
+    assert!(app.nmr_xtb_page_shown());
+    assert_eq!(app.xtb_cycle_setup_error(), Some(CYCLE_TEXT_NOTICE));
+    app.tab.selected = vec![structure];
+    assert!(app.xtb_cycle_setup_error().is_none());
+    app.tab.selected = vec![cycle];
+    let before = app.tab.doc.clone();
+    let caption = app.tab.doc.annotations.first_mut().unwrap();
+    caption.text.push('!');
+    app.changed(before);
+    assert!(app.xtb_cycle_setup_error().is_none());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn cycle_setup_notice_appears_in_the_calculate_card() {
+    use crate::app::xtb::ts::card::tests::ViewHarness;
+    let (mut app, _, _) = cycle_with_text_intermediate();
+    let _ = app.update(send(Action::Open));
+    let ui = ViewHarness::new().await.at_width(320.);
+    let snapshot = ui.inspect(app.predict_inspector());
+    assert!(snapshot.texts.iter().any(|text| text == CYCLE_TEXT_NOTICE));
+    assert!(
+        ui.activate(app.predict_inspector(), "xtb-scheme-setup")
+            .is_some()
+    );
 }

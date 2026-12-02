@@ -153,6 +153,7 @@ pub(crate) struct State {
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
+    cycle_setup_error: Option<ts::scheme::CycleSetupError>,
     single_path: Option<ts::scheme::State>,
     profile_sources: std::cell::RefCell<ts::profile::SourceCache>,
     ts_sessions: ts::Sessions,

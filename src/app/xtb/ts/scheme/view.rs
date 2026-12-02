@@ -331,10 +331,26 @@ impl App {
             .scheme
             .as_ref()
             .filter(|_| self.xtb_scheme_selected());
+        let cycle = self.selected_cycle().is_some();
+        let setup_error = self.xtb_cycle_setup_error();
         let mut content = column![
-            text(state.map_or_else(|| "Reaction scheme".to_owned(), |s| s.plan.title())).size(14)
+            text(state.map_or_else(
+                || {
+                    if cycle {
+                        "Catalytic cycle"
+                    } else {
+                        "Reaction scheme"
+                    }
+                    .to_owned()
+                },
+                |s| s.plan.title()
+            ))
+            .size(14)
         ]
         .spacing(8);
+        if let Some(reason) = setup_error {
+            content = content.push(line(reason, Tone::Error));
+        }
         if let Some(state) = state {
             content = content.push(line(
                 format!(
@@ -397,8 +413,8 @@ impl App {
                     content = content.push(line(barrier, Tone::Muted));
                 }
             }
-        } else {
-            let note = if self.selected_cycle().is_some() {
+        } else if setup_error.is_none() {
+            let note = if cycle {
                 CYCLE_SESSION_NOTE
             } else {
                 "Calculate the selected steps together. Shared species are calculated once."
@@ -408,8 +424,16 @@ impl App {
         content = content.push(
             accessible_command(
                 "xtb-scheme-setup",
-                "Choose quantities for the reaction scheme",
-                "Calculate scheme…",
+                if cycle {
+                    "Choose quantities for the catalytic cycle"
+                } else {
+                    "Choose quantities for the reaction scheme"
+                },
+                if cycle {
+                    "Calculate (xTB)"
+                } else {
+                    "Calculate scheme…"
+                },
             )
             .on_press_maybe(self.xtb_scheme_open_action()),
         );

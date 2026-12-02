@@ -572,9 +572,14 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.select_energy_profile(id);
-            self.status = "Placed the energy profile · ⌘Z removes it".into();
+            self.xtb_finish_energy_profile_placement(id);
         }
+    }
+
+    pub(in crate::app::xtb) fn xtb_finish_energy_profile_placement(&mut self, id: u64) {
+        self.xtb_end_preview();
+        self.select_placed_figure(vec![id]);
+        self.status = "Placed the energy profile · ⌘Z removes it".into();
     }
 
     pub(in crate::app::xtb) fn select_energy_profile(&mut self, id: u64) {
