@@ -2082,3 +2082,74 @@ fn an_arrow_to_a_forming_bond_ends_between_its_two_atoms_and_follows_both() {
     assert!(history.undo(&mut next));
     assert_eq!(next, d);
 }
+/// A π bond `a=b` on the left and an unbonded pair `c`, `d` on the right,
+/// with an arrow from the bond to the pair.
+fn pair_fixture() -> (Document, [u64; 4]) {
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(0., 0.));
+    let b = d.add_atom("C", Point::new(100., 0.));
+    let c = d.add_atom("C", Point::new(200., 80.));
+    let e = d.add_atom("C", Point::new(300., 80.));
+    d.add_bond(a, b, 2, "plain");
+    create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b: e },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    (d, [a, b, c, e])
+}
+#[test]
+fn merging_the_two_atoms_of_a_pair_detaches_the_end_where_it_is() {
+    let (mut d, [a, b, c, e]) = pair_fixture();
+    let before = d.atoms.clone();
+    let end = d.arrows[0].end;
+    let mapping: HashMap<u64, u64> = [(a, a), (b, b), (c, c), (e, c)].into();
+    remap_for_join(&mut d, &before, &mapping);
+    assert!(d.arrows[0].end_anchor.is_none());
+    assert_eq!(d.arrows[0].end, end);
+    assert!(d.arrows[0].start_anchor.is_some());
+    validate(&d).unwrap();
+    // A plain remap, as in a paste, does the same.
+    let (d, _) = pair_fixture();
+    let mut arrow = d.arrows[0].clone();
+    remap(&mut arrow, &[(a, a), (b, b), (c, c), (e, c)].into());
+    assert!(arrow.end_anchor.is_none());
+}
+#[test]
+fn a_rotated_pair_keeps_the_head_at_its_midpoint_and_square_to_it() {
+    let (mut d, [_, _, c, e]) = pair_fixture();
+    let original = d.arrows[0].clone();
+    let pen = DEFAULT.world(original.appearance().width_pt) * 0.5;
+    let reach = end_gap() + pen + 0.01;
+    let check = |d: &Document| {
+        let (p, q) = (d.atom(c).unwrap().position, d.atom(e).unwrap().position);
+        let midpoint = Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
+        let arrow = &d.arrows[0];
+        assert!(arrow.end.distance(midpoint) <= reach, "{arrow:?}");
+        let arrival = unit(delta(arrow.end, arrow.cubic.unwrap()[1]));
+        let axis = unit(delta(q, p));
+        assert!(dot(arrival, axis).abs() < 0.05, "{arrival:?} vs {axis:?}");
+        // The head comes from the source's side.
+        let source = arrow.start;
+        assert!(dot(delta(source, midpoint), delta(arrow.end, midpoint)) > 0.);
+    };
+    check(&d);
+    // Horizontal to vertical: move `e` below `c`.
+    d.translate(&[e], -100., 100.);
+    check(&d);
+    // And back: no residual offset or turned control remains.
+    d.translate(&[e], 100., -100.);
+    check(&d);
+    near(d.arrows[0].end, original.end);
+    near(d.arrows[0].cubic.unwrap()[1], original.cubic.unwrap()[1]);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+}

@@ -141,11 +141,13 @@ impl Target {
                     *fraction = 1. - *fraction;
                 }
             }
+            // Merging both atoms leaves no space between them: detach.
             Self::Pair { a, b } => {
-                let Some((x, y)) = mapping.get(a).zip(mapping.get(b)) else {
+                let Some((&x, &y)) = mapping.get(a).zip(mapping.get(b)).filter(|(x, y)| x != y)
+                else {
                     return false;
                 };
-                (*a, *b) = ((*x).min(*y), (*x).max(*y));
+                (*a, *b) = (x.min(y), x.max(y));
             }
         }
         true
@@ -157,7 +159,12 @@ impl Anchor {
         let direction = projection_direction(doc, &self.target, self.direction)?;
         let clearance = clearance(doc, drawn, &self.target, direction)?;
         let required = clearance + self.gap + pen;
-        let p = center.offset(self.offset.x, self.offset.y);
+        // A pair end always lands at the current midpoint: no offset is kept.
+        let p = if matches!(self.target, Target::Pair { .. }) {
+            center
+        } else {
+            center.offset(self.offset.x, self.offset.y)
+        };
         let projection = dot(delta(p, center), direction);
         // Leave a subpixel rounding guard only when a correction is needed.
         // Repeated f32 resolution must never walk an endpoint along its normal.
@@ -1279,20 +1286,37 @@ pub fn reconcile(doc: &mut Document) {
     crate::leaders::reconcile(doc);
 }
 
-type ResolvedEnd = Option<(Point, Point)>;
+/// A resolved end, its target center and, for a pair, the approach direction
+/// before and after: the end's control turns with the pair.
+type ResolvedEnd = Option<(Point, Point, Option<(Point, Point)>)>;
 
 fn resolved_endpoints(doc: &Document, drawn: &Document) -> Vec<[ResolvedEnd; 2]> {
     doc.arrows
         .iter()
         .map(|a| {
-            let resolve = |anchor: &Option<Anchor>| {
-                let anchor = anchor.as_ref()?;
+            let resolve = |anchor: &Option<Anchor>, other: Point| {
+                let mut anchor = anchor.clone()?;
+                let center = anchor.target.center(doc)?;
+                // A pair is approached square to its current axis, from the
+                // side of the arrow's other end.
+                let turn = if matches!(anchor.target, Target::Pair { .. }) {
+                    let old = anchor.direction;
+                    anchor.direction =
+                        projection_direction(doc, &anchor.target, delta(other, center))?;
+                    Some((old, anchor.direction))
+                } else {
+                    None
+                };
                 Some((
                     anchor.resolved(doc, drawn, DEFAULT.world(a.appearance().width_pt) * 0.5)?,
-                    anchor.target.center(doc)?,
+                    center,
+                    turn,
                 ))
             };
-            [resolve(&a.start_anchor), resolve(&a.end_anchor)]
+            [
+                resolve(&a.start_anchor, a.end),
+                resolve(&a.end_anchor, a.start),
+            ]
         })
         .collect()
 }
@@ -1320,14 +1344,28 @@ fn apply_resolved_endpoints(doc: &mut Document, resolved: Vec<[ResolvedEnd; 2]>)
             if anchor.is_none() {
                 continue;
             }
-            if let Some((p, center)) = p {
+            if let Some((p, center, turn)) = p {
                 if let Some(anchor) = anchor {
                     anchor.offset = delta(p, center);
+                    if let Some((_, direction)) = turn {
+                        anchor.direction = direction;
+                    }
                 }
                 let old = if index == 0 { a.start } else { a.end };
-                let d = delta(p, old);
                 if let Some(c) = a.cubic.as_mut().and_then(|c| c.get_mut(index)) {
-                    *c = c.offset(d.x, d.y);
+                    *c = match turn {
+                        // Turn a pair end's control with the pair, so the head stays
+                        // square to it and returns exactly when the pair does.
+                        Some((from, to)) if from != to => {
+                            let (sin, cos) = (from.x * to.y - from.y * to.x, dot(from, to));
+                            let r = delta(*c, old);
+                            p.offset(r.x * cos - r.y * sin, r.x * sin + r.y * cos)
+                        }
+                        _ => {
+                            let d = delta(p, old);
+                            c.offset(d.x, d.y)
+                        }
+                    };
                 }
                 if index == 0 {
                     a.start = p;
