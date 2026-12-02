@@ -278,7 +278,7 @@ impl Plot {
     pub(crate) fn crossing_text(&self, index: usize) -> String {
         let c = &self.diagram.crossings[index];
         let kind = match c.kind {
-            CrossingKind::AvoidedCandidate => "Avoided crossing",
+            CrossingKind::AvoidedCandidate => "Possible avoided crossing",
             CrossingKind::UnresolvedExchange => "Order swap",
             CrossingKind::Degenerate => "Degenerate",
         };
@@ -410,9 +410,9 @@ struct Key {
     range: [u64; 2],
     selected: Option<usize>,
     pinned: Option<usize>,
-    cursor: Option<u64>,
     size: [u32; 2],
-    dark: bool,
+    /// Every palette colour, so a theme of the same darkness still redraws.
+    palette: u64,
     stale: bool,
 }
 
@@ -513,9 +513,13 @@ impl Chart {
             range: [self.range.0.to_bits(), self.range.1.to_bits()],
             selected: self.selected,
             pinned: self.pinned,
-            cursor: self.cursor.map(f64::to_bits),
             size: [size.width.to_bits(), size.height.to_bits()],
-            dark: theme.extended_palette().is_dark,
+            palette: {
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::hash::DefaultHasher::new();
+                format!("{:?}", theme.palette()).hash(&mut hash);
+                hash.finish()
+            },
             stale: self.stale,
         }
     }
@@ -701,19 +705,30 @@ impl Chart {
                     },
                 );
             }
-            if let Some(cursor) = self.cursor {
-                let x = axes.x(cursor);
-                frame.stroke(
-                    &Path::line(
-                        Point::new(x, axes.plot.y),
-                        Point::new(x, axes.plot.y + axes.plot.height),
-                    ),
-                    Stroke::default()
-                        .with_color(Color { a: 0.7, ..accent })
-                        .with_width(1.2),
-                );
-            }
         });
+    }
+
+    /// The scrubber's frame line, drawn above the cached diagram.
+    fn draw_cursor(&self, frame: &mut Frame, theme: &Theme) {
+        let Some(cursor) = self.cursor else {
+            return;
+        };
+        let axes = self.axes(frame.size());
+        let x = axes.x(cursor);
+        let accent = crate::appearance::readable(
+            theme.palette().primary,
+            &[theme.palette().background],
+            reshiki::color_contrast::TEXT_TARGET,
+        );
+        frame.stroke(
+            &Path::line(
+                Point::new(x, axes.plot.y),
+                Point::new(x, axes.plot.y + axes.plot.height),
+            ),
+            Stroke::default()
+                .with_color(Color { a: 0.7, ..accent })
+                .with_width(1.2),
+        );
     }
 
     fn draw_hover(&self, frame: &mut Frame, theme: &Theme, point: Point) {
@@ -858,6 +873,7 @@ impl canvas::Program<Message> for Chart {
             self.draw_static(frame, theme)
         });
         let mut hover = Frame::new(renderer, bounds.size());
+        self.draw_cursor(&mut hover, theme);
         if let Some(at) = cursor.position_in(bounds).filter(|_| state.drag.is_none()) {
             self.draw_hover(&mut hover, theme, at);
         }
@@ -886,8 +902,10 @@ impl App {
         let mut view = self.tab.xtb.orbital_diagram.of(path);
         match action {
             Action::Range(range) => view.range = range,
+            // From any other window Frontier zooms in; from the frontier it shows all.
             Action::Frontier => {
-                view.range = (view.range.is_none()).then(|| plot.frontier_range());
+                let frontier = plot.frontier_range();
+                view.range = (view.range != Some(frontier)).then_some(frontier);
             }
             Action::Select(id) => {
                 view.selected = id.filter(|&i| plot.diagram.tracks.get(i).is_some());
@@ -895,18 +913,18 @@ impl App {
                     view.pinned = None;
                 }
             }
+            // Pinning the selection replaces an earlier pin.
             Action::Pin => {
-                view.pinned = if view.pinned.is_some() {
-                    None
-                } else {
-                    view.selected.take()
-                };
+                if let Some(id) = view.selected.take() {
+                    view.pinned = Some(id);
+                }
             }
-            Action::Unpin => {}
+            Action::Unpin => view.pinned = None,
             Action::Place => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 self.xtb_place_orbital_diagram(&result, attachment, &plot, &view);
-                return iced::Task::none();
+                // The path timeline keeps arrow keys while focused: hand them back.
+                return crate::app::focus_drawing();
             }
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
@@ -941,7 +959,7 @@ impl App {
                 vec![]
             },
             stale,
-            frontier: view.range.is_some(),
+            frontier: view.range == Some(plot.frontier_range()),
             plot,
         };
         Some((chart, view))
@@ -957,7 +975,7 @@ impl App {
         stale: bool,
     ) -> Option<Element<'static, Message>> {
         let (chart, view) = self.xtb_orbital_chart(result, cursor, interactive, stale)?;
-        let frontier = view.range.is_some();
+        let frontier = chart.frontier;
         let command = |id: &'static str, name: &'static str, label: &'static str, action| {
             accessible_command(id, name, label)
                 .padding([2, 6])
@@ -1040,7 +1058,11 @@ impl App {
                         button
                     )
                     .padding([2, 6])
-                    .on_press(send(Action::Pin)),
+                    .on_press(send(if pinned {
+                        Action::Unpin
+                    } else {
+                        Action::Pin
+                    })),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
