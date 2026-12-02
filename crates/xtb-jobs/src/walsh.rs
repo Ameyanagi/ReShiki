@@ -91,5 +91,12 @@ pub fn calculate(
         progress(sample + 1, total);
     }
     session.close(cancel).map_err(|e| e.to_string())?;
-    Ok(WalshDiagram { frames })
+    let mut diagram = WalshDiagram::new(frames);
+    diagram
+        .follow(
+            |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
+            || cancel.is_cancelled(),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(diagram)
 }

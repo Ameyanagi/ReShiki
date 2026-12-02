@@ -3,6 +3,10 @@ use crate::{BasisSet, Beta, Error, Frame, IrcPath, OrbitalSet, Orbitals, Shell};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 
+mod overlap;
+mod tracking;
+pub use tracking::{CharacterTrack, Crossing, CrossingKind};
+
 pub const MAX_SAMPLES: usize = 30;
 
 /// Shared by the live path, its scheme step and document snapshots. A complete
@@ -46,6 +50,10 @@ impl OrbitalCache {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalshDiagram {
     pub frames: Vec<OrbitalFrame>,
+    #[serde(default)]
+    pub tracks: Vec<CharacterTrack>,
+    #[serde(default)]
+    pub crossings: Vec<Crossing>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,6 +142,8 @@ impl WalshDiagram {
 
     pub fn light(&self) -> Self {
         Self {
+            tracks: self.tracks.clone(),
+            crossings: self.crossings.clone(),
             frames: self
                 .frames
                 .iter()
@@ -223,35 +233,64 @@ impl WalshDiagram {
                 }
             }
         }
+        for track in &self.tracks {
+            if track.levels.len() != self.frames.len()
+                || (0..self.frames.len()).any(|i| self.spectrum(track, i).is_none())
+            {
+                return Err(invalid());
+            }
+        }
+        for event in &self.crossings {
+            let Some(channel) = first.channels.get(event.channel) else {
+                return Err(invalid());
+            };
+            if !self
+                .frames
+                .iter()
+                .any(|s| s.path_index == event.frame_index)
+                || !event.gap_hartree.is_finite()
+                || event.gap_hartree < 0.
+                || event.lower_level as usize >= channel.energies_hartree.len().saturating_sub(1)
+            {
+                return Err(invalid());
+            }
+        }
         Ok(())
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.frames
-            .iter()
-            .map(|f| {
-                size_of::<OrbitalFrame>()
-                    + f.basis.as_ref().map_or(0, |b| {
-                        b.shells
+        size_of_val(self.crossings.as_slice())
+            + self
+                .tracks
+                .iter()
+                .map(|t| size_of_val(t) + size_of_val(t.levels.as_slice()))
+                .sum::<usize>()
+            + self
+                .frames
+                .iter()
+                .map(|f| {
+                    size_of::<OrbitalFrame>()
+                        + f.basis.as_ref().map_or(0, |b| {
+                            b.shells
+                                .iter()
+                                .map(|s| {
+                                    size_of::<Shell>()
+                                        + 8 * (s.coefficients.len() + s.exponents_per_bohr2.len())
+                                })
+                                .sum()
+                        })
+                        + f.channels
                             .iter()
                             .map(|s| {
-                                size_of::<Shell>()
-                                    + 8 * (s.coefficients.len() + s.exponents_per_bohr2.len())
+                                size_of::<Spectrum>()
+                                    + 8 * (s.energies_hartree.len()
+                                        + s.occupations.len()
+                                        + s.shared_beta.len())
+                                    + 4 * s.coefficients.len()
                             })
-                            .sum()
-                    })
-                    + f.channels
-                        .iter()
-                        .map(|s| {
-                            size_of::<Spectrum>()
-                                + 8 * (s.energies_hartree.len()
-                                    + s.occupations.len()
-                                    + s.shared_beta.len())
-                                + 4 * s.coefficients.len()
-                        })
-                        .sum::<usize>()
-            })
-            .sum()
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
     }
 }
 

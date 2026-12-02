@@ -1142,6 +1142,8 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/vibrational.rs`
 - `crates/qcdata/src/vibrational/symmetry.rs`
 - `crates/qcdata/src/walsh.rs`: Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.
+- `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
+- `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
 
 ## reshiki-web
 
