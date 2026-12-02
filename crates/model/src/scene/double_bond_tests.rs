@@ -520,6 +520,185 @@ fn small_ring_inner_rail_endpoints_follow_bisectors_and_large_rings_keep_their_t
     }
 }
 
+fn kekule_hexagon(elements: [&str; 2], style: crate::style::DrawingStyle) -> Document {
+    let mut doc = Document {
+        drawing_style: style,
+        ..Document::default()
+    };
+    let length = doc.drawing_style.bond_length_world;
+    let ids = crate::editing::ring(&mut doc, Point::default(), 6, false, length);
+    for (index, id) in ids.into_iter().enumerate() {
+        let atom = doc.atom_mut(id).unwrap();
+        atom.element = elements[index % 2].into();
+        atom.no_implicit = atom.element != "C";
+        let position = atom.position;
+        if atom.element == "P" {
+            for angle in [-40_f32, 40.] {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let chlorine = doc.add_atom(
+                    "Cl",
+                    position.offset(
+                        position.x * cos - position.y * sin,
+                        position.x * sin + position.y * cos,
+                    ),
+                );
+                doc.add_bond(id, chlorine, 1, "plain");
+            }
+        }
+    }
+    for index in [0, 2, 4] {
+        doc.bonds[index].order = 2;
+    }
+    doc
+}
+
+#[test]
+fn kekule_heterocycles_keep_two_visible_rails_in_acs_styles() {
+    use crate::arrow_anchors::{self, Pick};
+
+    crate::atom_labels::test_support::with_fonts(|| {
+        for preset in [
+            include_str!("../../../../presets/drawing/acs-document-1996.reshiki-style"),
+            include_str!("../../../../presets/drawing/acs-guidance.reshiki-style"),
+        ] {
+            let mut style: crate::style::DrawingStyle = serde_json::from_str(preset).unwrap();
+            style.font_family = "Liberation Sans".into();
+            for elements in [["P", "N"], ["C", "N"], ["B", "N"], ["C", "C"]] {
+                let original = kekule_hexagon(elements, style.clone());
+                for degrees in [0., 15., 30., 60., 105.] {
+                    for reverse in [false, true] {
+                        let mut doc = original.clone();
+                        let ids = doc.all_ids();
+                        crate::editing::transform_about(
+                            &mut doc,
+                            &ids,
+                            Point::default(),
+                            1.,
+                            degrees,
+                        );
+                        if reverse {
+                            for bond in &mut doc.bonds {
+                                bond.reverse();
+                            }
+                        }
+                        let opacity = crate::rear_opacity::Paint::new(&doc);
+                        let parts = attachment_ink::rendered_bond_parts(&doc, &opacity);
+                        let spacing = style.bond_length_world * style.bond_spacing_ratio;
+                        for (index, bond) in
+                            doc.bonds.iter().enumerate().filter(|(_, b)| b.order == 2)
+                        {
+                            let a = doc.atom(bond.a).unwrap();
+                            let b = doc.atom(bond.b).unwrap();
+                            let length = a.position.distance(b.position);
+                            let ux = (b.position.x - a.position.x) / length;
+                            let uy = (b.position.y - a.position.y) / length;
+                            let across =
+                                |p: Point| ux * (p.y - a.position.y) - uy * (p.x - a.position.x);
+                            let inside = across(Point::default()).signum();
+                            let context = (&style.name, elements, degrees, reverse, index);
+                            let [
+                                Primitive::Line(first, last, width),
+                                Primitive::Path { filled: true, .. },
+                            ] = parts[index].as_slice()
+                            else {
+                                panic!(
+                                    "Expected two painted rails for {context:?}: {:?}",
+                                    parts[index]
+                                );
+                            };
+                            for p in [*first, *last] {
+                                assert!(
+                                    (across(p) - inside * spacing).abs() < 0.002,
+                                    "{context:?}"
+                                );
+                            }
+                            let painted = first.distance(*last);
+                            assert!(
+                                painted >= length * 0.25,
+                                "Short inner rail ({painted} / {length}) for {context:?}"
+                            );
+                            if elements == ["C", "C"] {
+                                assert!(
+                                    (painted - (length - 1.5 * spacing)).abs() < 0.002,
+                                    "{context:?}"
+                                );
+                            }
+                            for atom in [a, b] {
+                                let half = *width / 2. - 0.01;
+                                for (lo, hi) in atom_label_ink_boxes(atom, &doc) {
+                                    assert!(
+                                        !crate::atom_labels::segment_hits_rect(
+                                            *first,
+                                            *last,
+                                            lo.offset(-half, -half),
+                                            hi.offset(half, half),
+                                        ),
+                                        "Inner rail overlaps its endpoint label for {context:?}"
+                                    );
+                                }
+                            }
+                            if elements == ["P", "N"] {
+                                for t in [0.03, 0.97] {
+                                    let p = first.lerp(*last, t);
+                                    assert!(
+                                        matches!(
+                                            arrow_anchors::pick(&doc, p, 0.1),
+                                            Some(Pick::Bond { a, b, .. })
+                                                if a == bond.a.min(bond.b) && b == bond.a.max(bond.b)
+                                        ),
+                                        "Mechanism arrow missed restored rail near t={t} for {context:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn labelled_chain_doubles_clip_offset_strokes_on_their_own_rays() {
+    crate::atom_labels::test_support::with_fonts(|| {
+        for (elements, minimum) in [(["P", "N"], 12.), (["N", "N"], 12.), (["C", "N"], 21.)] {
+            let mut doc = chain(
+                &[(0., 0.), (42., 0.), (-21., 36.), (63., 36.)],
+                &[(0, 1, 2), (0, 2, 1), (1, 3, 1)],
+            );
+            doc.drawing_style.font_family = "Liberation Sans".into();
+            for (atom, element) in doc.atoms.iter_mut().zip(elements) {
+                atom.element = element.into();
+                atom.no_implicit = true;
+            }
+            if elements[0] != "N" {
+                let first = doc.atoms[0].id;
+                let branch = doc.add_atom("C", Point::new(-21., -36.));
+                doc.add_bond(first, branch, 1, "plain");
+                if elements[0] == "P" {
+                    let branch = doc.add_atom("C", Point::new(-42., 0.));
+                    doc.add_bond(first, branch, 1, "plain");
+                } else {
+                    doc.atoms[3].element = "O".into();
+                }
+            }
+            let bond = &doc.bonds[0];
+            assert_eq!(effective_double_position(&doc, bond), DoublePosition::Right);
+            let spacing =
+                doc.drawing_style.bond_length_world * doc.drawing_style.bond_spacing_ratio;
+            let rail = primitives(&doc).into_iter().find_map(|part| match part {
+                Primitive::Line(a, b, _) if a.y == spacing && b.y == spacing => Some((a, b)),
+                _ => None,
+            });
+            let (a, b) = rail.unwrap_or_else(|| panic!("Missing offset rail for {elements:?}"));
+            assert!(
+                a.distance(b) >= minimum,
+                "Short offset rail for {elements:?}"
+            );
+        }
+    });
+}
+
 #[test]
 fn forced_terminal_offset_leaves_the_bare_end_untrimmed() {
     let mut doc = chain(&[(0., 0.), (42., 0.), (-21., 36.)], &[(0, 1, 2), (0, 2, 1)]);

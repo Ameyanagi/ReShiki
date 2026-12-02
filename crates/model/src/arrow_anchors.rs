@@ -385,28 +385,89 @@ fn pick_with_ink(
             if !(0.0..=1.).contains(&fraction) || offset.abs() > reach {
                 return None;
             }
-            let (start, end) = ink.segment(index, &drawn_faces)?;
-            let from = dot(delta(start, pa), v) / length;
-            let to = dot(delta(end, pa), v) / length;
-            // Position along the drawn segment, measured from bond.a.
-            let along = (fraction - from) / (to - from);
-            let drawn = start.distance(end);
             // Like the scene, only a resolved ring arc replaces the rails.
             let arc = bond.ring_arc
                 && arcs
                     .get_or_init(|| crate::ring_arcs::uncut(doc))
                     .contains(bond.a, bond.b);
-            let distance = bond_ink_distance(faces, bond, arc, offset, along, drawn, radius * 0.7)?;
-            ((from.min(to)..=from.max(to)).contains(&fraction)
-                && ink.label_hit(q, 0.).is_none()
-                && ink.bond(index, if bond.a == a { fraction } else { 1. - fraction }))
-            .then_some((distance, Pick::Bond { a, b, fraction }))
+            let along_axis = |point| dot(delta(point, pa), v) / length;
+            let in_span = |from: f32, to: f32| (from.min(to)..=from.max(to)).contains(&fraction);
+            let tolerance = radius * 0.7;
+            let segment = ink.segment(index, &drawn_faces);
+            let side_rail = (!arc).then(|| ink.side_rail(index, &drawn_faces)).flatten();
+            let distance = if let Some(secondary) = side_rail {
+                let mut rails = Vec::with_capacity(2);
+                if let Some((start, end)) = segment {
+                    let (from, to) = (along_axis(start), along_axis(end));
+                    if in_span(from, to) && ink.label_hit(q, 0.).is_none() {
+                        let along = (fraction - from) / (to - from);
+                        rails.push((0., bond_half_width(style, &bond.display, along)));
+                    }
+                }
+                if let Some(secondary) = secondary {
+                    let (first, last) = secondary.points;
+                    if in_span(along_axis(first), along_axis(last)) {
+                        let from = delta(first, pa);
+                        let across = sign * (v.x * from.y - v.y * from.x) / length.sqrt();
+                        rails.push((across, crate::scene::secondary_rail_width(bond, style) / 2.));
+                    }
+                }
+                rail_band_distance(&rails, offset, tolerance)?
+            } else {
+                let (start, end) = segment?;
+                let (from, to) = (along_axis(start), along_axis(end));
+                // Position along the drawn segment, measured from bond.a.
+                let along = (fraction - from) / (to - from);
+                let distance = bond_ink_distance(
+                    faces,
+                    bond,
+                    arc,
+                    offset,
+                    along,
+                    start.distance(end),
+                    tolerance,
+                )?;
+                if !in_span(from, to) || ink.label_hit(q, 0.).is_some() {
+                    return None;
+                }
+                distance
+            };
+            ink.bond(index, if bond.a == a { fraction } else { 1. - fraction })
+                .then_some((distance, Pick::Bond { a, b, fraction }))
         })
         // The nearest stroke wins, so a gap in a wider bond never beats ink
         // under the pointer; ties keep the topmost bond.
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .map(|(_, pick)| pick)
 }
+
+fn bond_half_width(style: &crate::style::DrawingStyle, display: &str, along: f32) -> f32 {
+    let (line, bold) = (style.line_width(), style.world(style.bold_width_pt));
+    match display {
+        "bold" | "hashed" => bold / 2.,
+        // Wedges taper from a line width at bond.a.
+        "wedge" | "hash" | "hollow_wedge" => (line + along * (bold - line)) / 2.,
+        _ => line / 2.,
+    }
+}
+
+fn rail_band_distance(rails: &[(f32, f32)], offset: f32, tolerance: f32) -> Option<f32> {
+    let lo = rails
+        .iter()
+        .map(|(r, w)| r - w)
+        .fold(f32::INFINITY, f32::min);
+    let hi = rails
+        .iter()
+        .map(|(r, w)| r + w)
+        .fold(f32::NEG_INFINITY, f32::max);
+    ((lo - offset).max(offset - hi) <= tolerance).then(|| {
+        rails
+            .iter()
+            .map(|(r, w)| ((offset - r).abs() - w).max(0.))
+            .fold(f32::INFINITY, f32::min)
+    })
+}
+
 /// Distance from a point `offset` off the backbone, along the left normal of
 /// bond.a -> bond.b, to the bond's nearest drawn stroke. `along` is the
 /// pointer's position on the `drawn` (label-trimmed) segment, from bond.a.
@@ -425,34 +486,10 @@ fn bond_ink_distance(
 ) -> Option<f32> {
     let style = &faces.doc().drawing_style;
     let s = style.bond_length_world * style.bond_spacing_ratio;
-    let (line, bold) = (
-        DEFAULT.world(style.line_width_pt),
-        DEFAULT.world(style.bold_width_pt),
-    );
-    let half = |display: &str| match display {
-        "bold" | "hashed" => bold / 2.,
-        // Wedges taper from a line width at bond.a.
-        "wedge" | "hash" | "hollow_wedge" => (line + along * (bold - line)) / 2.,
-        _ => line / 2.,
-    };
+    let half = |display: &str| bond_half_width(style, display, along);
     let p = half(&bond.display);
     let q = bond.secondary_display.as_deref().map_or(p, half);
-    let distance = |rails: &[(f32, f32)]| {
-        let lo = rails
-            .iter()
-            .map(|(r, w)| r - w)
-            .fold(f32::INFINITY, f32::min);
-        let hi = rails
-            .iter()
-            .map(|(r, w)| r + w)
-            .fold(f32::NEG_INFINITY, f32::max);
-        ((lo - offset).max(offset - hi) <= tolerance).then(|| {
-            rails
-                .iter()
-                .map(|(r, w)| ((offset - r).abs() - w).max(0.))
-                .fold(f32::INFINITY, f32::min)
-        })
-    };
+    let distance = |rails: &[(f32, f32)]| rail_band_distance(rails, offset, tolerance);
     let order = if arc { 1 } else { bond.order };
     match (order, bond.display.as_str()) {
         // Crossed double: two straight strokes swap sides along the bond.
@@ -553,21 +590,29 @@ fn bond_ink(
             0.
         };
         // A short bond leaves no room for a set-back rail; the scene skips it.
-        lines.extend(
-            rails
-                .into_iter()
-                .enumerate()
-                .filter(|(_, rail)| length - rail.trim.0 - rail.trim.1 > 0.1)
-                .map(|(index, rail)| {
-                    // As in the scene, a second rail may have its own display.
-                    let display = match &bond.secondary_display {
-                        Some(secondary) if index == 1 && !wavy => secondary,
-                        _ => display,
-                    };
-                    let (first, last) = rail.points(a, z);
-                    (first, last, half_stroke(doc, display) + wave)
-                }),
-        );
+        lines.extend(rails.into_iter().enumerate().filter_map(|(index, rail)| {
+            if index == 1
+                && let Some(rail) = crate::scene::measured_side_rail(&faces, bond, None)
+            {
+                let (first, last) = rail?.points;
+                return Some((
+                    first,
+                    last,
+                    crate::scene::secondary_rail_width(bond, style) / 2.,
+                ));
+            }
+            // As in the scene, a second rail may have its own display.
+            let display = match &bond.secondary_display {
+                Some(secondary) if index == 1 && !wavy => secondary,
+                _ => display,
+            };
+            let (first, last) = rail.points(a, z);
+            (length - rail.trim.0 - rail.trim.1 > 0.1).then_some((
+                first,
+                last,
+                half_stroke(doc, display) + wave,
+            ))
+        }));
         // A joined bond is filled as a mitered outline, which can reach past
         // its stroke on the far side of a narrow junction.
         if matches!(bond.display.as_str(), "plain" | "bold" | "wedge")

@@ -83,6 +83,13 @@ impl<'a> AttachmentInk<'a> {
     pub(crate) fn segment(&self, index: usize, faces: &FaceIndex<'_>) -> Option<(Point, Point)> {
         bond_segment_with_faces(faces, faces.doc().bonds.get(index)?, self.opacity())
     }
+    pub(crate) fn side_rail(
+        &self,
+        index: usize,
+        faces: &FaceIndex<'_>,
+    ) -> Option<Option<projected_bonds::RailDepth>> {
+        measured_side_rail(faces, faces.doc().bonds.get(index)?, self.opacity())
+    }
     pub(crate) fn label_hit(&self, p: Point, radius: f32) -> Option<u64> {
         let isotopes = HydrogenIsotopeLabels::new(&self.drawn);
         self.doc
@@ -163,7 +170,7 @@ impl<'a> AttachmentInk<'a> {
     }
 }
 
-fn rendered_bond_parts(
+pub(super) fn rendered_bond_parts(
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
 ) -> Vec<Vec<Primitive>> {

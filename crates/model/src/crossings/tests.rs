@@ -1218,6 +1218,99 @@ fn an_omitted_inner_rail_hides_nothing() {
 }
 
 #[test]
+fn labelled_ring_crossing_span_matches_its_painted_inner_rail() {
+    let mut doc = Document::default();
+    let vertices = [
+        doc.add_atom("P", Point::new(0., 0.)),
+        doc.add_atom("N", Point::new(42., 0.)),
+        doc.add_atom("C", Point::new(42., 42.)),
+        doc.add_atom("C", Point::new(0., 42.)),
+    ];
+    doc.add_bond(vertices[0], vertices[1], 2, "plain");
+    for i in 1..4 {
+        doc.add_bond(vertices[i], vertices[(i + 1) % 4], 1, "plain");
+    }
+    let spacing = doc.drawing_style.bond_length_world * doc.drawing_style.bond_spacing_ratio;
+    let (first, last) = crate::scene::primitives(&doc)
+        .into_iter()
+        .find_map(|part| match part {
+            Primitive::Line(a, b, _) if (a.y - spacing).abs() < 0.001 && a.y == b.y => Some((a, b)),
+            _ => None,
+        })
+        .expect("A visible inward rail");
+    assert!(
+        first.x > spacing,
+        "The label must extend past the angle setback"
+    );
+    let opacity = crate::rear_opacity::Paint::new(&doc);
+    let rails = super::Sides::new(&doc).rails(&doc.bonds[0], &opacity);
+    let rail = &rails.strokes[1];
+    assert!((rail.span.0 - first.x).abs() < 0.001);
+    assert!((rail.span.1 - last.x).abs() < 0.001);
+    assert!((rail.offset.0 - spacing).abs() < 0.001);
+}
+
+#[test]
+fn subthreshold_labelled_second_rail_supplies_no_ink_or_pick() {
+    use crate::scene::{self, projected_bonds::FaceIndex};
+
+    let mut doc = Document::default();
+    let a = doc.add_atom("N", Point::new(0., 0.));
+    let b = doc.add_atom("N", Point::new(42., 0.));
+    let c = doc.add_atom("C", Point::new(-21., 36.));
+    let d = doc.add_atom("C", Point::new(63., 36.));
+    doc.add_bond(a, b, 2, "plain");
+    doc.add_bond(a, c, 1, "plain");
+    doc.add_bond(b, d, 1, "plain");
+    let style = &doc.drawing_style;
+    let spacing = style.bond_length_world * style.bond_spacing_ratio;
+    let margin = style.world(style.margin_width_pt);
+    // Choose a span that would leave exactly one unit on the offset ray.
+    let first = scene::label_end(
+        Point::new(0., spacing),
+        1.,
+        0.,
+        &scene::atom_label_ink_boxes(doc.atom(a).unwrap(), &doc),
+        42.,
+        margin,
+    );
+    let last = scene::label_end(
+        Point::new(42., spacing),
+        -1.,
+        0.,
+        &scene::atom_label_ink_boxes(doc.atom(b).unwrap(), &doc),
+        42.,
+        margin,
+    );
+    assert!(first.x > spacing * 0.75 && 42. - last.x > spacing * 0.75);
+    let shift = last.x - first.x - 1.;
+    for id in [b, d] {
+        let atom = doc.atom_mut(id).unwrap();
+        atom.position.x -= shift;
+    }
+    let faces = FaceIndex::new(&doc);
+    assert!(matches!(
+        scene::measured_side_rail(&faces, &doc.bonds[0], None),
+        Some(None)
+    ));
+    let point = first.offset(0.5, 0.);
+    let opacity = crate::rear_opacity::Paint::new(&doc);
+    assert_eq!(
+        super::Sides::new(&doc)
+            .rails(&doc.bonds[0], &opacity)
+            .strokes
+            .len(),
+        1
+    );
+    assert!(!scene::primitives(&doc).iter().any(|part| matches!(part,
+        Primitive::Line(a, b, _) if (a.y - spacing).abs() < 0.001 && a.y == b.y)));
+    assert!(!matches!(
+        crate::arrow_anchors::pick(&doc, point, 0.1),
+        Some(crate::arrow_anchors::Pick::Bond { a: x, b: y, .. }) if x == a && y == b
+    ));
+}
+
+#[test]
 fn a_thin_inner_rail_keeps_its_own_width() {
     // A bold double with a plain inner rail clears and prunes that rail by
     // its plain width.
