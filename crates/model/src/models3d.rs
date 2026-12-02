@@ -260,6 +260,9 @@ pub struct Model3d {
     /// An orbital placed on this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<surface::Figure>,
+    /// Sampled cube fields and their placement, in the model's coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<surface::volume::Volume>,
     /// Small copies of the model under it, each with one captioned orbital.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<surface::Panel>,
@@ -683,6 +686,7 @@ impl Model3d {
             manual_along: false,
             background: Background::default(),
             surface: None,
+            volume: None,
             panels: vec![],
             force_field,
             layout: Layout::Original,
@@ -1521,6 +1525,12 @@ pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
 /// [`frame`] grown by the model's orbital panels and their captions.
 pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     let (mut lo, mut hi) = frame(doc, model)?;
+    let legend = cube_legend(doc, model, (lo, hi));
+    if !legend.is_empty() {
+        let (a, b) = crate::scene::bounds(&legend);
+        lo = Point::new(lo.x.min(a.x), lo.y.min(a.y));
+        hi = Point::new(hi.x.max(b.x), hi.y.max(b.y));
+    }
     for (small, caption) in panels(doc, model) {
         let boxes = [
             frame(doc, &small),
@@ -2032,6 +2042,20 @@ fn compose(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 pub fn validate(doc: &Document) -> Result<(), String> {
+    let mut cube_samples = 0;
+    for volume in doc.models.iter().filter_map(|m| m.volume.as_ref()) {
+        volume.validate()?;
+        cube_samples += volume.sample_count();
+        if cube_samples > surface::volume::MAX_VALUES * 2 {
+            return Err("The drawing has reached its cube sample limit".into());
+        }
+    }
+    if cube_samples > 0 && doc.version < crate::document::CUBE_SURFACES {
+        return Err(format!(
+            "Cube surfaces need document version {} or later",
+            crate::document::CUBE_SURFACES
+        ));
+    }
     if doc.models.is_empty() {
         return Ok(());
     }
@@ -3057,18 +3081,49 @@ pub(crate) fn panel_model(model: &Model3d, figure: &surface::Figure) -> Model3d 
     let mut small = model.clone();
     small.panels = vec![];
     small.surface = Some(figure.clone());
+    small.volume = None;
     small.size = model.size * PANEL_SCALE;
     small
 }
 
-/// The model's panels as small models side by side under its frame, each
-/// with its orbital, and their captions centred below them.
+fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d {
+    let mut small = model.clone();
+    small.panels = vec![];
+    small.surface = None;
+    small.size *= PANEL_SCALE;
+    if let Some(volume) = &mut small.volume {
+        volume.panels.clear();
+        volume.placed = Some(panel.placement);
+        volume.snapshot = panel.snapshot.clone();
+    }
+    small
+}
+
+/// The model's panels as small models side by side under its frame, with captions.
 pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
-    if model.panels.is_empty() {
+    let cubes = model.volume.iter().flat_map(|volume| {
+        volume.panels.iter().filter_map(|panel| {
+            let label = &volume.fields.get(panel.placement.field)?.data().label;
+            Some((cube_panel_model(model, panel), label))
+        })
+    });
+    let mut items = model
+        .panels
+        .iter()
+        .map(|panel| (panel_model(model, &panel.figure), &panel.caption))
+        .chain(cubes)
+        .peekable();
+    if items.peek().is_none() {
         return vec![];
     }
     let Some((lo, hi)) = frame(doc, model) else {
         return vec![];
+    };
+    let legend = cube_legend(doc, model, (lo, hi));
+    let bottom = if legend.is_empty() {
+        hi.y
+    } else {
+        crate::scene::bounds(&legend).1.y
     };
     let side = (hi.x - lo.x) * PANEL_SCALE;
     let gap = side * 0.15;
@@ -3076,34 +3131,53 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     // Captions wider than a small model still keep clear space between them.
     let between = gap.max(size * 1.5);
     let style = crate::typography::TextStyle::default();
-    // Each panel is as wide as its model or its caption, whichever is wider.
-    let widths: Vec<f32> = model
-        .panels
-        .iter()
-        .map(|panel| crate::style::styled_text_width(&panel.caption, size, &style).max(side))
+    let items: Vec<_> = items
+        .map(|(small, caption)| {
+            let width = crate::style::styled_text_width(caption, size, &style);
+            (small, caption, width)
+        })
         .collect();
-    let total = widths.iter().sum::<f32>() + between * (widths.len() - 1) as f32;
+    let total = items
+        .iter()
+        .map(|(_, _, width)| width.max(side))
+        .sum::<f32>()
+        + between * (items.len() - 1) as f32;
     let mut left = (lo.x + hi.x) / 2. - total / 2.;
     let centre = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    model
-        .panels
-        .iter()
-        .zip(widths)
-        .filter_map(|(panel, slot)| {
+    items
+        .into_iter()
+        .filter_map(|(mut small, caption, width)| {
+            let slot = width.max(side);
             let x = left + slot / 2.;
             left += slot + between;
-            let y = hi.y + gap + side / 2.;
-            let mut small = panel_model(model, &panel.figure);
+            let y = bottom + gap + side / 2.;
             small.offset = Point::new(model.offset.x + x - centre.x, model.offset.y + y - centre.y);
-            let width = crate::style::styled_text_width(&panel.caption, size, &style);
-            // A stale result or another geometry shows neither the panel
-            // nor its energy.
-            if !surface::draw::figure_ready(doc, &small) {
+            // A stale result or another geometry hides the panel and its caption.
+            if !surface::draw::figure_ready(doc, &small)
+                && surface::draw::volume_build(doc, &small).is_none()
+            {
                 return None;
             }
+            let panel_bottom = if small.volume.is_some() {
+                let legend = cube_legend(
+                    doc,
+                    &small,
+                    (
+                        Point::new(x - side / 2., y - side / 2.),
+                        Point::new(x + side / 2., y + side / 2.),
+                    ),
+                );
+                if legend.is_empty() {
+                    y + side / 2.
+                } else {
+                    crate::scene::bounds(&legend).1.y
+                }
+            } else {
+                y + side / 2.
+            };
             let caption = Primitive::Text {
-                position: Point::new(x - width / 2., y + side / 2. + size * 0.4),
-                text: panel.caption.clone(),
+                position: Point::new(x - width / 2., panel_bottom + size * 0.4),
+                text: caption.clone(),
                 size,
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
@@ -3557,7 +3631,23 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             panel.figure = figure;
         }
     }
-    if model.surface.is_none() {
+    if let Some(volume) = &model.volume {
+        let refreshed: Vec<_> = volume
+            .panels
+            .iter()
+            .map(|panel| {
+                let mut small = cube_panel_model(model, panel);
+                refresh_surface_snapshot(doc, &mut small);
+                small.volume.and_then(|v| v.snapshot)
+            })
+            .collect();
+        if let Some(volume) = &mut model.volume {
+            for (panel, snapshot) in volume.panels.iter_mut().zip(refreshed) {
+                panel.snapshot = snapshot;
+            }
+        }
+    }
+    if model.surface.is_none() && surface::draw::volume_build(doc, model).is_none() {
         return;
     }
     let Some(meshes) = surface::draw::meshes(doc, model) else {
@@ -3581,11 +3671,72 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
     });
     if let Some(figure) = &mut model.surface {
         figure.snapshot = snapshot;
+    } else if let Some(volume) = &mut model.volume {
+        volume.snapshot = snapshot;
     }
 }
 
 fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Option<()> {
-    paint_model(doc, model, View::new(doc, model)?, 1., out)
+    let view = View::new(doc, model)?;
+    let bounds = view.bounds();
+    paint_model(doc, model, view, 1., out)?;
+    out.extend(cube_legend(doc, model, bounds));
+    Some(())
+}
+
+/// The potential scale shares the model's bounds, so it travels with figures
+/// in the drawing and in vector or raster exports.
+fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
+    let Some(esp) = model
+        .volume
+        .as_ref()
+        .and_then(|v| v.placed)
+        .and_then(|p| p.esp)
+        .filter(|_| surface::draw::volume_build(doc, model).is_some())
+    else {
+        return vec![];
+    };
+    let width = hi.x - lo.x;
+    let middle = (lo.x + hi.x) / 2.;
+    let size = (width * 0.048).clamp(7., 14.);
+    let y = hi.y + size * 0.35;
+    let left = middle - width * 0.3;
+    let right = middle + width * 0.3;
+    let stops = [0., 0.5, 1.].map(surface::volume::esp_color);
+    let height = size * 0.45;
+    let bar = |x1, x2, from, to| Primitive::ShadedQuad {
+        corners: [
+            Point::new(x1, y),
+            Point::new(x1, y + height),
+            Point::new(x2, y + height),
+            Point::new(x2, y),
+        ],
+        cap: vec![],
+        from: Point::new(x1, y),
+        to: Point::new(x2, y),
+        stops: vec![(0., from), (1., to)],
+        outline: None,
+    };
+    let mut result = vec![
+        bar(left, middle, stops[0], stops[1]),
+        bar(middle, right, stops[1], stops[2]),
+    ];
+    let style = crate::typography::TextStyle::default();
+    for (x, text) in [
+        (left, format!("−{:.2e}", esp.limit)),
+        (middle, "0".into()),
+        (right, format!("+{:.2e}", esp.limit)),
+    ] {
+        let label_width = crate::style::styled_text_width(&text, size, &style);
+        result.push(Primitive::Text {
+            position: Point::new(x - label_width / 2., y + height + size * 0.42),
+            text,
+            size,
+            color: doc.canvas_theme.color([24, 24, 24]),
+            style: style.clone(),
+        });
+    }
+    result
 }
 
 /// Place a small orbital model while retaining its saved view at its reference scale.
@@ -4173,7 +4324,7 @@ fn paint_model(
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
-        let saved = model.surface.as_ref()?.snapshot.as_ref()?;
+        let saved = surface::draw::snapshot(model)?;
         let primitive =
             surface::snapshot::decode_scaled(&saved.shapes, view.origin, snapshot_scale).ok()?;
         matches!(&primitive, Primitive::Surface { groups } if !groups.is_empty())

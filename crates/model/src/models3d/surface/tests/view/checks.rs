@@ -890,6 +890,7 @@ fn nested_shading_layers_follow_the_continuous_vertex_lightness_field() {
         normals: vec![[0., 0., 1.]; 3],
         triangles: vec![[0, 1, 2]],
         positive: vec![true],
+        esp: vec![],
         truncated: false,
     };
     let input = Input {

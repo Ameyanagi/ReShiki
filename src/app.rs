@@ -41,6 +41,7 @@ mod document_tab;
 mod drawing_panel_capture;
 mod tables;
 use document_tab::DocumentTab;
+mod cube;
 mod engine_jobs;
 pub(crate) mod equipment;
 mod equipment_authoring;
@@ -446,6 +447,9 @@ pub enum Message {
     )]
     Opened(Option<(PathBuf, Result<Vec<u8>, String>)>),
     FilePrepared(files::Opened),
+    #[cfg(not(target_arch = "wasm32"))]
+    Orca(files::orca::Action),
+    Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
     #[cfg(any(windows, target_os = "linux"))]
     Desktop(desktop::Action),
@@ -579,6 +583,9 @@ pub struct App {
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     frames_import: Option<frames_import::Dialog>,
+    cubes: cube::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    orca: files::orca::State,
     /// Files of several frames opened together, asked about in turn.
     frames_queue: std::collections::VecDeque<(std::path::PathBuf, frames_import::File)>,
     xtb: xtb::Window,
@@ -736,6 +743,9 @@ impl App {
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             frames_import: None,
+            cubes: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            orca: Default::default(),
             frames_queue: Default::default(),
             xtb: xtb::Window::default(),
             help: help::State::default(),
@@ -1329,7 +1339,12 @@ impl App {
             self.tab.hover = None;
         }
         self.sync_drawing_panel_context();
-        task = Task::batch([task, self.render_png_preview(), self.xtb_orbitals_sync()]);
+        task = Task::batch([
+            task,
+            self.render_png_preview(),
+            self.xtb_orbitals_sync(),
+            self.cube_sync(),
+        ]);
         // Any message may change the drawing, some (previews, background
         // labels) without a new revision, so the next view compares afresh.
         self.tab.forget_unsaved();
@@ -1949,6 +1964,8 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
 fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
     task.map(move |message| match message {
         Message::Tab(..) | Message::CopyFrame(..) => message,
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }

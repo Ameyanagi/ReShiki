@@ -1636,7 +1636,11 @@ impl App {
             .spacing(4)
             .into()
         };
-        let mut body = column![field("Style", styles.into())].spacing(10);
+        let mut body = column![].spacing(10);
+        if let Some(controls) = self.cube_controls(model, enabled && !stale) {
+            body = body.push(controls);
+        }
+        body = body.push(field("Style", styles.into()));
         if model.style == Style::Ellipsoids {
             body = body.push(field(
                 "Probability",

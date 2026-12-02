@@ -1044,3 +1044,15 @@ async fn explicit_svg_artwork_import_is_one_undo_and_stays_editable() {
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.doc, imported);
 }
+
+#[test]
+fn drop_opens_gbw_and_cube_files_alongside_other_calculation_formats() {
+    let dropped = paths(&[
+        "calc.GBW",
+        "density.cub",
+        "esp.CUBE",
+        "orbitals.molden.input",
+        "calc.fchk",
+    ]);
+    assert_eq!(plan(&dropped), Plan::Open(dropped));
+}

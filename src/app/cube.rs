@@ -1,0 +1,537 @@
+//! Open and place sampled surfaces on the models they describe.
+
+use super::{App, InspectorTab, Message, document_tab::DocumentTab};
+use iced::widget::{Space, column, container, pick_list, row, slider, text};
+use iced::{Color, Element, Length, Task};
+use reshiki::document::Document;
+use reshiki::models3d::{
+    self, Display,
+    surface::{
+        draw,
+        mesh::Mesh,
+        volume::{self, Esp, Volume},
+    },
+};
+use std::{path::Path, sync::Arc};
+
+#[derive(Debug, Clone)]
+pub struct Import {
+    drawing: Document,
+    warnings: Vec<String>,
+}
+
+pub(super) fn prepare(path: &Path, bytes: &[u8]) -> Result<Import, String> {
+    let cube = reshiki::qcread::cube::read(&super::import::name(path), bytes)
+        .map_err(|e| e.to_string())?;
+    let (mut drawing, warnings) = super::frames_import::drawing(&cube.geometry)?;
+    let model = drawing.models.first_mut().ok_or("The cube has no model")?;
+    let mut volume = Volume {
+        geometry: cube.geometry,
+        fields: cube.fields,
+        placed: None,
+        snapshot: None,
+        panels: vec![],
+    };
+    volume.placed = volume.placement(0);
+    model.volume = Some(volume);
+    drawing.require_version(reshiki::document::CUBE_SURFACES);
+    Ok(Import { drawing, warnings })
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    building: Option<u64>,
+    failed: Vec<(u64, String)>,
+    sliding: Option<(u64, u64, usize, bool)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Built(u64, Result<Meshes, String>),
+    Edit(usize, Edit),
+}
+
+#[derive(Clone)]
+pub struct Meshes(pub Arc<[Mesh; 2]>);
+
+impl std::fmt::Debug for Meshes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Cube meshes")
+            .field(&self.0.iter().map(|m| m.triangles.len()).collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Edit {
+    Field(usize),
+    Iso(f32),
+    Hide,
+    Panel,
+    RemovePanel(usize),
+    Map(usize, usize),
+    Unmap,
+    Range(f32),
+    Release,
+}
+
+fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<usize> {
+    tab.doc.models.iter().position(|model| {
+        let Some(volume) = &model.volume else {
+            return false;
+        };
+        model.points(&tab.doc).is_some_and(|points| {
+            let points = model.in_frame_order(points);
+            volume.matches(&points) && (incoming.matches(&points) || volume.same_geometry(incoming))
+        })
+    })
+}
+
+impl App {
+    pub(super) fn open_cube(&mut self, path: &Path, mut cube: Import) -> Task<Message> {
+        let name = super::import::name(path);
+        let Some(mut incoming) = cube
+            .drawing
+            .models
+            .first_mut()
+            .and_then(|m| m.volume.take())
+        else {
+            return Task::none();
+        };
+        let target = matching(&self.tab, &incoming)
+            .map(|index| (self.tab.id, index))
+            .or_else(|| {
+                self.strip()
+                    .find_map(|t| matching(t, &incoming).map(|index| (t.id, index)))
+            });
+        let index = if let Some((id, index)) = target {
+            if let Some(tab) = self.tab_index(id) {
+                self.select_tab(tab);
+            }
+            let before = self.tab.doc.clone();
+            let Some(volume) = self
+                .tab
+                .doc
+                .models
+                .get_mut(index)
+                .and_then(|m| m.volume.as_mut())
+            else {
+                return Task::none();
+            };
+            let first = match volume.append(std::mem::take(&mut incoming.fields)) {
+                Ok(first) => first,
+                Err(error) => {
+                    self.status = error.into();
+                    self.error = true;
+                    return Task::none();
+                }
+            };
+            if volume
+                .placed
+                .is_none_or(|placement| placement.field != first)
+            {
+                volume.placed = volume.placement(first);
+                volume.snapshot = None;
+            }
+            if self
+                .tab
+                .doc
+                .models
+                .get(index)
+                .is_some_and(|m| m.display == Display::TwoD)
+            {
+                models3d::set_display(&mut self.tab.doc, index, Display::ThreeD);
+            }
+            self.changed(before);
+            index
+        } else {
+            let Some(model) = cube.drawing.models.first_mut() else {
+                return Task::none();
+            };
+            model.volume = Some(incoming);
+            self.open_target(None);
+            self.show_opened(cube.drawing, None);
+            self.tab.untitled_name = Some(name.clone());
+            self.tab.mark_saved(Document::default());
+            0
+        };
+        if let Some(model) = self.tab.doc.models.get(index) {
+            self.set_selection(model.linked_ids(&self.tab.doc));
+        }
+        let _ = self.show_inspector_tab(InspectorTab::Properties);
+        self.tab
+            .inspector_ui
+            .update(super::inspector::Action::ModelControls(true));
+        self.error = false;
+        self.status = format!("Opened {name} · Cube surfaces in 3D model controls");
+        for warning in cube.warnings {
+            self.status.push_str(" · ");
+            self.status.push_str(&warning);
+        }
+        Task::none()
+    }
+
+    pub(super) fn cube_sync(&mut self) -> Task<Message> {
+        if self.cubes.building.is_some() {
+            return Task::none();
+        }
+        let doc = self.display_document();
+        let needs_mesh = |model: &models3d::Model3d| {
+            let build = draw::volume_build(doc, model)?;
+            let key = draw::volume_key(&build);
+            (draw::registered(key).is_none() && !self.cubes.failed.iter().any(|(k, _)| *k == key))
+                .then_some((key, build, model.atoms.len() + model.hydrogens.len()))
+        };
+        let next = doc.models.iter().find_map(|model| {
+            let volume = model.volume.as_ref()?;
+            needs_mesh(model).or_else(|| {
+                if volume.panels.is_empty() {
+                    return None;
+                }
+                models3d::panels(doc, model)
+                    .iter()
+                    .find_map(|(panel, _)| needs_mesh(panel))
+            })
+        });
+        let Some((key, build, atoms)) = next else {
+            return Task::none();
+        };
+        self.cubes.building = Some(key);
+        Task::perform(
+            async move {
+                #[cfg(target_arch = "wasm32")]
+                let outcome = reshiki::browser_render::cube::meshes(build, atoms).await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let outcome = reshiki::task::spawn_blocking(move || build.meshes(atoms))
+                    .await
+                    .map_err(|e| format!("The cube surface worker stopped: {e}"))
+                    .and_then(|r| r);
+                outcome.map(Meshes)
+            },
+            move |outcome| Message::Cube(Action::Built(key, outcome)),
+        )
+    }
+
+    pub(super) fn cube_action(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::Built(key, outcome) => {
+                if self.cubes.building == Some(key) {
+                    self.cubes.building = None;
+                }
+                match outcome {
+                    Ok(meshes) => {
+                        draw::register(key, meshes.0);
+                        if self.tab.fit_to_view
+                            && self
+                                .tab
+                                .doc
+                                .models
+                                .iter()
+                                .any(|model| draw::key(&self.tab.doc, model) == Some(key))
+                        {
+                            self.fit();
+                        }
+                    }
+                    Err(error) => {
+                        self.cubes.failed.push((key, error));
+                        if self.cubes.failed.len() > 24 {
+                            self.cubes.failed.remove(0);
+                        }
+                    }
+                }
+            }
+            Action::Edit(index, edit) => self.edit_cube(index, edit),
+        }
+        Task::none()
+    }
+
+    fn edit_cube(&mut self, index: usize, edit: Edit) {
+        let slider = match edit {
+            Edit::Iso(_) => Some(false),
+            Edit::Range(_) => Some(true),
+            _ => None,
+        };
+        let continuing = slider.is_some_and(|range| {
+            self.cubes.sliding == Some((self.tab.file_epoch, self.tab.revision, index, range))
+        });
+        self.cubes.sliding = None;
+        if self.tab.busy
+            || self.tab.optimization.is_some()
+            || matches!(edit, Edit::Release)
+            || self.selected_model().and_then(|(_, model)| model) != Some(index)
+        {
+            return;
+        }
+        let before = self.tab.doc.clone();
+        let Some(volume) = self
+            .tab
+            .doc
+            .models
+            .get_mut(index)
+            .and_then(|m| m.volume.as_mut())
+        else {
+            return;
+        };
+        match edit {
+            Edit::Field(field) => volume.placed = volume.placement(field),
+            Edit::Hide => volume.placed = None,
+            Edit::Panel => {
+                if let Some(placement) = volume.placed
+                    && volume.panels.len() < volume::MAX_PANELS
+                    && !volume.panels.iter().any(|p| p.placement == placement)
+                {
+                    volume.panels.push(volume::Panel {
+                        placement,
+                        snapshot: None,
+                    });
+                }
+            }
+            Edit::RemovePanel(field) => {
+                volume.panels.retain(|panel| panel.placement.field != field)
+            }
+            Edit::Iso(iso) if iso.is_finite() && iso > 0. => {
+                if let Some(placed) = &mut volume.placed {
+                    placed.iso = iso;
+                }
+            }
+            Edit::Map(density, potential) => {
+                if let Some((_, esp)) = volume.pair(density, potential)
+                    && let Some(mut placed) = volume
+                        .placed
+                        .filter(|p| p.field == density)
+                        .or_else(|| volume.placement(density))
+                {
+                    placed.esp = Some(Esp {
+                        field: potential,
+                        limit: esp.peak().clamp(f32::MIN_POSITIVE, 0.05),
+                    });
+                    volume.placed = Some(placed);
+                }
+            }
+            Edit::Unmap => {
+                if let Some(placed) = &mut volume.placed {
+                    placed.esp = None;
+                }
+            }
+            Edit::Range(limit) if limit.is_finite() && limit > 0. => {
+                if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut()) {
+                    esp.limit = limit;
+                }
+            }
+            _ => {}
+        }
+        let old = before.models.get(index).and_then(|m| m.volume.as_ref());
+        if old.and_then(|v| v.placed) != volume.placed {
+            volume.snapshot = None;
+        }
+        if old != Some(volume) {
+            self.changed_continuing(before, continuing);
+            self.cubes.sliding =
+                slider.map(|range| (self.tab.file_epoch, self.tab.revision, index, range));
+        }
+    }
+
+    pub(super) fn cube_controls(
+        &self,
+        model: &models3d::Model3d,
+        enabled: bool,
+    ) -> Option<Element<'_, Message>> {
+        let volume = model.volume.as_ref()?;
+        let index = self.selected_model()?.1?;
+        let active = volume
+            .placed
+            .and_then(|p| Some((p, volume.fields.get(p.field)?)));
+        let edit = move |action| Message::Cube(Action::Edit(index, action));
+        let choices: Vec<_> = volume
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(field, data)| Choice {
+                field,
+                label: data.data().label.clone(),
+            })
+            .collect();
+        let mut controls = column![text("Cube surfaces").size(12)].spacing(6);
+        if enabled {
+            controls = controls.push(
+                pick_list(
+                    choices.clone(),
+                    active.and_then(|(p, _)| choices.get(p.field)).cloned(),
+                    move |choice| edit(Edit::Field(choice.field)),
+                )
+                .placeholder("Choose a cube field")
+                .width(Length::Fill),
+            );
+        }
+        let button = |id, label, action| {
+            super::workspace::accessible_command(id, label, label)
+                .on_press_maybe(enabled.then(|| edit(action)))
+        };
+        if let Some((placed, field)) = active {
+            controls = controls.push(value_slider(
+                "Isovalue",
+                placed.iso,
+                field.peak(),
+                enabled,
+                move |v| edit(Edit::Iso(v)),
+                edit(Edit::Release),
+            ));
+            if let Some((density, potential)) = volume.mapping(placed.field) {
+                let mapping: Element<'_, Message> = if placed.esp.is_some() {
+                    button("cube.unmap", "Remove ESP mapping", Edit::Unmap).into()
+                } else {
+                    let action = button(
+                        "cube.map",
+                        "Map ESP onto density",
+                        Edit::Map(density, potential),
+                    );
+                    let detail = volume.pair(density, potential).map_or_else(
+                        String::new,
+                        |(density, esp)| {
+                            format!(
+                                "Density {} · ESP {}",
+                                density.data().label,
+                                esp.data().label
+                            )
+                        },
+                    );
+                    super::workspace::hover_hint(
+                        action,
+                        detail,
+                        iced::widget::tooltip::Position::Top,
+                    )
+                    .into()
+                };
+                controls = controls.push(mapping);
+            }
+            if let Some(esp) = placed.esp
+                && let Some(potential) = volume.fields.get(esp.field)
+            {
+                controls = controls.push(esp_bar(esp.limit)).push(value_slider(
+                    "ESP range (±)",
+                    esp.limit,
+                    potential.peak(),
+                    enabled,
+                    move |v| edit(Edit::Range(v)),
+                    edit(Edit::Release),
+                ));
+            }
+            let panel = if volume
+                .panels
+                .iter()
+                .any(|p| p.placement.field == placed.field)
+            {
+                Some(button(
+                    "cube.panel.remove",
+                    "Remove surface panel",
+                    Edit::RemovePanel(placed.field),
+                ))
+            } else if volume.panels.len() < volume::MAX_PANELS {
+                Some(button("cube.panel.add", "Place as panel", Edit::Panel))
+            } else {
+                None
+            };
+            let mut actions = row![button("cube.hide", "Hide surface", Edit::Hide)].spacing(4);
+            if let Some(panel) = panel {
+                actions = actions.push(panel);
+            }
+            controls = controls.push(actions.wrap());
+            if let Some(key) =
+                draw::volume_build(&self.tab.doc, model).map(|build| draw::volume_key(&build))
+            {
+                let empty = draw::registered(key)
+                    .is_some_and(|m| m.first().is_none_or(|mesh| mesh.triangles.is_empty()));
+                let notice = self
+                    .cubes
+                    .failed
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, s)| s.as_str())
+                    .or(if self.cubes.building == Some(key) {
+                        Some("Drawing the surface…")
+                    } else if empty {
+                        Some("No surface at this isovalue")
+                    } else {
+                        None
+                    });
+                if let Some(notice) = notice {
+                    controls =
+                        controls.push(text(notice).size(11).style(super::workspace::muted_text));
+                }
+            }
+        } else if !choices.is_empty() {
+            controls = controls.push(button("cube.place", "Place on canvas", Edit::Field(0)));
+        }
+        Some(controls.into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    field: usize,
+    label: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn value_slider<'a>(
+    label: &'static str,
+    value: f32,
+    peak: f32,
+    enabled: bool,
+    update: impl Fn(f32) -> Message + 'a,
+    release: Message,
+) -> Element<'a, Message> {
+    let row = row![
+        text(label).size(12),
+        Space::new().width(Length::Fill),
+        text(format!("{value:.3e}")).size(12)
+    ];
+    let min = (f64::from(peak.min(value)) * 0.01).max(f64::from(f32::MIN_POSITIVE));
+    let max = f64::from(peak.max(value)).max(min);
+    if enabled && max > min {
+        let span = (max / min).ln();
+        let start = ((f64::from(value) / min).ln() / span).clamp(0., 1.);
+        column![
+            row,
+            slider(0_f32..=1000., (1000. * start) as f32, move |v| {
+                update((min * (span * f64::from(v) / 1000.).exp()) as f32)
+            })
+            .on_release(release)
+        ]
+        .spacing(4)
+        .into()
+    } else {
+        row.into()
+    }
+}
+
+fn esp_bar(limit: f32) -> Element<'static, Message> {
+    let colors = row((0..17).map(|i| {
+        let [r, g, b] = volume::esp_color(i as f32 / 16.);
+        container(Space::new())
+            .width(Length::Fill)
+            .height(8)
+            .style(move |_| container::Style::default().background(Color::from_rgb8(r, g, b)))
+            .into()
+    }));
+    column![
+        colors,
+        row![
+            text(format!("−{limit:.3e}")).size(11),
+            Space::new().width(Length::Fill),
+            text("0").size(11),
+            Space::new().width(Length::Fill),
+            text(format!("+{limit:.3e}")).size(11)
+        ]
+    ]
+    .spacing(3)
+    .into()
+}
+
+#[cfg(test)]
+mod tests;

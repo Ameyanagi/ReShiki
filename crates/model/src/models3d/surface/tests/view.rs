@@ -708,6 +708,7 @@ fn ray_oracle_rejects_a_false_hole_inside_a_uniformly_visible_square() {
         normals: vec![[0., 0., 1.]; 4],
         triangles: vec![[0, 2, 1], [0, 3, 2]],
         positive: vec![true; 2],
+        esp: vec![],
         truncated: false,
     };
     let oracle = Oracle {
@@ -1211,6 +1212,7 @@ fn cyclic_long_thin_triangles_are_visible_without_a_global_depth_order() {
         normals: Vec::new(),
         triangles: Vec::new(),
         positive: Vec::new(),
+        esp: vec![],
         truncated: false,
     };
     for i in 0..3 {

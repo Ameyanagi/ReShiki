@@ -19,11 +19,14 @@ const MAX_FIXED_TRIANGLES: usize = 1_000_000;
 
 /// A closed triangle mesh with outward normals and one phase sign per face.
 #[derive(Clone, Default)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
     pub positive: Vec<bool>,
+    /// Interpolated electrostatic potential per vertex, when mapped.
+    pub esp: Vec<f32>,
     pub truncated: bool,
 }
 
@@ -147,7 +150,13 @@ pub fn isosurface_grid(grid: Grid, iso: f32, values: &[f32]) -> Option<Mesh> {
     {
         return None;
     }
-    let (mesh, _) = isosurface_sampled_inner(&|_| 0., grid, iso, |_| values.iter().copied(), true);
+    let (mesh, _) = isosurface_sampled_inner(
+        &|_| 0.,
+        grid,
+        iso,
+        |_| values.iter().copied(),
+        Extent::Fixed,
+    );
     (!mesh.truncated && !mesh.triangles.is_empty()).then_some(mesh)
 }
 
@@ -293,7 +302,27 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
     iso: f32,
     sample: impl Fn(Grid) -> I,
 ) -> (Mesh, f32) {
-    isosurface_sampled_inner(field, grid, iso, sample, false)
+    isosurface_sampled_inner(field, grid, iso, sample, Extent::Growing)
+}
+
+#[derive(PartialEq, Eq)]
+enum Extent {
+    Growing,
+    Fixed,
+    Clipped,
+}
+
+/// Extract a sampled field without extrapolating beyond the recorded voxels.
+/// The caller supplies a bounded lattice and validated values.
+pub(super) fn isosurface_lattice(grid: Grid, iso: f32, values: &[f32]) -> Option<Mesh> {
+    let (mesh, _) = isosurface_sampled_inner(
+        &|_| 0.,
+        grid,
+        iso,
+        |_| values.iter().copied(),
+        Extent::Clipped,
+    );
+    (!mesh.truncated).then_some(mesh)
 }
 
 fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
@@ -301,7 +330,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     mut grid: Grid,
     iso: f32,
     sample: impl Fn(Grid) -> I,
-    fixed: bool,
+    extent: Extent,
 ) -> (Mesh, f32) {
     assert!(
         iso.is_finite() && iso > 0.,
@@ -310,6 +339,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     if grid.size.contains(&0) {
         return (Mesh::default(), grid.step);
     }
+    let fixed = extent != Extent::Growing;
     if !fixed && grid.size.iter().any(|&n| n > MAX_SIDE) {
         grid = Grid::around(
             grid.origin,
@@ -348,7 +378,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         }
         drop(samples);
         let truncated = grow_lo.into_iter().chain(grow_hi).any(|b| b);
-        if fixed && truncated {
+        if extent == Extent::Fixed && truncated {
             return (
                 Mesh {
                     truncated: true,
@@ -357,7 +387,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
                 grid.step,
             );
         }
-        if truncated && growths < 3 {
+        if !fixed && truncated && growths < 3 {
             let extent = grid.size.map(|n| (n - 1) as f32 * grid.step);
             let lo = std::array::from_fn(|i| {
                 grid.origin[i] - if grow_lo[i] { extent[i] * 0.25 } else { 0. }
@@ -375,9 +405,10 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         let mut active = Vec::new();
         let mut count = 0;
         let limit = if fixed { MAX_FIXED_TRIANGLES } else { MAX_RAW };
-        'count: for z in 0..nz - 1 {
-            for y in 0..ny - 1 {
-                for x in 0..nx - 1 {
+        let inset = usize::from(extent == Extent::Clipped);
+        'count: for z in inset..nz - 1 - inset {
+            for y in inset..ny - 1 - inset {
+                for x in inset..nx - 1 - inset {
                     let base = x + nx * (y + ny * z);
                     let mut masks = [0u8; 2];
                     for (i, offset) in offsets.iter().enumerate() {
@@ -417,7 +448,14 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         });
         clear_level_ties(&mut values, grid, iso, peak, indices);
         return (
-            mesh_from_cells(field, grid, iso, &values, active, truncated),
+            mesh_from_cells(
+                field,
+                grid,
+                iso,
+                &values,
+                active,
+                truncated && extent != Extent::Clipped,
+            ),
             grid.step,
         );
     }

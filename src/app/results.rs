@@ -728,6 +728,12 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::EngineDone { .. } | Message::EngineFinished { .. } => Some(Completion::Engine),
         Message::Opened(..) => Some(Completion::Opened),
         Message::FilePrepared(..) => Some(Completion::FilePrepared),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(super::files::orca::Action::Finished(..)) => Some(Completion::FilePrepared),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(super::files::orca::Action::Cancel(..)) => None,
+        Message::Cube(super::cube::Action::Built(..)) => Some(Completion::Xtb),
+        Message::Cube(super::cube::Action::Edit(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),
         #[cfg(any(windows, target_os = "linux"))]
         Message::Desktop(action) => {

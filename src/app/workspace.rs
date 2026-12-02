@@ -3224,6 +3224,15 @@ impl App {
                 tooltip::Position::Top,
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((id, name)) = self.orca_progress() {
+            status = status
+                .push(text(format!("Converting {name}…")).size(11))
+                .push(
+                    accessible_command("orca.cancel", "Cancel ORCA conversion", "Cancel")
+                        .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
+                );
+        }
         if self.xtb_running() {
             status = status.push(hover_hint(
                 accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")

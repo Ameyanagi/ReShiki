@@ -182,7 +182,9 @@ fn kind(path: &Path) -> Kind {
         Kind::Picture
     } else if matches!(extension.as_str(), "svg" | "pdf") {
         Kind::Drawing
-    } else if reshiki::compatibility::is_native_extension(&extension) {
+    } else if reshiki::compatibility::is_native_extension(&extension)
+        || super::files::is_qc_file(path, &extension)
+    {
         Kind::Document
     } else {
         Kind::Unsupported
@@ -458,7 +460,7 @@ pub(super) fn open_limit(path: &Path) -> u64 {
 /// No extension filter: VASP files are often named POSCAR or CONTCAR without
 /// one. Files of other kinds are refused with their extension.
 fn choose(ticket: Ticket) -> Task<Message> {
-    let files = super::files::pick("Insert structures or pictures", None, true, limit);
+    let files = super::files::pick("Insert structures or pictures", None, true, open_limit);
     Task::perform(files, move |files| {
         Message::Imports(Action::Read(ticket, files))
     })

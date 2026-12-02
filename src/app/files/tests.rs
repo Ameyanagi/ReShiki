@@ -909,6 +909,7 @@ fn cli_input_formats_match_the_app() {
             Prepared::Records(_) => panic!("Structure files are not SD files"),
             Prepared::Calculation(_) => panic!("Structure files are not program outputs"),
             Prepared::Frames(_) => panic!("One structure has one frame"),
+            Prepared::Gbw(_) | Prepared::Cube(_) => panic!("The structure is a coordinate file"),
         };
         assert_eq!(
             chosen,
@@ -1274,6 +1275,9 @@ fn program_outputs_use_the_qc_reader_byte_limit() {
         "run.com",
         "run.gau",
         "run.inp",
+        "run.GBW",
+        "run.cub",
+        "run.CUBE",
     ] {
         let open_limit = super::super::import::open_limit(std::path::Path::new(path));
         assert_eq!(read_length(u64::MAX, open_limit), limit + 1, "{path}");
