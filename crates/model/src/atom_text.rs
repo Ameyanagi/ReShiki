@@ -4,6 +4,23 @@ use crate::{
     editing::ELEMENTS,
     typography::{Script, ScriptRun},
 };
+/// Largest formal charge magnitude entered by the atom charge shortcut.
+pub const MAX_ENTERED_CHARGE: i32 = 15;
+
+/// Report the retained formal charge after replacing a crystal site's element.
+pub fn charge_kept_status(element: &str, charge: i32) -> String {
+    let amount = charge.unsigned_abs();
+    format!(
+        "{element}{}{}: charge kept · Edit atom label to change it",
+        if amount > 1 {
+            amount.to_string()
+        } else {
+            String::new()
+        },
+        if charge > 0 { "+" } else { "−" }
+    )
+}
+
 fn known_group(text: &str) -> bool {
     crate::abbreviations::is_group_label(text)
 }
@@ -56,6 +73,7 @@ fn catalog_text(text: &str) -> bool {
 mod hydride;
 mod stereo;
 pub use hydride::entry;
+pub use stereo::invalidate_ligand_edits;
 mod from_text;
 pub use from_text::{
     TEXT_TOO_LONG, text_atom_position, text_atom_refusal, text_first_glyph_center, text_ink_bounds,
@@ -423,7 +441,7 @@ fn apply_entry(
         {
             group.alignment = alignment;
         }
-        stereo::invalidate(doc, &mut result, &selected)?;
+        invalidate_ligand_edits(doc, &mut result, &selected)?;
         result.validate()?;
         return Ok(result);
     }
@@ -526,7 +544,7 @@ fn apply_entry(
             )
     {
         let affected = replaced_group.map_or(std::slice::from_ref(&id), |g| g.members.as_slice());
-        stereo::invalidate(doc, &mut result, affected)?;
+        invalidate_ligand_edits(doc, &mut result, affected)?;
     }
     result.validate()?;
     Ok(result)

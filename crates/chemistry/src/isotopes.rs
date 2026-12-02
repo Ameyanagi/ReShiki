@@ -1,6 +1,9 @@
 //! Mass-number entry and nuclide hints for atom editing.
 use crate::{ELEMENTS, ISOTOPES};
 
+/// Largest mass number accepted by manual isotope entry.
+pub const MAX_MASS_NUMBER: u32 = 300;
+
 /// Read a mass number, optionally followed by the selected element's symbol.
 /// Zero removes the isotope label; unknown nuclides remain editable.
 pub fn parse_mass_number(input: &str, element: &str) -> Result<u32, String> {
@@ -25,7 +28,7 @@ pub fn parse_mass_number(input: &str, element: &str) -> Result<u32, String> {
         value = value.saturating_mul(10).saturating_add(digit);
         end = index + character.len_utf8();
     }
-    if end == 0 || value > 300 {
+    if end == 0 || value > MAX_MASS_NUMBER {
         return Err("Enter a mass number from 0 to 300 (0 clears it), such as 13 or ¹³C".into());
     }
     let symbol = input.get(end..).unwrap_or_default().trim();

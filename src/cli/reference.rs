@@ -193,7 +193,7 @@ fn parameters(text: &mut String, schema: &Value) {
             .into_iter()
             .flat_map(types)
             .any(|kind| kind == "null");
-        let mut kind = code(&schema_type(property));
+        let mut kind = code(&schema_type(property, &schema["$defs"]));
         if name == "proposal" {
             kind.push_str(" ([Proposal](#proposal))");
         }
@@ -220,17 +220,29 @@ fn branches(schema: &Value) -> Vec<&Value> {
         .map_or_else(|| vec![schema], |values| values.iter().collect())
 }
 
-fn schema_type(schema: &Value) -> String {
-    branches(schema)
-        .into_iter()
-        .flat_map(|branch| {
-            types(branch).map(move |kind| match branch.get("items") {
-                Some(items) if kind == "array" => format!("array<{}>", schema_type(items)),
+fn schema_type(schema: &Value, defs: &Value) -> String {
+    let kinds = branches(schema).into_iter().flat_map(|branch| {
+        if let Some(target) = branch["$ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .and_then(|name| defs.get(name))
+        {
+            return vec![schema_type(target, defs)];
+        }
+        types(branch)
+            .map(|kind| match branch.get("items") {
+                Some(items) if kind == "array" => format!("array<{}>", schema_type(items, defs)),
                 _ => kind.to_owned(),
             })
-        })
-        .collect::<Vec<_>>()
-        .join(" or ")
+            .collect()
+    });
+    let mut unique = Vec::new();
+    for kind in kinds {
+        if !unique.contains(&kind) {
+            unique.push(kind);
+        }
+    }
+    unique.join(" or ")
 }
 
 fn types(schema: &Value) -> impl Iterator<Item = &str> {

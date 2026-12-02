@@ -236,6 +236,14 @@ pub fn text_angle(x: Point, y: Point) -> f32 {
     }
 }
 impl Annotation {
+    /// Check the drawing's per-box text budget before formatting or layout.
+    pub fn validate_text(text: &str) -> Result<(), String> {
+        if text.len() > MAX_ANNOTATION_TEXT {
+            return Err("A text box can hold at most 64 KB of text".into());
+        }
+        Ok(())
+    }
+
     pub fn size(&self) -> (f32, f32) {
         let layout = crate::typography::layout(&self.text, &self.format);
         (layout.width, layout.height)
@@ -1363,9 +1371,7 @@ impl Document {
         // First, so that nothing lays out text beyond these limits.
         let mut text = 0_usize;
         for annotation in &self.annotations {
-            if annotation.text.len() > MAX_ANNOTATION_TEXT {
-                return Err("A text box can hold at most 64 KB of text".into());
-            }
+            Annotation::validate_text(&annotation.text)?;
             text += annotation.text.len();
         }
         for label in self

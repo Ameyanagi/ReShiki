@@ -496,6 +496,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/result.rs`: The protocol-neutral result of a tool call.
 - `crates/agent/src/ops/schema.rs`: The `schema` tool
 - `crates/agent/src/ops/session.rs`: Session documents
+- `crates/agent/src/ops/set.rs`: In-place property edits over an apply snapshot.
 - `crates/agent/src/ops/store.rs`: The documents store
 - `crates/agent/src/ops/wire.rs`: Wire types and JSON Schema helpers for the operation API.
 - `crates/agent/src/progress.rs`: Composition progress, independent of the chat transport that displays it.

@@ -150,6 +150,467 @@ fn step(document: &DocHandle, edit: &str, base: u64, key: Option<&str>) -> Value
     })
 }
 
+fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
+    json!({"document": document, "edit": "set", "base_revision": revision.to_string(), "set": edit})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_ligand_preserves_only_valid_neighbor_configurations() {
+    use crate::{
+        atom_text,
+        chemistry::{document::prepare, smiles::write},
+        document::AtomStereo,
+    };
+
+    let host = host();
+    let mut doc = Document::default();
+    let center = doc.add_atom("C", Point::default());
+    let fluorine = doc.add_atom("F", Point::new(-42., 0.));
+    let chlorine = doc.add_atom("Cl", Point::new(21., -36.));
+    let oxygen = doc.add_atom("O", Point::new(21., 36.));
+    for neighbor in [fluorine, chlorine, oxygen] {
+        doc.add_bond(center, neighbor, 1, "plain");
+    }
+    doc.atom_mut(center).unwrap().stereo = Some(AtomStereo {
+        winding: "cw".into(),
+        neighbors: vec![fluorine, chlorine, oxygen],
+    });
+
+    let oxygen_id = oxygen.to_string();
+    for (target, label, stays_chiral) in [
+        (
+            json!({"kind": "atom", "id": oxygen_id, "element": "Br"}),
+            "Br",
+            true,
+        ),
+        (
+            json!({"kind": "atom", "id": oxygen_id, "charge": -1}),
+            "O-",
+            true,
+        ),
+        (
+            json!({"kind": "atom", "id": oxygen_id, "element": "F"}),
+            "F",
+            false,
+        ),
+    ] {
+        let expected = atom_text::apply(&doc, oxygen, label, atom_text::Mode::Auto).unwrap();
+        assert_eq!(
+            expected.atom(center).unwrap().stereo.is_some(),
+            stays_chiral
+        );
+        let id = create(&host, doc.clone());
+        apply_ok(&host, set(&id, 0, target)).await;
+        let edited = stored(&host, &id);
+        assert_eq!(
+            edited.atom(center).unwrap().stereo,
+            expected.atom(center).unwrap().stereo,
+            "{label}"
+        );
+        let prepared = prepare(&edited).unwrap();
+        let smiles = write::write(&prepared.state, Default::default()).unwrap();
+        assert_eq!(smiles.text.contains('@'), stays_chiral, "{label}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_element_clears_old_radical_and_spin_state() {
+    use crate::atom_text;
+
+    let host = host();
+    for (radical, singlet, hydrogens) in [(1, false, 3), (2, true, 2)] {
+        let mut doc = chain(&["C"], 0.);
+        let atom = doc.atom_mut(1).unwrap();
+        atom.radical_electrons = radical;
+        atom.singlet = singlet;
+        atom.explicit_h = hydrogens;
+        atom.no_implicit = true;
+        let expected = atom_text::apply(&doc, 1, "O", atom_text::Mode::Auto).unwrap();
+        let id = create(&host, doc.clone());
+        apply_ok(
+            &host,
+            set(&id, 0, json!({"kind": "atom", "id": "1", "element": "O"})),
+        )
+        .await;
+        let edited = stored(&host, &id);
+        let atom = edited.atom(1).unwrap();
+        let canvas = expected.atom(1).unwrap();
+        assert_eq!(
+            (atom.radical_electrons, atom.singlet),
+            (canvas.radical_electrons, canvas.singlet)
+        );
+        assert_eq!(undo_all(&host, &id).await, 1);
+        let restored = stored(&host, &id);
+        let atom = restored.atom(1).unwrap();
+        assert_eq!((atom.radical_electrons, atom.singlet), (radical, singlet));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_map_numbers_are_pinned_through_remap_and_clearing_releases_them() {
+    use crate::{
+        document::MapOrigin,
+        reaction_mapping::{Budget, remap, set_map},
+    };
+
+    let host = host();
+    let mut doc = Document::default();
+    let reactant = doc.add_atom("C", Point::new(0., 0.));
+    let unmatched = doc.add_atom("Cl", Point::new(0., 60.));
+    let product = doc.add_atom("C", Point::new(240., 0.));
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(60., 0.),
+        Point::new(180., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    doc.reactions.push(Reaction {
+        arrow,
+        reactants: [reactant, unmatched]
+            .map(|id| Participant {
+                atoms: vec![id],
+                coefficient: 1,
+            })
+            .into(),
+        products: vec![Participant {
+            atoms: vec![product],
+            coefficient: 1,
+        }],
+        agents: Vec::new(),
+        annotations: Vec::new(),
+        colors: None,
+    });
+    // A former counterpart was removed, leaving an unpinned number on Cl.
+    let atom = doc.atom_mut(unmatched).unwrap();
+    (atom.map_num, atom.map_origin) = (17, MapOrigin::Automatic);
+    for number in [71, 17] {
+        let expected = set_map(&doc, unmatched, number).unwrap();
+        let id = create(&host, doc.clone());
+        let target =
+            |number| json!({"kind": "atom", "id": unmatched.to_string(), "map_num": number});
+        apply_ok(&host, set(&id, 0, target(number))).await;
+        let edited = stored(&host, &id);
+        let remapped = remap(&edited, arrow, &[], Budget::default())
+            .unwrap()
+            .apply(&edited, false)
+            .unwrap();
+        assert_eq!(remapped.atom(unmatched).unwrap().map_num, number);
+        assert_eq!(
+            edited.atom(unmatched).unwrap().map_origin,
+            expected.atom(unmatched).unwrap().map_origin
+        );
+
+        apply_ok(&host, set(&id, 1, target(0))).await;
+        let cleared = stored(&host, &id);
+        let atom = cleared.atom(unmatched).unwrap();
+        assert_eq!((atom.map_num, atom.map_origin), (0, MapOrigin::Unspecified));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_order_resets_the_old_bond_appearance() {
+    let host = host();
+    for (order, display, secondary, next) in [
+        (1, "wedge", None, 2),
+        (1, "hash", None, 2),
+        (1, "hollow_wedge", None, 2),
+        (1, "hashed", None, 2),
+        (2, "dashed", Some("plain"), 3),
+        (2, "wavy", None, 3),
+    ] {
+        let mut doc = chain(&["C", "C"], 0.);
+        doc.add_bond(1, 2, order, display);
+        doc.bonds[0].secondary_display = secondary.map(str::to_owned);
+        doc.validate().unwrap();
+        let id = create(&host, doc);
+        apply_ok(
+            &host,
+            set(
+                &id,
+                0,
+                json!({"kind": "bond", "a": "1", "b": "2", "order": next}),
+            ),
+        )
+        .await;
+        let doc = stored(&host, &id);
+        let bond = &doc.bonds[0];
+        assert_eq!(
+            (
+                bond.order,
+                bond.display.as_str(),
+                bond.secondary_display.as_deref()
+            ),
+            (next, "plain", None)
+        );
+        assert_eq!(undo_all(&host, &id).await, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_wavy_clears_captured_stereo_on_the_double_bond_and_its_neighbor() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C"], 0.);
+    doc.atoms[0].position.y = 24.;
+    doc.atoms[3].position.y = -24.;
+    let bond = &mut doc.bonds[1];
+    bond.order = 2;
+    bond.stereo = Some("e".into());
+    bond.stereo_authoritative = true;
+    bond.stereo_atoms = vec![1, 4];
+    assert_eq!(
+        crate::chemistry::document::prepare(&doc)
+            .unwrap()
+            .state
+            .metadata
+            .bonds[1]
+            .stereo,
+        3
+    );
+    for (a, b) in [("1", "2"), ("2", "3")] {
+        let id = create(&host, doc.clone());
+        apply_ok(
+            &host,
+            set(
+                &id,
+                0,
+                json!({"kind": "bond", "a": a, "b": b, "style": "wavy"}),
+            ),
+        )
+        .await;
+        let edited = stored(&host, &id);
+        let bond = &edited.bonds[1];
+        assert_eq!(bond.stereo, None, "wavy {a}–{b}");
+        assert!(!bond.stereo_authoritative);
+        assert!(bond.stereo_atoms.is_empty());
+        assert!(
+            crate::chemistry::document::prepare(&edited)
+                .unwrap()
+                .state
+                .metadata
+                .bonds[1]
+                .stereo
+                <= 1
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_rejects_collapsed_abbreviation_members_and_attachment_point_atoms() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C"], 0.);
+    doc.abbreviations
+        .push(serde_json::from_value(json!({"label": "Me", "anchor": 1, "members": [1]})).unwrap());
+    let point = attachments::add(&mut doc, &[2, 3], attachments::Kind::Variable).unwrap();
+    let metal = doc.add_atom("Fe", Point::new(63., 42.));
+    doc.add_bond(point, metal, 1, "plain");
+    doc.validate().unwrap();
+    let id = create(&host, doc.clone());
+    for (target, param) in [
+        (json!({"kind": "atom", "id": "1", "charge": 1}), "set.id"),
+        (
+            json!({"kind": "atom", "id": point.to_string(), "charge": 1}),
+            "set.id",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "2", "style": "bold"}),
+            "set.a",
+        ),
+    ] {
+        let result = host.call(call(set(&id, 0, target))).await.unwrap();
+        assert_eq!(
+            result.value["error"]["code"], "invalid_arguments",
+            "{:?}",
+            result.value
+        );
+        assert_eq!(result.value["error"]["param"], param);
+        assert_eq!(*stored(&host, &id), doc);
+    }
+    assert_eq!(undo_all(&host, &id).await, 0);
+    // Like the GUI, a bond to an attachment point can still be restyled.
+    let result = host
+        .call(call(set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": metal.to_string(), "b": point.to_string(), "style": "bold"}),
+        )))
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.value);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_triple_bond_refuses_excess_valence() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C"], 0.);
+    let branch = doc.add_atom("C", Point::new(42., 42.));
+    doc.add_bond(2, branch, 1, "plain");
+    let id = create(&host, doc.clone());
+    let result = host
+        .call(call(set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": "2", "b": "3", "order": 3}),
+        )))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.value["error"]["code"], "invalid_arguments",
+        "{:?}",
+        result.value
+    );
+    assert_eq!(result.value["error"]["param"], "set.order");
+    assert_eq!(
+        result.value["error"]["message"],
+        "This endpoint would exceed its valence with a triple bond"
+    );
+    assert_eq!(*stored(&host, &id), doc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_triple_bond_straightens_its_substituents() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C"], 0.);
+    doc.atoms[0].position.y = 42.;
+    doc.atoms[3].position.y = -42.;
+    let id = create(&host, doc.clone());
+    apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!({"kind": "bond", "a": "2", "b": "3", "order": 3}),
+        ),
+    )
+    .await;
+    let edited = stored(&host, &id);
+    assert_eq!(edited.bonds[1].order, 3);
+    assert!(
+        edited
+            .atoms
+            .iter()
+            .all(|atom| atom.position.y.abs() < 0.001)
+    );
+    assert!(edited.atoms[0].position.x < 0.);
+    assert!(edited.atoms[3].position.x > 126.);
+    assert_eq!(edited.all_ids(), doc.all_ids());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_batch_keeps_requested_stereo_after_straightening_an_alkyne() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C", "C", "C"], 0.);
+    for (atom, y) in doc.atoms.iter_mut().zip([0., 42., 0., 42., 0., 42.]) {
+        atom.position.y = y;
+    }
+    let id = create(&host, doc.clone());
+    apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!([
+                {"kind": "bond", "a": "2", "b": "3", "order": 3},
+                {"kind": "bond", "a": "4", "b": "5", "order": 2, "stereo": {"value": "e", "atoms": ["3", "6"]}}
+            ]),
+        ),
+    )
+    .await;
+    let edited = stored(&host, &id);
+    assert_eq!(edited.bond_between(2, 3).unwrap().1.order, 3);
+    let (_, bond) = edited.bond_between(4, 5).unwrap();
+    assert_eq!(
+        (
+            bond.order,
+            bond.stereo.as_deref(),
+            bond.stereo_atoms.as_slice()
+        ),
+        (2, Some("e"), &[3_u64, 6][..])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_warns_when_a_crystal_substitution_keeps_the_original_charge() {
+    use crate::models3d::{Cell, Model3d, Placed};
+
+    let host = host();
+    let mut doc = Document::default();
+    let na = doc.add_atom("Na", Point::default());
+    let ion = doc.atom_mut(na).unwrap();
+    ion.charge = 1;
+    ion.no_implicit = true;
+    let cell = Cell {
+        vectors: [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+        crossing: vec![],
+    };
+    let model = Model3d::new(
+        &doc,
+        vec![Placed {
+            id: na,
+            xyz: [0., 0., 0.],
+        }],
+        vec![],
+        crate::models3d::ForceField::Mmff94s,
+    )
+    .with_cell(&doc, Some(cell), vec![]);
+    doc.models.push(model);
+    doc.require_version(crate::document::CRYSTALS);
+    doc.validate().unwrap();
+    let id = create(&host, doc);
+    let result = apply_ok(
+        &host,
+        set(
+            &id,
+            0,
+            json!({"kind": "atom", "id": na.to_string(), "element": "K"}),
+        ),
+    )
+    .await;
+    assert_eq!(stored(&host, &id).atom(na).unwrap().charge, 1);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("K+: charge kept")
+            }),
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_oversized_annotation_uses_the_document_text_budget() {
+    let host = host();
+    let mut doc = Document::default();
+    let id = doc.next_id();
+    doc.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::default(),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 23.,
+    });
+    let handle = create(&host, doc.clone());
+    let result = host.call(call(set(&handle, 0, json!({
+        "kind": "text", "id": id.to_string(), "text": "é".repeat(crate::document::MAX_ANNOTATION_TEXT / 2 + 1),
+    })))).await.unwrap();
+    assert_eq!(
+        result.value["error"]["code"], "rejected",
+        "{:?}",
+        result.value
+    );
+    assert_eq!(
+        result.value["error"]["message"],
+        "A text box can hold at most 64 KB of text"
+    );
+    assert_eq!(*stored(&host, &handle), doc);
+}
+
 /// The result value of a successful apply.
 async fn apply_ok(host: &HeadlessHost, arguments: Value) -> Value {
     let result = host.call(call(arguments)).await.unwrap();
@@ -502,6 +963,11 @@ async fn a_stale_base_revision_changes_nothing() {
     for arguments in [
         insert(&document, &source, Some(&[1]), Some(0), None),
         delete(&document, &[1], 0, Some("k")),
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "3", "charge": 1}),
+        ),
         step(&document, "undo", 0, None),
         step(&document, "redo", 2, None),
     ] {
@@ -517,6 +983,309 @@ async fn a_stale_base_revision_changes_nothing() {
     // The stale keyed delete stored no receipt.
     apply_ok(&host, delete(&document, &[1], 1, Some("k"))).await;
     assert_eq!(revision(&host, &document), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_rejects_missing_targets_without_recording_history() {
+    let host = host();
+    let before = chain(&["C", "N", "O"], 0.);
+    let document = create(&host, before.clone());
+    for (payload, param) in [
+        (json!({"kind": "atom", "id": "17", "charge": 1}), "set.id"),
+        (
+            json!({"kind": "text", "id": "17", "text": "note"}),
+            "set.id",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "17", "style": "wedge"}),
+            "set.b",
+        ),
+        (
+            json!({"kind": "bond", "a": "17", "b": "2", "style": "wedge"}),
+            "set.a",
+        ),
+        (
+            json!({"kind": "bond", "a": "1", "b": "3", "style": "wedge"}),
+            "set.b",
+        ),
+        (
+            json!({
+                "kind": "bond", "a": "1", "b": "2", "order": 2,
+                "stereo": {"value": "e", "atoms": ["17", "3"]}
+            }),
+            "set.stereo.atoms",
+        ),
+    ] {
+        let result = host.call(call(set(&document, 0, payload))).await.unwrap();
+        assert!(result.is_error);
+        assert_eq!(result.value["error"]["code"], "unknown_object");
+        assert_eq!(result.value["error"]["param"], param);
+        assert_eq!(result.value["error"]["retryable"], false);
+    }
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(revision(&host, &document), 0);
+    assert_eq!(undo_all(&host, &document).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_batch_is_atomic_and_undoes_all_targets_together() {
+    let host = host();
+    let mut before = labeled(chain(&["C", "C", "C", "O"], 0.));
+    before.atoms[0].map_num = 1;
+    before.atoms[2].map_num = 2;
+    let id = before.next_id();
+    before.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::new(0., 75.),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let document = create(&host, before.clone());
+    let targets = vec![
+        json!({"kind": "bond", "a": "2", "b": "1", "style": "wedge"}),
+        json!({"kind": "bond", "a": "3", "b": "4", "style": "hash"}),
+        json!({"kind": "atom", "id": "1", "map_num": 2}),
+        json!({"kind": "atom", "id": "3", "map_num": 1}),
+        json!({"kind": "text", "id": id.to_string(), "text": " \t\n"}),
+    ];
+    // Invalid endpoint and snapshot-dependent final map validation both
+    // leave the bond edits, text deletion, revision and history untouched.
+    let mut invalid = targets.clone();
+    invalid.push(json!({"kind": "bond", "a": "2", "b": "17", "style": "wedge"}));
+    assert_eq!(
+        apply_err(&host, set(&document, 0, json!(invalid))).await.0,
+        "unknown_object"
+    );
+    let mut invalid = targets.clone();
+    invalid.remove(3);
+    assert_eq!(
+        apply_err(&host, set(&document, 0, json!(invalid))).await.0,
+        "invalid_arguments"
+    );
+    for bad in [
+        json!({"kind": "bond", "a": "2", "b": "2", "style": "wedge"}),
+        json!({"kind": "bond", "a": "2", "b": "3", "order": 0}),
+        json!({"kind": "bond", "a": "2", "b": "3", "order": 2, "style": "wedge"}),
+        json!({"kind": "text", "id": id.to_string(), "text": "a\u{7}b"}),
+    ] {
+        assert_eq!(
+            apply_err(&host, set(&document, 0, bad)).await.0,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(revision(&host, &document), 0);
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(undo_all(&host, &document).await, 0);
+
+    let applied = apply_ok(&host, set(&document, 0, json!(targets))).await;
+    assert_eq!(applied["value"]["revision"], "1");
+    assert_eq!(applied["value"]["deleted"], json!([id.to_string()]));
+    let changed = stored(&host, &document);
+    assert_eq!(changed.all_ids(), vec![1, 2, 3, 4]);
+    assert_eq!(changed.bonds[0].a, 2);
+    assert_eq!(changed.bonds[0].display, "wedge");
+    assert_eq!(changed.bonds[2].display, "hash");
+    assert_eq!((changed.atoms[0].map_num, changed.atoms[2].map_num), (2, 1));
+    assert_eq!(undo_all(&host, &document).await, 1);
+    assert_eq!(*stored(&host, &document), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_element_resets_old_charge_and_isotope_and_accepts_explicit_values() {
+    let host = host();
+    let mut before = chain(&["C", "N"], 0.);
+    let nitrogen = &mut before.atoms[1];
+    nitrogen.charge = 1;
+    nitrogen.isotope = 15;
+    nitrogen.explicit_h = 3;
+    nitrogen.no_implicit = true;
+    let document = create(&host, before.clone());
+    for (key, value) in [
+        ("charge", json!(16)),
+        ("charge", json!(-16)),
+        ("isotope", json!(301)),
+    ] {
+        let mut target = json!({"kind": "atom", "id": "2"});
+        target[key] = value;
+        assert_eq!(
+            apply_err(&host, set(&document, 0, target)).await.0,
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(revision(&host, &document), 0);
+    apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "2", "element": "C"}),
+        ),
+    )
+    .await;
+    let changed = stored(&host, &document);
+    let carbon = &changed.atoms[1];
+    assert_eq!(
+        (
+            carbon.element.as_str(),
+            carbon.charge,
+            carbon.isotope,
+            carbon.explicit_h
+        ),
+        ("C", 0, 0, 0)
+    );
+
+    let document = create(&host, before);
+    let result = apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({
+                "kind": "atom", "id": "2", "element": "C", "charge": 1, "isotope": 300,
+            }),
+        ),
+    )
+    .await;
+    let changed = stored(&host, &document);
+    let carbon = &changed.atoms[1];
+    assert_eq!(
+        (carbon.element.as_str(), carbon.charge, carbon.isotope),
+        ("C", 1, 300)
+    );
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("³⁰⁰C is not a known nuclide")
+            })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_an_existing_value_keeps_the_revision_and_adds_no_history() {
+    use crate::{
+        arrow_anchors::{Anchor, Target},
+        arrows::{ArrowStyle, Preset},
+    };
+
+    let host = host();
+    let mut before = chain(&["C", "O"], 0.);
+    // A saved drawing can have geometry that would settle on its next edit.
+    let mut arrow = Arrow::new(
+        before.next_id(),
+        Point::new(140., 0.),
+        Point::new(180., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    );
+    arrow.start_anchor = Some(Anchor {
+        target: Target::Atom { atom: 2 },
+        direction: Point::new(1., 0.),
+        offset: Point::default(),
+        gap: 0.,
+    });
+    before.arrows.push(arrow);
+    let document = create(&host, before.clone());
+    let mut args = set(
+        &document,
+        0,
+        json!({"kind": "bond", "a": "1", "b": "2", "style": "plain"}),
+    );
+    args["idempotency_key"] = json!("unchanged");
+    let receipt = apply_ok(&host, args.clone()).await;
+    assert_eq!(receipt["value"]["recorded"], false);
+    assert_eq!(receipt["value"]["revision"], "0");
+    assert_eq!(*stored(&host, &document), before);
+    assert_eq!(undo_all(&host, &document).await, 0);
+
+    apply_ok(
+        &host,
+        set(
+            &document,
+            0,
+            json!({"kind": "atom", "id": "2", "charge": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(apply_ok(&host, args).await, receipt);
+    assert_eq!(revision(&host, &document), 1);
+    assert_eq!(undo_all(&host, &document).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_updates_the_requested_atom_bond_and_text_properties() {
+    let host = host();
+    let mut before = chain(&["F", "C", "C", "Cl"], 0.);
+    let atom = before.add_atom("N", Point::new(0., 75.));
+    let id = before.next_id();
+    before.annotations.push(crate::document::Annotation {
+        id,
+        position: Point::new(100., 75.),
+        text: "before".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let document = create(&host, before.clone());
+    for (revision, payload) in [
+        json!({"kind": "atom", "id": atom.to_string(), "element": "O", "isotope": 18, "charge": -1, "map_num": 9}),
+        json!({"kind": "bond", "a": "3", "b": "2", "order": 2, "stereo": {"value": "z", "atoms": ["4", "1"]}}),
+        json!({"kind": "text", "id": id.to_string(), "text": "after"}),
+    ].into_iter().enumerate() {
+        let applied = apply_ok(&host, set(&document, revision as u64, payload)).await;
+        assert_eq!(applied["value"]["recorded"], true);
+    }
+    let changed = stored(&host, &document);
+    assert_eq!(changed.all_ids(), before.all_ids());
+    let oxygen = changed.atom(atom).unwrap();
+    assert_eq!(
+        (
+            oxygen.element.as_str(),
+            oxygen.isotope,
+            oxygen.charge,
+            oxygen.map_num
+        ),
+        ("O", 18, -1, 9)
+    );
+    let (_, bond) = changed.bond_between(2, 3).unwrap();
+    assert_eq!(
+        (
+            bond.order,
+            bond.stereo.as_deref(),
+            bond.stereo_atoms.as_slice()
+        ),
+        (2, Some("z"), &[1_u64, 4][..])
+    );
+    assert_eq!(changed.annotations[0].text, "after");
+
+    apply_ok(&host, set(&document, 3, json!({"kind": "atom", "id": atom.to_string(), "element": "*", "isotope": 0, "charge": 0, "label": "R", "map_num": 0}))).await;
+    let changed = stored(&host, &document);
+    assert_eq!(
+        changed.atom(atom).unwrap().display.variable.as_deref(),
+        Some("R")
+    );
+    apply_ok(
+        &host,
+        set(
+            &document,
+            4,
+            json!({"kind": "atom", "id": atom.to_string(), "label": ""}),
+        ),
+    )
+    .await;
+    assert!(
+        stored(&host, &document)
+            .atom(atom)
+            .unwrap()
+            .display
+            .variable
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

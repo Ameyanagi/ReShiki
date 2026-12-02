@@ -111,6 +111,22 @@ four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
 `apply`, `label_atoms` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
+`apply` with `edit: "set"` edits an atom, bond or text annotation. Use the
+`revision` and decimal-string IDs from `inspect`. For a wedge, put the narrow
+endpoint first in the payload
+`{"kind":"bond","a":"7","b":"8","style":"wedge","order":null,"stereo":null}`.
+A bond's `stereo_atoms` in `inspect` gives the control IDs in endpoint order,
+and an atom's `map_num` gives its map number.
+
+Pass one target or an array of up to 200 distinct targets as `set`. Pass
+`source: null` and `ids: null`, and use `set: null` for other edit kinds.
+All edits succeed together as one Undo step.
+Surviving objects keep their IDs and the GUI's rules update anchors and
+linked captions. Changing bond order without a style uses a plain bond.
+Blank text removes its annotation. An unchanged edit
+returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
+for the tool contract and use `tools/list` for the full JSON Schema.
+
 `predict_nmr` predicts ¹H or ¹³C shifts offline for one molecule, as the
 app's **Predict NMR…** does. `ids: null` predicts the whole drawing, which must
 be one molecule; atom IDs predict the molecule they belong to. Each row's
@@ -198,8 +214,8 @@ model requires a different parity.
 - Revisions are decimal strings too. A new document starts at revision `"0"`.
   The revision changes only when an `apply` or `label_atoms` is recorded; a
   call that changes nothing returns `recorded: false` and keeps it.
-- `apply` needs `base_revision`, the revision you last saw, for delete, for
-  insert with `ids`, and for undo and redo. If the document has moved on, the
+- `apply` needs `base_revision`, the revision you last saw, for set, delete,
+  insert with `ids`, undo and redo. If the document has moved on, the
   call fails with `stale` and changes nothing. The error's `current_revision`
   says which revision the document has now. Inspect the document again and
   reconsider the edit before you retry: an object that was replaced can leave

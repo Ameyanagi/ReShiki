@@ -400,7 +400,7 @@ fn compose_derives_its_proposal_schema_from_the_pinned_one() {
 fn the_operation_catalog_stays_small() {
     let size = catalog_json().to_string().chars().count();
     eprintln!("the operation catalog is {size} characters");
-    assert!(size <= 24_610, "the catalog is {size} characters");
+    assert!(size <= 26_480, "the catalog is {size} characters");
     let sketch = reshiki_agent::ops::schema::sketch()
         .to_string()
         .chars()
@@ -1228,7 +1228,7 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         // schema the schema tool returns.
         let (mut loose, mut skipped) = (Vec::new(), Vec::new());
         loose_objects(&schema, "", &sketch_placeholder(), &mut loose, &mut skipped);
-        assert_eq!(loose, Vec::<String>::new(), "{name}: not strict");
+        assert!(loose.is_empty(), "{name}: not strict at {loose:?}");
         let open: &[&str] = if name == "compose" {
             &["/properties/proposal/properties/sketch/anyOf/1"]
         } else {
@@ -1237,6 +1237,24 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         assert_eq!(skipped, open, "{name}");
     }
     assert_eq!(catalog_json().as_array().map(Vec::len), Some(SPECS.len()));
+}
+
+#[test]
+fn apply_schema_documents_the_history_and_abbreviation_rules() {
+    let schema = (spec("apply").input_schema)();
+    let properties = &schema["properties"];
+    assert!(
+        properties["edit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("history_depth")
+    );
+    assert!(
+        properties["ids"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("an abbreviation member pulls in the whole abbreviation")
+    );
 }
 
 /// What a tool does to state, read against the MCP ToolAnnotations

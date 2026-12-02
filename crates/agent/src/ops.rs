@@ -78,5 +78,6 @@ pub mod render;
 pub mod result;
 pub mod schema;
 pub mod session;
+mod set;
 pub mod store;
 pub mod wire;

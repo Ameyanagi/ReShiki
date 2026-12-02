@@ -20,11 +20,12 @@ use std::{
 const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
 
 /// The JSON keys a summary may hold numbers under, besides `counts`.
-const NUMERIC_KEYS: [&str; 10] = [
+const NUMERIC_KEYS: [&str; 11] = [
     "x",
     "y",
     "charge",
     "isotope",
+    "map_num",
     "explicit_h",
     "radical_electrons",
     "order",
@@ -265,7 +266,8 @@ fn ids_over_the_budget_are_refused_at_decode_time() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_whole_drawing_is_summarized_with_string_ids() {
-    let (doc, ids) = everything();
+    let (mut doc, ids) = everything();
+    doc.atom_mut(ids.oxide).unwrap().map_num = 19;
     let (host, handle) = hosting(doc.clone(), Budgets::default());
     let summary = inspect_ok(&host, &handle, Value::Null).await;
     assert_eq!(summary["document"], handle.as_str());
@@ -298,6 +300,7 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
     assert_eq!(atom(ids.variable)["variable"], "R");
     assert_eq!(atom(ids.metal)["variable"], Value::Null);
     let oxide = atom(ids.oxide);
+    assert_eq!(oxide["map_num"], 19);
     assert_eq!(
         (
             &oxide["charge"],
@@ -310,7 +313,7 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
     );
     assert_eq!(
         summary["bonds"][2],
-        json!({"a": ids.ring[2].to_string(), "b": ids.ring[0].to_string(), "order": 1, "display": "wedge", "stereo": null})
+        json!({"a": ids.ring[2].to_string(), "b": ids.ring[0].to_string(), "order": 1, "display": "wedge", "stereo": null, "stereo_atoms": []})
     );
     assert_eq!(
         summary["annotations"],

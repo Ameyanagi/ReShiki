@@ -12,7 +12,7 @@ use super::{
     exec::Context,
     policy::Effect,
     result::ToolResult,
-    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req},
+    store::{Applied, Documents, IdempotencyKey, Receipt, Req},
     wire::{
         DocHandle, ObjectId, Principal, Revision, described, handle_schema, nullable,
         object_id_schema, revision_schema, warnings,
@@ -21,7 +21,6 @@ use super::{
 use crate::{
     envelope::Versions,
     tool_spec::{Hints, ToolSpec},
-    transaction,
 };
 use reshiki_io::nmr::{self, LabelFormat, MAX_DECIMALS};
 use serde::{Deserialize, Serialize};
@@ -208,20 +207,12 @@ fn edit(
         )
     });
     if labelled != *snapshot.doc {
-        return apply::replace(store, req, &snapshot, labelled, key, &versions, receipt);
+        return apply::replace(store, req, &snapshot, labelled, key, &versions, |_| receipt);
     }
     // Nothing to write: commit the snapshot as it is, without reconciliation,
     // which could normalize a drawing this call leaves alone. History
     // records nothing, and a key is bound as for any other commit.
-    let mut doc = labelled;
-    let reconciled = transaction::replace(&mut doc, (*snapshot.doc).clone());
-    Ok(Prepared::Commit(Change {
-        base: snapshot.revision,
-        edit: Edit::Replace { doc, reconciled },
-        key,
-        labels: None,
-        receipt,
-    }))
+    Ok(apply::unchanged(&snapshot, labelled, key, receipt))
 }
 
 /// Writes the rows' labels onto a session document, at `base_revision` and
