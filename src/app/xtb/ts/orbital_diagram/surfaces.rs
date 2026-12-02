@@ -1,7 +1,9 @@
 //! The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 //! Each frame shows the nearest computed sample's phase-aligned orbital; meshes are
 //! built lazily, one at a time, off the UI thread.
-use super::{Action, Plot, send};
+use super::Plot;
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Action, send};
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::{App, Message};
 use iced::Task;
@@ -314,6 +316,7 @@ impl App {
         }
         self.tab.xtb.path_surfaces.coarse = coarse;
         let samples = [0, plot.ts, plot.samples() - 1];
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut tasks = vec![];
         #[cfg(not(target_arch = "wasm32"))]
         if frame_changed && !playing {
