@@ -77,6 +77,147 @@ fn model_dialog() -> App {
 }
 
 #[test]
+fn metal_basis_row_follows_the_exported_molecule() {
+    let (mut app, atoms) = ethanol();
+    let doc = &mut app.tab.doc;
+    let pd = doc.add_atom("Pd", Point::new(50., 30.));
+    let ru = doc.add_atom("Ru", Point::new(72., 30.));
+    doc.add_bond(atoms[0], pd, 1, "plain");
+    doc.add_bond(pd, ru, 1, "plain");
+    doc.add_atom("Pt", Point::new(250., 80.));
+    send(&mut app, Action::Open);
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(app.qc_metal_elements(dialog, &Model::Missing), vec![46, 44]);
+    assert!(app.metal_basis_field(dialog, &Model::Missing).is_some());
+    send(&mut app, Action::Program(Program::Gamess));
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert!(app.metal_basis_field(dialog, &Model::Missing).is_some());
+    assert_eq!(
+        dialog.metal_basis_note(),
+        Some("GAMESS: no heavy-atom ECPs here")
+    );
+    send(&mut app, Action::Program(Program::Xyz));
+    assert!(
+        app.metal_basis_field(app.qc_export.as_ref().unwrap(), &Model::Missing)
+            .is_none()
+    );
+
+    let mut app = model_dialog();
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert!(app.metal_basis_field(dialog, &Model::Missing).is_none());
+    let unchanged = preview(&app).unwrap();
+    send(&mut app, select_metal_basis_preset("SDD"));
+    assert_eq!(preview(&app).unwrap(), unchanged);
+}
+
+#[test]
+fn an_iodine_only_molecule_has_a_heavy_atom_basis_row() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let iodine = app.tab.doc.add_atom("I", Point::default());
+    app.tab.selected = vec![iodine];
+    send(&mut app, Action::Open);
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(app.qc_metal_elements(dialog, &Model::Missing), [53]);
+    assert!(app.metal_basis_field(dialog, &Model::Missing).is_some());
+}
+
+#[test]
+fn switching_programs_replaces_unsupported_heavy_atom_presets() {
+    let mut app = model_dialog();
+    assert_eq!(
+        GAUSSIAN_METAL_BASIS_PRESETS,
+        [SAME_AS_MAIN, "SDD", "LANL2DZ", "def2-TZVP"]
+    );
+    assert_eq!(
+        ORCA_METAL_BASIS_PRESETS,
+        [SAME_AS_MAIN, "LANL2DZ", "def2-TZVP", "LANL2TZ(f)"]
+    );
+
+    send(&mut app, select_metal_basis_preset("SDD"));
+    send(&mut app, Action::Program(Program::Orca));
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(dialog.metal_basis, "def2-TZVP");
+    assert_eq!(
+        dialog.metal_basis_substitution,
+        Some("ORCA: no SDD; using def2-TZVP.")
+    );
+
+    send(&mut app, select_metal_basis_preset("LANL2TZ(f)"));
+    assert_eq!(
+        app.qc_export.as_ref().unwrap().metal_basis_substitution,
+        None
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(dialog.metal_basis, "def2-TZVP");
+    assert_eq!(
+        dialog.metal_basis_substitution,
+        Some("Gaussian: no LANL2TZ(f); using def2-TZVP.")
+    );
+
+    send(
+        &mut app,
+        Action::Field(Field::MetalBasis, "UGBS / none".into()),
+    );
+    send(&mut app, Action::Program(Program::Orca));
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(dialog.metal_basis, "UGBS / none");
+    assert_eq!(dialog.metal_basis_substitution, None);
+}
+
+#[test]
+fn dialog_suggests_an_override_when_the_main_basis_lacks_a_heavy_atom() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Field(Field::Basis, "6-31G(d)".into()));
+    let dialog = app.qc_export.as_ref().unwrap();
+    let sources = app.qc_sources(dialog);
+    let (_, source) = dialog.selected_source(&sources).unwrap();
+    let Model::Ready { mut frame, stale } = app.qc_model(dialog, Some(source)) else {
+        panic!("expected a frame");
+    };
+    frame.numbers[0] = 46;
+    let model = Model::Ready { frame, stale };
+    let output = App::qc_output_for(dialog, source, model, app.appearance.energy_unit).unwrap();
+    assert!(
+        output
+            .warnings
+            .contains(&"6-31G(d) has no Pd. Pick a heavy-atom basis.".into())
+    );
+}
+
+#[test]
+fn metal_basis_preview_uses_the_selected_frame_and_electronic_state() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Field(Field::Method, "B3LYP".into()));
+    send(&mut app, Action::Field(Field::Basis, "6-31G(d)".into()));
+    send(&mut app, Action::Field(Field::Charge, "1".into()));
+    send(&mut app, Action::Field(Field::Multiplicity, "2".into()));
+    send(&mut app, select_metal_basis_preset("SDD"));
+    let dialog = app.qc_export.as_ref().unwrap();
+    let sources = app.qc_sources(dialog);
+    let (_, source) = dialog.selected_source(&sources).unwrap();
+    let Model::Ready { mut frame, stale } = app.qc_model(dialog, Some(source)) else {
+        panic!("expected a frame");
+    };
+    frame.numbers[0] = 46;
+    let model = Model::Ready { frame, stale };
+    assert_eq!(app.qc_metal_elements(dialog, &model), vec![46]);
+    let output = App::qc_output_for(dialog, source, model, app.appearance.energy_unit).unwrap();
+    assert!(output.main.text.contains("#p UB3LYP/GenECP SP\n"));
+    assert!(output.main.text.contains("\n\n1 2\n"));
+    assert!(
+        output
+            .main
+            .text
+            .ends_with("\n\nC H O 0\n6-31G(d)\n****\nPd 0\nSDD\n****\n\nPd 0\nSDD\n\n")
+    );
+    drop(sources);
+    send(&mut app, select_metal_basis_preset(SAME_AS_MAIN));
+    assert!(app.qc_export.as_ref().unwrap().metal_basis.is_empty());
+}
+
+#[test]
 fn method_presets_use_each_writers_spelling() {
     let mut app = model_dialog();
     let cases = [
@@ -871,6 +1012,10 @@ fn user_templates_are_saved_replaced_and_deleted() {
     );
 
     send(&mut app, Action::Field(Field::Basis, "def2-TZVP".into()));
+    send(
+        &mut app,
+        Action::Field(Field::MetalBasis, "MyBasis / MyECP".into()),
+    );
     send(&mut app, Action::Solvation(Solvation::Smd(Solvent::Dmf)));
     send(&mut app, Action::NameTemplate);
     send(&mut app, Action::TemplateName("PBE0".into()));
@@ -878,6 +1023,7 @@ fn user_templates_are_saved_replaced_and_deleted() {
     assert_eq!(app.appearance.input_templates.len(), 1);
     assert_eq!(app.appearance.input_templates[0].basis, "def2-TZVP");
     let saved = &app.appearance.input_templates[0];
+    assert_eq!(saved.metal_basis, "MyBasis / MyECP");
     let serialized = serde_json::to_string(saved).unwrap();
     let loaded: Template = serde_json::from_str(&serialized).unwrap();
     assert_eq!(&loaded, saved);
@@ -891,6 +1037,7 @@ fn user_templates_are_saved_replaced_and_deleted() {
     let dialog = app.qc_export.as_ref().unwrap();
     assert_eq!(dialog.method, "PBE0");
     assert_eq!(dialog.basis, "def2-TZVP");
+    assert_eq!(dialog.metal_basis, "MyBasis / MyECP");
     assert_eq!(dialog.solvation, Solvation::Smd(Solvent::Dmf));
 
     send(&mut app, Action::DeleteTemplate);
@@ -899,6 +1046,18 @@ fn user_templates_are_saved_replaced_and_deleted() {
         app.qc_export.as_ref().unwrap().template.name,
         "B3LYP-D3BJ/def2-SVP opt+freq"
     );
+}
+
+#[test]
+fn an_older_template_resets_the_metal_basis_to_same_as_main() {
+    let mut app = model_dialog();
+    send(&mut app, select_metal_basis_preset("SDD"));
+    let legacy = r#"{"name":"Old","method":"B3LYP","basis":"6-31G(d)","job":"single-point","cores":4,"memory_gb":8}"#;
+    let legacy: Template = serde_json::from_str(legacy).unwrap();
+    assert!(legacy.metal_basis.is_empty());
+    send(&mut app, Action::Template(Choice(legacy)));
+    assert!(app.qc_export.as_ref().unwrap().metal_basis.is_empty());
+    assert!(preview(&app).unwrap().contains("B3LYP/6-31G(d)"));
 }
 
 #[test]

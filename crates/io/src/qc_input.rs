@@ -10,6 +10,7 @@ use crate::qcdata::{CalcResult, Frame};
 mod gamess;
 mod gaussian;
 mod hess;
+mod metal_basis;
 mod orca;
 mod sdf;
 mod solvation;
@@ -19,6 +20,7 @@ mod xyz;
 mod tests;
 
 pub use hess::{read_orca_hess, write_orca_hess};
+pub use metal_basis::{GAMESS_METAL_BASIS_NOTE, SAME_AS_MAIN, metal_elements};
 pub use sdf::{SdfEntry, write_sdf};
 pub use solvation::{Solvation, Solvent};
 pub use xyz::{parse_xyz, write_irc_xyz, write_xyz_trajectory, write_xyz_trajectory_with_comments};
@@ -151,6 +153,8 @@ pub struct Template {
     pub name: String,
     pub method: String,
     pub basis: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub metal_basis: String,
     pub job: Job,
     pub cores: u32,
     pub memory_gb: u32,
@@ -190,6 +194,7 @@ pub fn builtin_templates() -> [Template; 3] {
         name: name.into(),
         method: method.into(),
         basis: basis.into(),
+        metal_basis: String::new(),
         job,
         cores: 8,
         memory_gb: 16,
@@ -222,6 +227,8 @@ pub struct Settings {
     pub job: Job,
     pub method: String,
     pub basis: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub metal_basis: String,
     pub charge: i32,
     pub multiplicity: u32,
     pub cores: u32,
@@ -247,6 +254,7 @@ impl Settings {
             job: t.job,
             method: t.method.clone(),
             basis: t.basis.clone(),
+            metal_basis: t.metal_basis.clone(),
             charge,
             multiplicity,
             cores: t.cores,
@@ -437,6 +445,13 @@ pub fn write(
             "{method_name} brings its own basis; the Basis field is ignored."
         ));
     }
+    if program != Program::Gamess
+        && !method.builtin_basis
+        && !metal_basis::has_selection(&settings.metal_basis)
+        && let Some(warning) = metal_basis::main_basis_warning(settings, &frame.numbers)
+    {
+        warnings.push(warning);
+    }
     let header = job
         .is_transition_state()
         .then(|| ts_header(geometry.result, generator));
@@ -454,7 +469,7 @@ pub fn write(
                 &title,
                 stem,
                 header.as_deref(),
-            )
+            )?
         }
         Program::Orca => {
             if !method.builtin_basis
@@ -488,6 +503,15 @@ pub fn write(
             text
         }
         Program::Gamess => {
+            if metal_basis::has_selection(&settings.metal_basis)
+                && frame
+                    .numbers
+                    .iter()
+                    .copied()
+                    .any(metal_basis::is_metal_basis_element)
+            {
+                warnings.push(GAMESS_METAL_BASIS_NOTE.into());
+            }
             if let Solvation::Smd(solvent) = solvation
                 && solvation != settings.solvation
             {
@@ -519,6 +543,11 @@ pub fn write(
         }
         Program::Xyz => xyz::frame(frame, &title),
     };
+    if !method.builtin_basis
+        && let Some(warning) = metal_basis::relativistic_basis_warning(settings, &frame.numbers)
+    {
+        warnings.push(warning);
+    }
     Ok(Output {
         main: File { name, text },
         companions,
