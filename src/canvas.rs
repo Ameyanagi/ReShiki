@@ -66,6 +66,8 @@ pub(crate) mod label_click_tests;
 #[cfg(test)]
 mod performance;
 #[cfg(test)]
+pub(crate) use performance::placed_figure_releases;
+#[cfg(test)]
 mod render_parity_tests;
 #[cfg(test)]
 pub(crate) mod rotation_gesture_tests;
@@ -545,7 +547,10 @@ impl State {
         let scene = self.scene.get_mut();
         scene.release_copy();
         let gesture = self.gesture.take();
-        if matches!(gesture, Some(Gesture::Move { .. })) {
+        if matches!(
+            gesture,
+            Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+        ) {
             scene.release_move();
         }
         self.bond_text_hover = None;

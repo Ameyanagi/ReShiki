@@ -588,3 +588,55 @@ fn symbol_placements_repeat_until_escape_and_undo_individually() {
     let _ = app.update(crate::app::Message::Escape);
     assert_eq!(app.tool, Tool::Select);
 }
+
+#[test]
+fn placed_figures_release_one_constrained_move_and_undo() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let profile = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.energy_profile.as_deref())
+        .find(|p| p.linked)
+        .unwrap();
+    let steps = crate::app::xtb::ts::profile::source_reactions(&doc, profile)
+        .expect("current scheme links");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(profile.source, Some(steps[0].arrow));
+    assert_eq!(profile.steps[1].source, Some(steps[1].arrow));
+    let mo = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.mo.as_deref())
+        .find(|m| m.linked)
+        .unwrap();
+    assert!(reshiki::models3d::model_of(&doc, mo.molecule.unwrap()).is_some());
+    for edit in crate::canvas::placed_figure_releases(&doc) {
+        let mut expected = doc.clone();
+        match &edit {
+            Edit::Move(ids, dx, dy) => {
+                assert_eq!((*dx, *dy), (24., 0.));
+                expected.translate(ids, *dx, *dy);
+            }
+            Edit::MoveModelView(id, delta) => {
+                assert_eq!(*delta, Point::new(24., 0.));
+                reshiki::models3d::translate(&mut expected, &[*id], *delta);
+            }
+            _ => panic!("expected a figure move"),
+        }
+        // The first commit of a legacy conformer also records its generated geometry.
+        let _ = reshiki::transaction::reconcile(&mut expected, doc.clone()).unwrap();
+        let mut app = app();
+        app.tab.doc = doc.clone();
+        app.tool = Tool::Select;
+        app.edit(edit);
+        assert!(!app.error, "{}", app.status);
+        assert!(app.tab.doc == expected);
+        assert_eq!(app.tab.history.undo_frames().len(), 1);
+        app.step_history(false);
+        assert!(app.tab.doc == doc);
+        assert!(!app.tab.history.can_undo());
+    }
+}

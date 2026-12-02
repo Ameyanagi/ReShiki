@@ -84,7 +84,7 @@ pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String 
     )
 }
 
-pub(in crate::app) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
+pub(crate) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
     source_reactions(doc, profile).is_some()
 }
 

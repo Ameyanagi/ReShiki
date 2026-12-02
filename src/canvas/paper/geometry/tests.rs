@@ -75,8 +75,8 @@ async fn mixed_scene_retains_vectors_around_live_tiles_in_paint_order() {
                         cache.draw(
                             &mut frame,
                             (markers.clone(), scene.clone()),
-                            camera,
-                            bounds,
+                            (camera, bounds),
+                            None,
                             &[],
                             false,
                         );

@@ -128,6 +128,7 @@ impl MoleculeCanvas<'_> {
                 .world(Point::new(p.x - bounds.x, p.y - bounds.y), bounds);
             if start.distance(end) >= self.camera.world_len(pick::CLICK_SLOP_PX) {
                 let delta = models3d::model_move_delta(*start, end, state.modifiers.shift());
+                draft.move_delta = Some(delta);
                 let doc = preview.to_mut();
                 reshiki::models3d::translate(doc, &[*id], delta);
                 if let Some(model) = reshiki::models3d::model_of(doc, *id) {

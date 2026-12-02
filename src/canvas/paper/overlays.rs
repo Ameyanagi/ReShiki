@@ -1320,6 +1320,7 @@ impl MoleculeCanvas<'_> {
             document: preview,
             ids: selected,
             translation: cached,
+            figure_camera,
             ink: rotation_ink,
         } = selection;
         if let Some(target) = self.graphics.table_cell
@@ -1376,6 +1377,12 @@ impl MoleculeCanvas<'_> {
             return;
         }
         if self.tool.selects() && self.optimizer.is_none() {
+            if let Some(camera) = figure_camera
+                && let Some(geometry) = &state.scene.borrow().moved_geometry
+            {
+                geometry.draw_outline(frame, camera);
+                return;
+            }
             if let Some(id) = self.active_model_view(state) {
                 if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
                 {

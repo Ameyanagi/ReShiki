@@ -2,6 +2,61 @@
 use super::{Document, Primitive, Resolve, SceneGraphics, primitives_with_tables};
 use std::{ops::Range, rc::Rc};
 
+/// An independent canvas drag. Orbital pictures must be laid out against the
+/// original document, even when only their plot moves.
+#[derive(Clone, PartialEq)]
+pub enum FigureTarget<'a> {
+    Artwork(std::borrow::Cow<'a, [u64]>),
+    ModelView(u64),
+}
+
+impl FigureTarget<'_> {
+    pub fn into_owned(self) -> FigureTarget<'static> {
+        match self {
+            Self::Artwork(ids) => FigureTarget::Artwork(ids.into_owned().into()),
+            Self::ModelView(id) => FigureTarget::ModelView(id),
+        }
+    }
+
+    /// Split the ordinary scene at its paint sites, preserving order and source
+    /// context within both bands. The canvas proves that they remain disjoint.
+    pub fn layers(&self, raw: &Document) -> Option<(Vec<Primitive>, Vec<Primitive>)> {
+        let moving = std::cell::RefCell::default();
+        let range = std::cell::Cell::default();
+        let options = match self {
+            Self::Artwork(ids) => SceneGraphics {
+                figure: Some((ids, &moving)),
+                ..Default::default()
+            },
+            Self::ModelView(id) => {
+                let mut shown = raw
+                    .models
+                    .iter()
+                    .filter(|m| m.display != crate::models3d::Display::TwoD);
+                let model = shown.next()?;
+                if shown.next().is_some()
+                    || model.display != crate::models3d::Display::Both
+                    || !model.contains(*id)
+                {
+                    return None;
+                }
+                SceneGraphics {
+                    model_range: Some(&range),
+                    ..Default::default()
+                }
+            }
+        };
+        let flat = crate::models3d::drawn(raw);
+        let paint = crate::rear_opacity::Paint::new(&flat);
+        let mut rest =
+            primitives_with_tables(raw, raw, &flat, &paint, options, Resolve::Scene, false);
+        let (start, end) = range.get();
+        let mut moving = moving.into_inner();
+        moving.extend(rest.drain(start..end));
+        (!moving.is_empty()).then_some((rest, moving))
+    }
+}
+
 /// The exact paint bands before and after the 3D models. Coordinate-only
 /// updates replace the model band without laying out the unchanged drawing.
 /// Tables, crystals and molecular diagrams keep the complete scene path: their

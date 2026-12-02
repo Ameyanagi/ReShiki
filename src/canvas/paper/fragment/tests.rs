@@ -147,3 +147,160 @@ fn retained_bounds_follow_translucent_foreground_edits_and_undo() {
     );
     assert!(Rc::ptr_eq(&restored, &moved(&doc, 201.).unwrap().remainder));
 }
+
+#[test]
+fn free_figure_plan_requires_rigid_disjoint_ink() {
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let mo = doc.graphics.iter().position(|g| g.mo.is_some()).unwrap();
+    let ids = [doc.graphics[mo].id];
+    let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let delta = World::new(42., 8.);
+    let mut preview = doc.clone();
+    preview.translate(&ids, delta.x, delta.y);
+    assert!(plan.at(&target, &doc, &preview, camera, delta).is_some());
+    preview.annotations[0].position.x += 1.;
+    assert!(plan.at(&target, &doc, &preview, camera, delta).is_none());
+    let mut overlapping = doc.clone();
+    let delta = World::new(-740., 100.);
+    overlapping.translate(&ids, delta.x, delta.y);
+    assert!(
+        plan.at(&target, &doc, &overlapping, camera, delta)
+            .is_none()
+    );
+
+    let members = &doc.groups[0].members;
+    assert!(free_artwork(&doc, members));
+    assert!(!free_artwork(&doc, &members[..members.len() - 1]));
+    doc.page_layout = Some(Default::default());
+    assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+}
+
+#[test]
+fn linked_plots_keep_their_sources_and_reject_external_geometry() {
+    use reshiki::leaders::{Leader, Target};
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    let plots = doc
+        .graphics
+        .iter()
+        .filter_map(|g| {
+            let source =
+                g.mo.as_ref()
+                    .filter(|p| p.linked)
+                    .and_then(|p| p.molecule)
+                    .or_else(|| {
+                        g.energy_profile
+                            .as_ref()
+                            .filter(|p| p.linked)
+                            .and_then(|p| p.source)
+                    })?;
+            Some((g.id, source))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(plots.len(), 2);
+    for (id, source) in plots {
+        let selection = [id];
+        let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
+        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let delta = World::new(24., 8.);
+        let mut moved = doc.clone();
+        moved.translate(&selection, delta.x, delta.y);
+        assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
+        moved.translate(&[source], delta.x, delta.y);
+        assert!(plan.at(&target, &doc, &moved, camera, delta).is_none());
+        assert!(!free_artwork(&doc, &[id, source]));
+        let mut connected = doc.clone();
+        let anchor = doc
+            .atom(source)
+            .unwrap_or_else(|| doc.atom(doc.reactions[0].reactants[0].atoms[0]).unwrap());
+        let mut leader = Graphic::dragged(
+            doc.next_id(),
+            reshiki::graphics::GraphicKind::Line,
+            doc.graphics.iter().find(|g| g.id == id).unwrap().origin,
+            anchor.position,
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        leader.leader = Some(Leader {
+            start: Some(Target::Object { id }),
+            end: Some(Target::Atom { atom: anchor.id }),
+        });
+        connected.graphics.push(leader);
+        reshiki::leaders::reconcile(&mut connected);
+        let mut shifted = connected.clone();
+        shifted.translate(&selection, delta.x, delta.y);
+        reshiki::leaders::reconcile(&mut shifted);
+        assert_ne!(
+            connected.graphics.last(),
+            shifted.graphics.last(),
+            "leader endpoint follows the moving plot"
+        );
+        assert!(FigurePlan::new(&connected, &target, camera, bounds).is_none());
+    }
+    let reactant = &doc.reactions[0].reactants[0].atoms;
+    let mut inferred = doc.clone();
+    inferred.reactions.clear();
+    assert!(ScenePart::remainder(&inferred, reactant, || unreachable!()).is_none());
+    let mut source = doc.models[0].linked_atoms.clone();
+    source.sort_unstable();
+    assert!(ScenePart::remainder(&doc, &source, || unreachable!()).is_none());
+}
+
+#[test]
+fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
+    use reshiki::graphics::mo_diagram::LAYOUTS;
+    use reshiki::scene::SCENE_BUILDS;
+    let mut base = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    base.models.clear();
+    let anchor = World::new(2000., 600.);
+    base.add_atom("C", anchor);
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    for source in [None, Some(base.next_id())] {
+        let mut doc = base.clone();
+        let graphic = doc
+            .graphics
+            .iter_mut()
+            .find(|g| g.energy_profile.as_deref().is_some_and(|p| p.linked))
+            .unwrap();
+        let id = graphic.id;
+        let step = &mut graphic.energy_profile.as_mut().unwrap().steps[1];
+        // A legacy key with no matching chemistry, or a dangling arrow ID.
+        step.source = source;
+        step.source_key = Some("0".repeat(64));
+        let target = FigureTarget::Artwork(Cow::Owned(vec![id]));
+        assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+
+        let mut cache = SceneCache::default();
+        let mut ring = |size| {
+            let (preview, _) =
+                reshiki::editing::ring_placement(&doc, anchor, size, false, 10., None).unwrap();
+            SCENE_BUILDS.set(0);
+            LAYOUTS.set(0);
+            Fragment::new(&mut cache, &doc, &preview, camera, None).expect("attached ring splits")
+        };
+        let first = ring(5);
+        assert!(
+            LAYOUTS.get() > 0,
+            "the remainder initially paints the plots"
+        );
+        let next = ring(6);
+        assert!(Rc::ptr_eq(&first.remainder, &next.remainder));
+        assert_eq!(SCENE_BUILDS.get(), 1, "only the edited molecule is built");
+        assert_eq!(LAYOUTS.get(), 0, "the stationary plots stay cached");
+    }
+}
