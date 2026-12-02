@@ -321,8 +321,8 @@ fn arrows_through_undrawn_atoms_are_skipped_and_named() {
     assert_eq!(
         app.status,
         "Placed 1 candidate arrow from the orbital tracks · 2 skipped · ⌘Z undoes\n\
-         π C5=C6 → π C4=C5: C6 is not drawn\n\
-         π C1=C2 → σ C1–C6: C6 is not drawn"
+         π C5=C#6 → π C4=C5: C#6 is not drawn\n\
+         π C1=C2 → σ C1–C#6: C#6 is not drawn"
     );
     let sorted = |a: u64, b: u64| vec![a.min(b), a.max(b)];
     assert_eq!(arrows(&app), [(sorted(o3, c4), sorted(c2, o3))]);
@@ -888,8 +888,8 @@ fn labels_use_the_drawn_reactant_numbers_when_atom_ids_differ_from_the_map() {
     app.changed(before);
     let d = &*CLAISEN;
     let names = app.xtb_ibo_names(&result);
-    let shown: Vec<_> = names[..7].iter().map(|(s, n)| format!("{s}{n}")).collect();
-    assert_eq!(shown, ["C6", "C5", "O4", "C3", "C2", "C1", "H7"]);
+    let shown: Vec<_> = names[..7].iter().map(Name::to_string).collect();
+    assert_eq!(shown, ["C6", "C5", "O4", "C3", "C2", "C1", "H#7"]);
     assert_eq!(label(&d.ibos[0], &names), "π C1=C2 → π C2=C3 · 0.99 e");
     assert_eq!(label(&d.ibos[1], &names), "π C5=C6 → σ C1–C6 · 0.95 e");
     assert_eq!(label(&d.ibos[2], &names), "σ C3–O4 → π O4=C5 · 0.81 e");
@@ -901,6 +901,8 @@ fn labels_use_the_drawn_reactant_numbers_when_atom_ids_differ_from_the_map() {
     // Skipped arrows use the same names.
     let attachment = app.tab.doc.science.results[0].attachment;
     let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    // Unlink path atom 6 as an edit would, so the cached names refresh.
+    let before = app.tab.doc.clone();
     let link = app
         .tab
         .doc
@@ -910,9 +912,10 @@ fn labels_use_the_drawn_reactant_numbers_when_atom_ids_differ_from_the_map() {
         .find(|l| l.id == attachment)
         .unwrap();
     link.atoms[5] = None;
+    app.changed(before);
     app.xtb_place_curly_arrows(&result, attachment, &plot);
     assert!(
-        app.status.ends_with("π C5=C6 → σ C1–C6: C1 is not drawn"),
+        app.status.ends_with("π C5=C6 → σ C6–C#6: C#6 is not drawn"),
         "{}",
         app.status
     );
@@ -966,13 +969,13 @@ fn a_light_save_selection_keeps_the_endpoint_preview() {
 }
 
 #[test]
-fn partly_mapped_drawings_never_give_two_atoms_one_name() {
+fn atoms_without_a_drawn_map_number_carry_a_marked_calculation_index() {
     let (mut app, result) = claisen_app();
     let drawn = drawn(&app);
     let names = |app: &App| -> Vec<String> {
         app.xtb_ibo_names(&result)
             .iter()
-            .map(|(s, n)| format!("{s}{n}"))
+            .map(Name::to_string)
             .collect()
     };
     let renumber = |app: &mut App, numbers: [u32; 6]| {
@@ -982,16 +985,56 @@ fn partly_mapped_drawings_never_give_two_atoms_one_name() {
         }
         app.changed(before);
     };
-    // Path atom 1 is mapped 2; the rest are unmapped. Unmapped atoms are
-    // numbered after the largest map number, never onto it.
-    renumber(&mut app, [2, 0, 0, 0, 0, 0]);
+    // Implicit hydrogens are not drawn. A drawn H₂ elsewhere carries map
+    // numbers 7 and 8; the path's hydrogens must not read as those atoms.
+    let before = app.tab.doc.clone();
+    let h2 = super::super::super::card::tests::molecule(
+        &mut app.tab.doc,
+        &[("H", 7), ("H", 8)],
+        &[(7, 8, 1)],
+    );
+    assert_eq!(h2.len(), 2);
+    app.changed(before);
     let all = names(&app);
-    assert_eq!(&all[..3], ["C2", "C3", "O4"]);
-    let unique: std::collections::HashSet<_> = all.iter().collect();
-    assert_eq!(unique.len(), all.len(), "{all:?}");
-    // A repeated map number cannot name atoms: every atom keeps its path number.
+    assert_eq!(&all[5..8], ["C6", "H#7", "H#8"]);
+    assert!(all.iter().all(|n| n != "H7" && n != "H8"), "{all:?}");
+    // The index is stable when the largest map number changes.
+    renumber(&mut app, [20, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        &names(&app)[..7],
+        ["C20", "C2", "O3", "C4", "C5", "C6", "H#7"]
+    );
+    // Cleared reactant maps (a stale path): every atom is marked, while the
+    // product still carries C1…C6.
+    renumber(&mut app, [0; 6]);
+    assert_eq!(&names(&app)[..3], ["C#1", "C#2", "O#3"]);
+    assert_eq!(
+        label(&CLAISEN.ibos[1], &app.xtb_ibo_names(&result)),
+        "π C#1=C#2 → σ C#1–C#6 · 0.95 e"
+    );
+    // Partly mapped: no two atoms share a name.
+    renumber(&mut app, [2, 0, 0, 0, 0, 0]);
+    assert_eq!(&names(&app)[..3], ["C2", "C#2", "O#3"]);
+    // A repeated map number names nothing: every atom is marked.
     renumber(&mut app, [1, 1, 3, 4, 5, 6]);
-    assert_eq!(&names(&app)[..3], ["C1", "C2", "O3"]);
+    assert_eq!(&names(&app)[..3], ["C#1", "C#2", "O#3"]);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_marked_index_is_explained_only_when_a_row_shows_one() {
+    let caption = "#n = atom n of the calculation (not drawn)";
+    let (mut app, result) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    let texts = panel_texts(&app, &result).await;
+    assert!(!texts.iter().any(|t| t == caption), "{texts:?}");
+    let before = app.tab.doc.clone();
+    for id in drawn(&app) {
+        app.tab.doc.atom_mut(id).unwrap().map_num = 0;
+    }
+    app.changed(before);
+    let texts = panel_texts(&app, &result).await;
+    assert!(texts.iter().any(|t| t == caption), "{texts:?}");
 }
 
 #[test]
@@ -1014,7 +1057,12 @@ fn a_change_of_character_shows_even_when_both_ends_read_alike() {
         },
     ];
     // Atoms 2 and 3 share a name only in this contrived table.
-    let names = [("C", 1), ("C", 2), ("C", 2)];
+    let name = |number| Name {
+        symbol: "C",
+        number,
+        drawn: true,
+    };
+    let names = [name(1), name(2), name(2)];
     assert!(label(&track, &names).starts_with("π C1=C2 → π C1=C2"));
 }
 

@@ -26,12 +26,28 @@ const TOP: usize = 5;
 const LISTED_CHANGE: f32 = 0.1;
 const SPARK_HEIGHT: f32 = 16.;
 
-/// Each path atom's element and number as the drawing shows it.
-pub(super) type Names = Arc<[(&'static str, u32)]>;
+/// One path atom's name: its drawn map number, or, marked with "#", its
+/// calculation index when no drawn map number identifies it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Name {
+    pub symbol: &'static str,
+    pub number: u32,
+    pub drawn: bool,
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = if self.drawn { "" } else { "#" };
+        write!(f, "{}{mark}{}", self.symbol, self.number)
+    }
+}
+
+/// Each path atom's name, in path order.
+pub(super) type Names = Arc<[Name]>;
 
 /// A character named with the drawing's atom numbers, in the calculation's format:
 /// "n O3", "σ O3–C4", "π C1=C2", "delocalized π C4–C5–C6".
-fn named(c: &IboCharacter, names: &[(&str, u32)]) -> String {
+fn named(c: &IboCharacter, names: &[Name]) -> String {
     let Some(mut atoms) = c
         .atoms
         .iter()
@@ -40,8 +56,8 @@ fn named(c: &IboCharacter, names: &[(&str, u32)]) -> String {
     else {
         return c.name.clone();
     };
-    atoms.sort_by_key(|&(_, number)| number);
-    let atoms: Vec<_> = atoms.iter().map(|(s, n)| format!("{s}{n}")).collect();
+    atoms.sort_by_key(|n| (!n.drawn, n.number));
+    let atoms: Vec<_> = atoms.iter().map(Name::to_string).collect();
     match c.kind {
         IboKind::LonePair => format!("n {}", atoms.join("")),
         IboKind::Sigma => format!("σ {}", atoms.join("–")),
@@ -52,7 +68,7 @@ fn named(c: &IboCharacter, names: &[(&str, u32)]) -> String {
 }
 
 /// "π C1=C2 → σ C1–C6 · 0.95 e".
-pub(super) fn label(track: &IboTrack, names: &[(&str, u32)]) -> String {
+pub(super) fn label(track: &IboTrack, names: &[Name]) -> String {
     let name = |c: &reshiki::qcdata::walsh::IboChange| named(&c.character, names);
     // The calculation's characters decide whether there is a change, not the names.
     let mut label = match (track.changes.first(), track.changes.last()) {
@@ -233,7 +249,7 @@ impl canvas::Program<Message> for Spark {
 }
 
 /// "Becomes σ C1–C6 at frame 65." with one-based frames, as on the scrubber.
-fn changes_text(track: &IboTrack, names: &[(&str, u32)]) -> Option<String> {
+fn changes_text(track: &IboTrack, names: &[Name]) -> Option<String> {
     let later: Vec<_> = track
         .changes
         .iter()
@@ -246,9 +262,10 @@ fn changes_text(track: &IboTrack, names: &[(&str, u32)]) -> Option<String> {
 impl App {
     /// Each path atom as the review and canvas number it: through the drawn
     /// reactant, as Place curly arrows resolves it, to that atom's map number.
-    /// Atoms without one, such as implicit hydrogens, follow the largest map
-    /// number in path order, so no two atoms share a name. A repeated map number
-    /// leaves every atom its path number. Cached per result and drawing revision.
+    /// Atoms without one, such as implicit hydrogens, carry their calculation
+    /// index marked "#", which cannot be mistaken for a map number elsewhere in
+    /// the drawing. A repeated map number marks every atom. Cached per result
+    /// and drawing revision.
     pub(super) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let cache = &self.tab.xtb.orbital_diagram.names;
@@ -284,7 +301,6 @@ impl App {
             let mut seen = std::collections::HashSet::new();
             mapped.iter().flatten().all(|&number| seen.insert(number))
         };
-        let mut next = mapped.iter().flatten().max().copied().unwrap_or(0);
         let names: Names = numbers
             .iter()
             .zip(&mapped)
@@ -294,15 +310,15 @@ impl App {
                     .get(usize::from(z).wrapping_sub(1))
                     .copied()
                     .unwrap_or("?");
-                let number = match number {
-                    _ if !distinct => i as u32 + 1,
-                    Some(number) => number,
-                    None => {
-                        next += 1;
-                        next
-                    }
+                let (number, drawn) = match number {
+                    Some(number) if distinct => (number, true),
+                    _ => (i as u32 + 1, false),
                 };
-                (symbol, number)
+                Name {
+                    symbol,
+                    number,
+                    drawn,
+                }
             })
             .collect();
         *cache.borrow_mut() = Some((Arc::downgrade(result), revision, names.clone()));
@@ -391,8 +407,22 @@ impl App {
             .ibos
             .first()
             .map_or(LISTED_CHANGE, |t| t.transferred_charge.max(LISTED_CHANGE));
+        // Whether any shown name is a marked calculation index.
+        let mut marked = false;
+        let undrawn = |c: &reshiki::qcdata::walsh::IboChange| {
+            c.character
+                .atoms
+                .iter()
+                .any(|&i| names.get(i).is_some_and(|n| !n.drawn))
+        };
         for (rank, track) in d.ibos.iter().enumerate().take(shown) {
             let selected = view.ibo == Some(rank);
+            marked |= if selected {
+                track.changes.iter().any(undrawn)
+            } else {
+                track.changes.first().is_some_and(undrawn)
+                    || track.changes.last().is_some_and(undrawn)
+            };
             let spark = iced::widget::Canvas::new(Spark {
                 diagram: d.clone(),
                 rank,
@@ -451,6 +481,9 @@ impl App {
                 ));
             }
         }
+        if marked {
+            section = section.push(small("#n = atom n of the calculation (not drawn)".into()));
+        }
         if d.ibos.len() > listed {
             let (label, name) = if view.more {
                 ("Show fewer".to_owned(), "Hide the small changes".to_owned())
@@ -478,7 +511,7 @@ impl App {
 fn picks(
     doc: &Document,
     drawn: &[Option<u64>],
-    names: &[(&str, u32)],
+    names: &[Name],
     from: &IboCharacter,
     to: &IboCharacter,
 ) -> Result<(Pick, Pick), String> {
@@ -493,7 +526,7 @@ fn picks(
                     .flatten()
                     .filter(|&id| doc.atom(id).is_some())
                     .ok_or_else(|| match names.get(i) {
-                        Some((symbol, number)) => format!("{symbol}{number} is not drawn"),
+                        Some(name) => format!("{name} is not drawn"),
                         None => format!("atom {} is not drawn", i + 1),
                     })
             })

@@ -92,7 +92,7 @@ pub(crate) struct View {
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
-    pub(super) names: std::cell::RefCell<NamesCache>,
+    names: std::cell::RefCell<NamesCache>,
 }
 
 type NamesCache = Option<(std::sync::Weak<CalcResult>, (u64, u64), localized::Names)>;
