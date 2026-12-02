@@ -2,6 +2,10 @@
 use super::scheme::PathSource;
 use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
 use crate::app::{App, Message};
+use iced::{
+    Element, Length,
+    widget::{column, row, text},
+};
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{
     EnergyProfile, EnergyProfileGeometry, EnergyProfileModels, EnergyProfileSample,
@@ -19,12 +23,42 @@ use std::sync::Arc;
 pub(crate) enum Edit {
     Models(EnergyProfileModels),
     Unlink,
+    SetZero(usize),
 }
 
 pub(in crate::app) fn edit_message(id: u64, edit: Edit) -> Message {
     Message::Xtb(super::super::Action::Ts(super::Action::EditEnergyProfile(
         id, edit,
     )))
+}
+
+pub(in crate::app) fn zero_controls(
+    figure: &EnergyProfile,
+    prefix: &str,
+    action: impl Fn(usize) -> Message,
+) -> Element<'static, Message> {
+    let label = figure
+        .reference
+        .as_ref()
+        .map_or("First reactants", |r| r.label.as_str());
+    let mut controls = column![text(format!("Energy zero · {label}")).size(11)].spacing(4);
+    for (index, state) in figure.states.iter().enumerate() {
+        let selected = figure.reference.as_ref().and_then(|r| r.state) == Some(index);
+        controls = controls.push(
+            row![
+                text(state.label.clone()).size(11).width(Length::Fill),
+                crate::app::workspace::accessible_command(
+                    format!("{prefix}-zero-{index}"),
+                    format!("Set {} as energy zero", state.label),
+                    "Set as zero",
+                )
+                .padding([2, 6])
+                .on_press_maybe((!selected).then(|| action(index))),
+            ]
+            .spacing(4),
+        );
+    }
+    controls.into()
 }
 
 /// Hash the role chemistry and correspondence in drawing order. Atom
@@ -79,12 +113,23 @@ pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String 
         .filter_map(|(map, atoms)| Some((atoms, products.remove(&map)?)))
         .collect();
     pairs.sort_unstable();
-    let chemistry = if let Some(hydrogen) = super::review::balanced_hydrogen(doc, reaction) {
+    let hydrogen = super::review::balanced_hydrogen(doc, reaction);
+    let chemistry = if let Some(hydrogen) = hydrogen {
         serde_json::to_vec(&(roles, pairs, hydrogen))
     } else {
         serde_json::to_vec(&(roles, pairs))
     };
-    format!("{:x}", Sha256::digest(chemistry.unwrap_or_default()))
+    let mut hash = Sha256::new();
+    hash.update(chemistry.unwrap_or_default());
+    let resting = reactions::resting_states(doc);
+    if !resting.is_empty() {
+        let baselines: Vec<_> = resting
+            .iter()
+            .map(|atoms| reshiki::science::baseline(doc, atoms))
+            .collect();
+        hash.update(serde_json::to_vec(&baselines).unwrap_or_default());
+    }
+    format!("{:x}", hash.finalize())
 }
 
 pub(crate) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
@@ -118,7 +163,7 @@ pub(in crate::app) fn source_reaction_prefix(
     let legacy = profile.steps.iter().all(|step| step.source.is_none());
     let preview = |id, key: &str| {
         let matches = |reaction: &Reaction| source_key(doc, reaction) == key;
-        if profile.steps.len() > 1 {
+        if profile.steps.len() > 1 || profile.reference.is_some() {
             let current = super::scheme::plan::preview(doc, id).ok().filter(matches);
             if current.is_some() || !legacy {
                 return current;
@@ -223,7 +268,10 @@ impl App {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
-        if arrow.is_none() && self.xtb_scheme_selected() && self.xtb_scheme_profile_available() {
+        if self.xtb_scheme_selected()
+            && self.xtb_scheme_profile_available()
+            && arrow.is_none_or(|arrow| self.xtb_referenced_arrow_profile(arrow))
+        {
             self.xtb_place_path_profile(PathSource::Scheme);
             return;
         }
@@ -351,6 +399,11 @@ impl App {
                 );
             }
             Edit::Unlink => profile.unlink(),
+            Edit::SetZero(index) => {
+                if !profile.set_zero(index) {
+                    return;
+                }
+            }
         }
         self.error = false;
         self.changed(before);

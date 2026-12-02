@@ -3000,7 +3000,10 @@ impl App {
                 link,
                 text("3D models").size(11),
                 models,
-                self.profile_animation_controls(figure)
+                self.profile_animation_controls(figure),
+                profile::zero_controls(figure, "placed-energy-profile", |index| {
+                    profile::edit_message(id, profile::Edit::SetZero(index))
+                })
             ]
             .spacing(8)
             .into(),

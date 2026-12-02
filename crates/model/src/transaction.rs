@@ -60,6 +60,7 @@ fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
         marks: _,
         mark_serial: _,
         label_h: _,
+        resting_state: _,
         text_style: _,
         id,
         element,

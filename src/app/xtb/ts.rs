@@ -43,6 +43,7 @@ pub(crate) enum Action {
     PlaceEnergyProfile(Option<u64>),
     EditEnergyProfile(u64, profile::Edit),
     Calculate(u64),
+    MarkRestingState(bool),
     RefineGxtb(u64, Arc<CalcResult>),
     Review(review::Mode, Option<u64>),
     ReviewMap(u64),
@@ -633,7 +634,19 @@ impl App {
                 self.xtb_edit_energy_profile(id, edit);
                 Task::none()
             }
-            Action::Calculate(arrow) => self.xtb_calculate_reaction(arrow),
+            Action::Calculate(arrow) => self
+                .xtb_calculate_referenced_reaction(arrow)
+                .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
+            Action::MarkRestingState(marked) => {
+                if let Some(atoms) =
+                    reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+                {
+                    let before = self.tab.doc.clone();
+                    reshiki::reactions::set_resting_state(&mut self.tab.doc, &atoms, marked);
+                    self.changed(before);
+                }
+                Task::none()
+            }
             Action::RefineGxtb(arrow, source) => self.xtb_refine_gxtb(arrow, &source),
             Action::Review(mode, arrow) => self.xtb_review_open(mode, arrow),
             Action::ReviewMap(arrow) => {

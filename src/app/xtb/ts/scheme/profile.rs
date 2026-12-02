@@ -3,7 +3,7 @@
 use super::plan::preview;
 use super::{
     PathSource,
-    plan::{Level, Plan, Term, sum_energy},
+    plan::{Level, Plan, RestingState, Term, sum_energy},
     run::{Report, StepValue},
 };
 use crate::app::{
@@ -238,6 +238,28 @@ pub(super) fn build(
     if let Some(rotation) = rotation {
         figure.rotation = rotation;
     }
+    let offset = match plan.reference {
+        Some(RestingState::Level(index)) => levels.get(index).map(|(_, energy)| *energy),
+        Some(RestingState::Detached(index)) => {
+            let initial_energy = match ends {
+                Some([start, _]) => start.energy(gibbs),
+                None => sum_energy(initial.terms(), |index| {
+                    super::run::species_energy(report.species(index)?, gibbs)
+                }),
+            };
+            initial_energy
+                .zip(
+                    report
+                        .species(index)
+                        .and_then(|value| super::run::species_energy(value, gibbs)),
+                )
+                .map(|(initial, resting)| (resting - initial) * KCAL_PER_HARTREE)
+        }
+        None => None,
+    };
+    if let Some(offset) = offset {
+        figure.set_reference(offset, "Resting state".into(), None);
+    }
     Some(figure)
 }
 
@@ -419,18 +441,43 @@ impl super::State {
 }
 
 impl App {
-    fn xtb_path_profile_for(&self, source: PathSource, gibbs: bool) -> Option<EnergyProfile> {
+    pub(super) fn xtb_path_profile_for(
+        &self,
+        source: PathSource,
+        gibbs: bool,
+    ) -> Option<EnergyProfile> {
         let state = source.state(&self.tab.xtb)?;
         if !self.xtb_path_current(source) {
             return None;
         }
-        build(
+        let mut profile = build(
             &self.tab.doc,
             &state.plan,
             &state.work.report,
             gibbs,
             self.appearance.energy_unit,
-        )
+        )?;
+        if let Some(index) = state.work.reference_state {
+            profile.set_zero(index);
+        }
+        Some(profile)
+    }
+
+    pub(super) fn xtb_set_path_zero(&mut self, source: PathSource, index: usize) {
+        if source.state(&self.tab.xtb).is_none_or(super::State::busy)
+            || self
+                .xtb_path_profile(source)
+                .is_none_or(|mut profile| !profile.set_zero(index))
+        {
+            return;
+        }
+        let state = match source {
+            PathSource::Single => &mut self.tab.xtb.single_path,
+            PathSource::Scheme => &mut self.tab.xtb.scheme,
+        };
+        if let Some(state) = state {
+            state.work.reference_state = Some(index);
+        }
     }
 
     pub(in crate::app::xtb) fn xtb_path_profile(

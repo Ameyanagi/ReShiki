@@ -416,6 +416,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Edit atom label…",
             "Edit atom map…",
             "—",
+            "Mark as resting state",
             "Show chemical name",
             "Chemical names…",
             "Number compound",

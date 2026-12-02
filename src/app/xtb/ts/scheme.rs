@@ -64,6 +64,7 @@ pub(crate) enum Action {
     Retry(usize),
     Next(u64),
     Place(PathSource),
+    SetZero(PathSource, usize),
     PlaceDiscovered(PathSource),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Event(Box<run::Event>),
@@ -118,7 +119,9 @@ impl State {
         figure: &reshiki::graphics::EnergyProfile,
     ) -> bool {
         figure.linked
-            && (self.plan.arrows.len() > 1 || figure.steps.len() > 1)
+            && (self.plan.arrows.len() > 1
+                || figure.steps.len() > 1
+                || !reshiki::reactions::resting_states(doc).is_empty())
             && figure.source == self.plan.arrows.first().copied()
             && super::profile::source_reactions(doc, figure).is_some_and(|steps| {
                 let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
@@ -295,6 +298,14 @@ impl App {
         self.xtb_path_current(PathSource::Scheme)
     }
 
+    pub(super) fn xtb_referenced_arrow_profile(&self, arrow: u64) -> bool {
+        self.tab
+            .xtb
+            .scheme
+            .as_ref()
+            .is_some_and(|state| state.plan.arrows == [arrow])
+    }
+
     fn xtb_path_current(&self, source: PathSource) -> bool {
         let Some(state) = source.state(&self.tab.xtb) else {
             return false;
@@ -336,7 +347,7 @@ impl App {
         let Some(state) = &self.tab.xtb.scheme else {
             return false;
         };
-        if state.epoch != self.tab.file_epoch || state.plan.arrows.len() < 2 {
+        if state.epoch != self.tab.file_epoch {
             return false;
         }
         let mut selected_arrows = self
@@ -531,24 +542,64 @@ impl App {
     }
 
     fn xtb_open_scheme(&mut self) -> Task<Message> {
+        self.xtb_open_scheme_for(None)
+    }
+
+    pub(super) fn xtb_calculate_referenced_reaction(
+        &mut self,
+        arrow: u64,
+    ) -> Option<Task<Message>> {
+        if reshiki::reactions::resting_states(&self.tab.doc).is_empty() {
+            return None;
+        }
+        if !self.xtb_can_calculate_reaction(arrow) || self.scheme_sheet_visible() {
+            return Some(Task::none());
+        }
+        let task = self.xtb_open_scheme_for(Some(arrow));
+        if self.scheme_sheet_visible() {
+            let choices = &self.tab.xtb.ts_card;
+            if let Some(options) = self
+                .tab
+                .xtb
+                .scheme
+                .as_mut()
+                .and_then(|state| state.options.first_mut())
+            {
+                *options = StepOptions {
+                    reaction_energy: choices.reaction_energy,
+                    barrier: choices.barrier,
+                    free_energy: choices.free_energy,
+                    free_barrier: choices.barrier && choices.free_energy,
+                };
+            }
+            return Some(Task::batch([task, self.xtb_prepare_scheme(None)]));
+        }
+        Some(task)
+    }
+
+    fn xtb_open_scheme_for(&mut self, requested: Option<u64>) -> Task<Message> {
         if self.scheme_sheet_visible() || !self.xtb_can_open_scheme() {
             return Task::none();
         }
         if self.naming_can_edit() {
             self.xtb_refresh_scheme_names();
         }
-        let selected = self
-            .tab
-            .xtb
-            .scheme
-            .as_ref()
-            .filter(|_| self.xtb_scheme_selected());
+        let selected = self.tab.xtb.scheme.as_ref().filter(|state| {
+            requested.map_or_else(
+                || self.xtb_scheme_selected(),
+                |arrow| state.plan.arrows == [arrow],
+            )
+        });
         let current = selected.is_some() && self.xtb_scheme_current();
-        let plan = match selected {
+        let plan = match (selected, requested) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
-            Some(state) if current => Ok(state.plan.clone()),
-            Some(state) if self.selected_energy_profile().is_some() => {
+            (Some(state), _) if current => Ok(state.plan.clone()),
+            (_, Some(arrow)) => Plan::single(&self.tab.doc, arrow),
+            (Some(state), _) if let [arrow] = state.plan.arrows.as_slice() => {
+                Plan::single(&self.tab.doc, *arrow)
+            }
+            (Some(state), _) if self.selected_energy_profile().is_some() => {
                 Plan::read(&self.tab.doc, &state.plan.arrows)
             }
             _ => Plan::read(&self.tab.doc, &self.tab.selected),
@@ -617,6 +668,10 @@ impl App {
         match action {
             Action::Place(source) => {
                 self.xtb_place_path_profile(source);
+                return Task::none();
+            }
+            Action::SetZero(source, index) => {
+                self.xtb_set_path_zero(source, index);
                 return Task::none();
             }
             Action::PlaceDiscovered(source) => {

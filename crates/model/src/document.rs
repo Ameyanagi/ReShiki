@@ -134,6 +134,9 @@ pub struct Atom {
     pub map_origin: MapOrigin,
     #[serde(default)]
     pub label_h: u32,
+    /// A resting-state role on the connected molecule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resting_state: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_style: Option<TextStyle>,
     /// What the atom's molecule is for; the same for all its atoms.
@@ -385,6 +388,8 @@ pub const SCHEME_PROFILE_LINKS: u32 = 44;
 /// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
+/// Explicit energy references for placed profiles.
+pub const PROFILE_REFERENCES: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -449,7 +454,8 @@ pub const MAP_PINS: u32 = 46;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-pub const VERSION: u32 = MAP_PINS;
+/// | 47 | Explicit zero-energy references on reaction profiles. |
+pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -828,13 +834,21 @@ impl Document {
             .graphics
             .iter()
             .filter_map(|g| g.energy_profile.as_ref())
+            .any(|profile| profile.reference.is_some())
+        {
+            PROFILE_REFERENCES
+        } else if self
+            .graphics
+            .iter()
+            .filter_map(|g| g.energy_profile.as_ref())
             .any(|p| {
                 p.steps.iter().any(|s| s.unresolved)
                     || p.steps.iter().zip(p.steps.iter().skip(1)).any(|(a, b)| {
                         let previous = if a.from == 0 { p.source } else { a.source };
                         previous.is_some() && previous == b.source
                     })
-            }) {
+            })
+        {
             ELEMENTARY_PROFILE_STEPS
         } else if self
             .graphics
@@ -971,6 +985,7 @@ impl Document {
             map_num: 0,
             map_origin: Default::default(),
             label_h: 0,
+            resting_state: false,
             text_style: None,
         });
         id

@@ -104,9 +104,9 @@ fn status_line(status: &StepStatus) -> (&str, Tone) {
 fn energy_rows(value: &StepValue, unit: EnergyUnit) -> Vec<(String, String)> {
     [
         ("ΔE", value.energy),
-        ("ΔE‡", value.barrier),
+        ("ΔE‡ from step reactants", value.barrier),
         ("ΔG (298 K)", value.gibbs),
-        ("ΔG‡ (298 K)", value.free_barrier),
+        ("ΔG‡ from step reactants (298 K)", value.free_barrier),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
@@ -132,6 +132,38 @@ fn overall(state: &State, free: bool) -> Option<f64> {
 }
 
 impl App {
+    fn xtb_reference_barriers(&self, source: PathSource, state: &State) -> Vec<String> {
+        if state.plan.reference.is_none() && state.work.reference_state.is_none() {
+            return Vec::new();
+        }
+        [("ΔE‡", false), ("ΔG‡", true)]
+            .into_iter()
+            .filter_map(|(quantity, gibbs)| {
+                let figure = self.xtb_path_profile_for(source, gibbs)?;
+                let reference = figure.reference.as_ref()?;
+                let origin = if reference.state.is_none() {
+                    "the resting state"
+                } else {
+                    &reference.label
+                };
+                let barriers: Vec<_> = figure
+                    .states
+                    .iter()
+                    .filter(|point| point.kind == EnergyProfileStateKind::TransitionState)
+                    .map(|point| {
+                        format!(
+                            "{} {}",
+                            point.label,
+                            self.appearance.energy_unit.format(point.energy_kcal)
+                        )
+                    })
+                    .collect();
+                (!barriers.is_empty())
+                    .then(|| format!("{quantity} from {origin} · {}", barriers.join(" · ")))
+            })
+            .collect()
+    }
+
     pub(in crate::app) fn with_scheme_sheet<'a>(
         &'a self,
         base: Element<'a, Message>,
@@ -303,6 +335,9 @@ impl App {
                 if let Some(error) = global_error(state) {
                     content = content.push(line(error, Tone::Error));
                 }
+                for barrier in self.xtb_reference_barriers(PathSource::Scheme, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
             }
         } else {
             content = content.push(line(
@@ -402,7 +437,7 @@ impl App {
                                         .chain(&step.products)
                                         .any(|term| term.species == index)
                             });
-                    if !used {
+                    if !used && state.plan.detached_reference() != Some(index) {
                         continue;
                     }
                     let status = if progress.species == Some(index) {
@@ -501,6 +536,17 @@ impl App {
             content = content.push(self.xtb_scheme_progress(state, false));
         }
         if let Some(profile) = profile {
+            let controls = (!state.busy()).then(|| {
+                super::super::profile::zero_controls(&profile, "xtb-path", |index| {
+                    send(Action::SetZero(source, index))
+                })
+            });
+            if !state.busy() && state.plan.reference.is_some() && profile.reference.is_none() {
+                content = content.push(line(
+                    "The resting-state energy is unavailable. The profile uses the first reactants as zero.",
+                    Tone::Warning,
+                ));
+            }
             let chart = SchemeChart::new(profile, &self.tab.doc, !current);
             let accessible = chart.accessible_name();
             content = content.push(reshiki::accessibility::image(
@@ -510,6 +556,12 @@ impl App {
                     .width(Length::Fill)
                     .height(if inspector { 290. } else { 260. }),
             ));
+            if let Some(controls) = controls {
+                content = content.push(controls);
+                for barrier in self.xtb_reference_barriers(source, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
+            }
         }
         for index in 0..state.plan.steps.len() {
             let mut step = column![
@@ -582,14 +634,20 @@ impl App {
                             let mut detail = format!("{from} → {to} · IRC verified");
                             if let Some(origin) = reference(false) {
                                 let barrier = (saddle - origin) * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔE‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔE‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             if let Some(origin) = reference(true)
                                 && let Some(thermo) = &segment.ts.thermo
                             {
                                 let barrier = (saddle + thermo.gibbs_correction_hartree - origin)
                                     * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔG‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔG‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             step = step.push(line(detail, Tone::Good));
                         }

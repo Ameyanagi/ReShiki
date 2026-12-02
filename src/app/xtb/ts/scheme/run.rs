@@ -74,6 +74,7 @@ fn frequency_species(
         };
         if options.frequencies() {
             species.extend(step.reactants.iter().map(|term| term.species));
+            species.extend(plan.detached_reference());
         }
         if options.free_energy {
             species.extend(step.products.iter().map(|term| term.species));
@@ -291,6 +292,7 @@ pub(in crate::app) struct State {
     pub steps: Vec<StepStatus>,
     pub progress: Option<Progress>,
     pub error: Option<String>,
+    pub(super) reference_state: Option<usize>,
     cache: Vec<Cached>,
     serial: u64,
     running: bool,
@@ -498,6 +500,7 @@ impl State {
         let cancel = Cancel::default();
         self.cancel = Some(cancel.clone());
         if retry.is_none() || self.report.steps.len() != plan.steps.len() {
+            self.reference_state = None;
             self.report = Report {
                 species: Vec::new(),
                 steps: vec![None; plan.steps.len()],

@@ -306,6 +306,11 @@ fn calculate(
             }
         }
     }
+    if let (Some(species), Some(&(index, ..))) = (request.plan.detached_reference(), active.first())
+        && needed.insert(species)
+    {
+        owners.push((species, index));
+    }
     let frequencies = frequency_species(
         &request.plan,
         &request.options,

@@ -1,5 +1,5 @@
 //! Exact atom/isotope/charge accounting and single-molecule inputs.
-use super::{Species, Step};
+use super::{Species, Step, Term};
 use crate::app::xtb::ts::{card, review::species as composition};
 use reshiki::chemistry::{self, document};
 use reshiki::document::{Document, Point};
@@ -90,6 +90,20 @@ pub(super) fn difference(species: &[Species], step: &Step) -> Result<Composition
         }
     }
     Ok(difference)
+}
+
+pub(super) fn inventory(
+    species: &[Species],
+    terms: impl Iterator<Item = Term>,
+) -> Result<Composition, String> {
+    let mut inventory = Composition::default();
+    for term in terms {
+        let species = species
+            .get(term.species)
+            .ok_or("Unknown reaction species")?;
+        inventory.add(&species.composition, i64::from(term.coefficient))?;
+    }
+    Ok(inventory)
 }
 
 /// Compound numbering is an instance label; the descriptive name remains

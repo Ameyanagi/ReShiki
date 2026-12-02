@@ -1114,3 +1114,105 @@ fn unverified_fallback_connections_stay_visibly_separate_after_native_reopen() {
             .any(|command| matches!(command, PathCommand::Cubic(..)))
     );
 }
+
+#[test]
+fn a_resting_state_caption_sets_the_zero_with_the_carried_inventory() {
+    let (mut doc, plan) = Plan::example();
+    let atoms = doc.reactions[0].products[0].atoms.clone();
+    let fragment = reshiki::editing::analysis_document(&doc, &atoms);
+    let prepared = reshiki::chemistry::document::prepare(&fragment).unwrap();
+    let identity = reshiki::molecule_names::canonical_identity(&prepared.state).unwrap();
+    reshiki::molecule_names::show(
+        &mut doc,
+        &atoms,
+        "resting state".into(),
+        identity,
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    let plan = Plan::read(&doc, &plan.arrows).unwrap();
+    let answer = report(&plan);
+    let figure = build(&doc, &plan, &answer, false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(energies(&figure), [5., 15., 0., 20., -3.]);
+}
+
+#[test]
+fn an_incompatible_detached_resting_state_explains_the_inventory_mismatch() {
+    let (mut doc, plan) = Plan::example();
+    let oxygen = doc.add_atom("O", Point::new(25., 80.));
+    let (mut app, _) = App::new();
+    app.tab.doc = doc;
+    app.tab.busy = false;
+    app.tab.selected = vec![oxygen];
+    let mark = app
+        .main_context_menu_action("Mark as resting state")
+        .unwrap();
+    let _ = app.update(mark);
+    let doc = &app.tab.doc;
+    let plan = Plan::read(doc, &plan.arrows).unwrap();
+    assert_eq!(plan.reference, None);
+    assert_eq!(plan.species.len(), 5);
+    assert!(
+        plan.notes
+            .iter()
+            .any(|note| note.contains("atom inventory or charge differs")
+                && note.contains("including spectators"))
+    );
+    let figure = build(doc, &plan, &report(&plan), false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(energies(&figure), [0., 10., -5., 15., -8.]);
+}
+
+#[test]
+fn detached_resting_state_uses_its_own_energy_without_entering_the_steps() {
+    let (mut doc, start) = Plan::example();
+    // A separately drawn conformer has its own calculation and energy.
+    let arrow = start.arrows[0];
+    let ethanol = doc.reactions[0].reactants[0].atoms.clone();
+    let drawn = reshiki::editing::selection(&doc, &ethanol);
+    let product = reshiki::editing::append(&mut doc, &drawn, Point::new(320., 0.));
+    doc.reactions[0].products[0].atoms = product;
+    let resting = reshiki::editing::append(&mut doc, &drawn, Point::new(10., 120.));
+    reshiki::reactions::set_resting_state(&mut doc, &resting, true);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    let reference = plan.detached_reference().unwrap();
+    let step = &plan.steps[0];
+    assert_eq!(plan.species.len(), 2);
+    assert_ne!(plan.species[0].key, plan.species[reference].key);
+    assert_eq!(step.reactants, step.products);
+    assert!(step.reactants.iter().all(|term| term.species != reference));
+    let mut answer = report(&plan);
+    Arc::make_mut(&mut answer.species[reference].result).energy_hartree =
+        Some(-1004. / KCAL_PER_HARTREE);
+    let figure = build(&doc, &plan, &answer, false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(energies(&figure), [4., 14., 4.]);
+    assert_eq!(figure.reference.unwrap().label, "Resting state");
+}
+
+#[test]
+fn set_as_zero_updates_the_live_path_and_the_placed_figure() {
+    let mut app = app();
+    app.tab.busy = false;
+    let _ = app.update(super::super::send(super::super::Action::SetZero(
+        PathSource::Scheme,
+        2,
+    )));
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
+    assert_eq!(energies(&figure), [5., 15., 0., 20., -3.]);
+    app.xtb_place_path_profile(PathSource::Scheme);
+    let id = app.tab.selected[0];
+    let _ = app.update(profile::edit_message(id, profile::Edit::SetZero(4)));
+    let placed = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_ref()
+        .unwrap();
+    assert_eq!(energies(placed), [8., 18., 3., 23., 0.]);
+    assert_eq!(placed.reference.as_ref().unwrap().state, Some(4));
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(
+        reopened.graphics.last().unwrap().energy_profile.as_deref(),
+        Some(placed.as_ref())
+    );
+}

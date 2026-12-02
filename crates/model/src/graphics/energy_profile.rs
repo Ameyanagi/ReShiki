@@ -192,6 +192,17 @@ fn valid_source_key(key: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EnergyProfileReference {
+    /// Energy of the reference relative to the first reactant, in kcal/mol.
+    pub offset_kcal: f64,
+    pub label: String,
+    /// A plotted state explicitly chosen by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnergyProfile {
     /// Source reaction arrow, when this figure follows the scheme.
     pub source: Option<u64>,
@@ -203,6 +214,8 @@ pub struct EnergyProfile {
     pub unit: EnergyUnit,
     pub states: Vec<EnergyProfileState>,
     pub steps: Vec<EnergyProfileStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<EnergyProfileReference>,
     pub models: EnergyProfileModels,
     /// A shared molecular view, independent of the figure's affine frame.
     pub rotation: [f32; 4],
@@ -226,9 +239,55 @@ impl EnergyProfile {
             unit: EnergyUnit::default(),
             states,
             steps,
+            reference: None,
             models: EnergyProfileModels::default(),
             rotation: [1., 0., 0., 0.],
         }
+    }
+    /// Give every state and IRC sample the same change of origin.
+    pub fn set_reference(&mut self, shift_kcal: f64, label: String, state: Option<usize>) -> bool {
+        let Some(first) = self.states.first() else {
+            return false;
+        };
+        let offset_kcal = shift_kcal - first.energy_kcal;
+        if !valid_energy(offset_kcal)
+            || !valid_reference_label(&label)
+            || self
+                .states
+                .iter()
+                .any(|s| !valid_energy(s.energy_kcal - shift_kcal))
+            || self
+                .steps
+                .iter()
+                .flat_map(|s| &s.irc)
+                .any(|p| !valid_energy(p.energy_kcal - shift_kcal))
+            || state.is_some_and(|i| {
+                self.states
+                    .get(i)
+                    .is_none_or(|s| s.energy_kcal != shift_kcal)
+            })
+        {
+            return false;
+        }
+        for s in &mut self.states {
+            s.energy_kcal -= shift_kcal;
+        }
+        for p in self.steps.iter_mut().flat_map(|s| &mut s.irc) {
+            p.energy_kcal -= shift_kcal;
+        }
+        self.reference = Some(EnergyProfileReference {
+            offset_kcal,
+            label,
+            state,
+        });
+        true
+    }
+
+    pub fn set_zero(&mut self, index: usize) -> bool {
+        let Some(state) = self.states.get(index) else {
+            return false;
+        };
+        self.set_reference(state.energy_kcal, state.label.clone(), Some(index))
     }
     pub fn unlink(&mut self) {
         self.source = None;
@@ -252,6 +311,20 @@ impl EnergyProfile {
     pub fn relink(&mut self, mut fresh: Self) {
         fresh.models = self.models;
         fresh.rotation = self.rotation;
+        if fresh
+            .reference
+            .as_ref()
+            .is_none_or(|reference| reference.state.is_none())
+            && let Some(index) = self
+                .reference
+                .as_ref()
+                .and_then(|reference| reference.state)
+            && let Some((old, new)) = self.states.get(index).zip(fresh.states.get(index))
+            && old.kind == new.kind
+            && old.label == new.label
+        {
+            fresh.set_zero(index);
+        }
         *self = fresh;
     }
     pub fn natural_size(&self, style: &DrawingStyle) -> (f32, f32) {
@@ -294,6 +367,10 @@ impl EnergyProfile {
     }
     pub(crate) fn heap_bytes(&self) -> usize {
         self.source_key.len()
+            + self
+                .reference
+                .as_ref()
+                .map_or(0, |reference| reference.label.len())
             + self.method.len()
             + std::mem::size_of_val(self.states.as_slice())
             + std::mem::size_of_val(self.steps.as_slice())
@@ -322,10 +399,19 @@ impl EnergyProfile {
             || self.method.len() > 128
             || self.method.chars().any(char::is_control)
             || !(2..=Self::MAX_STATES).contains(&self.states.len())
-            || self
-                .states
-                .first()
-                .is_none_or(|s| s.kind != EnergyProfileStateKind::Reactant || s.energy_kcal != 0.)
+            || self.states.first().is_none_or(|s| {
+                s.kind != EnergyProfileStateKind::Reactant
+                    || s.energy_kcal != -self.reference.as_ref().map_or(0., |r| r.offset_kcal)
+            })
+            || self.reference.as_ref().is_some_and(|r| {
+                !valid_energy(r.offset_kcal)
+                    || !valid_reference_label(&r.label)
+                    || r.state.is_some_and(|i| {
+                        self.states
+                            .get(i)
+                            .is_none_or(|s| s.energy_kcal != 0. || s.label != r.label)
+                    })
+            })
             || self
                 .states
                 .last()
@@ -459,6 +545,10 @@ impl EnergyProfile {
 }
 fn valid_energy(v: f64) -> bool {
     v.is_finite() && v.abs() <= 1e12
+}
+
+fn valid_reference_label(label: &str) -> bool {
+    label.len() <= 256 && !label.chars().any(char::is_control)
 }
 
 impl Graphic {

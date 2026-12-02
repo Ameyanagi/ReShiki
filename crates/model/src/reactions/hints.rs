@@ -1,5 +1,5 @@
 //! Informational checks of arrow meaning; neither chemistry nor drawing is edited.
-use super::{Row, molecules};
+use super::{Row, molecules, resting_states_in};
 use crate::{
     chemistry::{self, document::Molecule, graph::Graph},
     document::Document,
@@ -46,6 +46,7 @@ pub fn arrow_semantics_hints(doc: &Document) -> Vec<ArrowSemanticsHint> {
         .map(|atom| atom.id)
         .collect();
     let parts = molecules(doc, &ids);
+    let resting = resting_states_in(doc, &parts);
     let positions: HashMap<_, _> = doc
         .atoms
         .iter()
@@ -67,7 +68,7 @@ pub fn arrow_semantics_hints(doc: &Document) -> Vec<ArrowSemanticsHint> {
             ends,
             agents,
             ambiguous,
-        }) = Row::new(arrow, &arrows, &parts, &positions)
+        }) = Row::new(arrow, &arrows, &parts, &positions, &resting)
         else {
             continue;
         };

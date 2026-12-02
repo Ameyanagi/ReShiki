@@ -99,3 +99,30 @@ fn whole_molecules_agrees_with_the_molecules_of_a_selection() {
     // A zero-order bond joins nothing: each end is its own molecule.
     assert_eq!(molecules(&doc, &[c, d]), [vec![c], vec![d]]);
 }
+
+#[test]
+fn resting_state_beside_an_arrow_is_not_an_inferred_participant() {
+    let mut doc = Document::default();
+    let reactant = doc.add_atom("C", Point::new(0., 0.));
+    let product = doc.add_atom("C", Point::new(260., 0.));
+    let reference = doc.add_atom("O", Point::new(35., 40.));
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(80., 0.),
+        Point::new(180., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+    assert_eq!(preview(&doc, arrow).unwrap().reactants.len(), 2);
+    set_resting_state(&mut doc, &[reference], true);
+    set_resting_state(&mut doc, &[product], true);
+    let reaction = preview(&doc, arrow).unwrap();
+    assert_eq!(reaction.reactants[0].atoms, [reactant]);
+    assert_eq!(reaction.reactants.len(), 1);
+    assert_eq!(reaction.products[0].atoms, [product]);
+    assert_eq!(reaction.products.len(), 1);
+    assert!(reaction.agents.is_empty());
+    let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(resting_states(&reopened), [vec![product], vec![reference]]);
+}

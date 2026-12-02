@@ -180,7 +180,14 @@ pub(in crate::app::xtb::ts) struct Plan {
     pub notes: Vec<String>,
     pub snapshot: String,
     pub cyclic: bool,
+    pub(super) reference: Option<RestingState>,
     balance_notes: Vec<BalanceNote>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RestingState {
+    Level(usize),
+    Detached(usize),
 }
 
 impl Plan {
@@ -206,8 +213,10 @@ impl Plan {
             notes: Vec::new(),
             snapshot: String::new(),
             cyclic: false,
+            reference: None,
             balance_notes: Vec::new(),
         };
+        let resting = reactions::resting_states(doc);
         let mut excluded = HashSet::new();
         for arrow in doc
             .arrows
@@ -264,7 +273,7 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
-        if !single {
+        if !single || !resting.is_empty() {
             let drawn_candidates = plan.species.len();
             let candidates = chemistry::candidates()?;
             for index in 0..plan.steps.len() {
@@ -274,8 +283,69 @@ impl Plan {
         for step in &plan.steps {
             plan.notes.extend(step.notes.iter().cloned());
         }
+        plan.read_reference(doc, &resting);
         plan.snapshot = snapshot(doc, &plan.arrows)?;
         Ok(plan)
+    }
+
+    fn read_reference(&mut self, doc: &Document, marked: &[Vec<u64>]) {
+        let Some(first) = marked.first() else {
+            return;
+        };
+        let on_path = self.steps.iter().enumerate().find_map(|(index, step)| {
+            [&step.drawn_reactants, &step.drawn_products]
+                .into_iter()
+                .enumerate()
+                .find_map(|(side, terms)| {
+                    terms
+                        .iter()
+                        .any(|term| marked.contains(&term.atoms))
+                        .then_some(index + side)
+                })
+        });
+        let inventories = self.levels().and_then(|levels| {
+            levels
+                .iter()
+                .map(|level| chemistry::inventory(&self.species, level.terms()).ok())
+                .collect::<Option<Vec<_>>>()
+        });
+        let incompatible = "The resting state cannot be the energy zero because its atom inventory or charge differs from the full path, including spectators.";
+        let Some(inventories) =
+            inventories.filter(|all| all.array_windows::<2>().all(|[a, b]| a == b))
+        else {
+            self.notes.push(incompatible.into());
+            return;
+        };
+        if let Some(index) = on_path {
+            self.reference = Some(RestingState::Level(index));
+            return;
+        }
+        let mut species = match molecule(doc, first) {
+            Ok(species) => species,
+            Err(reason) => {
+                self.notes.push(format!(
+                    "Could not prepare the resting state for calculation. {reason}"
+                ));
+                return;
+            }
+        };
+        if inventories.first() != Some(&species.composition) {
+            self.notes.push(incompatible.into());
+            return;
+        }
+        // A separately drawn reference can have its own input geometry even
+        // when it has the same chemical identity as a path species.
+        species.key = format!("resting state: {}", species.key);
+        let index = self.species.len();
+        self.species.push(species);
+        self.reference = Some(RestingState::Detached(index));
+    }
+
+    pub(super) fn detached_reference(&self) -> Option<usize> {
+        match self.reference {
+            Some(RestingState::Detached(index)) => Some(index),
+            _ => None,
+        }
     }
 
     pub fn current(&self, doc: &Document) -> bool {
@@ -1156,5 +1226,12 @@ fn snapshot(doc: &Document, arrows: &[u64]) -> Result<String, String> {
             conditions,
         ]));
     }
-    serde_json::to_string(&entries).map_err(|error| error.to_string())
+    let resting = reactions::resting_states(doc)
+        .into_iter()
+        .map(|atoms| {
+            let baseline = reshiki::science::baseline(doc, &atoms);
+            (atoms, baseline)
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&(entries, resting)).map_err(|error| error.to_string())
 }
