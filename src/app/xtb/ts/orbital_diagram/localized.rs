@@ -53,14 +53,14 @@ fn named(c: &IboCharacter, names: &[(&str, u32)]) -> String {
 
 /// "π C1=C2 → σ C1–C6 · 0.95 e".
 pub(super) fn label(track: &IboTrack, names: &[(&str, u32)]) -> String {
-    let name = |c: Option<&reshiki::qcdata::walsh::IboChange>| {
-        c.map_or_else(String::new, |c| named(&c.character, names))
-    };
-    let (first, last) = (name(track.changes.first()), name(track.changes.last()));
-    let mut label = if first == last {
-        first
-    } else {
-        format!("{first} → {last}")
+    let name = |c: &reshiki::qcdata::walsh::IboChange| named(&c.character, names);
+    // The calculation's characters decide whether there is a change, not the names.
+    let mut label = match (track.changes.first(), track.changes.last()) {
+        (Some(first), Some(last)) if first.character != last.character => {
+            format!("{} → {}", name(first), name(last))
+        }
+        (Some(first), _) => name(first),
+        _ => String::new(),
     };
     match track.spin {
         Some(Spin::Alpha) => label.push_str(" (α)"),
@@ -246,7 +246,9 @@ fn changes_text(track: &IboTrack, names: &[(&str, u32)]) -> Option<String> {
 impl App {
     /// Each path atom as the review and canvas number it: through the drawn
     /// reactant, as Place curly arrows resolves it, to that atom's map number.
-    /// Unmapped atoms keep their path number. Cached per result and drawing revision.
+    /// Atoms without one, such as implicit hydrogens, follow the largest map
+    /// number in path order, so no two atoms share a name. A repeated map number
+    /// leaves every atom its path number. Cached per result and drawing revision.
     pub(super) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let cache = &self.tab.xtb.orbital_diagram.names;
@@ -268,21 +270,39 @@ impl App {
                 self.xtb_reactant_atoms(result, s.attachment, numbers.len())
                     .ok()
             });
-        let names: Names = numbers
-            .iter()
-            .enumerate()
-            .map(|(i, &z)| {
-                let symbol = reshiki::editing::ELEMENTS
-                    .get(usize::from(z).wrapping_sub(1))
-                    .copied()
-                    .unwrap_or("?");
-                let mapped = drawn
+        let mapped: Vec<Option<u32>> = (0..numbers.len())
+            .map(|i| {
+                drawn
                     .as_ref()
                     .and_then(|drawn| drawn.get(i).copied().flatten())
                     .and_then(|id| self.tab.doc.atom(id))
                     .map(|atom| atom.map_num)
-                    .filter(|&number| number != 0);
-                (symbol, mapped.unwrap_or(i as u32 + 1))
+                    .filter(|&number| number != 0)
+            })
+            .collect();
+        let distinct = {
+            let mut seen = std::collections::HashSet::new();
+            mapped.iter().flatten().all(|&number| seen.insert(number))
+        };
+        let mut next = mapped.iter().flatten().max().copied().unwrap_or(0);
+        let names: Names = numbers
+            .iter()
+            .zip(&mapped)
+            .enumerate()
+            .map(|(i, (&z, &number))| {
+                let symbol = reshiki::editing::ELEMENTS
+                    .get(usize::from(z).wrapping_sub(1))
+                    .copied()
+                    .unwrap_or("?");
+                let number = match number {
+                    _ if !distinct => i as u32 + 1,
+                    Some(number) => number,
+                    None => {
+                        next += 1;
+                        next
+                    }
+                };
+                (symbol, number)
             })
             .collect();
         *cache.borrow_mut() = Some((Arc::downgrade(result), revision, names.clone()));

@@ -934,7 +934,7 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
     assert_eq!(path_surface(&mut app), None);
 }
 
-fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
+pub(super) fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
     let (mut app, result) = app_with_diagram();
     let path = irc::saved(&result).unwrap();
     let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);

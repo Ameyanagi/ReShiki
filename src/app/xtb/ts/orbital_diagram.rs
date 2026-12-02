@@ -1046,9 +1046,10 @@ impl App {
             return iced::Task::none();
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
+        // Only a click on a line or row opens the 3D path, not a view switch.
         let reveal = matches!(
             action,
-            Action::Select(_) | Action::SelectLocalized(_) | Action::Localized(_)
+            Action::Select(Some(_)) | Action::SelectLocalized(Some(_))
         );
         match action {
             Action::Range(range) => view.range = range,
@@ -1104,8 +1105,15 @@ impl App {
         }
         self.tab.xtb.orbital_diagram = view;
         // A chosen orbital appears at once: open the 3D path at the scrubber's frame.
+        // Without coefficients (a light save) there is no surface, and the
+        // endpoint preview stays.
         if reveal
-            && self.tab.xtb.orbital_diagram.shown().is_some()
+            && self
+                .tab
+                .xtb
+                .orbital_diagram
+                .shown()
+                .is_some_and(|orbital| surfaces::row(&plot.diagram, orbital, 0).is_some())
             && self.xtb_irc_frame().is_none()
         {
             self.xtb_seek_irc(0);

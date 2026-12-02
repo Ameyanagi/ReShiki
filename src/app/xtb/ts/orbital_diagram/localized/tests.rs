@@ -879,9 +879,13 @@ fn labels_use_the_drawn_reactant_numbers_when_atom_ids_differ_from_the_map() {
     // Path atoms 1–6 are drawn with map numbers 6–1, as when the drawing's
     // atom order differs from its map.
     let drawn = drawn(&app);
+    // Names cached before the edit must not survive it.
+    let _ = app.xtb_ibo_names(&result);
+    let before = app.tab.doc.clone();
     for (i, id) in drawn.iter().enumerate() {
         app.tab.doc.atom_mut(*id).unwrap().map_num = 6 - i as u32;
     }
+    app.changed(before);
     let d = &*CLAISEN;
     let names = app.xtb_ibo_names(&result);
     let shown: Vec<_> = names[..7].iter().map(|(s, n)| format!("{s}{n}")).collect();
@@ -930,11 +934,88 @@ fn selecting_an_orbital_shows_it_on_the_3d_path_before_any_scrubbing() {
         path_surface(&mut app),
         surfaces::key(&d, surfaces::Orbital::Localized(1), 0, iso, &frame)
     );
-    // A canonical line opens the 3D path the same way.
-    let (mut app, _) = app_with_diagram();
+    // Switching views with a remembered selection does not reopen it.
+    app.tab.xtb.palette.irc_playback = None;
+    act(&mut app, Action::Localized(false));
+    act(&mut app, Action::Localized(true));
+    assert_eq!(app.xtb_irc_frame(), None);
+    // A canonical line with coefficients opens the 3D path the same way.
+    let (mut app, _, _) = super::super::tests::surface_app();
     app.tab.xtb.palette.irc_playback = None;
     act(&mut app, Action::Select(Some(super::super::tests::HOMO)));
     assert_eq!(app.xtb_irc_frame(), Some(0));
+}
+
+#[test]
+fn a_light_save_selection_keeps_the_endpoint_preview() {
+    let (mut app, result) = claisen_app();
+    irc::saved(&result)
+        .unwrap()
+        .orbitals
+        .publish(Arc::new(CLAISEN.light()));
+    app.tab.xtb.palette.irc_playback = None;
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::SelectLocalized(Some(1)));
+    assert_eq!(view(&app, &result).ibo, Some(1));
+    assert_eq!(app.xtb_irc_frame(), None, "no surface, so no bare frame 1");
+    // Canonical lines without coefficients likewise.
+    let (mut app, _) = app_with_diagram();
+    app.tab.xtb.palette.irc_playback = None;
+    act(&mut app, Action::Select(Some(super::super::tests::HOMO)));
+    assert_eq!(app.xtb_irc_frame(), None);
+}
+
+#[test]
+fn partly_mapped_drawings_never_give_two_atoms_one_name() {
+    let (mut app, result) = claisen_app();
+    let drawn = drawn(&app);
+    let names = |app: &App| -> Vec<String> {
+        app.xtb_ibo_names(&result)
+            .iter()
+            .map(|(s, n)| format!("{s}{n}"))
+            .collect()
+    };
+    let renumber = |app: &mut App, numbers: [u32; 6]| {
+        let before = app.tab.doc.clone();
+        for (id, number) in drawn.iter().zip(numbers) {
+            app.tab.doc.atom_mut(*id).unwrap().map_num = number;
+        }
+        app.changed(before);
+    };
+    // Path atom 1 is mapped 2; the rest are unmapped. Unmapped atoms are
+    // numbered after the largest map number, never onto it.
+    renumber(&mut app, [2, 0, 0, 0, 0, 0]);
+    let all = names(&app);
+    assert_eq!(&all[..3], ["C2", "C3", "O4"]);
+    let unique: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "{all:?}");
+    // A repeated map number cannot name atoms: every atom keeps its path number.
+    renumber(&mut app, [1, 1, 3, 4, 5, 6]);
+    assert_eq!(&names(&app)[..3], ["C1", "C2", "O3"]);
+}
+
+#[test]
+fn a_change_of_character_shows_even_when_both_ends_read_alike() {
+    use reshiki::qcdata::walsh::{IboChange, IboCharacter};
+    let character = |atoms: Vec<usize>| IboCharacter {
+        kind: IboKind::Pi,
+        name: String::new(),
+        atoms,
+    };
+    let mut track = CLAISEN.ibos[0].clone();
+    track.changes = vec![
+        IboChange {
+            frame: 0,
+            character: character(vec![0, 1]),
+        },
+        IboChange {
+            frame: 5,
+            character: character(vec![0, 2]),
+        },
+    ];
+    // Atoms 2 and 3 share a name only in this contrived table.
+    let names = [("C", 1), ("C", 2), ("C", 2)];
+    assert!(label(&track, &names).starts_with("π C1=C2 → π C1=C2"));
 }
 
 #[tokio::test]
