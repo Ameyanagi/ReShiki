@@ -78,10 +78,12 @@ pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String 
         .filter_map(|(map, atoms)| Some((atoms, products.remove(&map)?)))
         .collect();
     pairs.sort_unstable();
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(roles, pairs)).unwrap_or_default())
-    )
+    let chemistry = if let Some(hydrogen) = super::review::balanced_hydrogen(doc, reaction) {
+        serde_json::to_vec(&(roles, pairs, hydrogen))
+    } else {
+        serde_json::to_vec(&(roles, pairs))
+    };
+    format!("{:x}", Sha256::digest(chemistry.unwrap_or_default()))
 }
 
 pub(in crate::app) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {

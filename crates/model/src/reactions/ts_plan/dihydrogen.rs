@@ -110,7 +110,12 @@ pub fn map_dihydrogen(
         return Ok(None);
     }
     let ambiguous = distinct_sites(&right_state, &sites)?;
-    let mut used: BTreeSet<_> = doc.atoms.iter().map(|atom| atom.map_num).collect();
+    let mut used: BTreeSet<_> = left
+        .atoms
+        .iter()
+        .chain(&right.atoms)
+        .map(|atom| atom.map_num)
+        .collect();
     let mut candidate = doc.clone();
     for (donor, site) in pending.into_iter().zip(sites) {
         let map = if donor.map_num == 0 {

@@ -971,7 +971,12 @@ impl App {
             content.push(
                 row![
                     container(if let Some(reason) = &barrier_refusal {
-                        line(format!("Barrier not available: {reason}"), Tone::Muted)
+                        let reason = if reason.starts_with("Barrier ") {
+                            reason.clone()
+                        } else {
+                            format!("Barrier not available: {reason}")
+                        };
+                        line(reason, Tone::Muted)
                     } else {
                         energy_number(
                             unit,

@@ -512,7 +512,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Action::Search(serial, event) => self.xtb_search_event(serial, event),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            Action::TsEvent(serial, event) => self.xtb_ts_event(serial, event),
+            Action::TsEvent(serial, event) => return self.xtb_ts_event(serial, event),
             Action::Orbitals(action) => return self.xtb_orbitals(action),
             setting => {
                 let target = self.xtb_key();

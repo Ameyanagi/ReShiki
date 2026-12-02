@@ -123,6 +123,7 @@ fn request() -> crate::app::xtb::ts::Request {
         method: qcdata::XtbMethod::Gfn2Xtb,
         arrow: 1,
         free_energy: false,
+        endpoint_fallback: None,
         bonds: crate::app::xtb::ts::card::BondChanges(qcdata::TransitionStateMapping {
             formed: Vec::new(),
             broken: Vec::new(),

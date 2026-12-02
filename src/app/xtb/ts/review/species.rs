@@ -4,7 +4,7 @@ use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
 use reshiki::chemistry::{ELEMENTS, document as chemistry};
 use reshiki::document::Document;
-use reshiki::reactions::ts_plan::{self, Side, TsPlan, TsPlanError};
+use reshiki::reactions::ts_plan::{self, DihydrogenMapping, Side, TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::{BTreeMap, HashSet};
 
@@ -193,18 +193,124 @@ pub(super) fn review_plan(
             products,
         });
     }
+    ts_plan::plan_for_review(&with_hydrogen(doc, arrow, coefficient)?, arrow)
+}
+
+fn with_hydrogen(doc: &Document, arrow: u64, coefficient: u32) -> Result<Document, TsPlanError> {
     let mut calculation = doc.clone();
-    let atoms = hydrogen_drawing(&mut calculation).map_err(TsPlanError::Unsupported)?;
+    let hydrogen = (0..coefficient)
+        .map(|_| {
+            hydrogen_drawing(&mut calculation)
+                .map(|atoms| Participant {
+                    atoms,
+                    coefficient: 1,
+                })
+                .map_err(TsPlanError::Unsupported)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let reaction = calculation
         .reactions
         .iter_mut()
         .find(|reaction| reaction.arrow == arrow)
         .ok_or(TsPlanError::NotReaction)?;
-    reaction.reactants.push(Participant {
-        atoms,
-        coefficient: 1,
-    });
-    ts_plan::plan_for_review(&calculation, arrow)
+    reaction.reactants.extend(hydrogen);
+    Ok(calculation)
+}
+
+/// Review can describe hydrogen correspondence even on a step whose shape
+/// precludes a transition-state search.
+pub(super) fn hydrogen_mapping_for_unsupported_shape(
+    doc: &Document,
+    arrow: u64,
+    inputs: &[Input],
+    plan: &Result<TsPlan, TsPlanError>,
+) -> Option<DihydrogenMapping> {
+    if !matches!(plan, Err(TsPlanError::Shape { .. })) {
+        return None;
+    }
+    let calculation = if let Some(coefficient) = added_hydrogen(inputs) {
+        if coefficient as usize > ts_plan::MAX_TS_ATOMS / 2 {
+            return None;
+        }
+        Some(with_hydrogen(doc, arrow, coefficient).ok()?)
+    } else {
+        None
+    };
+    ts_plan::map_dihydrogen(calculation.as_ref().unwrap_or(doc), arrow)
+        .ok()
+        .flatten()
+        .map(|(_, mapping)| mapping)
+}
+
+pub(in crate::app::xtb::ts) const CATALYST_NOTE: &str = "Barrier needs the catalyst in the drawing";
+pub(in crate::app::xtb::ts) const ELEMENTARY_STEPS_NOTE: &str =
+    "Barrier needs explicit elementary steps";
+
+pub(super) fn barrier_note(
+    doc: &Document,
+    inputs: &[Input],
+    plan: &Result<TsPlan, TsPlanError>,
+) -> Option<&'static str> {
+    if matches!(plan, Err(TsPlanError::Shape { .. }))
+        && inputs.iter().any(|input| {
+            let species = &input.species;
+            !species.product
+                && (species.atoms.is_empty() || ts_plan::is_dihydrogen(doc, &species.atoms))
+        })
+    {
+        return Some(ELEMENTARY_STEPS_NOTE);
+    }
+    let plan = plan.as_ref().ok()?;
+    let [a, b] = plan.dihydrogen.as_ref()?.assignments.as_slice() else {
+        return None;
+    };
+    if plan.shape != (2, 1)
+        || plan.form.len() != 1
+        || plan.break_.len() != 2
+        || !plan.hydrogen_moves.is_empty()
+        || a.product_site == b.product_site
+        || inputs.iter().any(|input| {
+            input
+                .counts
+                .keys()
+                .any(|&(number, _)| reshiki_geometry::is_metal_atomic_number(u32::from(number)))
+        })
+    {
+        return None;
+    }
+    let a = doc.atom(a.product_site)?;
+    let b = doc.atom(b.product_site)?;
+    if !matches!(
+        (a.element.as_str(), b.element.as_str()),
+        ("C", "C" | "O") | ("O", "C")
+    ) {
+        return None;
+    }
+    let bond = (a.map_num.min(b.map_num), a.map_num.max(b.map_num));
+    // A catalyst has to participate in the modeled endpoints. Agents and
+    // text conditions are outside the gas-phase path.
+    let heavy_bonds = |product| {
+        let atoms: BTreeMap<_, _> = inputs
+            .iter()
+            .filter(|input| input.species.product == product)
+            .flat_map(|input| &input.species.atoms)
+            .filter_map(|id| doc.atom(*id).filter(|atom| atom.element != "H"))
+            .map(|atom| (atom.id, atom.map_num))
+            .collect();
+        doc.bonds
+            .iter()
+            .filter_map(|bond| {
+                let (&a, &b) = (atoms.get(&bond.a)?, atoms.get(&bond.b)?);
+                Some(((a.min(b), a.max(b)), bond.order))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut reactant_bonds = heavy_bonds(false);
+    let mut product_bonds = heavy_bonds(true);
+    (reactant_bonds.remove(&bond) == Some(2)
+        && product_bonds.remove(&bond) == Some(1)
+        && reactant_bonds == product_bonds)
+        .then_some(CATALYST_NOTE)
 }
 
 pub(super) fn hydrogen_conditions<'a>(

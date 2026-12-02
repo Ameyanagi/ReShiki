@@ -341,6 +341,8 @@ pub(in crate::app::xtb) struct Dialog {
     retry: Option<Retry>,
     explicit: bool,
     energy_fallback: bool,
+    barrier_note: Option<&'static str>,
+    hydrogen_mapping: Option<ts_plan::DihydrogenMapping>,
     inferred: bool,
     unmapped_isotope_hydrogen: bool,
     ignored: Option<String>,
@@ -556,13 +558,18 @@ impl Dialog {
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
         self.plan = species::review_plan(candidate, self.arrow, &self.inputs);
+        self.barrier_note = species::barrier_note(candidate, &self.inputs, &self.plan);
+        self.hydrogen_mapping = species::hydrogen_mapping_for_unsupported_shape(
+            candidate,
+            self.arrow,
+            &self.inputs,
+            &self.plan,
+        );
         // Once pinning starts, a refused plan is shown rather than switching
         // the sheet to reaction energy, so the pin can still be removed.
         let source = if self.energy_fallback
-            && self
-                .plan
-                .as_ref()
-                .is_err_and(|error| *error != TsPlanError::NoChange)
+            && (self.barrier_note.is_some()
+                || self.plan.as_ref().is_err_and(|error| *error != TsPlanError::NoChange))
             && self.pins.original.is_none()
         {
             self.mode = Mode::Energy;
@@ -585,7 +592,10 @@ impl Dialog {
         }
         match &self.mapping {
             Mapping::Failed(error) => Some(error.clone()),
-            _ => self.plan.as_ref().err().map(ToString::to_string),
+            _ => self
+                .barrier_note
+                .map(str::to_owned)
+                .or_else(|| self.plan.as_ref().err().map(ToString::to_string)),
         }
     }
 
@@ -597,6 +607,9 @@ impl Dialog {
             return Err("Replace the imported map or cancel the pin.".into());
         }
         if self.mode == Mode::TransitionState {
+            if let Some(note) = self.barrier_note {
+                return Err(note.into());
+            }
             if let Mapping::Failed(error) = &self.mapping {
                 return Err(error.clone());
             }
@@ -620,9 +633,20 @@ impl Dialog {
         Ok(species)
     }
 
+    fn dihydrogen_mapping(&self) -> Option<&ts_plan::DihydrogenMapping> {
+        self.plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| plan.dihydrogen.as_ref())
+            .or(self.hydrogen_mapping.as_ref())
+    }
+
     fn needs_review(&self) -> bool {
+        let hydrogen_ambiguity = self
+            .dihydrogen_mapping()
+            .is_some_and(|mapping| mapping.ambiguous);
         if self.energy_fallback && self.mode == Mode::Energy {
-            return self.validate().is_err();
+            return hydrogen_ambiguity || self.validate().is_err();
         }
         let unsure = match &self.mapping {
             Mapping::Drawing => false,
@@ -643,11 +667,7 @@ impl Dialog {
         let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
         self.explicit
             || self.unmapped_isotope_hydrogen
-            || self.plan.as_ref().is_ok_and(|plan| {
-                plan.dihydrogen
-                    .as_ref()
-                    .is_some_and(|mapping| mapping.ambiguous)
-            })
+            || hydrogen_ambiguity
             || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
             || (!self.map_accepted() && (first_run || unsure || hydrogens))
             || self.validate().is_err()
@@ -893,6 +913,24 @@ pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanEr
     ts_plan::plan(&source, arrow)
 }
 
+pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
+    let drawn = ts_plan::plan_for_review(doc, arrow);
+    if drawn.is_ok() {
+        return drawn;
+    }
+    let Ok(reaction) = reactions::preview(doc, arrow) else {
+        return drawn;
+    };
+    if species::hydrogen_conditions(doc, &reaction)
+        .next()
+        .is_none()
+    {
+        return drawn;
+    }
+    let (inputs, _) = species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
+    species::review_plan(doc, arrow, &inputs)
+}
+
 pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<String> {
     let error = plan.as_ref().err()?;
     match error {
@@ -906,6 +944,12 @@ pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<Stri
 
 pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
     species::species_formula(doc, atoms)
+}
+
+pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
+    species::hydrogen_conditions(doc, reaction).next()?;
+    let (inputs, _) = species::inputs(doc, reaction).ok()?;
+    species::added_hydrogen(&inputs)
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
@@ -1006,10 +1050,7 @@ impl App {
             return None;
         }
         let reaction = reactions::preview(&self.tab.doc, arrow).ok()?;
-        let added = species::hydrogen_conditions(&self.tab.doc, &reaction)
-            .next()
-            .and_then(|_| species::inputs(&self.tab.doc, &reaction).ok())
-            .and_then(|(inputs, _)| species::added_hydrogen(&inputs));
+        let added = balanced_hydrogen(&self.tab.doc, &reaction);
         species::ignored(&self.tab.doc, &reaction, added).map(|text| line(text, Tone::Muted))
     }
 
@@ -1130,11 +1171,22 @@ impl App {
         let (inputs, shape) = species::inputs(&source, &reaction)?;
         let added_hydrogen = species::added_hydrogen(&inputs);
         let plan = species::review_plan(&source, arrow, &inputs);
-        // A map with no bond changes keeps the barrier sheet, where a pin
-        // can set the reaction.
-        if energy_fallback && plan != Err(TsPlanError::NoChange) && barrier_refusal(&plan).is_some()
+        let barrier_note = species::barrier_note(&source, &inputs, &plan);
+        let hydrogen_mapping =
+            species::hydrogen_mapping_for_unsupported_shape(&source, arrow, &inputs, &plan);
+        // A map with no bond changes keeps the barrier sheet, where a pin can set the reaction.
+        if energy_fallback
+            && plan != Err(TsPlanError::NoChange)
+            && (barrier_note.is_some() || barrier_refusal(&plan).is_some())
         {
             mode = Mode::Energy;
+        }
+        if !explicit
+            && mode == Mode::TransitionState
+            && let Some(note) = barrier_note
+            && species::validate(&inputs).is_ok()
+        {
+            return Err(note.into());
         }
         if !explicit
             && mode == Mode::TransitionState
@@ -1206,6 +1258,8 @@ impl App {
             retry,
             explicit,
             energy_fallback,
+            barrier_note,
+            hydrogen_mapping,
             task,
             free_energy,
             inputs,
@@ -1520,7 +1574,10 @@ impl App {
                     plan,
                     images,
                     (start.charge, unpaired),
-                    dialog.free_energy,
+                    (
+                        dialog.free_energy,
+                        dialog.energy_fallback.then_some(species),
+                    ),
                     dialog.retry,
                 )
             }

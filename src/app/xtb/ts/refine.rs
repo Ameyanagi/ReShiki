@@ -5,7 +5,6 @@ use iced::Task;
 use reshiki::{
     document::Document,
     qcdata::{CalcResult, TransitionStateId, XtbMethod},
-    reactions::ts_plan,
     science::Stored,
 };
 use std::sync::Arc;
@@ -78,7 +77,7 @@ impl App {
         let Some(frame) = self.tab.doc.science.frame(&stored.result.frame) else {
             return Task::none();
         };
-        let Ok(plan) = ts_plan::plan_for_review(&self.tab.doc, arrow) else {
+        let Ok(plan) = super::review::current_plan(&self.tab.doc, arrow) else {
             return Task::none();
         };
         self.xtb_ts_begin(
@@ -86,7 +85,7 @@ impl App {
             plan,
             reshiki_optimize::ts::TsOptions::default().images,
             (frame.charge, frame.multiplicity - 1),
-            self.tab.xtb.ts_card.free_energy,
+            (self.tab.xtb.ts_card.free_energy, None),
             Some(Retry::Gxtb(parent)),
         )
     }

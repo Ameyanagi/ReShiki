@@ -847,6 +847,7 @@ impl Backend for Native {
             endpoint_complex: Some(input.plan.shape != (1, 1)),
         };
         let request = transition::Request {
+            endpoint_fallback: None,
             method,
             arrow,
             free_energy: free,

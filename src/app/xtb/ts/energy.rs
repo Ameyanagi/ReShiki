@@ -121,6 +121,14 @@ impl Totals {
             self.method.label()
         )
     }
+
+    fn line_with_species(&self, unit: EnergyUnit, species: &[Species]) -> String {
+        let mut line = self.line(unit);
+        if let Some(note) = added_hydrogen_note(species) {
+            line.push_str(&format!(" · {note}"));
+        }
+        line
+    }
 }
 
 /// A conservative snapshot of roles and chemistry, independent of generated
@@ -656,6 +664,23 @@ impl App {
         task: CalcTask,
         barrier_refusal: Option<String>,
     ) -> Task<Message> {
+        self.xtb_reaction_energy_begin_at_method(
+            arrow,
+            species,
+            task,
+            barrier_refusal,
+            self.xtb.settings.barrier_method,
+        )
+    }
+
+    pub(super) fn xtb_reaction_energy_begin_at_method(
+        &mut self,
+        arrow: u64,
+        species: Vec<Species>,
+        task: CalcTask,
+        barrier_refusal: Option<String>,
+        method: qcdata::XtbMethod,
+    ) -> Task<Message> {
         if !xtb::available() || !self.xtb_can_start() {
             return Task::none();
         }
@@ -674,7 +699,7 @@ impl App {
             arrow,
             species,
             task,
-            method: self.xtb.settings.barrier_method,
+            method,
             snapshot,
             barrier_refusal,
             next: 0,
@@ -710,10 +735,7 @@ impl App {
                     self.error = false;
                     return Task::none();
                 };
-                self.status = totals.line(self.appearance.energy_unit);
-                if let Some(note) = added_hydrogen_note(&batch.species) {
-                    self.status.push_str(&format!(" · {note}"));
-                }
+                self.status = totals.line_with_species(self.appearance.energy_unit, &batch.species);
                 if self.xtb_selected_reaction() == Some(batch.arrow) {
                     self.tab.xtb.ts_card.status = Some((
                         batch.arrow,
@@ -938,9 +960,15 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
-        self.xtb_energy_result(arrow, None)
-            .0
-            .map(|totals| totals.line(self.appearance.energy_unit))
+        let summary = self
+            .tab
+            .xtb
+            .energy_state
+            .summaries
+            .iter()
+            .find(|summary| summary.arrow == arrow)?;
+        let totals = self.xtb_energy_result(arrow, None).0?;
+        Some(totals.line_with_species(self.appearance.energy_unit, &summary.species))
     }
 
     pub(super) fn xtb_energy_feedback(
@@ -993,9 +1021,6 @@ impl App {
                     ),
                     Tone::Muted,
                 ));
-            }
-            if showing_batch && let Some(note) = added_hydrogen_note(&summary.species) {
-                body = body.push(line(note, Tone::Muted));
             }
         }
         Some(body.into())
