@@ -12,6 +12,7 @@ mod irc;
 mod molden;
 mod result;
 mod structure;
+pub mod uv_vis;
 /// Thermochemistry, IR spectra, and normal-mode geometries.
 pub mod vibrational;
 

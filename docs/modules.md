@@ -1141,6 +1141,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/molden.rs`: Conversion between Molden and canonical atomic-orbital order and normalization.
 - `crates/qcdata/src/result.rs`: Calculation results, settings, provenance, and the saved (light) form.
 - `crates/qcdata/src/structure.rs`: Conservative geometry observations, independent of numerical convergence.
+- `crates/qcdata/src/uv_vis.rs`: UV–visible line broadening and spectrum CSV export.
 - `crates/qcdata/src/vibrational.rs`
 - `crates/qcdata/src/vibrational/symmetry.rs`
 
