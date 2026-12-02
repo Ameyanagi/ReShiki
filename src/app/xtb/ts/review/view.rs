@@ -173,7 +173,7 @@ impl App {
             content = content.push(line(note, Tone::Muted));
         }
         let barrier_refusal = dialog.barrier_refusal();
-        if dialog.unmapped_isotope_hydrogen && barrier_refusal.is_none() {
+        if dialog.isotope_note() && barrier_refusal.is_none() {
             content = content.push(line(
                 "Isotope-labelled hydrogens need an explicit atom map.",
                 Tone::Muted,
@@ -324,28 +324,30 @@ impl App {
                     .then(|| send(Action::EditMap)),
             )
         };
-        content = content
-            .push(
-                row![
-                    edit,
-                    Space::new().width(Length::Fill),
-                    accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                        .on_press(send(Action::Cancel)),
-                ]
-                .spacing(8),
-            )
-            .push(
-                accessible_command("ts.review.accept", run.clone(), run)
-                    .width(Length::Fill)
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(valid.is_ok().then(|| send(Action::Accept))),
-            );
+        // The actions stay below the scrolling review, so Run is always
+        // in view however long the review grows.
+        let edit_row = row![
+            edit,
+            Space::new().width(Length::Fill),
+            accessible_command("ts.review.cancel", "Cancel", "Cancel")
+                .on_press(send(Action::Cancel)),
+        ]
+        .spacing(8);
+        let accept = accessible_command("ts.review.accept", run.clone(), run)
+            .width(Length::Fill)
+            .style(crate::appearance::primary)
+            .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
         modal(
             base,
-            scrollable(content).into(),
-            640.,
+            // A fixed height, at most the window's, leaves the review the
+            // space the actions do not use. A sheet that fits its content
+            // would let the review take that space first.
+            column![scrollable(content).height(Length::Fill), edit_row, accept]
+                .spacing(12)
+                .into(),
+            720.,
             700.,
-            Placement::Fit,
+            Placement::Center,
             send(Action::Cancel),
         )
     }

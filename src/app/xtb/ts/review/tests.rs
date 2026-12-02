@@ -1459,11 +1459,14 @@ fn missing_isotope_maps_open_auto_map_with_an_explanation() {
     assert!(!app.xtb_running());
     let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
     assert!(dialog.unmapped_isotope_hydrogen);
+    assert!(dialog.isotope_note());
     assert!(app.ts_review_visible());
     assert!(matches!(dialog.mapping, Mapping::Finding));
     finish_mapping(&mut app);
     let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    // The sheet stays for review, but the mapped isotope needs no note.
     assert!(dialog.unmapped_isotope_hydrogen);
+    assert!(!dialog.isotope_note(), "one consistent message with Run");
     assert!(dialog.validate().is_ok());
     assert!(!app.xtb_running());
 }
@@ -3524,4 +3527,41 @@ async fn h_pins_go_when_a_corrected_map_has_no_changes() {
         dialog.pins.refused.as_ref().unwrap().1,
         "An H pin no longer fits, so it was removed."
     );
+}
+
+/// At the default window size, the Run row of a long review is in view
+/// without scrolling.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn run_stays_in_view_below_a_long_review() {
+    use crate::app::xtb::ts::card::tests::ViewHarness;
+
+    let (doc, arrow) = hydrogenation(false, Some("H₂"), false);
+    let mut app = app(doc, arrow);
+    let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
+    assert!(app.ts_review_visible());
+    // The default window, and the smallest one allowed.
+    for size in [iced::Size::new(1280., 820.), iced::Size::new(1040., 680.)] {
+        let ui = ViewHarness::new().await.at_size(size);
+        // The workspace under the sheet fills the window, as in the app.
+        let workspace = iced::widget::Space::new()
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill);
+        let snapshot = ui.inspect(app.with_ts_review(workspace.into()));
+        for id in ["ts.review.accept", "ts.review.cancel"] {
+            let node = snapshot
+                .semantics
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .expect(id);
+            let shown = node.visible_bounds.expect(id);
+            assert!(
+                node.bounds.height > 25. && shown.height + 0.01 >= node.bounds.height,
+                "{id} at {size:?}: {shown:?} of {:?}",
+                node.bounds
+            );
+        }
+    }
 }

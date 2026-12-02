@@ -132,6 +132,14 @@ const HYDROGEN_SPOTS: [iced::Vector; 8] = [
     iced::Vector::new(0., -16.),
     iced::Vector::new(10., -12.),
 ];
+/// How far a chip without atoms of its own sits from the drawing.
+const HYDROGEN_CLEARANCE: f32 = 30.;
+/// Spots along the row above or below the drawing.
+const HYDROGEN_ROW: [iced::Vector; 3] = [
+    iced::Vector::new(0., 0.),
+    iced::Vector::new(-18., 0.),
+    iced::Vector::new(18., 0.),
+];
 const AMBER: Color = Color::from_rgb8(184, 116, 0);
 
 fn hydrogen_rect(center: Point, label: &str) -> Rectangle {
@@ -201,7 +209,7 @@ impl PinPicker<'_> {
             self.focus,
             bounds,
             BondChangeMark::FORMING_ARC_MARGIN,
-            1.6,
+            2.4,
         )
     }
 
@@ -245,10 +253,27 @@ impl PinPicker<'_> {
         self.hydrogens
             .iter()
             .map(|chip| {
-                let base = centroid(&mut chip.from.iter().copied()).or_else(|| {
-                    centroid(&mut chip.to.iter().map(|&(id, _)| id))
-                        .map(|at| at + iced::Vector::new(0., -12.))
-                })?;
+                let (base, spots): (Point, &[iced::Vector]) =
+                    match centroid(&mut chip.from.iter().copied()) {
+                        Some(base) => (base, &HYDROGEN_SPOTS),
+                        // H₂ from the conditions: above the drawing, or below
+                        // it when the top has no room, so its arrows read.
+                        None => {
+                            let targets = centroid(&mut chip.to.iter().map(|&(id, _)| id))?;
+                            let (top, bottom) = atoms
+                                .iter()
+                                .fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), at| {
+                                    (top.min(at.y), bottom.max(at.y))
+                                });
+                            let above = top - HYDROGEN_CLEARANCE;
+                            let y = if above - 7. >= 0. {
+                                above
+                            } else {
+                                bottom + HYDROGEN_CLEARANCE
+                            };
+                            (Point::new(targets.x, y), &HYDROGEN_ROW)
+                        }
+                    };
                 // Clearance counts up to 16 px, so any clear spot beats a
                 // later one only by being earlier.
                 let clearance = |centre: Point| {
@@ -261,7 +286,7 @@ impl PinPicker<'_> {
                     atom - 100. * overlaps as f32
                 };
                 let mut best = (f32::NEG_INFINITY, base);
-                for offset in HYDROGEN_SPOTS {
+                for &offset in spots {
                     let centre = base + offset;
                     let score = clearance(centre);
                     if score > best.0 {
@@ -653,7 +678,7 @@ fn a_click_inside_a_chip_picks_its_atom_and_elsewhere_the_nearest_atom() {
     let focus = reshiki::scene::selection_bounds(&doc, &doc.all_ids());
     let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 230.));
     let (a, b) = (chips[0].atom, chips[1].atom);
-    let camera = fit_camera(&doc, focus, bounds, BondChangeMark::FORMING_ARC_MARGIN, 1.6);
+    let camera = fit_camera(&doc, focus, bounds, BondChangeMark::FORMING_ARC_MARGIN, 2.4);
     let chip = chip_rect(camera.screen(doc.atom(a).unwrap().position, bounds), 1);
     // Atom B sits just inside A's chip, nearer the pointer than A's chip centre.
     let pointer = Point::new(chip.x + chip.width - 2., chip.center_y());
@@ -710,6 +735,49 @@ fn a_click_inside_a_chip_picks_its_atom_and_elsewhere_the_nearest_atom() {
     assert!(!h_rect.intersects(&chip) && !d_rect.intersects(&chip));
     assert_eq!(picker.hit(h, bounds, &layout), Some(Hit::Hydrogen(Some(b))));
     assert_eq!(picker.hit(d, bounds, &layout), Some(Hit::Hydrogen(None)));
+}
+
+/// H₂ from the arrow's conditions has no atoms in the picture: its chip
+/// goes above (or below) the molecule, and its arrows are long enough to
+/// read.
+#[cfg(test)]
+#[test]
+fn a_condition_h2_chip_sits_clear_of_the_molecule() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(0., 0.));
+    let b = doc.add_atom("C", World::new(28., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let hydrogens = [HydrogenChip {
+        from: vec![],
+        to: vec![(a, HydrogenTone::Automatic), (b, HydrogenTone::Automatic)],
+        label: "H₂".into(),
+        tone: HydrogenTone::Automatic,
+        pick: None,
+    }];
+    let picker = PinPicker {
+        document: &doc,
+        focus: reshiki::scene::selection_bounds(&doc, &doc.all_ids()),
+        marks: &[],
+        chips: &[],
+        hydrogens: &hydrogens,
+        rings: &[],
+        on_pick: None,
+    };
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 230.));
+    let camera = picker.camera(bounds);
+    let [Some(centre)] = picker.hydrogen_layout(bounds)[..] else {
+        panic!("the chip is placed");
+    };
+    let rect = hydrogen_rect(centre, "H₂");
+    for id in [a, b] {
+        let at = camera.screen(doc.atom(id).unwrap().position, bounds);
+        assert!(
+            rect.y > at.y + 12. || rect.y + rect.height < at.y - 12.,
+            "clear of the bond: {rect:?} against {at:?}"
+        );
+        assert!(at.distance(centre) >= 30., "a readable arrow to {at:?}");
+    }
+    assert!(bounds.contains(rect.position()) && bounds.contains(rect.center()));
 }
 
 /// Prints the cost of a steady frame and of a pointer move over the sheet.

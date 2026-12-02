@@ -1425,6 +1425,13 @@ impl Dialog {
         task
     }
 
+    /// The sheet asks for an isotope map only while the map lacks one;
+    /// once a proposal maps the isotope, its move shows like any other.
+    fn isotope_note(&self) -> bool {
+        self.unmapped_isotope_hydrogen
+            && matches!(self.changes, Err(TsPlanError::UnmappedIsotopeHydrogen))
+    }
+
     fn visible(&self) -> bool {
         self.explicit
             || self.unmapped_isotope_hydrogen
