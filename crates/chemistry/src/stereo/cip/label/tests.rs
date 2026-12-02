@@ -334,3 +334,74 @@ fn malformed_sp2_carriers_are_skipped_without_changing_metadata() -> anyhow::Res
     }
     Ok(())
 }
+
+#[test]
+fn ring_chain_pseudoasymmetric_descriptors() -> anyhow::Result<()> {
+    // RDKit's rdCIPLabeler.AssignCIPLabels, atom indices in SMILES order.
+    for (head, tail_rings, expected) in [
+        ("C[C@H]1C[C@H](C1)", 4, [(1, "s"), (3, "s")]),
+        ("C[C@H]1C[C@H](C1)", 7, [(1, "s"), (3, "s")]),
+        ("C[C@H]1CC[C@H](CC1)", 4, [(1, "s"), (4, "s")]),
+        ("C[C@@H]1C[C@H](C1)", 4, [(1, "r"), (3, "r")]),
+        ("C[C@H]1[13CH2][C@H](C1)", 4, [(1, "R"), (3, "S")]),
+    ] {
+        let smiles = format!("{head}{}", "C2CC(C2)".repeat(tail_rings));
+        let input = state(&smiles)?;
+        let start = std::time::Instant::now();
+        let result = assign(&input, &Options::default())?;
+        let elapsed = start.elapsed();
+        let codes: Vec<_> = result
+            .state
+            .properties
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| atom.cip_code.as_deref().map(|code| (i, code)))
+            .collect();
+        assert_eq!(codes, expected, "{smiles}");
+        eprintln!("CIP {smiles} {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "{smiles}: {elapsed:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_cip_budget_keeps_later_easy_centres_and_clears_stale_codes() -> anyhow::Result<()> {
+    let text = format!("C[C@H]1C[C@H](C1){}.C[C@H](F)Cl", "C2CC(C2)".repeat(7));
+    let mut input = state(&text)?;
+    for atom in &mut input.properties.atoms {
+        atom.cip_code = Some("old".into());
+    }
+    let before = serde_json::to_value(&input)?;
+    let result = assign_inner(
+        &input,
+        &Options {
+            // Enough for all three preliminary passes, but not the full ring comparison.
+            max_iterations: 3 * 2000,
+            ..Default::default()
+        },
+        true,
+    )?;
+    assert_eq!(result.warning, Some(BUDGET_WARNING));
+    let codes: Vec<_> = result
+        .state
+        .properties
+        .atoms
+        .iter()
+        .filter_map(|a| a.cip_code.as_deref())
+        .collect();
+    assert_eq!(codes, ["R"]);
+    assert_eq!(
+        serde_json::to_value(&result.state.metadata)?,
+        before["metadata"]
+    );
+    assert_eq!(
+        serde_json::to_value(&result.state.directions)?,
+        before["directions"]
+    );
+    assert_eq!(serde_json::to_value(&input)?, before);
+    Ok(())
+}

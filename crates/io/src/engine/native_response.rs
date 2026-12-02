@@ -503,6 +503,8 @@ fn begin(request: &Request, prepared: Option<&Prepared>) -> Result<Draft, Error>
     // The original to_document pass precedes Analyze. Full CIP operates on
     // the detached drawing, never on the molecule used for identifiers.
     let labels = prepared.drawing.labels()?;
+    let mut warnings = identifier_notices(&prepared.molecule, projected);
+    warnings.extend(labels.warning.map(str::to_owned));
     let document = if preserves_projection(request) {
         prepared
             .drawing
@@ -517,7 +519,7 @@ fn begin(request: &Request, prepared: Option<&Prepared>) -> Result<Draft, Error>
         smiles,
         inchi,
         figure_only: false,
-        warnings: identifier_notices(&prepared.molecule, projected),
+        warnings,
     })
 }
 

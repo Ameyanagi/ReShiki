@@ -52,6 +52,8 @@ impl From<&crate::style::DrawingStyle> for DrawingOptions {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Labels {
+    #[serde(skip)]
+    pub warning: Option<&'static str>,
     pub rdkit_version: String,
     pub atoms: Vec<Option<String>>,
     pub bonds: Vec<BondLabel>,
@@ -178,18 +180,15 @@ impl Drawing {
     pub fn molecule(&self) -> &Molecule {
         &self.molecule
     }
-    /// Compute display labels from the prepared drawing. Clear legacy or stale
-    /// codes first; only the complete CIP pass may supply drawing labels.
+    /// Compute display labels from the prepared drawing and report any budget omissions.
     pub fn labels(&self) -> Result<Labels, Error> {
         let mut state = self.molecule.state.clone();
-        for atom in &mut state.properties.atoms {
-            atom.cip_code = None;
-        }
-        state.properties.bond_codes.fill(None);
         // Group membership describes the sample, not an atom's CIP descriptor.
         state.metadata.groups.clear();
-        let state = label::assign(&state, &Default::default())?.state;
+        let assignment = label::assign_for_display(&state)?;
+        let state = assignment.state;
         Ok(Labels {
+            warning: assignment.warning,
             rdkit_version: RDKIT_VERSION.into(),
             atoms: state
                 .properties

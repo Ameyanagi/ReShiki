@@ -45,6 +45,7 @@ struct Entry {
 
 #[derive(Debug, Default)]
 struct Computed {
+    warning: Option<&'static str>,
     atoms: Vec<(u64, ComputedAtom)>,
     bonds: Vec<((u64, u64), ComputedStereo)>,
 }
@@ -129,6 +130,9 @@ impl Refresh {
                 });
             match &entry.result {
                 Ok(computed) => {
+                    if let Some(warning) = computed.warning {
+                        refresh.notice.get_or_insert_with(|| warning.to_owned());
+                    }
                     refresh.atoms.extend(computed.atoms.iter().cloned());
                     refresh.bonds.extend(computed.bonds.iter().cloned());
                 }
@@ -284,6 +288,7 @@ fn compute(source: &Document) -> Result<Computed, String> {
     let molecule = chemistry::prepare(source).map_err(|e| e.to_string())?;
     let drawing = chemistry::for_drawing(&molecule, source).map_err(|e| e.to_string())?;
     let labels = drawing.labels().map_err(|e| e.to_string())?;
+    let warning = labels.warning;
     let checked = drawing.finish(labels).map_err(|e| e.to_string())?;
     let mut steroid = if source.atom_labels.steroid_alpha_beta {
         super::steroid::labels(&molecule, &checked)
@@ -307,6 +312,7 @@ fn compute(source: &Document) -> Result<Computed, String> {
         .map(|(a, b)| pair(a, b))
         .collect();
     Ok(Computed {
+        warning,
         atoms: checked
             .atoms
             .into_iter()

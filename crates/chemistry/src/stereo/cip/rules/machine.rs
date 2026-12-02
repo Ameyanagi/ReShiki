@@ -443,6 +443,13 @@ impl Sequence {
                     return Ok(Step::Done(Value::Number(0)));
                 }
                 let (a, b) = at(&self.queue, self.position)?;
+                if ctx.iterations.use_subtrees
+                    && ctx.graph.node_count() >= 32
+                    && ctx.subtrees.equivalent(ctx.graph, a, b)?
+                {
+                    self.position += 1;
+                    return Ok(Step::Again(Frame::Sequence(self)));
+                }
                 self.an = ctx.graph.edge(a)?.end;
                 self.bn = ctx.graph.edge(b)?.end;
                 self.a = ctx.graph.edges(ctx.mol, self.an)?.to_vec();

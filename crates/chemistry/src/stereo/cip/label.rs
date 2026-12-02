@@ -9,7 +9,7 @@ use super::{
 };
 use crate::stereo::perception::State;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +41,7 @@ pub struct Assignment {
     /// Computed neighbor orders and labels written by this pass. Unselected
     /// centers retain their existing labels; unresolved selected labels clear.
     pub labels: Vec<PrimaryLabel>,
+    pub warning: Option<&'static str>,
 }
 
 fn selected(selection: Option<&[usize]>, size: usize) -> Result<Vec<usize>, Error> {
@@ -195,9 +196,57 @@ fn primary(
     Ok(label)
 }
 
+pub const BUDGET_WARNING: &str = "Some CIP descriptors were omitted because stereochemical ranking reached its calculation limit.";
+
+fn resolve<'a>(
+    configurations: &mut [Configuration],
+    i: usize,
+    molecule: &mut Molecule<'a>,
+    graph: &mut Digraph<'a>,
+    iterations: &mut Iterations,
+) -> Result<Descriptor, Error> {
+    let descriptor =
+        at_mut(configurations, i)?.label(molecule, graph, &Rules::constitutional(), iterations)?;
+    bounded(graph)?;
+    if descriptor != Descriptor::Unknown {
+        return Ok(descriptor);
+    }
+    let full = Rules::full();
+    auxiliary(configurations, i, molecule, graph, &full, iterations)?;
+    bounded(graph)?;
+    let descriptor = at_mut(configurations, i)?.label(molecule, graph, &full, iterations)?;
+    bounded(graph)?;
+    Ok(descriptor)
+}
+
 /// Evaluate on detached graphs and publish only a complete successful result.
 /// Input chemical state, cached labels and ring order remain untouched on error.
 pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
+    assign_inner(input, options, false)
+}
+
+/// Compute optional drawing labels, preserving the drawing's chemical stereo
+/// and any completed labels if a comparison, node or storage budget runs out.
+pub fn assign_for_display(input: &State) -> Result<Assignment, Error> {
+    match assign_inner(input, &Options::default(), true) {
+        Err(error) if error.is_budget() => {
+            // A whole-molecule preparation limit was reached before ranking.
+            let mut state = input.clone();
+            for atom in &mut state.properties.atoms {
+                atom.cip_code = None;
+            }
+            state.properties.bond_codes.fill(None);
+            Ok(Assignment {
+                state,
+                labels: Vec::new(),
+                warning: Some(BUDGET_WARNING),
+            })
+        }
+        result => result,
+    }
+}
+
+fn assign_inner(input: &State, options: &Options, for_display: bool) -> Result<Assignment, Error> {
     let mut prepared = std::borrow::Cow::Borrowed(input);
     for (index, bond) in input.metadata.bonds.iter().enumerate() {
         // RDKit #9577 skips out-of-range controls; strict metadata validation
@@ -249,7 +298,7 @@ pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
         }
         molecule = Molecule::new(&prepared)?;
     }
-    let selected: Vec<_> = configurations
+    let mut pending: VecDeque<_> = configurations
         .iter()
         .enumerate()
         .filter_map(|(i, configuration)| {
@@ -257,7 +306,7 @@ pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
                 Target::Atom(atom) => atoms.binary_search(&atom).is_ok(),
                 Target::Bond(bond) => bonds.binary_search(&bond).is_ok(),
             }
-            .then_some(i)
+            .then_some((i, false))
         })
         .collect();
     let seen_units = input
@@ -266,7 +315,7 @@ pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
         .len()
         .div_ceil(std::mem::size_of::<usize>());
     // Every centre builds a graph with an atom-sized visit map: bound the total.
-    if selected
+    if pending
         .len()
         .checked_mul(seen_units + 64)
         .is_none_or(|n| n > STORAGE_UNITS)
@@ -275,58 +324,51 @@ pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
     }
     let mut labels = Vec::new();
     let constitutional = Rules::constitutional();
-    let full = Rules::full();
     let mut iterations = Iterations::new(options.max_iterations);
-    // Each centre needs only its own graph (auxiliary labels are computed on
-    // it), so build it here and drop it once the centre is labelled. A fast
-    // pass capped at 2000 comparisons comes first; both passes consume the
-    // caller's budget, as in RDKit #9577.
-    for i in selected {
-        let mut graph = at(&configurations, i)?.make_digraph(&molecule)?;
-        bounded(&graph)?;
-        iterations.begin_preliminary();
-        let fast = at_mut(&mut configurations, i)?.label(
-            &mut molecule,
-            &mut graph,
-            &constitutional,
-            &mut iterations,
-        );
-        iterations.end_preliminary();
-        bounded(&graph)?;
-        let descriptor = match fast {
-            Ok(Descriptor::Unknown) | Err(Error::Iterations) => {
-                let mut descriptor = at_mut(&mut configurations, i)?.label(
+    let mut warning = None;
+    // For optional labels, give every centre its cheap preliminary pass before
+    // any difficult one can consume the shared budget. Keep just the indices.
+    while let Some((i, slow)) = pending.pop_front() {
+        if iterations.remaining() == 0 && for_display {
+            warning = Some(BUDGET_WARNING);
+            break;
+        }
+        let result = (|| {
+            let mut graph = at(&configurations, i)?.make_digraph(&molecule)?;
+            bounded(&graph)?;
+            if !slow {
+                iterations.begin_preliminary();
+                let fast = at_mut(&mut configurations, i)?.label(
                     &mut molecule,
                     &mut graph,
                     &constitutional,
                     &mut iterations,
-                )?;
+                );
+                iterations.end_preliminary();
                 bounded(&graph)?;
-                if descriptor == Descriptor::Unknown {
-                    auxiliary(
-                        &mut configurations,
-                        i,
-                        &mut molecule,
-                        &mut graph,
-                        &full,
-                        &mut iterations,
-                    )?;
-                    bounded(&graph)?;
-                    descriptor = at_mut(&mut configurations, i)?.label(
-                        &mut molecule,
-                        &mut graph,
-                        &full,
-                        &mut iterations,
-                    )?;
-                    bounded(&graph)?;
+                match fast {
+                    Ok(Descriptor::Unknown) | Err(Error::Iterations) => {
+                        if for_display {
+                            pending.push_back((i, true));
+                            return Ok(Descriptor::Unknown);
+                        }
+                    }
+                    other => return other,
                 }
-                descriptor
             }
-            Ok(descriptor) => descriptor,
+            resolve(
+                &mut configurations,
+                i,
+                &mut molecule,
+                &mut graph,
+                &mut iterations,
+            )
+        })();
+        match result {
+            Ok(Descriptor::Unknown) => {}
+            Ok(descriptor) => labels.push(primary(at(&configurations, i)?, descriptor, &molecule)?),
+            Err(error) if for_display && error.is_budget() => warning = Some(BUDGET_WARNING),
             Err(error) => return Err(error),
-        };
-        if descriptor != Descriptor::Unknown {
-            labels.push(primary(at(&configurations, i)?, descriptor, &molecule)?);
         }
     }
     let mut state = input.clone();
@@ -366,5 +408,9 @@ pub fn assign(input: &State, options: &Options) -> Result<Assignment, Error> {
             }
         }
     }
-    Ok(Assignment { state, labels })
+    Ok(Assignment {
+        state,
+        labels,
+        warning,
+    })
 }

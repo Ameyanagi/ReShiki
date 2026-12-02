@@ -4,6 +4,7 @@
 mod machine;
 mod pairing;
 mod scalar;
+mod subtrees;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -35,6 +36,7 @@ pub struct Iterations {
     remaining: u32,
     limited: bool,
     preliminary: Option<u32>,
+    use_subtrees: bool,
 }
 impl Iterations {
     pub fn new(limit: u32) -> Self {
@@ -42,6 +44,7 @@ impl Iterations {
             remaining: if limit == 0 { u32::MAX } else { limit },
             limited: limit != 0,
             preliminary: None,
+            use_subtrees: false,
         }
     }
     pub fn remaining(&self) -> u32 {
@@ -49,8 +52,10 @@ impl Iterations {
     }
     pub(super) fn begin_preliminary(&mut self) {
         self.preliminary = Some(2000);
+        self.use_subtrees = false;
     }
     pub(super) fn end_preliminary(&mut self) {
+        self.use_subtrees = true;
         self.preliminary = None;
     }
     fn consume(&mut self) -> Result<(), Error> {
@@ -71,6 +76,7 @@ pub struct Context<'r, 'a> {
     mol: &'r mut Molecule<'a>,
     graph: &'r mut Digraph<'a>,
     iterations: &'r mut Iterations,
+    subtrees: subtrees::Subtrees,
 }
 impl<'r, 'a> Context<'r, 'a> {
     pub fn new(
@@ -83,6 +89,7 @@ impl<'r, 'a> Context<'r, 'a> {
             mol,
             graph,
             iterations,
+            subtrees: Default::default(),
         })
     }
 }

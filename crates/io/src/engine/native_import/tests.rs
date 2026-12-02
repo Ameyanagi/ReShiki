@@ -2991,3 +2991,90 @@ fn only_lone_large_rings_leave_their_ring_template() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn ring_chain_pseudoasymmetric_import() -> anyhow::Result<()> {
+    for (head, tail_rings, other) in [
+        ("C[C@H]1C[C@H](C1)", 4, 3),
+        ("C[C@H]1C[C@H](C1)", 7, 3),
+        ("C[C@H]1CC[C@H](CC1)", 4, 4),
+    ] {
+        let smiles = format!("{head}{}", "C2CC(C2)".repeat(tail_rings));
+        let start = std::time::Instant::now();
+        let prepared = imported_smiles(&smiles)?;
+        let elapsed = start.elapsed();
+        let codes: Vec<_> = prepared
+            .document
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| atom.cip_label.as_deref().map(|code| (i, code)))
+            .collect();
+        assert_eq!(codes, [(1, "s"), (other, "s")], "{smiles}");
+        assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
+        eprintln!("import {smiles} {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "{smiles}: {elapsed:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cip_node_budget_warns_and_retains_ring_parity_and_wedges() -> anyhow::Result<()> {
+    let text = format!("C[C@H]1C[C@H](C1){}.C[C@H](F)Cl", "C2CC(C2)".repeat(13));
+    let source = smiles::read(&text)?.prepared.state;
+    let expected = smiles::write::write(&source, Default::default())?.text;
+    assert_eq!(
+        source
+            .metadata
+            .atoms
+            .iter()
+            .filter(|a| matches!(a.chiral_tag, 1 | 2))
+            .count(),
+        3
+    );
+    let engine = crate::engine::LocalEngine::in_process();
+    let (mut drawing, warnings) =
+        crate::formats::read_with_warnings(text.into_bytes(), "smiles", &engine)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    assert_eq!(warnings, [chemistry::stereo::cip::label::BUDGET_WARNING]);
+    assert!(drawing.atoms[1].cip_label.is_none());
+    assert_eq!(
+        drawing.atoms[drawing.atoms.len() - 3].cip_label.as_deref(),
+        Some("R")
+    );
+    for format in ["smiles", "cdxml"] {
+        let (output, warnings) = crate::formats::write_with_details(
+            drawing.clone(),
+            format,
+            &engine,
+            crate::formats::SvgText::Live,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w == chemistry::stereo::cip::label::BUDGET_WARNING),
+            "{format}: {warnings:?}"
+        );
+        let output = std::str::from_utf8(&output)?;
+        if format == "smiles" {
+            assert_eq!(output.trim(), expected);
+        } else {
+            assert!(output.contains("<CDXML"));
+        }
+    }
+    for atom in &mut drawing.atoms {
+        atom.stereo = None;
+    }
+    let readback = molecular::prepare(&drawing)?;
+    assert_eq!(
+        smiles::write::write(&readback.state, Default::default())?.text,
+        expected
+    );
+    Ok(())
+}

@@ -608,6 +608,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/stereo/cip/rules/machine.rs`: Explicit continuations for native recursive comparison and insertion sort.
 - `crates/chemistry/src/stereo/cip/rules/pairing.rs`: Descriptor-pair comparison adapted from RDKit Rule4b.cpp, Rule5New.cpp and Pairlist.h.
 - `crates/chemistry/src/stereo/cip/rules/scalar.rs`
+- `crates/chemistry/src/stereo/cip/rules/subtrees.rs`: Exact equivalence classes of fully expanded, descriptor-free ligand subtrees.
 - `crates/chemistry/src/stereo/cumulene.rs`: Odd cumulene chains with distinguishable ligands at both ends.
 - `crates/chemistry/src/stereo/drawing.rs`: Wedge perception from RDKit Chirality.cpp (2026.03.6).
 - `crates/chemistry/src/stereo/drawing/allene.rs`
