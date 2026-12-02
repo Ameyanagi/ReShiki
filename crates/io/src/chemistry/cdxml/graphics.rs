@@ -202,6 +202,7 @@ impl NativeGraphic {
             table: None,
             tlc: self.tlc,
             ir: self.ir,
+            uv: None,
             mo: None,
             energy_profile: None,
         };

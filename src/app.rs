@@ -152,6 +152,8 @@ pub(crate) use files::Picked;
 pub(crate) use files::read_length;
 pub(crate) use workspace::text_width;
 pub(crate) use xtb::ts::profile::source_current as energy_profile_source_current;
+#[cfg(test)]
+pub(crate) use xtb::uv_vis::figure::spectrum as uv_vis_figure;
 
 /// The status bar's idle message.
 const READY: &str = "";

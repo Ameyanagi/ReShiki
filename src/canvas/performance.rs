@@ -959,8 +959,9 @@ async fn rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles() {
 // Aspirin and its IR spectrum, linked and detached frontier-orbital plots, and
 // profiles with owned state pictures. The linked profile has a two-step drawn
 // scheme. The orbital plots have signed snapshots, so drawing needs no worker.
-fn placed_figures() -> Document {
-    let doc = Document::from_json(include_bytes!(
+// A UV-Vis spectrum sits apart, at UV_AT.
+pub(crate) fn placed_figures() -> Document {
+    let mut doc = Document::from_json(include_bytes!(
         "../../tests/fixtures/canvas-performance/placed-figures.rsk"
     ))
     .unwrap();
@@ -974,8 +975,21 @@ fn placed_figures() -> Document {
         4,
         "both frontier pictures in each diagram must paint without a worker"
     );
+    let uv = reshiki::graphics::UvFigure {
+        name: "aspirin".into(),
+        method: "CAM-B3LYP/def2-TZVP".into(),
+        bands: (0..10)
+            .map(|i| [4. + 0.45 * f64::from(i), 0.02 + 0.03 * f64::from(i % 4)])
+            .collect(),
+        from_nm: 150.,
+        to_nm: 350.,
+        ..Default::default()
+    };
+    crate::app::uv_vis_figure(&doc, &uv, UV_AT).add_to(&mut doc);
     doc
 }
+
+const UV_AT: World = World { x: 1400., y: 800. };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FigureTarget {
@@ -984,16 +998,18 @@ enum FigureTarget {
     LinkedMo,
     LinkedProfile,
     Ir,
+    Uv,
     Model,
     Repeat,
     Pan,
 }
 
 impl FigureTarget {
-    const FIGURES: [Self; 6] = [
+    const FIGURES: [Self; 7] = [
         Self::Mo,
         Self::Profile,
         Self::Ir,
+        Self::Uv,
         Self::Model,
         Self::LinkedMo,
         Self::LinkedProfile,
@@ -1035,6 +1051,15 @@ impl FigureTarget {
                 let corners = a.corners();
                 corners[0].lerp(corners[2], 0.5)
             }
+            Self::Uv => {
+                let title = doc
+                    .annotations
+                    .iter()
+                    .find(|a| a.text == "Wavelength (nm)")
+                    .unwrap();
+                let corners = title.corners();
+                corners[0].lerp(corners[2], 0.5)
+            }
             Self::Model => reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap(),
             Self::Pan => World::new(490., 190.),
         }
@@ -1068,6 +1093,11 @@ impl FigureTarget {
                 assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
                 assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
             }
+            (Some(Gesture::Move { ids, .. }), Self::Uv) => {
+                let group = canvas.doc.groups.last().unwrap();
+                assert_eq!(ids.len(), group.members.len());
+                assert!(ids.iter().all(|i| group.members.contains(i)));
+            }
             (
                 Some(Gesture::Move { ids, .. }),
                 Self::Mo | Self::Repeat | Self::Profile | Self::LinkedMo | Self::LinkedProfile,
@@ -1093,6 +1123,8 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
     canvas.camera = Camera {
         center: if target.linked() {
             World::new(-250., -310.)
+        } else if target == FigureTarget::Uv {
+            UV_AT.offset(300., 200.)
         } else {
             World::new(490., 245.)
         },
@@ -1217,7 +1249,7 @@ async fn manual_placed_figure_drag() {
             (target, edit),
             (Model, Some(Edit::MoveModelView(..)))
                 | (
-                    Mo | Ir | Profile | Repeat | LinkedMo | LinkedProfile,
+                    Mo | Ir | Uv | Profile | Repeat | LinkedMo | LinkedProfile,
                     Some(Edit::Move(..))
                 )
                 | (Pan, _)

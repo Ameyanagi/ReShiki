@@ -811,7 +811,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Palette(
                     super::xtb::palette::Action::Exported(..)
                     | super::xtb::palette::Action::IrcExported(..)
-                    | super::xtb::palette::Action::IrExported(..),
+                    | super::xtb::palette::Action::IrExported(..)
+                    | super::xtb::palette::Action::UvExported(..),
                 ) => Some(Completion::Xtb),
                 Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,
                 Action::Vibrations(super::xtb::VibrationsAction::CaptionCopied(..)) => {
@@ -827,6 +828,8 @@ fn completion(message: &Message) -> Option<Completion> {
                     Some(Completion::Xtb)
                 }
                 Action::Vibrations(..) => None,
+                Action::UvVis(super::xtb::uv_vis::Action::Copied(..)) => Some(Completion::Xtb),
+                Action::UvVis(..) => None,
             }
         }
         Message::FigureExported(..) => Some(Completion::FigureExport),
@@ -836,7 +839,8 @@ fn completion(message: &Message) -> Option<Completion> {
             super::figure_export::Kind::Nmr => Completion::Nmr,
             super::figure_export::Kind::Xtb
             | super::figure_export::Kind::Irc
-            | super::figure_export::Kind::Ir => Completion::Xtb,
+            | super::figure_export::Kind::Ir
+            | super::figure_export::Kind::Uv => Completion::Xtb,
         }),
         // Tab wraps a routed message; its inner message is classified where it is delivered.
         Message::Tab(..) => None,

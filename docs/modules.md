@@ -282,6 +282,10 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
+- `src/app/xtb/uv_vis.rs`: The UV-Vis tab
+- `src/app/xtb/uv_vis/figure.rs`: A UV-Vis spectrum built from editable drawing objects
+- `src/app/xtb/uv_vis/plot.rs`: Axes, curve and sticks of a UV-Vis plot, shared by the tab's chart and the placed or exported figure.
+- `src/app/xtb/uv_vis/view.rs`: The UV-Vis tab's widgets
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.
 - `src/app/xtb/vibrations/mode_list.rs`
@@ -943,6 +947,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/table/clip.rs`: Pointer geometry clips ink before applying the editor's pick radius.
 - `crates/model/src/graphics/table/editor.rs`: Original empty grids for the native table tool.
 - `crates/model/src/graphics/tlc.rs`: Native TLC plate geometry.
+- `crates/model/src/graphics/uv_figure.rs`: Stored parameters for a placed UV–visible spectrum figure.
 - `crates/model/src/grouping.rs`: Persistent, nested logical groups, represented as laminar sets of object IDs.
 - `crates/model/src/haworth.rs`: Haworth drawing geometry and chemically defined carbohydrate templates.
 - `crates/model/src/haworth/interchange.rs`: Recognize the tested five/six-member Haworth convention at file boundaries.

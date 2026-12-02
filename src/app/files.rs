@@ -78,6 +78,9 @@ pub(super) fn keep_format_text(
         if matches!(format, "cdxml" | "cdx") && doc.graphics.iter().any(|g| g.ir.is_some()) {
             lost.push("IR figure settings".into());
         }
+        if matches!(format, "cdxml" | "cdx") && doc.graphics.iter().any(|g| g.uv.is_some()) {
+            lost.push("UV-Vis figure settings".into());
+        }
     }
     // ReShiki reads panels and purpose back from its own CDXML only.
     if format == "cdx" && doc.graphics.iter().any(|g| g.panel.is_some()) {

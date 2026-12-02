@@ -2395,3 +2395,37 @@ fn an_unreadable_embedded_drawing_outranks_its_text_alias_failure() {
             .starts_with("This SVG carries a ReShiki drawing")
     );
 }
+
+#[tokio::test]
+async fn a_figure_copy_with_text_carries_its_pictures_and_the_table() {
+    use crate::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle};
+    let mut figure = Document::default();
+    figure.graphics.push(Graphic::dragged(
+        1,
+        GraphicKind::Line,
+        crate::document::Point::default(),
+        crate::document::Point::new(100., 40.),
+        GraphicStyle::default(),
+        BracketSides::Both,
+        false,
+    ));
+    let table = "wavelength_nm,energy_ev\n300,4.13\n".to_owned();
+    let (outcome, representations) = prepare_image_with_text(
+        LocalEngine::in_process(),
+        figure,
+        Pictures::default(),
+        table.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.image_only);
+    let kinds: Vec<_> = representations.iter().map(|r| r.kind.as_str()).collect();
+    for kind in ["public.png", "public.svg-image", "public.utf8-plain-text"] {
+        assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+    }
+    let text = representations
+        .iter()
+        .find(|r| r.kind == "public.utf8-plain-text")
+        .unwrap();
+    assert_eq!(text.bytes().unwrap(), table.as_bytes());
+}

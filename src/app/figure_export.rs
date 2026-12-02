@@ -135,6 +135,7 @@ pub enum Kind {
     Xtb,
     Irc,
     Ir,
+    Uv,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +218,11 @@ impl Prepared {
                     result.map(|saved| saved.map(|saved| saved.path)),
                 ),
             )),
+            Kind::Uv => Message::Xtb(super::xtb::Action::Palette(
+                super::xtb::palette::Action::UvExported(
+                    result.map(|saved| saved.map(|saved| saved.path)),
+                ),
+            )),
         }
     }
 
@@ -239,6 +245,7 @@ impl Prepared {
                     Kind::Nmr => "Export predicted NMR shifts".into(),
                     Kind::Xtb => "Export xTB results".into(),
                     Kind::Ir => "Export IR spectrum".into(),
+                    Kind::Uv => "Export UV-Vis spectrum".into(),
                     Kind::Irc => "Export IRC (XYZ)".into(),
                     _ => format!("Export {}", super::export_format_label(self.format)),
                 };

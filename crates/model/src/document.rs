@@ -1774,6 +1774,18 @@ fn frame_bytes(doc: &Document) -> usize {
                 + bytes(&figure.hidden_labels[..])
         })
         .sum();
+    let uv: usize = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.uv.as_deref())
+        .map(|figure| {
+            size_of::<crate::graphics::UvFigure>()
+                + figure.name.len()
+                + figure.method.len()
+                + figure.result.len()
+                + bytes(&figure.bands[..])
+        })
+        .sum();
     let tables: usize = doc
         .graphics
         .iter()
@@ -1831,6 +1843,7 @@ fn frame_bytes(doc: &Document) -> usize {
         + text
         + paths
         + ir
+        + uv
         + mos
         + energy_profiles
         + tables

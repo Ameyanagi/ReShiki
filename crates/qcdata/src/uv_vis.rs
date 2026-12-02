@@ -2,6 +2,8 @@
 
 use std::{f64::consts::PI, fmt::Write};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Error, ExcitedState};
 
 /// Planck's constant times the speed of light in eV·nm.
@@ -11,8 +13,10 @@ pub const WAVENUMBERS_PER_EV: f64 = 1e7 / HC_EV_NM;
 const GAUSSIAN_SCALE: f64 = 1.306_297_4e8;
 
 /// Shape of an individual absorption band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LineShape {
+    #[default]
     Gaussian,
     Lorentzian,
 }
