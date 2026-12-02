@@ -279,9 +279,7 @@ fn pairing_is_ambiguous(
         }))
 }
 
-pub(super) fn site_ranks(
-    prepared: &chemistry::Molecule,
-) -> Result<BTreeMap<u64, u32>, TsPlanError> {
+fn site_ranks(prepared: &chemistry::Molecule) -> Result<BTreeMap<u64, u32>, TsPlanError> {
     let state = &prepared.state;
     // Normalize drawn and undrawn H before comparing site symmetry classes.
     let normalized = hydrogens::remove(&hydrogens::Input {

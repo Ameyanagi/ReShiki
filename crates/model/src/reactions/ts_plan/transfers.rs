@@ -1,25 +1,37 @@
 //! Re-solve hydrogen transfers around pinned pairs, and tell a guess from a
 //! clear least-motion choice.
-use super::{
-    TsPlan, dihydrogen::site_ranks, least_motion, prepare, side_drawing, squared_distance,
-};
+//!
+//! The route itself is geometric: the assignment with the least summed
+//! squared drawing distance, ties going to donors and acceptors in map order.
+//! Whether that route is a guess is decided against the true optimum and up
+//! to the symmetry of the reaction, so redrawing an equivalent molecule only
+//! changes the answer when the distance ratio crosses [`NEAR_TIE`].
+use super::{Participant, Side, TsPlan};
 use crate::document::{Atom, Document};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Another assignment whose summed squared drawing distances stay within
-/// this factor of the least-motion one (about 10% in distance) is as
-/// plausible, so least motion only guessed.
-const NEAR_TIE: f64 = 1.2;
-/// Partial assignments explored before a large rearrangement counts as a guess.
+/// Another route whose summed squared drawing distances stay within this
+/// factor of the shortest one (about 10% in distance) is as plausible.
+pub const NEAR_TIE: f64 = 1.2;
+/// Partial routes explored before a large rearrangement counts as too many.
 const MAX_STEPS: usize = 20_000;
+/// Partial symmetry mappings tried before two routes count as different.
+const MAX_SYMMETRY_STEPS: usize = 100_000;
+
+/// Why least motion cannot settle the unpinned hydrogens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ambiguity {
+    /// A chemically different route moves them about as little.
+    NearTie,
+    /// Too many routes to compare.
+    TooMany,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transfers {
     /// Start-side (donor, acceptor) drawing IDs, pins first, one per hydrogen.
     pub moves: Vec<(u64, u64)>,
-    /// A chemically different assignment of the unpinned hydrogens moves
-    /// them about as little as the chosen one.
-    pub ambiguous: bool,
+    pub ambiguous: Option<Ambiguity>,
 }
 
 /// Why a pin does not fit, in the search direction.
@@ -34,11 +46,20 @@ pub struct PinRefusal {
 
 /// Re-solve `plan.hydrogen_moves` with `pins`, start-side (donor, acceptor)
 /// pairs of one hydrogen each, fixed. A pin that does not fit returns its
-/// index. `doc` must hold the plan's start atoms.
+/// index. `doc` must hold both sides of the plan's reaction.
 pub fn pin_transfers(
     doc: &Document,
     plan: &TsPlan,
     pins: &[(u64, u64)],
+) -> Result<Transfers, (usize, PinRefusal)> {
+    pin_transfers_within(doc, plan, pins, MAX_STEPS)
+}
+
+pub(super) fn pin_transfers_within(
+    doc: &Document,
+    plan: &TsPlan,
+    pins: &[(u64, u64)],
+    max_steps: usize,
 ) -> Result<Transfers, (usize, PinRefusal)> {
     let tally = |ids: &mut dyn Iterator<Item = u64>| {
         let mut counts = BTreeMap::<u64, usize>::new();
@@ -80,186 +101,612 @@ pub fn pin_transfers(
         sites
     };
     let (donors, acceptors) = (sites(donors), sites(acceptors));
-    let rest = least_motion(donors.clone(), acceptors.clone());
-    let index = |sites: &[(&Atom, usize)], id| sites.iter().position(|(atom, _)| atom.id == id);
-    let ambiguous = donors.len() > 1
-        && acceptors.len() > 1
-        && rest
-            .iter()
-            .map(|&(d, a)| index(&donors, d).zip(index(&acceptors, a)))
-            .collect::<Option<Vec<_>>>()
-            .is_none_or(|moves| Choice::new(doc, plan, &donors, &acceptors).guessed(&moves));
+    let rest = shortest_route(&donors, &acceptors);
+    let ambiguous = if donors.len() > 1 && acceptors.len() > 1 {
+        let route: Vec<_> = pins.iter().chain(&rest).copied().collect();
+        Choice::new(doc, plan, pins, &donors, &acceptors, max_steps).ambiguity(&route)
+    } else {
+        None
+    };
     Ok(Transfers {
         moves: pins.iter().copied().chain(rest).collect(),
         ambiguous,
     })
 }
 
-/// What tells two transfers apart chemically: the symmetry classes of donor
-/// and acceptor, and the bonds between them.
-type Class = (u32, u32, usize);
-
-/// Every way to give the donors' hydrogens to the acceptors, searched for
-/// one about as short as the chosen one but chemically different.
-struct Choice {
-    /// Per donor: its hydrogen count, and the cost and class of each acceptor.
-    donors: Vec<(usize, Vec<(f64, Class)>)>,
-    /// Hydrogens each acceptor still takes.
-    room: Vec<usize>,
-    limit: f64,
-    chosen: Vec<Class>,
-    picked: Vec<(Class, usize)>,
-    steps: usize,
+fn squared_distance(a: &Atom, b: &Atom) -> f64 {
+    let dx = f64::from(a.position.x) - f64::from(b.position.x);
+    let dy = f64::from(a.position.y) - f64::from(b.position.y);
+    dx * dx + dy * dy
 }
 
-impl Choice {
+fn units<'a>(sites: &[(&'a Atom, usize)]) -> Vec<&'a Atom> {
+    sites
+        .iter()
+        .flat_map(|&(atom, count)| std::iter::repeat_n(atom, count))
+        .collect()
+}
+
+fn cost_matrix(rows: &[&Atom], columns: &[&Atom]) -> Vec<Vec<f64>> {
+    rows.iter()
+        .map(|row| {
+            columns
+                .iter()
+                .map(|column| squared_distance(row, column))
+                .collect()
+        })
+        .collect()
+}
+
+/// The route with the least summed squared drawing distance. Among equal
+/// routes, each donor in map order takes the first acceptor in map order
+/// that keeps the total least.
+pub(super) fn shortest_route(
+    donors: &[(&Atom, usize)],
+    acceptors: &[(&Atom, usize)],
+) -> Vec<(u64, u64)> {
+    let rows = units(donors);
+    let mut columns = units(acceptors);
+    let mut left = least_cost(&cost_matrix(&rows, &columns));
+    let mut moves = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let rest = rows.get(index + 1..).unwrap_or_default();
+        let tolerance = 1e-9 * left.abs().max(1.);
+        let fits = |j: usize| {
+            let mut others = columns.clone();
+            let column = others.remove(j);
+            squared_distance(row, column) + least_cost(&cost_matrix(rest, &others))
+                <= left + tolerance
+        };
+        let Some(j) = (0..columns.len()).find(|&j| fits(j)) else {
+            break;
+        };
+        let column = columns.remove(j);
+        left -= squared_distance(row, column);
+        moves.push((row.id, column.id));
+    }
+    moves
+}
+
+/// The least total cost of a one-to-one assignment in a square matrix, by
+/// the Kuhn–Munkres algorithm with potentials.
+#[allow(clippy::indexing_slicing)] // Every index stays at or below n by construction.
+fn least_cost(cost: &[Vec<f64>]) -> f64 {
+    let n = cost.len();
+    if n == 0 || cost.iter().any(|row| row.len() != n) {
+        return 0.;
+    }
+    let (mut u, mut v) = (vec![0.; n + 1], vec![0.; n + 1]);
+    let (mut matched, mut way) = (vec![0; n + 1], vec![0; n + 1]);
+    for i in 1..=n {
+        matched[0] = i;
+        let mut column = 0;
+        let mut least = vec![f64::INFINITY; n + 1];
+        let mut used = vec![false; n + 1];
+        loop {
+            used[column] = true;
+            let row = matched[column];
+            let mut delta = f64::INFINITY;
+            let mut next = 0;
+            for j in 1..=n {
+                if !used[j] {
+                    let reduced = cost[row - 1][j - 1] - u[row] - v[j];
+                    if reduced < least[j] {
+                        least[j] = reduced;
+                        way[j] = column;
+                    }
+                    if least[j] < delta {
+                        delta = least[j];
+                        next = j;
+                    }
+                }
+            }
+            for j in 0..=n {
+                if used[j] {
+                    u[matched[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    least[j] -= delta;
+                }
+            }
+            column = next;
+            if matched[column] == 0 {
+                break;
+            }
+        }
+        while column != 0 {
+            let previous = way[column];
+            matched[column] = matched[previous];
+            column = previous;
+        }
+    }
+    -v[0]
+}
+
+/// What a symmetry keeps for each move: the colours of donor and acceptor
+/// and the bonds between them.
+type Class = (u32, u32, usize);
+
+/// Routes about as short as the shortest, searched for one that is not the
+/// chosen route seen through a symmetry of the reaction.
+struct Choice<'a> {
+    symmetry: Symmetry,
+    /// Pinned moves, part of every route.
+    pins: &'a [(u64, u64)],
+    /// Per donor: its ID, hydrogen count, and the cost of each acceptor.
+    donors: Vec<(u64, usize, Vec<f64>)>,
+    acceptors: Vec<u64>,
+    room: Vec<usize>,
+    picked: Vec<(usize, usize, usize)>,
+    limit: f64,
+    chosen: Vec<(u64, u64)>,
+    classes: Vec<Class>,
+    steps: usize,
+    max_steps: usize,
+}
+
+impl<'a> Choice<'a> {
     fn new(
         doc: &Document,
         plan: &TsPlan,
+        pins: &'a [(u64, u64)],
         donors: &[(&Atom, usize)],
         acceptors: &[(&Atom, usize)],
+        max_steps: usize,
     ) -> Self {
-        // Without symmetry classes every atom is its own class, so more
-        // choices count as different.
-        let ranks = side_drawing(doc, &plan.start_atoms)
-            .and_then(|part| prepare(&part))
-            .and_then(|prepared| site_ranks(&prepared))
-            .unwrap_or_default();
-        let rank = |atom: &Atom| {
-            ranks
-                .get(&atom.id)
-                .copied()
-                .unwrap_or(u32::MAX - atom.map_num)
-        };
-        let bonds = bond_counts(doc, &plan.start_atoms);
+        let least = least_cost(&cost_matrix(&units(donors), &units(acceptors)));
         Self {
+            symmetry: Symmetry::new(doc, plan),
+            pins,
             donors: donors
                 .iter()
                 .map(|&(d, count)| {
-                    let path = bonds(d.id);
-                    let cells = acceptors
+                    let costs = acceptors
                         .iter()
-                        .map(|&(a, _)| {
-                            let apart = path.get(&a.id).copied().unwrap_or(usize::MAX);
-                            (squared_distance(d, a), (rank(d), rank(a), apart))
-                        })
+                        .map(|&(a, _)| squared_distance(d, a))
                         .collect();
-                    (count, cells)
+                    (d.id, count, costs)
                 })
                 .collect(),
+            acceptors: acceptors.iter().map(|(a, _)| a.id).collect(),
             room: acceptors.iter().map(|&(_, count)| count).collect(),
-            limit: 0.,
-            chosen: Vec::new(),
             picked: Vec::new(),
+            limit: least * NEAR_TIE + 1e-6,
+            chosen: Vec::new(),
+            classes: Vec::new(),
             steps: 0,
+            max_steps,
         }
     }
 
-    /// Whether another assignment, about as short, moves the hydrogens
-    /// between chemically different atoms. `moves` index into the donors
-    /// and acceptors given to `new`.
-    fn guessed(mut self, moves: &[(usize, usize)]) -> bool {
-        let mut total = 0.;
-        for &(d, a) in moves {
-            let Some(&(cost, class)) = self.donors.get(d).and_then(|(_, cells)| cells.get(a))
-            else {
-                return true;
-            };
-            total += cost;
-            self.chosen.push(class);
-        }
+    fn ambiguity(mut self, chosen: &[(u64, u64)]) -> Option<Ambiguity> {
+        self.chosen = chosen.to_vec();
         self.chosen.sort_unstable();
-        self.limit = total * NEAR_TIE + 1e-6;
-        let first = self.donors.first().map_or(0, |&(count, _)| count);
+        self.classes = self.symmetry.classes(&self.chosen);
+        let first = self.donors.first().map_or(0, |&(_, count, _)| count);
         self.walk(0, 0, first, 0.)
     }
 
     /// Give donor `donor` its remaining `left` hydrogens from acceptor
     /// `acceptor` onward, then the next donors.
-    fn walk(&mut self, donor: usize, acceptor: usize, left: usize, spent: f64) -> bool {
+    fn walk(
+        &mut self,
+        donor: usize,
+        acceptor: usize,
+        left: usize,
+        spent: f64,
+    ) -> Option<Ambiguity> {
         if spent > self.limit {
-            return false;
+            return None;
         }
         self.steps += 1;
-        if self.steps > MAX_STEPS {
-            return true;
+        if self.steps > self.max_steps {
+            return Some(Ambiguity::TooMany);
         }
         if left == 0 {
             let next = donor + 1;
             return match self.donors.get(next) {
-                Some(&(count, _)) => self.walk(next, 0, count, spent),
-                None => self.signature() != self.chosen,
+                Some(&(_, count, _)) => self.walk(next, 0, count, spent),
+                None => self.differs().then_some(Ambiguity::NearTie),
             };
         }
-        let cell = self
+        let cost = self
             .donors
             .get(donor)
-            .and_then(|(_, cells)| cells.get(acceptor))
+            .and_then(|(_, _, costs)| costs.get(acceptor))
             .copied();
-        let (Some((cost, class)), Some(&room)) = (cell, self.room.get(acceptor)) else {
-            return false;
+        let (Some(cost), Some(&room)) = (cost, self.room.get(acceptor)) else {
+            return None;
         };
         for count in (0..=left.min(room)).rev() {
-            self.take(acceptor, count, class);
+            if let Some(room) = self.room.get_mut(acceptor) {
+                *room -= count;
+            }
+            self.picked.push((donor, acceptor, count));
             let found = self.walk(
                 donor,
                 acceptor + 1,
                 left - count,
                 spent + count as f64 * cost,
             );
-            self.give_back(acceptor, count);
-            if found {
-                return true;
+            self.picked.pop();
+            if let Some(room) = self.room.get_mut(acceptor) {
+                *room += count;
+            }
+            if found.is_some() {
+                return found;
             }
         }
-        false
+        None
     }
 
-    fn take(&mut self, acceptor: usize, count: usize, class: Class) {
-        if let Some(room) = self.room.get_mut(acceptor) {
-            *room -= count;
+    /// The route picked so far is complete: is it chemically another route?
+    fn differs(&self) -> bool {
+        let mut route: Vec<_> = self.pins.to_vec();
+        for &(d, a, count) in &self.picked {
+            if let (Some(&(donor, ..)), Some(&acceptor)) =
+                (self.donors.get(d), self.acceptors.get(a))
+            {
+                route.extend(std::iter::repeat_n((donor, acceptor), count));
+            }
         }
-        self.picked.push((class, count));
+        route.sort_unstable();
+        route != self.chosen
+            && (self.symmetry.classes(&route) != self.classes
+                || !self.symmetry.maps(&route, &self.chosen))
     }
+}
 
-    fn give_back(&mut self, acceptor: usize, count: usize) {
-        if let Some(room) = self.room.get_mut(acceptor) {
-            *room += count;
-        }
-        self.picked.pop();
-    }
+/// The reaction as one graph over the start side's mapped atoms: each atom
+/// labelled by both sides' identity and its hydrogen change, each pair by
+/// both sides' bond, with order and drawn stereo style read from each end.
+/// Its automorphisms are the symmetries that keep both endpoints and every
+/// bond change.
+struct Symmetry {
+    index: BTreeMap<u64, usize>,
+    /// Interned labels of ordered atom pairs; 0 means no bond on either side.
+    pairs: Vec<Vec<u32>>,
+    colours: Vec<u32>,
+    neighbours: Vec<Vec<usize>>,
+    /// Bonds on the shortest path between atoms, on either side.
+    path: Vec<BTreeMap<usize, usize>>,
+}
 
-    fn signature(&self) -> Vec<Class> {
-        let mut classes: Vec<_> = self
-            .picked
+impl Symmetry {
+    fn new(doc: &Document, plan: &TsPlan) -> Self {
+        let start: BTreeSet<_> = plan.start_atoms.iter().copied().collect();
+        let atoms: Vec<&Atom> = plan
+            .start_atoms
             .iter()
-            .flat_map(|&(class, count)| std::iter::repeat_n(class, count))
+            .filter_map(|&id| doc.atom(id))
+            .filter(|atom| atom.map_num != 0)
+            .collect();
+        let n = atoms.len();
+        let index: BTreeMap<u64, usize> = atoms
+            .iter()
+            .enumerate()
+            .map(|(i, atom)| (atom.id, i))
+            .collect();
+        // The other side of the reaction holding the start atoms, by map
+        // number. Calculation-only H₂ atoms there are left out, like the
+        // start side's unmapped hydrogens.
+        let by_map: BTreeMap<u32, usize> = atoms
+            .iter()
+            .enumerate()
+            .map(|(i, atom)| (atom.map_num, i))
+            .collect();
+        let ids = |participants: &[Participant]| -> BTreeSet<u64> {
+            participants
+                .iter()
+                .flat_map(|participant| participant.atoms.iter().copied())
+                .collect()
+        };
+        let other_side = doc
+            .reactions
+            .iter()
+            .find_map(|reaction| {
+                let (own, other) = match plan.start {
+                    Side::Reactant => (&reaction.reactants, &reaction.products),
+                    Side::Product => (&reaction.products, &reaction.reactants),
+                };
+                start.is_subset(&ids(own)).then(|| ids(other))
+            })
+            .unwrap_or_default();
+        let mut twins: Vec<Option<&Atom>> = vec![None; n];
+        let mut other = BTreeMap::<u64, usize>::new();
+        for &id in &other_side {
+            if let Some(atom) = doc.atom(id).filter(|atom| atom.map_num != 0)
+                && let Some(&i) = by_map.get(&atom.map_num)
+                && let Some(twin) = twins.get_mut(i)
+            {
+                *twin = Some(atom);
+                other.insert(id, i);
+            }
+        }
+        let (mut gives, mut takes) = (vec![0; n], vec![0; n]);
+        for &(d, a) in &plan.hydrogen_moves {
+            for (counts, id) in [(&mut gives, d), (&mut takes, a)] {
+                if let Some(count) = index.get(&id).and_then(|&i| counts.get_mut(i)) {
+                    *count += 1;
+                }
+            }
+        }
+        // Each pair's bond on the start side and on the other side: order,
+        // style, and whether a styled bond starts at the lower index, the
+        // narrow end of a wedge.
+        type Drawn = Option<(u8, String, bool)>;
+        let mut bonds = BTreeMap::<(usize, usize), [Drawn; 2]>::new();
+        for bond in &doc.bonds {
+            for (side, ids) in [(0, &index), (1, &other)] {
+                if let (Some(&a), Some(&b)) = (ids.get(&bond.a), ids.get(&bond.b)) {
+                    let plain = bond.display.is_empty() || bond.display == "plain";
+                    let entry = bonds.entry((a.min(b), a.max(b))).or_default();
+                    if let Some(slot) = entry.get_mut(side) {
+                        *slot = Some((bond.order, bond.display.clone(), plain || a < b));
+                    }
+                }
+            }
+        }
+        let mut labels = BTreeMap::<String, u32>::new();
+        let mut pairs = vec![vec![0; n]; n];
+        let mut neighbours = vec![Vec::new(); n];
+        for (&(low, high), sides) in &bonds {
+            for (from, to) in [(low, high), (high, low)] {
+                let label = sides
+                    .iter()
+                    .map(|side| match side {
+                        Some((order, style, forward)) => {
+                            format!("{order}:{style}:{}", *forward == (from == low))
+                        }
+                        None => "-".into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let next = labels.len() as u32 + 1;
+                let code = *labels.entry(label).or_insert(next);
+                if let Some(cell) = pairs.get_mut(from).and_then(|row| row.get_mut(to)) {
+                    *cell = code;
+                }
+                if let Some(list) = neighbours.get_mut(from) {
+                    list.push(to);
+                }
+            }
+        }
+        let mut atom_labels = BTreeMap::<String, u32>::new();
+        let colours = atoms
+            .iter()
+            .enumerate()
+            .map(|(i, atom)| {
+                let twin = twins.get(i).copied().flatten();
+                let label = format!(
+                    "{}:{}:{}:{}:{}:{}:{}:{}",
+                    atom.element,
+                    atom.isotope,
+                    atom.charge,
+                    atom.radical_electrons,
+                    twin.map_or(0, |o| o.charge),
+                    twin.map_or(0, |o| o.radical_electrons),
+                    gives.get(i).copied().unwrap_or(0),
+                    takes.get(i).copied().unwrap_or(0),
+                );
+                let next = atom_labels.len() as u32;
+                *atom_labels.entry(label).or_insert(next)
+            })
+            .collect();
+        let path = (0..n)
+            .map(|start| {
+                let mut seen = BTreeMap::from([(start, 0)]);
+                let mut queue = VecDeque::from([(start, 0)]);
+                while let Some((at, steps)) = queue.pop_front() {
+                    for &next in neighbours.get(at).into_iter().flatten() {
+                        if let std::collections::btree_map::Entry::Vacant(entry) = seen.entry(next)
+                        {
+                            entry.insert(steps + 1);
+                            queue.push_back((next, steps + 1));
+                        }
+                    }
+                }
+                seen
+            })
+            .collect();
+        let mut symmetry = Self {
+            index,
+            pairs,
+            colours,
+            neighbours,
+            path,
+        };
+        symmetry.refine();
+        symmetry
+    }
+
+    fn pair(&self, a: usize, b: usize) -> u32 {
+        self.pairs
+            .get(a)
+            .and_then(|row| row.get(b))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Colour refinement: atoms keep one colour only while their labelled
+    /// neighbourhoods match.
+    fn refine(&mut self) {
+        loop {
+            let signatures: Vec<(u32, Vec<(u32, u32)>)> = (0..self.colours.len())
+                .map(|a| {
+                    let mut around: Vec<_> = self
+                        .neighbours
+                        .get(a)
+                        .into_iter()
+                        .flatten()
+                        .map(|&b| (self.pair(a, b), self.colours.get(b).copied().unwrap_or(0)))
+                        .collect();
+                    around.sort_unstable();
+                    (self.colours.get(a).copied().unwrap_or(0), around)
+                })
+                .collect();
+            let distinct: Vec<_> = signatures
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let next: Vec<u32> = signatures
+                .iter()
+                .map(|signature| distinct.binary_search(&signature).unwrap_or(0) as u32)
+                .collect();
+            let count = |colours: &[u32]| colours.iter().collect::<BTreeSet<_>>().len();
+            let done = count(&next) == count(&self.colours);
+            self.colours = next;
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// Each move's donor and acceptor colours and the bonds between them,
+    /// sorted: equal for two routes one symmetry maps onto the other.
+    fn classes(&self, route: &[(u64, u64)]) -> Vec<Class> {
+        let mut classes: Vec<_> = route
+            .iter()
+            .map(|(d, a)| {
+                let (d, a) = (self.index.get(d).copied(), self.index.get(a).copied());
+                let colour = |i: Option<usize>| i.and_then(|i| self.colours.get(i).copied());
+                let apart = d
+                    .zip(a)
+                    .and_then(|(d, a)| self.path.get(d)?.get(&a).copied());
+                (
+                    colour(d).unwrap_or(u32::MAX),
+                    colour(a).unwrap_or(u32::MAX),
+                    apart.unwrap_or(usize::MAX),
+                )
+            })
             .collect();
         classes.sort_unstable();
         classes
     }
-}
 
-/// Bonds between `atoms` on the shortest path from each one.
-fn bond_counts(doc: &Document, atoms: &[u64]) -> impl Fn(u64) -> BTreeMap<u64, usize> {
-    let mut neighbours = BTreeMap::<u64, Vec<u64>>::new();
-    for bond in &doc.bonds {
-        if atoms.contains(&bond.a) && atoms.contains(&bond.b) {
-            neighbours.entry(bond.a).or_default().push(bond.b);
-            neighbours.entry(bond.b).or_default().push(bond.a);
-        }
-    }
-    move |start| {
-        let mut seen = BTreeMap::from([(start, 0)]);
-        let mut queue = VecDeque::from([(start, 0)]);
-        while let Some((id, bonds)) = queue.pop_front() {
-            for &other in neighbours.get(&id).into_iter().flatten() {
-                if let std::collections::btree_map::Entry::Vacant(entry) = seen.entry(other) {
-                    entry.insert(bonds + 1);
-                    queue.push_back((other, bonds + 1));
+    /// Whether some symmetry of the reaction maps route `from` onto `to`.
+    /// Too long a search counts as no, so the user is asked.
+    fn maps(&self, from: &[(u64, u64)], to: &[(u64, u64)]) -> bool {
+        let indices = |route: &[(u64, u64)]| -> Option<Vec<(usize, usize)>> {
+            route
+                .iter()
+                .map(|(d, a)| Some((*self.index.get(d)?, *self.index.get(a)?)))
+                .collect()
+        };
+        let (Some(from), Some(mut to)) = (indices(from), indices(to)) else {
+            return false;
+        };
+        to.sort_unstable();
+        // Route atoms first, then outward, so the route is checked early.
+        let mut order: Vec<usize> = Vec::new();
+        for &(d, a) in &from {
+            for atom in [d, a] {
+                if !order.contains(&atom) {
+                    order.push(atom);
                 }
             }
         }
-        seen
+        let route_atoms = order.len();
+        let mut queue: VecDeque<usize> = order.iter().copied().collect();
+        while let Some(at) = queue.pop_front() {
+            for &next in self.neighbours.get(at).into_iter().flatten() {
+                if !order.contains(&next) {
+                    order.push(next);
+                    queue.push_back(next);
+                }
+            }
+        }
+        for atom in 0..self.colours.len() {
+            if !order.contains(&atom) {
+                order.push(atom);
+            }
+        }
+        Mapping {
+            symmetry: self,
+            order,
+            route_atoms,
+            from,
+            to,
+            image: vec![None; self.colours.len()],
+            used: vec![false; self.colours.len()],
+            steps: 0,
+        }
+        .extend(0)
+    }
+}
+
+/// A partial symmetry, extended one atom at a time.
+struct Mapping<'a> {
+    symmetry: &'a Symmetry,
+    order: Vec<usize>,
+    route_atoms: usize,
+    from: Vec<(usize, usize)>,
+    to: Vec<(usize, usize)>,
+    image: Vec<Option<usize>>,
+    used: Vec<bool>,
+    steps: usize,
+}
+
+impl Mapping<'_> {
+    fn extend(&mut self, depth: usize) -> bool {
+        self.steps += 1;
+        if self.steps > MAX_SYMMETRY_STEPS || (depth == self.route_atoms && !self.route_matches()) {
+            return false;
+        }
+        let Some(&atom) = self.order.get(depth) else {
+            return true;
+        };
+        let colour = self.symmetry.colours.get(atom).copied();
+        for candidate in 0..self.symmetry.colours.len() {
+            if self.used.get(candidate) != Some(&false)
+                || self.symmetry.colours.get(candidate).copied() != colour
+                || !self.consistent(atom, candidate, depth)
+            {
+                continue;
+            }
+            self.set(atom, candidate, true);
+            if self.extend(depth + 1) {
+                return true;
+            }
+            self.set(atom, candidate, false);
+        }
+        false
+    }
+
+    fn set(&mut self, atom: usize, image: usize, on: bool) {
+        if let Some(slot) = self.image.get_mut(atom) {
+            *slot = on.then_some(image);
+        }
+        if let Some(used) = self.used.get_mut(image) {
+            *used = on;
+        }
+    }
+
+    /// Every pair with an atom already mapped keeps its label, bonded or not.
+    fn consistent(&self, atom: usize, candidate: usize, depth: usize) -> bool {
+        self.order.iter().take(depth).all(|&other| {
+            self.image
+                .get(other)
+                .copied()
+                .flatten()
+                .is_some_and(|image| {
+                    self.symmetry.pair(atom, other) == self.symmetry.pair(candidate, image)
+                        && self.symmetry.pair(other, atom) == self.symmetry.pair(image, candidate)
+                })
+        })
+    }
+
+    fn route_matches(&self) -> bool {
+        let image = |atom: usize| self.image.get(atom).copied().flatten();
+        let mut mapped: Option<Vec<_>> = self
+            .from
+            .iter()
+            .map(|&(d, a)| Some((image(d)?, image(a)?)))
+            .collect();
+        if let Some(mapped) = &mut mapped {
+            mapped.sort_unstable();
+        }
+        mapped.as_ref() == Some(&self.to)
     }
 }

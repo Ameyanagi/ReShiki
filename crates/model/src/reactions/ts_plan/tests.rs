@@ -446,18 +446,21 @@ fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
         solved.moves, plan.hydrogen_moves,
         "no pins keep least motion"
     );
-    assert!(solved.ambiguous, "a 1,3 or a 1,4 shift fit equally");
+    assert!(
+        solved.ambiguous.is_some(),
+        "a 1,3 or a 1,4 shift fit equally"
+    );
 
     // Pinning the other pairing for C1 leaves C2 only O3.
     let pinned = pin_transfers(&doc, &plan, &[(left[&1], left[&4])]).unwrap();
     assert_eq!(pinned.moves, [(left[&1], left[&4]), (left[&2], left[&3])]);
-    assert!(!pinned.ambiguous);
+    assert_eq!(pinned.ambiguous, None);
 
     // Drawn apart, least motion is clear.
     let mut clear = doc.clone();
     clear.atom_mut(left[&3]).unwrap().position = Point::new(2., 1.);
     let plan = super::plan(&clear, arrow).unwrap();
-    assert!(!pin_transfers(&clear, &plan, &[]).unwrap().ambiguous);
+    assert_eq!(pin_transfers(&clear, &plan, &[]).unwrap().ambiguous, None);
 }
 
 #[test]
@@ -479,9 +482,10 @@ fn pins_that_do_not_fit_name_the_side_without_room() {
 }
 
 #[test]
-fn symmetry_equivalent_transfers_are_not_a_guess() {
-    // Cyclobutane-1,3-dione to its bis-enol: either CH2 can give its H to
-    // either oxygen, and the mirror makes both pairings the same reaction.
+fn transfers_tied_by_bond_changes_are_a_guess_even_in_a_symmetric_ring() {
+    // Cyclobutane-1,3-dione to its bis-enol. C2→O5 with C4→O6 keeps each
+    // H next to the C=C it forms; the crossed pair does not. The ring's
+    // symmetry maps each route onto itself, never one onto the other.
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
     let left = molecule(
@@ -521,7 +525,100 @@ fn symmetry_equivalent_transfers_are_not_a_guess() {
     }
     let plan = plan(&doc, arrow).unwrap();
     assert_eq!(plan.hydrogen_moves.len(), 2);
-    assert!(!pin_transfers(&doc, &plan, &[]).unwrap().ambiguous);
+    assert!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous.is_some());
+}
+
+#[test]
+fn symmetry_equivalent_transfers_are_not_a_guess() {
+    // Two ammonium groups each give one H to either of two geminal
+    // alkoxides. Swapping the oxygens maps one pairing onto the other.
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("N", 2), ("N", 3), ("O", 4), ("O", 5)];
+    let bonds = [(1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 1)];
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for map in [2, 3] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [4, 5] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, 0., 0.),
+        (2, -1., 0.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, 0., -1.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+
+    // Map numbers of another drawing on the page belong to it alone.
+    for (element, map) in [("N", 2), ("O", 4)] {
+        let other = doc.add_atom(element, Point::new(10., 10. * map as f32));
+        let atom = doc.atom_mut(other).unwrap();
+        atom.map_num = map;
+        atom.charge = 1;
+    }
+    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+}
+
+/// C1 and C2 drawn on a line with O3 and O4: x = 0, 3 and −2, 1.
+fn line_transfers(o4: f32) -> (Document, u64, BTreeMap<u32, u64>) {
+    let (mut doc, arrow, left) = tied_transfers();
+    for (map, x) in [(1, 0.), (2, 3.), (3, -2.), (4, o4)] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, 0.);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn least_motion_is_the_shortest_total_route_not_the_nearest_pair_first() {
+    // Nearest pair first sends C1 to O4 and C2 the long way (1 + 25); the
+    // shortest total sends both 2 units (4 + 4).
+    let (doc, arrow, left) = line_transfers(1.);
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(
+        plan.hydrogen_moves,
+        [(left[&1], left[&3]), (left[&2], left[&4])]
+    );
+    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+}
+
+#[test]
+fn a_small_redraw_keeps_the_guess_unless_the_ratio_crosses_the_threshold() {
+    let ambiguous = |o4: f32| {
+        let (doc, arrow, _) = line_transfers(o4);
+        let plan = plan(&doc, arrow).unwrap();
+        pin_transfers(&doc, &plan, &[]).unwrap().ambiguous.is_some()
+    };
+    // O4 at x = 1 is clear: the routes cost 4 + 4 and 1 + 25.
+    assert!(!ambiguous(1.));
+    assert!(!ambiguous(1.05));
+    // O4 at x = −2 sits on O3, so both routes cost 29; at −1.95 they cost
+    // 28.5 and 28.8.
+    assert!(ambiguous(-2.));
+    assert!(ambiguous(-1.95));
+}
+
+#[test]
+fn too_many_routes_to_check_ask_for_a_pin() {
+    let (doc, arrow, _) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(
+        transfers::pin_transfers_within(&doc, &plan, &[], 1)
+            .unwrap()
+            .ambiguous,
+        Some(Ambiguity::TooMany)
+    );
+    assert_eq!(
+        pin_transfers(&doc, &plan, &[]).unwrap().ambiguous,
+        Some(Ambiguity::NearTie)
+    );
 }
 
 #[test]

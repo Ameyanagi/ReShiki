@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 mod dihydrogen;
 mod transfers;
 pub use dihydrogen::{DihydrogenMapping, HydrogenAssignment, is_dihydrogen, map_dihydrogen};
-pub use transfers::{PinRefusal, Transfers, pin_transfers};
+pub use transfers::{Ambiguity, PinRefusal, Transfers, pin_transfers};
 
 /// Maximum number of atoms in the search, including hydrogens.
 pub const MAX_TS_ATOMS: usize = reshiki_qcdata::MAX_TS_ATOMS;
@@ -422,43 +422,7 @@ fn hydrogen_moves(
     if donated != accepted {
         return Err(TsPlanError::HydrogenBalance);
     }
-    Ok(least_motion(donors, acceptors))
-}
-
-/// Pair each donor's hydrogens with acceptors, nearest drawn pairs first.
-/// Both site lists are in map order, so their indices also break ties by map.
-fn least_motion(
-    mut donors: Vec<(&Atom, usize)>,
-    mut acceptors: Vec<(&Atom, usize)>,
-) -> Vec<(u64, u64)> {
-    let mut candidates = Vec::new();
-    for (donor, (a, _)) in donors.iter().enumerate() {
-        for (acceptor, (b, _)) in acceptors.iter().enumerate() {
-            candidates.push((squared_distance(a, b), donor, acceptor));
-        }
-    }
-    candidates.sort_unstable_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
-    });
-    let mut moves = Vec::new();
-    for (_, donor, acceptor) in candidates {
-        if let (Some((a, remaining)), Some((b, needed))) =
-            (donors.get_mut(donor), acceptors.get_mut(acceptor))
-        {
-            let count = (*remaining).min(*needed);
-            moves.extend(std::iter::repeat_n((a.id, b.id), count));
-            *remaining -= count;
-            *needed -= count;
-        }
-    }
-    moves
-}
-
-fn squared_distance(a: &Atom, b: &Atom) -> f64 {
-    let dx = f64::from(a.position.x) - f64::from(b.position.x);
-    let dy = f64::from(a.position.y) - f64::from(b.position.y);
-    dx * dx + dy * dy
+    Ok(transfers::shortest_route(&donors, &acceptors))
 }
 
 #[cfg(test)]
