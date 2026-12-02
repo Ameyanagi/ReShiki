@@ -1,6 +1,9 @@
 //! Open and place sampled surfaces on the models they describe.
 
-use super::{App, InspectorTab, Message, document_tab::DocumentTab};
+use super::{
+    App, InspectorTab, Message,
+    document_tab::{DocumentTab, TabId},
+};
 use iced::widget::{Space, column, container, pick_list, row, slider, text};
 use iced::{Color, Element, Length, Task};
 use reshiki::document::Document;
@@ -45,6 +48,14 @@ pub(super) struct State {
     synced: Option<(u64, u64, usize, u64)>,
     failed: Vec<(u64, String)>,
     sliding: Option<(u64, u64, usize, bool)>,
+    panel_reveal: Option<PanelReveal>,
+}
+
+struct PanelReveal {
+    mesh: u64,
+    model: usize,
+    document: (TabId, u64, u64),
+    camera: crate::canvas::Camera,
 }
 
 #[derive(Clone, Debug)]
@@ -250,10 +261,20 @@ impl App {
                     self.cubes.building = None;
                     self.cubes.synced = None;
                 }
+                let reveal = self.cubes.panel_reveal.take_if(|panel| panel.mesh == key);
                 match outcome {
                     Ok(meshes) => {
                         draw::register(key, meshes.0);
-                        if self.tab.fit_to_view
+                        // The surface can add an automatic ESP legend after placement.
+                        // Respect navigation or edits made while its mesh was building.
+                        if let Some(panel) = reveal
+                            && panel.document
+                                == (self.tab.id, self.tab.file_epoch, self.tab.revision)
+                            && panel.camera.center == self.tab.camera.center
+                            && panel.camera.zoom == self.tab.camera.zoom
+                        {
+                            self.reveal_cube_panel(panel.model);
+                        } else if self.tab.fit_to_view
                             && self
                                 .tab
                                 .doc
@@ -358,13 +379,39 @@ impl App {
             _ => {}
         }
         let old = before.models.get(index).and_then(|m| m.volume.as_ref());
+        let added_panel = old.is_some_and(|v| v.panels.len() < volume.panels.len());
         if old.and_then(|v| v.placed) != volume.placed {
             volume.snapshot = None;
         }
         if old != Some(volume) {
             self.changed_continuing(before, continuing);
+            if added_panel && !self.error {
+                self.reveal_cube_panel(index);
+                self.cubes.panel_reveal = self
+                    .tab
+                    .doc
+                    .models
+                    .get(index)
+                    .and_then(|model| draw::volume_build(&self.tab.doc, model))
+                    .map(|build| draw::volume_key(&build))
+                    .filter(|&key| draw::registered(key).is_none())
+                    .map(|mesh| PanelReveal {
+                        mesh,
+                        model: index,
+                        document: (self.tab.id, self.tab.file_epoch, self.tab.revision),
+                        camera: self.tab.camera,
+                    });
+            }
             self.cubes.sliding =
                 slider.map(|range| (self.tab.file_epoch, self.tab.revision, index, range));
+        }
+    }
+
+    fn reveal_cube_panel(&mut self, index: usize) {
+        if let Some(model) = self.tab.doc.models.get(index)
+            && let Some((lo, hi)) = models3d::frame_with_panels(&self.tab.doc, model)
+        {
+            self.reveal_placed_figure(lo, hi);
         }
     }
 

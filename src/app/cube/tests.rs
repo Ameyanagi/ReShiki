@@ -118,7 +118,48 @@ async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
     );
     let _ = app.update(Message::Cube(Action::Edit(0, Edit::Range(0.03))));
     assert_eq!(draw::key(&app.tab.doc, &app.tab.doc.models[0]), Some(key));
-    let _ = app.update(Message::Cube(Action::Edit(0, Edit::Panel)));
+    assert!(app.inspector_width() > 0.);
+    app.guides.rulers = true;
+    let zoom = 2.5;
+    let (lo, hi) = models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    let width = (hi.x - lo.x) * zoom + 160.;
+    let height = (hi.y - lo.y) * zoom;
+    for (viewport_height, fits) in [(height * 2.5 + 60., true), (height + 65., false)] {
+        app.viewport = iced::Size::new(width, viewport_height);
+        let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+        let visible = iced::Rectangle::with_size(paper.size());
+        app.tab.camera.zoom = zoom;
+        app.tab.fit_to_view = true;
+        // Start with the source visible near the bottom of the paper.
+        app.tab.camera.center = reshiki::document::Point::new(
+            (lo.x + hi.x) / 2.,
+            hi.y - (paper.height / 2. - 12.) / zoom,
+        );
+        let camera = app.tab.camera;
+        assert!(visible.contains(camera.screen(lo, paper)));
+        assert!(visible.contains(camera.screen(hi, paper)));
+
+        let _ = app.update(Message::Cube(Action::Edit(0, Edit::Panel)));
+
+        let (a, b) = models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+        assert!(
+            !visible.contains(camera.screen(b, paper)),
+            "the panel starts clipped"
+        );
+        for point in [a, b] {
+            assert!(
+                visible.contains(app.tab.camera.screen(point, paper)),
+                "the model, panel, and caption must be visible, fits={fits}"
+            );
+        }
+        if fits {
+            assert_eq!(app.tab.camera.zoom, zoom);
+            let _ = app.update(Message::Cube(Action::Edit(0, Edit::RemovePanel(0))));
+        } else {
+            assert!(app.tab.camera.zoom < zoom);
+        }
+        assert!(!app.tab.fit_to_view);
+    }
     let _ = app.update(Message::Cube(Action::Edit(0, Edit::Hide)));
     assert!(draw::key(&app.tab.doc, &app.tab.doc.models[0]).is_none());
     let panels = models3d::panels(&app.tab.doc, &app.tab.doc.models[0]);
@@ -135,6 +176,50 @@ async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
             .snapshot
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_placed_panel_reveals_its_legend_when_the_mesh_arrives() {
+    let (mut app, _) = App::new();
+    for (name, data) in [
+        (
+            "density.cube",
+            synthetic(|x, y, z| 2. - x * x - y * y - z * z),
+        ),
+        ("potential.esp.cube", synthetic(|x, y, _| 0.07 * (x + y))),
+    ] {
+        let opened = super::super::files::prepare_contents(name.into(), Ok(data)).await;
+        let task = app.update(Message::FilePrepared(opened));
+        build_pending(&mut app, task).await;
+    }
+    let work = app.update(Message::Cube(Action::Edit(0, Edit::Map(0, 1))));
+    assert!(draw::esp_limit(&app.tab.doc, &app.tab.doc.models[0]).is_none());
+    let zoom = 2.5;
+    let (lo, hi) = models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    app.viewport = iced::Size::new(
+        ((hi.x - lo.x) * zoom + 150.).max(700.),
+        ((hi.y - lo.y) * zoom * 2.5).max(500.),
+    );
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    let visible = iced::Rectangle::with_size(paper.size());
+    app.tab.camera.zoom = zoom;
+    app.tab.fit_to_view = false;
+    app.tab.camera.center =
+        reshiki::document::Point::new((lo.x + hi.x) / 2., hi.y - (paper.height / 2. - 12.) / zoom);
+    let _ = app.update(Message::Cube(Action::Edit(0, Edit::Panel)));
+    let before_legend = app.tab.camera;
+    let (_, end) = models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    assert!(visible.contains(before_legend.screen(end, paper)));
+
+    build_pending(&mut app, work).await;
+
+    assert!(draw::esp_limit(&app.tab.doc, &app.tab.doc.models[0]).is_some());
+    let (start, end) = models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    assert!(!visible.contains(before_legend.screen(end, paper)));
+    for point in [start, end] {
+        assert!(visible.contains(app.tab.camera.screen(point, paper)));
+    }
+    assert_eq!(app.tab.camera.zoom, zoom);
 }
 
 #[tokio::test]

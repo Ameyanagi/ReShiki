@@ -3741,7 +3741,15 @@ fn cube_legend_ink(width: f32, limit: f32, color: [u8; 3]) -> Vec<Primitive> {
     #[cfg(any(test, feature = "canvas-metrics"))]
     CUBE_LEGEND_BUILDS.set(CUBE_LEGEND_BUILDS.get() + 1);
     let middle = 0.;
-    let size = (width * 0.048).clamp(7., 14.);
+    let style = crate::typography::TextStyle::default();
+    let labels = surface::volume::esp_labels(limit);
+    let unit_widths = labels
+        .each_ref()
+        .map(|label| crate::style::styled_text_width(label, 1., &style));
+    let size = (width * 0.048)
+        .clamp(7., 14.)
+        .min(width / unit_widths.into_iter().fold(0., f32::max));
+    let widths = unit_widths.map(|w| w * size);
     let y = size * 0.35;
     let left = -width * 0.3;
     let right = width * 0.3;
@@ -3764,14 +3772,29 @@ fn cube_legend_ink(width: f32, limit: f32, color: [u8; 3]) -> Vec<Primitive> {
         bar(left, middle, stops[0], stops[1]),
         bar(middle, right, stops[1], stops[2]),
     ];
-    let style = crate::typography::TextStyle::default();
-    for (x, text) in [left, middle, right]
-        .into_iter()
-        .zip(surface::volume::esp_labels(limit))
-    {
-        let label_width = crate::style::styled_text_width(&text, size, &style);
+    let half = width * 0.5;
+    let [negative, zero, positive] = widths;
+    let inline = [
+        (left - negative * 0.5).max(-half),
+        -zero * 0.5,
+        (right - positive * 0.5).min(half - positive),
+    ];
+    let gap = size * 0.25;
+    let (positions, rows) =
+        if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= inline[2] {
+            (inline, [0.; 3])
+        } else {
+            // Give the zero and unit their own line. Wrap both ends on very narrow panels.
+            let last = if negative + positive + gap <= width {
+                0.
+            } else {
+                2.
+            };
+            ([-half, inline[1], half - positive], [0., 1., last])
+        };
+    for ((x, row), text) in positions.into_iter().zip(rows).zip(labels) {
         result.push(Primitive::Text {
-            position: Point::new(x - label_width / 2., y + height + size * 0.42),
+            position: Point::new(x, y + height + size * (0.42 + row * 1.25)),
             text,
             size,
             color,

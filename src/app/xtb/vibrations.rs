@@ -1208,15 +1208,7 @@ impl App {
             if let Some((lo, hi)) =
                 reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
             {
-                let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-                let zoom = self.tab.camera.zoom;
-                // A figure that fits needs only a scroll, even if there is
-                // less spare room than the usual reveal margin.
-                if (hi.x - lo.x) * zoom <= paper.width && (hi.y - lo.y) * zoom <= paper.height {
-                    self.pan_to_show(lo, hi);
-                } else {
-                    self.reveal_if_clipped(lo, hi);
-                }
+                self.reveal_placed_figure(lo, hi);
             }
             self.tool = crate::canvas::Tool::Select;
             self.xtb_set_palette_status(
