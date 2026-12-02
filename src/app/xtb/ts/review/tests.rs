@@ -3578,3 +3578,83 @@ async fn run_stays_in_view_below_a_long_review() {
         }
     }
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn an_h_choice_lists_its_routes_and_one_pins_it() {
+    let (doc, arrow, [left, _]) = two_donors(false);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let routes: Vec<_> = sheet(&app).routes.iter().map(|r| r.2.clone()).collect();
+    assert_eq!(routes, ["C1 → O3", "C1 → O4", "C2 → O3", "C2 → O4"]);
+    click(&mut app, Action::PinTransfer(left[&1], left[&4])).await;
+    assert_eq!(pin_pairs(&app), [(left[&1], left[&4])]);
+    assert!(sheet(&app).hydrogen_choice.is_none());
+    assert!(sheet(&app).routes.is_empty(), "nothing left to choose");
+}
+
+/// The route buttons take keyboard focus, and Enter pins the route.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_route_button_pins_its_h_from_the_keyboard() {
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::keyboard::{self, key};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    let (doc, arrow, [left, _]) = two_donors(false);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let size = iced::Size::new(1280., 820.);
+    let workspace = iced::widget::Space::new()
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill);
+    let mut ui = UserInterface::build(
+        app.with_ts_review(workspace.into()),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut focus: Box<dyn operation::Operation> = Box::new(
+        reshiki::accessibility::FocusControl::new("ts.review.route.1"),
+    );
+    loop {
+        ui.operate(&renderer, &mut operation::black_box(&mut *focus));
+        match focus.finish() {
+            operation::Outcome::Chain(next) => focus = next,
+            _ => break,
+        }
+    }
+    let mut messages = Vec::new();
+    let enter = key::Named::Enter;
+    let _ = ui.update(
+        &[iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(enter),
+            modified_key: keyboard::Key::Named(enter),
+            physical_key: key::Physical::Code(key::Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })],
+        iced::mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Xtb(XtbAction::Ts(TsAction::ReviewSheet(Action::PinTransfer(d, a))))]
+                if *d == left[&1] && *a == left[&4]
+        ),
+        "{messages:?}"
+    );
+}

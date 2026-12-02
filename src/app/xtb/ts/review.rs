@@ -55,6 +55,9 @@ pub(crate) enum Action {
     PinHydrogen(Option<u64>),
     /// An H pin's remove button: its index.
     UnpinHydrogen(usize),
+    /// A route button: pin one H from this donor to this acceptor, by
+    /// reactant atoms.
+    PinTransfer(u64, u64),
     Remapped(u64, u64, Result<Arc<Proposal>, RemapError>),
     ReplaceImported,
     KeepImported,
@@ -686,6 +689,9 @@ pub(in crate::app::xtb) struct Dialog {
     hydrogen_choice: Option<Ambiguity>,
     /// "C1 → O4" for each H pin, in pin order, for its unpin button.
     pin_labels: Vec<String>,
+    /// While an H choice waits: each (donor, acceptor) reactant pair a pin
+    /// could take, with its label, for buttons the keyboard reaches.
+    routes: Vec<(u64, u64, String)>,
     /// The user already ran a barrier with this map, or pinned all of it.
     accepted: bool,
     /// The user already ran a barrier with this map from the sheet.
@@ -984,6 +990,59 @@ impl Dialog {
         self.changes = Changes::read(changes_source, self.arrow, plan);
         self.pictures = self.pictures(source);
         self.pin_labels = self.label_pins(source);
+        self.routes = self.list_routes(source);
+    }
+
+    /// While an H choice waits, every pin still open: each donor with an
+    /// unpinned H to each acceptor with room, in map order.
+    fn list_routes(&self, doc: &Document) -> Vec<(u64, u64, String)> {
+        let Some(changes) = self
+            .changes
+            .as_ref()
+            .ok()
+            .filter(|_| self.hydrogen_choice.is_some())
+        else {
+            return Vec::new();
+        };
+        let number = |id| doc.atom(id).map(|atom| atom.map_num);
+        let mut open = [BTreeMap::<u32, i32>::new(), BTreeMap::new()];
+        for transfer in changes.transfers.iter().filter(|t| !t.fixed) {
+            *open[0].entry(transfer.from).or_default() += 1;
+            *open[1].entry(transfer.to).or_default() += 1;
+        }
+        for pin in &self.pins.hydrogens {
+            for (counts, id) in open.iter_mut().zip([pin.donor, pin.acceptor]) {
+                if let Some(count) = number(id).and_then(|n| counts.get_mut(&n)) {
+                    *count -= 1;
+                }
+            }
+        }
+        let [left, _] = sides(doc, self.arrow);
+        let reactant = |map: u32| {
+            left.iter()
+                .copied()
+                .find(|&id| number(id) == Some(map))
+                .and_then(|id| Some((id, doc.atom(id)?)))
+        };
+        let [donors, acceptors] = open.map(|counts| {
+            counts
+                .into_iter()
+                .filter(|&(_, count)| count > 0)
+                .filter_map(|(map, _)| reactant(map))
+                .collect::<Vec<_>>()
+        });
+        donors
+            .iter()
+            .flat_map(|&(d, donor)| {
+                acceptors.iter().map(move |&(a, acceptor)| {
+                    let label = format!(
+                        "{}{} → {}{}",
+                        donor.element, donor.map_num, acceptor.element, acceptor.map_num
+                    );
+                    (d, a, label)
+                })
+            })
+            .collect()
     }
 
     fn label_pins(&self, doc: &Document) -> Vec<String> {
@@ -1938,6 +1997,7 @@ impl App {
             },
             hydrogen_choice,
             pin_labels: Vec::new(),
+            routes: Vec::new(),
             accepted,
             reviewed,
             energy_accepted,
@@ -1951,6 +2011,7 @@ impl App {
         if dialog.needs_review() {
             dialog.pictures = dialog.pictures(&source);
             dialog.pin_labels = dialog.label_pins(&source);
+            dialog.routes = dialog.list_routes(&source);
         }
         let map_task = finding.then(|| {
             Task::perform(calculate(source.into_owned(), arrow), move |result| {
@@ -2065,6 +2126,11 @@ impl App {
             Action::Pin(atom) => return dialog.pin(atom, &self.tab.doc),
             Action::PinHydrogen(donor) => return dialog.pick_hydrogen(donor, &self.tab.doc),
             Action::UnpinHydrogen(index) => return dialog.unpin_hydrogen(index, &self.tab.doc),
+            Action::PinTransfer(donor, acceptor) => {
+                if dialog.pinnable() {
+                    dialog.pin_transfer(donor, acceptor, &self.tab.doc);
+                }
+            }
             Action::Remapped(id, seq, result) if id == dialog.id => {
                 return dialog.remapped(seq, result, &self.tab.doc);
             }

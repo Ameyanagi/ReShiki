@@ -86,6 +86,26 @@ impl App {
                 };
                 picture = picture.push(line(&changes.hydrogens, tone));
             }
+            // Each route a pin could take, as buttons Tab and Enter reach:
+            // the keyboard's way to the same pin as the two clicks.
+            if !dialog.routes.is_empty() {
+                let mut routes = row![text("Pick a route:").size(11)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                for (index, (donor, acceptor, label)) in dialog.routes.iter().enumerate() {
+                    routes = routes.push(
+                        accessible_command(
+                            format!("ts.review.route.{index}"),
+                            format!("Pin H {label}"),
+                            label.as_str(),
+                        )
+                        .on_press_maybe(
+                            pinnable.then(|| send(Action::PinTransfer(*donor, *acceptor))),
+                        ),
+                    );
+                }
+                picture = picture.push(routes.wrap());
+            }
             // One remove button per H pin, so a donor giving several H can
             // lose one pin and keep the others.
             if !dialog.pin_labels.is_empty() {
