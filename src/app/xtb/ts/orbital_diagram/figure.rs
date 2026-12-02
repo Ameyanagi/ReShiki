@@ -1,7 +1,4 @@
 //! The orbital correlation diagram as editable pen paths and text, linked to its path result.
-// Frame, level and track indices come from a diagram that passed
-// `WalshDiagram::validate` (saved files) or was built consistently by the worker.
-#![allow(clippy::indexing_slicing)]
 use super::{Plot, View};
 use crate::app::xtb::vibrations::figure::annotation;
 use reshiki::document::{Annotation, Document, Point};
@@ -65,9 +62,10 @@ fn gap_band(edges: &[(f32, f64, f64)], (lo, hi): (f64, f64)) -> Vec<Vec<(f32, f6
         let mut cuts: Vec<f64> = [(a.1, b.1), (a.2, b.2)]
             .into_iter()
             .flat_map(|(from, to)| {
-                [lo, hi].into_iter().filter_map(move |edge| {
-                    ((from - edge) * (to - edge) < 0.).then(|| (edge - from) / (to - from))
-                })
+                [lo, hi]
+                    .into_iter()
+                    .filter(move |edge| (from - edge) * (to - edge) < 0.)
+                    .map(move |edge| (edge - from) / (to - from))
             })
             .collect();
         cuts.sort_by(f64::total_cmp);
@@ -179,7 +177,8 @@ pub(crate) fn build(
         for line in lines {
             let mut end: Option<Point> = None;
             for w in line.windows(2) {
-                let Some([a, b]) = clip(w[0], w[1], range) else {
+                let &[a, b] = w else { continue };
+                let Some([a, b]) = clip(a, b, range) else {
                     end = None;
                     continue;
                 };
@@ -194,7 +193,6 @@ pub(crate) fn build(
         commands
     };
     let samples = plot.samples();
-    let xs: Vec<_> = (0..samples).map(|k| x(plot.coordinate(k))).collect();
     let mut graphics = vec![];
 
     // The frame carries the link to its path result.
@@ -259,8 +257,8 @@ pub(crate) fn build(
                 if plot.occupied(k - 1, rank) != occupied {
                     continue;
                 }
-                let a = (xs[k - 1], plot.energy(k - 1, rank));
-                let b = (xs[k], plot.energy(k, rank));
+                let a = (x(plot.coordinate(k - 1)), plot.energy(k - 1, rank));
+                let b = (x(plot.coordinate(k)), plot.energy(k, rank));
                 match runs.last_mut() {
                     Some(run) if run.last() == Some(&a) => run.push(b),
                     _ => runs.push(vec![a, b]),
@@ -274,18 +272,18 @@ pub(crate) fn build(
         }
     }
     let track_line = |track: usize| -> Vec<_> {
-        let track = &plot.diagram.tracks[track];
+        let track = plot.track(track);
         (0..samples)
-            .map(|k| (xs[k], plot.track_energy(track, k)))
+            .map(|k| (x(plot.coordinate(k)), plot.track_energy(track, k)))
             .collect()
     };
     let mut character = plot.tracks().flat_map(|(_, track)| {
         (1..samples)
-            .filter(|&k| track.levels[k - 1] != track.levels[k])
+            .filter(|&k| plot.level(track, k - 1) != plot.level(track, k))
             .map(|k| {
                 vec![
-                    (xs[k - 1], plot.track_energy(track, k - 1)),
-                    (xs[k], plot.track_energy(track, k)),
+                    (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1)),
+                    (x(plot.coordinate(k)), plot.track_energy(track, k)),
                 ]
             })
             .collect::<Vec<_>>()
@@ -331,10 +329,7 @@ pub(crate) fn build(
         ),
     ] {
         let mut commands = vec![];
-        for i in plot
-            .crossings()
-            .filter(|&i| plot.diagram.crossings[i].kind == kind)
-        {
+        for i in plot.crossings().filter(|&i| plot.crossing(i).kind == kind) {
             let (c, e) = plot.crossing_point(i);
             if !(range.0..=range.1).contains(&e) {
                 continue;

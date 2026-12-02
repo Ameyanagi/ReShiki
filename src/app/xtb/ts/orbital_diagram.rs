@@ -1,9 +1,6 @@
 //! Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 //! Reactant left, product right. Solid lines keep energy order; dashed lines
 //! follow orbital character where it differs.
-// Frame, level and track indices come from a diagram that passed
-// `WalshDiagram::validate` (saved files) or was built consistently by the worker.
-#![allow(clippy::indexing_slicing)]
 use super::{Action as TsAction, irc};
 use crate::app::energy_plot::profile::{LEFT, RIGHT};
 use crate::app::workspace::accessible_command;
@@ -93,35 +90,13 @@ pub(crate) enum Hit {
     Crossing(usize),
 }
 
+// The only indexing into the diagram. Saved diagrams passed `WalshDiagram::validate`
+// and computed ones are built the same way: every frame has the first channel with
+// `levels()` energies and occupations, every track one rank below `levels()` per
+// frame, and crossings name existing samples and tracks. Callers keep `sample` below
+// `samples()`, `rank` below `levels()` and ids from `tracks()` or `crossings()`.
+#[allow(clippy::indexing_slicing)]
 impl Plot {
-    pub(crate) fn new(path: &IrcPath) -> Option<Self> {
-        let diagram = path.orbitals.get()?;
-        let ts = diagram
-            .frames
-            .iter()
-            .position(|f| f.path_index == path.ts_index)?;
-        let first = diagram.frames.first()?.coordinate;
-        let last = diagram.frames.last()?.coordinate;
-        let arc = &path.arc_lengths_sqrt_amu_bohr;
-        let span = (
-            arc.first().copied().unwrap_or(first).min(first),
-            arc.last().copied().unwrap_or(last).max(last),
-        );
-        let ends = path.reached.map(|r| match r {
-            reshiki::qcdata::IrcEndpoint::Reactant => "R",
-            reshiki::qcdata::IrcEndpoint::Product => "P",
-            reshiki::qcdata::IrcEndpoint::Other => "End",
-        });
-        (span.1 > span.0 && diagram.frames[0].channels[0].energies_hartree.len() > 1).then_some(
-            Self {
-                diagram,
-                ts,
-                span,
-                ends,
-            },
-        )
-    }
-
     pub(crate) fn samples(&self) -> usize {
         self.diagram.frames.len()
     }
@@ -143,12 +118,60 @@ impl Plot {
         s.occupations[rank] + s.shared_beta.get(rank).copied().unwrap_or(0.) > 0.5
     }
 
-    pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
-        (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
-    }
-
     pub(crate) fn unrestricted(&self) -> bool {
         self.diagram.frames[0].channels.len() == 2
+    }
+
+    /// Energy-order rank of a track at a sample.
+    pub(crate) fn level(&self, track: &CharacterTrack, sample: usize) -> usize {
+        track.levels[sample] as usize
+    }
+
+    pub(crate) fn track(&self, id: usize) -> &CharacterTrack {
+        &self.diagram.tracks[id]
+    }
+
+    pub(crate) fn crossing(&self, index: usize) -> &reshiki::qcdata::walsh::Crossing {
+        &self.diagram.crossings[index]
+    }
+}
+
+impl Plot {
+    pub(crate) fn new(path: &IrcPath) -> Option<Self> {
+        let diagram = path.orbitals.get()?;
+        let ts = diagram
+            .frames
+            .iter()
+            .position(|f| f.path_index == path.ts_index)?;
+        let first = diagram.frames.first()?.coordinate;
+        let last = diagram.frames.last()?.coordinate;
+        let arc = &path.arc_lengths_sqrt_amu_bohr;
+        let span = (
+            arc.first().copied().unwrap_or(first).min(first),
+            arc.last().copied().unwrap_or(last).max(last),
+        );
+        let ends = path.reached.map(|r| match r {
+            reshiki::qcdata::IrcEndpoint::Reactant => "R",
+            reshiki::qcdata::IrcEndpoint::Product => "P",
+            reshiki::qcdata::IrcEndpoint::Other => "End",
+        });
+        let levels = diagram
+            .frames
+            .first()?
+            .channels
+            .first()?
+            .energies_hartree
+            .len();
+        (span.1 > span.0 && levels > 1).then_some(Self {
+            diagram,
+            ts,
+            span,
+            ends,
+        })
+    }
+
+    pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
+        (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
     }
 
     pub(crate) fn tracks(&self) -> impl Iterator<Item = (usize, &CharacterTrack)> {
@@ -159,11 +182,6 @@ impl Plot {
             .filter(|(_, t)| t.channel == 0)
     }
 
-    /// Energy-order rank of a track at a sample.
-    pub(crate) fn level(&self, track: &CharacterTrack, sample: usize) -> usize {
-        track.levels[sample] as usize
-    }
-
     /// The track at a rank of the first spin channel.
     pub(crate) fn track_at(&self, sample: usize, rank: usize) -> Option<usize> {
         self.tracks()
@@ -172,7 +190,7 @@ impl Plot {
     }
 
     pub(crate) fn track_energy(&self, track: &CharacterTrack, sample: usize) -> f64 {
-        self.energy(sample, track.levels[sample] as usize)
+        self.energy(sample, self.level(track, sample))
     }
 
     pub(crate) fn all_range(&self) -> (f64, f64) {
@@ -211,10 +229,8 @@ impl Plot {
     }
 
     fn crossing_point(&self, index: usize) -> (f64, f64) {
-        let c = &self.diagram.crossings[index];
-        let [a, b] = c
-            .tracks
-            .map(|t| self.track_energy(&self.diagram.tracks[t], c.sample));
+        let c = &self.crossing(index);
+        let [a, b] = c.tracks.map(|t| self.track_energy(self.track(t), c.sample));
         (self.coordinate(c.sample), (a + b) / 2.)
     }
 
@@ -233,14 +249,14 @@ impl Plot {
 
     /// "π C1=C2 → σ C1–C6", or the reactant frontier name without character.
     pub(crate) fn track_name(&self, id: usize) -> String {
-        let track = &self.diagram.tracks[id];
+        let track = &self.track(id);
         match (&track.start_character, &track.end_character) {
             (Some(a), Some(b)) if bond_name(a) != bond_name(b) => {
                 format!("{} → {}", bond_name(a), bond_name(b))
             }
             (Some(a), _) | (None, Some(a)) => bond_name(a),
             (None, None) => track.character.as_ref().map_or_else(
-                || self.frontier_name(0, track.levels[0] as usize),
+                || self.frontier_name(0, self.level(track, 0)),
                 |c| bond_name(c),
             ),
         }
@@ -248,7 +264,7 @@ impl Plot {
 
     /// The selected orbital's one-line summary.
     pub(crate) fn describe(&self, id: usize) -> String {
-        let track = &self.diagram.tracks[id];
+        let track = &self.track(id);
         let mut parts = vec![self.track_name(id), self.occupancy_word(id).into()];
         let (lo, hi) = (0..self.samples())
             .map(|k| self.track_energy(track, k))
@@ -267,8 +283,8 @@ impl Plot {
 
     /// Occupancy at the saddle.
     pub(crate) fn occupancy_word(&self, id: usize) -> &'static str {
-        let track = &self.diagram.tracks[id];
-        if self.occupied(self.ts, track.levels[self.ts] as usize) {
+        let track = &self.track(id);
+        if self.occupied(self.ts, self.level(track, self.ts)) {
             "occupied"
         } else {
             "empty"
@@ -276,7 +292,7 @@ impl Plot {
     }
 
     pub(crate) fn crossing_text(&self, index: usize) -> String {
-        let c = &self.diagram.crossings[index];
+        let c = &self.crossing(index);
         let kind = match c.kind {
             CrossingKind::AvoidedCandidate => "Possible avoided crossing",
             CrossingKind::UnresolvedExchange => "Order swap",
@@ -483,10 +499,10 @@ impl Chart {
         Some(match self.pick(axes, point)? {
             Hit::Crossing(i) => self.plot.crossing_text(i),
             Hit::Track(id) => {
-                let track = &self.plot.diagram.tracks[id];
+                let track = &self.plot.track(id);
                 format!(
                     "{} · {}",
-                    self.plot.frontier_name(0, track.levels[0] as usize),
+                    self.plot.frontier_name(0, self.plot.level(track, 0)),
                     self.plot.track_name(id)
                 )
             }
@@ -656,7 +672,7 @@ impl Chart {
             };
             for (_, track) in plot.tracks() {
                 for k in 1..plot.samples() {
-                    if track.levels[k - 1] != track.levels[k] {
+                    if plot.level(track, k - 1) != plot.level(track, k) {
                         frame.stroke(
                             &Path::line(
                                 point(k - 1, plot.track_energy(track, k - 1)),
@@ -671,7 +687,7 @@ impl Chart {
                 .into_iter()
                 .filter_map(|(id, color, width)| Some((id?, color, width)))
             {
-                let track = &plot.diagram.tracks[id];
+                let track = &plot.track(id);
                 let line = Path::new(|p| {
                     p.move_to(point(0, plot.track_energy(track, 0)));
                     for k in 1..plot.samples() {
@@ -692,7 +708,7 @@ impl Chart {
                 let stroke = Stroke::default().with_color(amber).with_width(1.3);
                 frame.stroke(
                     &circle,
-                    if plot.diagram.crossings[i].kind == CrossingKind::AvoidedCandidate {
+                    if plot.crossing(i).kind == CrossingKind::AvoidedCandidate {
                         stroke
                     } else {
                         Stroke {
