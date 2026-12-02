@@ -1090,6 +1090,8 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
@@ -1822,7 +1824,8 @@ fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
 /// Hydrogen labels are a computed display cache, not unsaved drawing edits.
 fn same_drawing(a: &Document, b: &Document) -> bool {
     // The canvas brightness is view state: saved with the file, never a change.
-    a.version == b.version
+    a.science.orbital_revision == b.science.orbital_revision
+        && a.version == b.version
         && a.color_theme == b.color_theme
         && a.custom_theme == b.custom_theme
         && a.drawing_style == b.drawing_style
