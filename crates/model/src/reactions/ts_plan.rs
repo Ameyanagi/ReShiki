@@ -422,7 +422,18 @@ fn hydrogen_moves(
     if donated != accepted {
         return Err(TsPlanError::HydrogenBalance);
     }
-    Ok(transfers::shortest_route(&donors, &acceptors))
+    // More moving H than any search holds; the pairing is cubic in them.
+    if donated > MAX_TS_ATOMS {
+        return Err(TsPlanError::TooLarge { atoms: donated });
+    }
+    let moves = transfers::shortest_route(&donors, &acceptors);
+    // A plan covers every hydrogen that moves, never part of them.
+    if moves.len() != donated {
+        return Err(TsPlanError::Mismatch(
+            "Not every moving hydrogen could be paired with an atom that takes one".into(),
+        ));
+    }
+    Ok(moves)
 }
 
 #[cfg(test)]

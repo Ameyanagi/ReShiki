@@ -441,7 +441,7 @@ fn tied_transfers() -> (Document, u64, BTreeMap<u32, u64>) {
 fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
     let (doc, arrow, left) = tied_transfers();
     let plan = plan(&doc, arrow).unwrap();
-    let solved = pin_transfers(&doc, &plan, &[]).unwrap();
+    let solved = pin_transfers(&doc, arrow, &plan, &[]).unwrap();
     assert_eq!(
         solved.moves, plan.hydrogen_moves,
         "no pins keep least motion"
@@ -452,7 +452,7 @@ fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
     );
 
     // Pinning the other pairing for C1 leaves C2 only O3.
-    let pinned = pin_transfers(&doc, &plan, &[(left[&1], left[&4])]).unwrap();
+    let pinned = pin_transfers(&doc, arrow, &plan, &[(left[&1], left[&4])]).unwrap();
     assert_eq!(pinned.moves, [(left[&1], left[&4]), (left[&2], left[&3])]);
     assert_eq!(pinned.ambiguous, None);
 
@@ -460,14 +460,17 @@ fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
     let mut clear = doc.clone();
     clear.atom_mut(left[&3]).unwrap().position = Point::new(2., 1.);
     let plan = super::plan(&clear, arrow).unwrap();
-    assert_eq!(pin_transfers(&clear, &plan, &[]).unwrap().ambiguous, None);
+    assert_eq!(
+        pin_transfers(&clear, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
 }
 
 #[test]
 fn pins_that_do_not_fit_name_the_side_without_room() {
     let (doc, arrow, left) = tied_transfers();
     let plan = plan(&doc, arrow).unwrap();
-    let refused = |pins: &[(u64, u64)]| pin_transfers(&doc, &plan, pins).unwrap_err();
+    let refused = |pins: &[(u64, u64)]| pin_transfers(&doc, arrow, &plan, pins).unwrap_err();
     let refusal = |donor, pinned| PinRefusal { donor, pinned };
     assert_eq!(refused(&[(left[&3], left[&4])]), (0, refusal(true, false)));
     assert_eq!(refused(&[(left[&1], left[&5])]), (0, refusal(false, false)));
@@ -525,7 +528,12 @@ fn transfers_tied_by_bond_changes_are_a_guess_even_in_a_symmetric_ring() {
     }
     let plan = plan(&doc, arrow).unwrap();
     assert_eq!(plan.hydrogen_moves.len(), 2);
-    assert!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous.is_some());
+    assert!(
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
+    );
 }
 
 #[test]
@@ -555,7 +563,10 @@ fn symmetry_equivalent_transfers_are_not_a_guess() {
     }
     let plan = plan(&doc, arrow).unwrap();
     assert_eq!(plan.hydrogen_moves.len(), 2);
-    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
 
     // Map numbers of another drawing on the page belong to it alone.
     for (element, map) in [("N", 2), ("O", 4)] {
@@ -564,7 +575,10 @@ fn symmetry_equivalent_transfers_are_not_a_guess() {
         atom.map_num = map;
         atom.charge = 1;
     }
-    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
 }
 
 /// C1 and C2 drawn on a line with O3 and O4: x = 0, 3 and −2, 1.
@@ -586,7 +600,10 @@ fn least_motion_is_the_shortest_total_route_not_the_nearest_pair_first() {
         plan.hydrogen_moves,
         [(left[&1], left[&3]), (left[&2], left[&4])]
     );
-    assert_eq!(pin_transfers(&doc, &plan, &[]).unwrap().ambiguous, None);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
 }
 
 #[test]
@@ -594,7 +611,10 @@ fn a_small_redraw_keeps_the_guess_unless_the_ratio_crosses_the_threshold() {
     let ambiguous = |o4: f32| {
         let (doc, arrow, _) = line_transfers(o4);
         let plan = plan(&doc, arrow).unwrap();
-        pin_transfers(&doc, &plan, &[]).unwrap().ambiguous.is_some()
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
     };
     // O4 at x = 1 is clear: the routes cost 4 + 4 and 1 + 25.
     assert!(!ambiguous(1.));
@@ -610,13 +630,13 @@ fn too_many_routes_to_check_ask_for_a_pin() {
     let (doc, arrow, _) = tied_transfers();
     let plan = plan(&doc, arrow).unwrap();
     assert_eq!(
-        transfers::pin_transfers_within(&doc, &plan, &[], 1)
+        transfers::pin_transfers_within(&doc, arrow, &plan, &[], 1)
             .unwrap()
             .ambiguous,
         Some(Ambiguity::TooMany)
     );
     assert_eq!(
-        pin_transfers(&doc, &plan, &[]).unwrap().ambiguous,
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
         Some(Ambiguity::NearTie)
     );
 }
@@ -781,4 +801,277 @@ fn unsupported_drawing_features_fail_before_planning() {
             Err(TsPlanError::Unsupported(_))
         ));
     }
+}
+
+#[test]
+fn every_moving_hydrogen_gets_a_partner_even_far_from_the_rest() {
+    let (mut doc, arrow, left) = tied_transfers();
+    for (map, x, y) in [
+        (1, 28.000_002, 5000.),
+        (2, 28., 28.),
+        (3, 0., 0.),
+        (4, 28., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2, "{:?}", plan.hydrogen_moves);
+}
+
+/// Cyclobutane-1,3-dione to its bis-enol, drawn so either pairing of the
+/// two CH₂ with the two O is equally short.
+fn dione_to_bis_enol() -> (Document, u64, BTreeMap<u32, u64>) {
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let ring = [
+        (1, 2, 1),
+        (2, 3, 1),
+        (3, 4, 1),
+        (4, 1, 1),
+        (1, 5, 2),
+        (3, 6, 2),
+    ];
+    let left = molecule(&mut doc, &atoms, &ring);
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 2),
+            (2, 3, 1),
+            (3, 4, 2),
+            (4, 1, 1),
+            (1, 5, 1),
+            (3, 6, 1),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, -1., 0.),
+        (2, 0., -1.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, -2., 0.),
+        (6, 2., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn the_symmetry_check_reads_this_arrows_products_not_a_siblings() {
+    let (mut doc, arrow, left) = dione_to_bis_enol();
+    // A second arrow from the same dione to an unchanged copy, listed first.
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let ring = [
+        (1, 2, 1),
+        (2, 3, 1),
+        (3, 4, 1),
+        (4, 1, 1),
+        (1, 5, 2),
+        (3, 6, 2),
+    ];
+    let copy = molecule(&mut doc, &atoms, &ring);
+    let sibling = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        sibling,
+        Point::new(0., 50.),
+        Point::new(100., 50.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(sibling);
+    reaction.reactants = vec![Participant {
+        atoms: left.values().copied().collect(),
+        coefficient: 1,
+    }];
+    reaction.products = vec![Participant {
+        atoms: copy.values().copied().collect(),
+        coefficient: 1,
+    }];
+    doc.reactions.insert(0, reaction);
+    let plan = plan(&doc, arrow).unwrap();
+    assert!(
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
+    );
+}
+
+/// A centre with four alkene arms: two end in N⁺H₃, which each give one H,
+/// two in O⁻, which each take one. Every N is as far from every O. In the
+/// product one arm of each pair is Z and the other E, so no symmetry swaps
+/// just one pair; the reactant is drawn without stereo.
+#[test]
+fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
+    let mut doc = Document::default();
+    let elements = [
+        ("C", 1),
+        ("C", 2),
+        ("C", 3),
+        ("N", 4),
+        ("C", 5),
+        ("C", 6),
+        ("N", 7),
+        ("C", 8),
+        ("C", 9),
+        ("O", 10),
+        ("C", 11),
+        ("C", 12),
+        ("O", 13),
+    ];
+    let bonds = [
+        (1, 2, 1),
+        (2, 3, 2),
+        (3, 4, 1),
+        (1, 5, 1),
+        (5, 6, 2),
+        (6, 7, 1),
+        (1, 8, 1),
+        (8, 9, 2),
+        (9, 10, 1),
+        (1, 11, 1),
+        (11, 12, 2),
+        (12, 13, 1),
+    ];
+    let left = molecule(&mut doc, &elements, &bonds);
+    let right = molecule(&mut doc, &elements, &bonds);
+    for map in [4, 7] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [10, 13] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    // Reactant arms drawn straight, without stereo.
+    for (map, x, y) in [
+        (1, 0., 0.),
+        (2, -10., 0.),
+        (3, -25., 0.),
+        (4, -40., 0.),
+        (5, 10., 0.),
+        (6, 25., 0.),
+        (7, 40., 0.),
+        (8, 0., 10.),
+        (9, 0., 25.),
+        (10, 0., 40.),
+        (11, 0., -10.),
+        (12, 0., -25.),
+        (13, 0., -40.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    // Product arms: Z, E, Z, E.
+    for (map, x, y) in [
+        (1, 200., 0.),
+        (2, 210., 10.),
+        (3, 220., 30.),
+        (4, 200., 45.),
+        (5, 190., 10.),
+        (6, 180., 30.),
+        (7, 160., 20.),
+        (8, 210., -10.),
+        (9, 220., -30.),
+        (10, 200., -45.),
+        (11, 190., -10.),
+        (12, 180., -30.),
+        (13, 160., -20.),
+    ] {
+        doc.atom_mut(right[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        Some(Ambiguity::NearTie)
+    );
+}
+
+#[test]
+fn plain_bonds_have_no_direction() {
+    // The geminal alkoxide case, numbered so the centre falls between its
+    // neighbours: atom order must not tell the two N or the two O apart.
+    let mut doc = Document::default();
+    let atoms = [("N", 1), ("O", 2), ("C", 3), ("N", 4), ("O", 5)];
+    let bonds = [(3, 1, 1), (3, 2, 1), (3, 4, 1), (3, 5, 1)];
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for map in [1, 4] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [2, 5] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (3, 0., 0.),
+        (1, -1., 0.),
+        (4, 1., 0.),
+        (2, 0., 1.),
+        (5, 0., -1.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+}
+
+#[test]
+fn a_hundred_and_twenty_transfers_are_solved_fast_or_declined() {
+    // 120 separate acetaldehydes, each to vinyl alcohol.
+    let mut doc = Document::default();
+    let mut sides = [Vec::new(), Vec::new()];
+    for unit in 0..120u32 {
+        let atoms = [
+            ("C", 3 * unit + 1),
+            ("C", 3 * unit + 2),
+            ("O", 3 * unit + 3),
+        ];
+        let (a, b, o) = (3 * unit + 1, 3 * unit + 2, 3 * unit + 3);
+        let left = molecule(&mut doc, &atoms, &[(a, b, 1), (b, o, 2)]);
+        let right = molecule(&mut doc, &atoms, &[(a, b, 2), (b, o, 1)]);
+        for (side, molecule) in sides.iter_mut().zip([left, right]) {
+            for (index, (_, &id)) in molecule.iter().enumerate() {
+                let x = 100. * unit as f32 + 28. * index as f32;
+                doc.atom_mut(id).unwrap().position = Point::new(x, 0.);
+            }
+            side.push(molecule);
+        }
+    }
+    let [left, right] = sides;
+    let arrow = assign(
+        &mut doc,
+        &left.iter().collect::<Vec<_>>(),
+        &right.iter().collect::<Vec<_>>(),
+    );
+    let start = std::time::Instant::now();
+    let review = map_review(&doc, arrow).unwrap();
+    assert_eq!(review.hydrogen_moves.len(), 120);
+    let plan = TsPlan {
+        start: Side::Reactant,
+        start_atoms: left.iter().flat_map(|m| m.values().copied()).collect(),
+        mapped: Vec::new(),
+        mapped_hydrogens: Vec::new(),
+        dihydrogen: None,
+        form: Vec::new(),
+        break_: Vec::new(),
+        hydrogen_moves: review.hydrogen_moves,
+        shape: (120, 120),
+        drawn_charges: (0, 0),
+        atoms: 0,
+    };
+    let solved = pin_transfers(&doc, arrow, &plan, &[]).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(solved.moves.len(), 120);
+    assert!(
+        elapsed < std::time::Duration::from_millis(100)
+            || solved.ambiguous == Some(Ambiguity::TooMany),
+        "{elapsed:?}, {:?}",
+        solved.ambiguous
+    );
 }
