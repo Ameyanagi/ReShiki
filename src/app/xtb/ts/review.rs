@@ -256,8 +256,14 @@ struct Pins {
 }
 
 /// What a barrier run from the sheet accepted: each reactant atom's product
-/// partner, the hydrogens the search would move, and both sides' chemistry.
-pub(super) type MapKey = (Vec<(u64, u64)>, Vec<(u64, u64)>, [String; 2]);
+/// partner, the hydrogen changes, and both sides' chemistry.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct MapKey {
+    pairs: Vec<(u64, u64)>,
+    transfers: Vec<(u64, u64)>,
+    dihydrogen_sites: Vec<u64>,
+    chemistry: [String; 2],
+}
 
 fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
     use sha2::{Digest, Sha256};
@@ -297,10 +303,26 @@ fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
         digest(&left, pairs.iter().map(|p| p.0).collect()),
         digest(&right, pairs.iter().map(|p| p.1).collect()),
     ];
-    let moves = ts_plan::plan_for_review(doc, arrow)
-        .map(|plan| plan.hydrogen_moves)
+    let (transfers, dihydrogen_sites) = current_plan(doc, arrow)
+        .map(|plan| {
+            // The two H from H₂ can swap, and their calculation-only IDs
+            // can change. The receiving drawing sites identify the change.
+            let mut sites: Vec<_> = plan
+                .dihydrogen
+                .into_iter()
+                .flat_map(|mapping| mapping.assignments)
+                .map(|assignment| assignment.product_site)
+                .collect();
+            sites.sort_unstable();
+            (plan.hydrogen_moves, sites)
+        })
         .unwrap_or_default();
-    Some((pairs, moves, chemistry))
+    Some(MapKey {
+        pairs,
+        transfers,
+        dihydrogen_sites,
+        chemistry,
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -353,7 +375,6 @@ pub(in crate::app::xtb) struct Dialog {
     explicit: bool,
     energy_fallback: bool,
     barrier_note: Option<&'static str>,
-    hydrogen_mapping: Option<ts_plan::DihydrogenMapping>,
     inferred: bool,
     unmapped_isotope_hydrogen: bool,
     ignored: Option<String>,
@@ -570,12 +591,6 @@ impl Dialog {
     fn refresh(&mut self, source: &Document, candidate: &Document) {
         self.plan = species::review_plan(candidate, self.arrow, &self.inputs);
         self.barrier_note = species::barrier_note(candidate, &self.inputs, &self.plan);
-        self.hydrogen_mapping = species::hydrogen_mapping_for_unsupported_shape(
-            candidate,
-            self.arrow,
-            &self.inputs,
-            &self.plan,
-        );
         // Once pinning starts, a refused plan is shown rather than switching
         // the sheet to reaction energy, so the pin can still be removed.
         let source = if self.energy_fallback
@@ -652,20 +667,9 @@ impl Dialog {
         Ok(species)
     }
 
-    fn dihydrogen_mapping(&self) -> Option<&ts_plan::DihydrogenMapping> {
-        self.plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| plan.dihydrogen.as_ref())
-            .or(self.hydrogen_mapping.as_ref())
-    }
-
     fn needs_review(&self) -> bool {
-        let hydrogen_ambiguity = self
-            .dihydrogen_mapping()
-            .is_some_and(|mapping| mapping.ambiguous);
         if self.energy_fallback && self.mode == Mode::Energy {
-            return hydrogen_ambiguity || self.validate().is_err();
+            return self.validate().is_err();
         }
         let unsure = match &self.mapping {
             Mapping::Drawing => false,
@@ -677,7 +681,11 @@ impl Dialog {
             }
             Mapping::Finding | Mapping::Failed(_) => true,
         };
-        let hydrogens = (self.mode != Mode::Energy || self.dihydrogen_mapping().is_none())
+        let dihydrogen = self
+            .plan
+            .as_ref()
+            .is_ok_and(|plan| plan.dihydrogen.is_some());
+        let hydrogens = (self.mode != Mode::Energy || !dihydrogen)
             && !self
                 .changes
                 .as_ref()
@@ -687,7 +695,6 @@ impl Dialog {
         let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
         self.explicit
             || self.unmapped_isotope_hydrogen
-            || hydrogen_ambiguity
             || matches!(self.mapping, Mapping::Finding | Mapping::Failed(_))
             || (!self.map_accepted() && (first_run || unsure || hydrogens))
             || self.validate().is_err()
@@ -1192,8 +1199,6 @@ impl App {
         let added_hydrogen = species::added_hydrogen(&inputs);
         let plan = species::review_plan(&source, arrow, &inputs);
         let barrier_note = species::barrier_note(&source, &inputs, &plan);
-        let hydrogen_mapping =
-            species::hydrogen_mapping_for_unsupported_shape(&source, arrow, &inputs, &plan);
         // A map with no bond changes keeps the barrier sheet, where a pin can set the reaction.
         if energy_fallback
             && plan != Err(TsPlanError::NoChange)
@@ -1281,7 +1286,6 @@ impl App {
             explicit,
             energy_fallback,
             barrier_note,
-            hydrogen_mapping,
             task,
             free_energy,
             inputs,

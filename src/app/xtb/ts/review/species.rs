@@ -4,7 +4,7 @@ use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
 use reshiki::chemistry::{ELEMENTS, document as chemistry};
 use reshiki::document::Document;
-use reshiki::reactions::ts_plan::{self, DihydrogenMapping, Side, TsPlan, TsPlanError};
+use reshiki::reactions::ts_plan::{self, Side, TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::{BTreeMap, HashSet};
 
@@ -193,53 +193,18 @@ pub(super) fn review_plan(
             products,
         });
     }
-    ts_plan::plan_for_review(&with_hydrogen(doc, arrow, coefficient)?, arrow)
-}
-
-fn with_hydrogen(doc: &Document, arrow: u64, coefficient: u32) -> Result<Document, TsPlanError> {
     let mut calculation = doc.clone();
-    let hydrogen = (0..coefficient)
-        .map(|_| {
-            hydrogen_drawing(&mut calculation)
-                .map(|atoms| Participant {
-                    atoms,
-                    coefficient: 1,
-                })
-                .map_err(TsPlanError::Unsupported)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let atoms = hydrogen_drawing(&mut calculation).map_err(TsPlanError::Unsupported)?;
     let reaction = calculation
         .reactions
         .iter_mut()
         .find(|reaction| reaction.arrow == arrow)
         .ok_or(TsPlanError::NotReaction)?;
-    reaction.reactants.extend(hydrogen);
-    Ok(calculation)
-}
-
-/// Review can describe hydrogen correspondence even on a step whose shape
-/// precludes a transition-state search.
-pub(super) fn hydrogen_mapping_for_unsupported_shape(
-    doc: &Document,
-    arrow: u64,
-    inputs: &[Input],
-    plan: &Result<TsPlan, TsPlanError>,
-) -> Option<DihydrogenMapping> {
-    if !matches!(plan, Err(TsPlanError::Shape { .. })) {
-        return None;
-    }
-    let calculation = if let Some(coefficient) = added_hydrogen(inputs) {
-        if coefficient as usize > ts_plan::MAX_TS_ATOMS / 2 {
-            return None;
-        }
-        Some(with_hydrogen(doc, arrow, coefficient).ok()?)
-    } else {
-        None
-    };
-    ts_plan::map_dihydrogen(calculation.as_ref().unwrap_or(doc), arrow)
-        .ok()
-        .flatten()
-        .map(|(_, mapping)| mapping)
+    reaction.reactants.push(Participant {
+        atoms,
+        coefficient: 1,
+    });
+    ts_plan::plan_for_review(&calculation, arrow)
 }
 
 pub(in crate::app::xtb::ts) const CATALYST_NOTE: &str = "Barrier needs the catalyst in the drawing";
@@ -351,6 +316,11 @@ fn hydrogen_token(part: &str) -> Option<Option<u32>> {
     let digits = part.bytes().take_while(u8::is_ascii_digit).count();
     let (count, gas) = part.split_at(digits);
     let gas = gas.trim_start();
+    // A pressure unit before H₂ makes the leading number a pressure.
+    let (count, gas) = match gas.split_once(char::is_whitespace) {
+        Some(("atm" | "bar", rest)) if !count.is_empty() => ("", rest.trim_start()),
+        _ => (count, gas),
+    };
     let tail = gas
         .strip_prefix("H2")
         .or_else(|| gas.strip_prefix(HYDROGEN))?;
@@ -359,7 +329,7 @@ fn hydrogen_token(part: &str) -> Option<Option<u32>> {
     }
     // The bracketed supply or pressure belongs to the H₂ condition.
     let tail = tail.trim_start();
-    if !tail.is_empty()
+    if !matches!(tail, "" | "gas" | "balloon")
         && !tail.starts_with(['(', '['])
         && !tail.starts_with(|c: char| c.is_ascii_digit())
     {

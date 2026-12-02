@@ -93,6 +93,10 @@ fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
         ("3H2", vec![Some(3)], None),
         ("3 H₂", vec![Some(3)], None),
         ("H2 1 atm", vec![None], None),
+        ("1 atm H2", vec![None], None),
+        ("10 bar H2", vec![None], None),
+        ("H2 gas", vec![None], None),
+        ("H2 balloon", vec![None], None),
         ("H2O", vec![], None),
         ("H2SO4", vec![], None),
         ("NaBH4", vec![], None),
@@ -100,6 +104,8 @@ fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
         ("D2", vec![], None),
         ("H23", vec![], None),
         ("H₂+", vec![], None),
+        ("1 atm H2SO4", vec![], None),
+        ("10 bar D2", vec![], None),
     ] {
         let (doc, _) = hydrogenation(false, Some(text), false);
         let reaction = &doc.reactions[0];
@@ -421,6 +427,34 @@ fn carbonyl_hydrogenation_with_barrier_off_also_starts_without_a_sheet() {
     calculate_hydrogenation(&mut app, arrow);
     assert!(!app.ts_review_open());
     assert!(app.tab.xtb.energy_state.in_progress());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn balanced_nitro_reduction_calculates_energy_without_a_sheet_on_both_runs() {
+    let (doc, arrow) = nitro_reduction("H2, Pd/C", true);
+    let mut app = app(doc, arrow);
+    for run in 1..=2 {
+        calculate_hydrogenation(&mut app, arrow);
+        assert!(
+            !app.ts_review_open(),
+            "Calculate {run} opened the review sheet"
+        );
+        assert!(app.tab.xtb.energy_state.in_progress());
+        for _ in 0..5 {
+            if !app.xtb_running() {
+                break;
+            }
+            finish_fake_energy_term(&mut app);
+        }
+        assert!(!app.xtb_running(), "{}", app.status);
+        let (energy, note) = app.xtb_energy_result(arrow, None);
+        assert!(
+            (energy.unwrap().energy - 5.070176 * reshiki::qcdata::KCAL_PER_HARTREE).abs() < 1e-8
+        );
+        assert_eq!(note, Some(species::ELEMENTARY_STEPS_NOTE));
+        assert!(app.status.contains("Balanced by adding 3 H₂"));
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2449,6 +2483,32 @@ fn rerouted_hydrogen_transfers_need_a_new_review() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
+fn reviewed_barrier_map_depends_on_hydrogen_supplied_by_the_arrow() {
+    let (mut doc, arrow) = hydrogenation(true, Some("H2"), false);
+    for atom in &mut doc.atoms {
+        if atom.map_num == 2 {
+            atom.element = "N".into();
+        }
+    }
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.tab.xtb.run.as_ref().is_some_and(|run| run.ts.is_some()));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+
+    // The same hydrogen supply keeps the map reviewed even if virtual atom
+    // IDs would differ because the drawing gained another object.
+    app.tab.doc.annotations[0].text = "H₂ (balloon)".into();
+    app.tab.doc.add_atom("He", Point::new(500., 100.));
+    assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+    app.tab.doc.annotations[0].text = "Pd/C".into();
+    assert!(!app.xtb_map_reviewed(&app.tab.doc, arrow, false));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
 fn only_a_barrier_run_counts_as_reviewing_its_map() {
     let (doc, arrow) = hydrogen_transfer();
     let mut app = app(doc, arrow);
@@ -2516,7 +2576,10 @@ fn renumbering_a_map_consistently_keeps_it_reviewed() {
 #[test]
 fn reviewed_maps_keep_the_most_recent_64_per_file() {
     let mut card = crate::app::xtb::ts::card::State::default();
-    let key = |i: u64| -> MapKey { (vec![(i, i + 1)], vec![], [String::new(), String::new()]) };
+    let key = |i: u64| MapKey {
+        pairs: vec![(i, i + 1)],
+        ..Default::default()
+    };
     for i in 0..65 {
         card.accept_reviewed_map((0, 1), key(i), false);
     }
@@ -2691,7 +2754,10 @@ fn a_silent_rerun_keeps_its_map_among_the_most_recent() {
     let _ = app.update(send(Action::Accept));
     let _ = app.update(Message::Xtb(XtbAction::Cancel));
     let scope = (app.tab.file_epoch, arrow);
-    let other = |i: u64| -> MapKey { (vec![(i, i)], vec![], [String::new(), String::new()]) };
+    let other = |i: u64| MapKey {
+        pairs: vec![(i, i)],
+        ..Default::default()
+    };
     for i in 0..63 {
         app.tab
             .xtb
@@ -2785,7 +2851,10 @@ fn a_silent_rerun_found_by_the_mapper_keeps_its_map_among_the_most_recent() {
     let _ = app.update(send(Action::Accept));
     let _ = app.update(Message::Xtb(XtbAction::Cancel));
     let scope = (app.tab.file_epoch, arrow);
-    let other = |i: u64| -> MapKey { (vec![(i, i)], vec![], [String::new(), String::new()]) };
+    let other = |i: u64| MapKey {
+        pairs: vec![(i, i)],
+        ..Default::default()
+    };
     for i in 0..63 {
         app.tab
             .xtb
