@@ -31,7 +31,9 @@ pub enum Target {
         mark: u64,
     },
     /// The space between two atoms, such as a bond an arrow forms; `a < b`.
-    /// Its center is their midpoint, so it follows both atoms.
+    /// The head sits at their midpoint. Its anchor keeps the arrival control
+    /// in the pair's frame: `offset` along and across the axis a→b, and
+    /// `direction` the last measured axis.
     Pair {
         a: u64,
         b: u64,
@@ -153,18 +155,55 @@ impl Target {
         true
     }
 }
+/// A pair's axis a→b, or `last` while its atoms are too close to measure one.
+fn pair_axis(doc: &Document, target: &Target, last: Point) -> Option<Point> {
+    let Target::Pair { a, b } = *target else {
+        return None;
+    };
+    let (a, b) = doc.atom(a).zip(doc.atom(b))?;
+    let d = delta(b.position, a.position);
+    Some(if d.x.hypot(d.y) > 0.00001 {
+        unit(d)
+    } else {
+        last
+    })
+}
+/// `v` along a pair's axis and across it (the axis turned a quarter clockwise on screen).
+fn to_pair_frame(v: Point, axis: Point) -> Point {
+    Point::new(dot(v, axis), dot(v, Point::new(-axis.y, axis.x)))
+}
+fn from_pair_frame(f: Point, axis: Point) -> Point {
+    Point::new(axis.x * f.x - axis.y * f.y, axis.y * f.x + axis.x * f.y)
+}
+/// Stores each pair end's control, as the arrow now has it, in its pair's frame.
+fn store_pair_controls(doc: &Document, arrow: &mut Arrow) {
+    let Some(cubic) = arrow.cubic else {
+        return;
+    };
+    let ends = [arrow.start, arrow.end];
+    for ((anchor, control), end) in [&mut arrow.start_anchor, &mut arrow.end_anchor]
+        .into_iter()
+        .zip(cubic)
+        .zip(ends)
+    {
+        if let Some(anchor) = anchor.as_mut()
+            && let Some(axis) = pair_axis(doc, &anchor.target, anchor.direction)
+        {
+            anchor.direction = axis;
+            anchor.offset = to_pair_frame(delta(control, end), axis);
+        }
+    }
+}
 impl Anchor {
     fn resolved(&self, doc: &Document, drawn: &Document, pen: f32) -> Option<Point> {
         let center = self.target.center(doc)?;
+        if matches!(self.target, Target::Pair { .. }) {
+            return Some(center);
+        }
         let direction = projection_direction(doc, &self.target, self.direction)?;
         let clearance = clearance(doc, drawn, &self.target, direction)?;
         let required = clearance + self.gap + pen;
-        // A pair end always lands at the current midpoint: no offset is kept.
-        let p = if matches!(self.target, Target::Pair { .. }) {
-            center
-        } else {
-            center.offset(self.offset.x, self.offset.y)
-        };
+        let p = center.offset(self.offset.x, self.offset.y);
         let projection = dot(delta(p, center), direction);
         // Leave a subpixel rounding guard only when a correction is needed.
         // Repeated f32 resolution must never walk an endpoint along its normal.
@@ -1097,6 +1136,8 @@ pub fn create(
     });
     arrow.start_anchor = Some(start_anchor);
     arrow.end_anchor = Some(end_anchor);
+    // A pair end's side is chosen here, once: the control as created.
+    store_pair_controls(&candidate, &mut arrow);
     let targets: Vec<_> = arrow
         .start_anchor
         .iter()
@@ -1178,10 +1219,15 @@ fn end_gap() -> f32 {
 /// Moves arrow handle `index` to `p`. Aiming an attached end then keeps its
 /// head off bond ink, as [`aim_end`] describes.
 pub fn edit_handle(doc: &mut Document, arrow: u64, index: usize, p: Point) {
-    let Some(a) = doc.arrows.iter_mut().find(|a| a.id == arrow) else {
+    let Some(mut a) = doc.arrows.iter().find(|a| a.id == arrow).cloned() else {
         return;
     };
     a.edit_handle(index, p);
+    // A pair end keeps the edited control in its pair's frame: the preview commits as drawn.
+    store_pair_controls(doc, &mut a);
+    if let Some(slot) = doc.arrows.iter_mut().find(|slot| slot.id == arrow) {
+        *slot = a;
+    }
     if crate::arrows::ArrowHandle::from_index(index) == Some(crate::arrows::ArrowHandle::Arrival) {
         aim_end(doc, arrow);
     }
@@ -1199,7 +1245,9 @@ pub fn aim_end(doc: &mut Document, arrow: u64) {
     let (Some(anchor), Some([_, control])) = (a.end_anchor.as_ref(), a.cubic) else {
         return;
     };
-    if matches!(anchor.target, Target::LonePair { .. }) || control.distance(a.end) < 0.00001 {
+    if matches!(anchor.target, Target::LonePair { .. } | Target::Pair { .. })
+        || control.distance(a.end) < 0.00001
+    {
         return;
     }
     let style = a.appearance();
@@ -1286,37 +1334,22 @@ pub fn reconcile(doc: &mut Document) {
     crate::leaders::reconcile(doc);
 }
 
-/// A resolved end, its target center and, for a pair, the approach direction
-/// before and after: the end's control turns with the pair.
-type ResolvedEnd = Option<(Point, Point, Option<(Point, Point)>)>;
+/// A resolved end, its target center and, for a pair end, the pair's axis.
+type ResolvedEnd = Option<(Point, Point, Option<Point>)>;
 
 fn resolved_endpoints(doc: &Document, drawn: &Document) -> Vec<[ResolvedEnd; 2]> {
     doc.arrows
         .iter()
         .map(|a| {
-            let resolve = |anchor: &Option<Anchor>, other: Point| {
-                let mut anchor = anchor.clone()?;
-                let center = anchor.target.center(doc)?;
-                // A pair is approached square to its current axis, from the
-                // side of the arrow's other end.
-                let turn = if matches!(anchor.target, Target::Pair { .. }) {
-                    let old = anchor.direction;
-                    anchor.direction =
-                        projection_direction(doc, &anchor.target, delta(other, center))?;
-                    Some((old, anchor.direction))
-                } else {
-                    None
-                };
+            let resolve = |anchor: &Option<Anchor>| {
+                let anchor = anchor.as_ref()?;
                 Some((
                     anchor.resolved(doc, drawn, DEFAULT.world(a.appearance().width_pt) * 0.5)?,
-                    center,
-                    turn,
+                    anchor.target.center(doc)?,
+                    pair_axis(doc, &anchor.target, anchor.direction),
                 ))
             };
-            [
-                resolve(&a.start_anchor, a.end),
-                resolve(&a.end_anchor, a.start),
-            ]
+            [resolve(&a.start_anchor), resolve(&a.end_anchor)]
         })
         .collect()
 }
@@ -1344,24 +1377,26 @@ fn apply_resolved_endpoints(doc: &mut Document, resolved: Vec<[ResolvedEnd; 2]>)
             if anchor.is_none() {
                 continue;
             }
-            if let Some((p, center, turn)) = p {
+            if let Some((p, center, axis)) = p {
+                // A pair end's control is kept in the pair's frame; others move with the end.
+                let frame = anchor
+                    .as_ref()
+                    .zip(axis)
+                    .map(|(anchor, axis)| (anchor.offset, axis));
                 if let Some(anchor) = anchor {
-                    anchor.offset = delta(p, center);
-                    if let Some((_, direction)) = turn {
-                        anchor.direction = direction;
+                    match axis {
+                        Some(axis) => anchor.direction = axis,
+                        None => anchor.offset = delta(p, center),
                     }
                 }
                 let old = if index == 0 { a.start } else { a.end };
                 if let Some(c) = a.cubic.as_mut().and_then(|c| c.get_mut(index)) {
-                    *c = match turn {
-                        // Turn a pair end's control with the pair, so the head stays
-                        // square to it and returns exactly when the pair does.
-                        Some((from, to)) if from != to => {
-                            let (sin, cos) = (from.x * to.y - from.y * to.x, dot(from, to));
-                            let r = delta(*c, old);
-                            p.offset(r.x * cos - r.y * sin, r.x * sin + r.y * cos)
+                    *c = match frame {
+                        Some((offset, axis)) => {
+                            let r = from_pair_frame(offset, axis);
+                            p.offset(r.x, r.y)
                         }
-                        _ => {
+                        None => {
                             let d = delta(p, old);
                             c.offset(d.x, d.y)
                         }
@@ -1403,7 +1438,9 @@ pub(crate) fn certify_resolved(doc: &Document) -> Result<(), String> {
                     .target
                     .center(doc)
                     .ok_or("Prepared arrow has a missing target")?;
-                if resolved != endpoint || anchor.offset != delta(resolved, center) {
+                let offset_matches = matches!(anchor.target, Target::Pair { .. })
+                    || anchor.offset == delta(resolved, center);
+                if resolved != endpoint || !offset_matches {
                     return Err(
                         "Prepared arrow is not stable under native endpoint reconciliation".into(),
                     );
@@ -1510,22 +1547,25 @@ pub(crate) fn transformed_units(
         .iter()
         .map(|a| {
             let moved = selection(a.id)?;
-            Some(
-                [
-                    (a.start, a.start_anchor.clone()),
-                    (a.end, a.end_anchor.clone()),
-                ]
-                .map(|(endpoint, anchor)| {
-                    let mut anchor = anchor?;
-                    if !anchor.target.included(|id| selection(id) == Some(moved)) {
-                        return None;
-                    }
-                    anchor.direction = unit(vector(anchor.direction));
-                    let center = anchor.target.center(doc)?;
-                    anchor.offset = delta(endpoint, center);
-                    Some(anchor)
-                }),
-            )
+            let ends = [
+                (a.start, a.start_anchor.clone()),
+                (a.end, a.end_anchor.clone()),
+            ]
+            .map(|(endpoint, anchor)| {
+                let mut anchor = anchor?;
+                if !anchor.target.included(|id| selection(id) == Some(moved)) {
+                    return None;
+                }
+                anchor.direction = unit(vector(anchor.direction));
+                let center = anchor.target.center(doc)?;
+                anchor.offset = delta(endpoint, center);
+                Some(anchor)
+            });
+            // A pair end re-reads its transformed control in the transformed frame.
+            let mut arrow = a.clone();
+            [arrow.start_anchor, arrow.end_anchor] = ends;
+            store_pair_controls(doc, &mut arrow);
+            Some([arrow.start_anchor, arrow.end_anchor])
         })
         .collect();
     for (arrow, plan) in doc.arrows.iter_mut().zip(plans) {

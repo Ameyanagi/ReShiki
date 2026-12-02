@@ -2122,23 +2122,28 @@ fn merging_the_two_atoms_of_a_pair_detaches_the_end_where_it_is() {
     remap(&mut arrow, &[(a, a), (b, b), (c, c), (e, c)].into());
     assert!(arrow.end_anchor.is_none());
 }
+/// The pair's midpoint, and the arrival control relative to the head.
+fn pair_end(d: &Document, [c, e]: [u64; 2]) -> (Point, Point) {
+    let (p, q) = (d.atom(c).unwrap().position, d.atom(e).unwrap().position);
+    let midpoint = Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
+    let arrow = &d.arrows[0];
+    (midpoint, delta(arrow.cubic.unwrap()[1], arrow.end))
+}
 #[test]
 fn a_rotated_pair_keeps_the_head_at_its_midpoint_and_square_to_it() {
     let (mut d, [_, _, c, e]) = pair_fixture();
     let original = d.arrows[0].clone();
-    let pen = DEFAULT.world(original.appearance().width_pt) * 0.5;
-    let reach = end_gap() + pen + 0.01;
     let check = |d: &Document| {
-        let (p, q) = (d.atom(c).unwrap().position, d.atom(e).unwrap().position);
-        let midpoint = Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
-        let arrow = &d.arrows[0];
-        assert!(arrow.end.distance(midpoint) <= reach, "{arrow:?}");
-        let arrival = unit(delta(arrow.end, arrow.cubic.unwrap()[1]));
-        let axis = unit(delta(q, p));
-        assert!(dot(arrival, axis).abs() < 0.05, "{arrival:?} vs {axis:?}");
-        // The head comes from the source's side.
-        let source = arrow.start;
-        assert!(dot(delta(source, midpoint), delta(arrow.end, midpoint)) > 0.);
+        let (midpoint, control) = pair_end(d, [c, e]);
+        near(d.arrows[0].end, midpoint);
+        let axis = unit(delta(
+            d.atom(e).unwrap().position,
+            d.atom(c).unwrap().position,
+        ));
+        assert!(
+            dot(unit(control), axis).abs() < 0.05,
+            "{control:?} vs {axis:?}"
+        );
     };
     check(&d);
     // Horizontal to vertical: move `e` below `c`.
@@ -2149,6 +2154,62 @@ fn a_rotated_pair_keeps_the_head_at_its_midpoint_and_square_to_it() {
     check(&d);
     near(d.arrows[0].end, original.end);
     near(d.arrows[0].cubic.unwrap()[1], original.cubic.unwrap()[1]);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+}
+#[test]
+fn a_source_crossing_the_pair_line_leaves_the_pair_end_alone() {
+    let (mut d, [a, b, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // The source moves from above the pair to below it in one pass.
+    d.translate(&[a, b], 0., 160.);
+    let (midpoint, after) = pair_end(&d, [c, e]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+    // Exactly on the pair line there is nothing to tie-break: passes agree.
+    d.translate(&[a, b], 0., -80.);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+    near(pair_end(&d, [c, e]).1, before);
+}
+#[test]
+fn a_dragged_arrival_handle_commits_what_it_previews() {
+    let (d, [_, _, c, e]) = pair_fixture();
+    let id = d.arrows[0].id;
+    // Drag the arrival control across to the far side of the pair.
+    let target = d.arrows[0].end.offset(30., 45.);
+    let mut preview = d.clone();
+    edit_handle(
+        &mut preview,
+        id,
+        crate::arrows::ArrowHandle::Arrival.index(),
+        target,
+    );
+    let (midpoint, _) = pair_end(&preview, [c, e]);
+    near(preview.arrows[0].end, midpoint);
+    near(preview.arrows[0].cubic.unwrap()[1], target);
+    let mut committed = preview.clone();
+    reconcile(&mut committed);
+    near(committed.arrows[0].end, preview.arrows[0].end);
+    near(committed.arrows[0].cubic.unwrap()[1], target);
+    // The edit then turns with the pair like the original control.
+    committed.translate(&[e], -100., 100.);
+    near(pair_end(&committed, [c, e]).1, Point::new(-45., 30.));
+}
+#[test]
+fn a_pair_too_short_for_an_axis_keeps_its_last_one() {
+    let (mut d, [_, _, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // Move `e` onto `c`: no axis can be measured.
+    d.translate(&[e], -100., 0.);
+    let (midpoint, after) = pair_end(&d, [c, e]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
     let once = d.clone();
     reconcile(&mut d);
     assert_eq!(d, once);
