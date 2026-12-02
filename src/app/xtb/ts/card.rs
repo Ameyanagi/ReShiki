@@ -1002,7 +1002,22 @@ impl App {
                 .spacing(12),
             )
         };
-        if reaction.is_some() {
+        let referenced_path =
+            self.xtb_referenced_arrow_profile(arrow) && self.xtb_scheme_profile_available();
+        if referenced_path {
+            content = content.push(
+                accessible_command(
+                    "xtb-referenced-reaction-path",
+                    "Show the reaction path",
+                    "Show path",
+                )
+                .style(crate::appearance::secondary)
+                .on_press(Message::Xtb(XtbAction::Palette(
+                    super::super::palette::Action::Show,
+                ))),
+            );
+        }
+        if referenced_path || reaction.is_some() {
             content = content.push(
                 accessible_command(
                     "xtb-ts-place-energy-profile",
@@ -1011,9 +1026,9 @@ impl App {
                 )
                 .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (idle && (batch.is_some() || !stale)).then_some(Message::Xtb(XtbAction::Ts(
-                        TsAction::PlaceEnergyProfile(Some(arrow)),
-                    ))),
+                    (idle && (referenced_path || batch.is_some() || !stale)).then_some(
+                        Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
+                    ),
                 ),
             );
         }

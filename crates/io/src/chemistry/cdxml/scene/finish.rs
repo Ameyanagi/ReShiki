@@ -122,6 +122,7 @@ impl CdxmlScene {
                 stereo_group: *stereo_groups.get(i).ok_or(SceneError::Limit)?,
                 marks: Vec::new(),
                 mark_serial: 0,
+                resting_state: false,
                 stereo: None,
                 text_style: None,
             });

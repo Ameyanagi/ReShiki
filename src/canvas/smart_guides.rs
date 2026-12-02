@@ -517,6 +517,73 @@ fn badge_size(label: &str) -> Size {
     Size::new(crate::app::text_width(label, 11.) + 10., 16.)
 }
 
+pub(super) fn resting_state_ink(doc: &Document) -> Vec<Bounds> {
+    let marked: Vec<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.resting_state && atom.purpose.is_chemistry())
+        .map(|atom| atom.id)
+        .collect();
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let molecules = reshiki::reactions::molecules(doc, &marked);
+    reshiki::scene::selections_ink_bounds(doc, &molecules)
+        .into_iter()
+        .flatten()
+        .map(|(lo, hi)| Bounds { lo, hi })
+        .collect()
+}
+
+fn resting_state_corner(
+    ink: Bounds,
+    size: Size,
+    camera: Camera,
+    bounds: Rectangle,
+) -> Option<Point> {
+    const GAP: f32 = 6.;
+    let (lo, hi) = (camera.screen(ink.lo, bounds), camera.screen(ink.hi, bounds));
+    let (left, right) = (lo.x - size.width - GAP, hi.x + GAP);
+    let (top, bottom) = (lo.y - size.height - GAP, hi.y + GAP);
+    let corners = [
+        Point::new(right, top),
+        Point::new(left, top),
+        Point::new(right, bottom),
+        Point::new(left, bottom),
+    ];
+    let view = Rectangle::with_size(bounds.size());
+    corners
+        .into_iter()
+        .find(|&p| view.contains(p) && view.contains(p + Vector::new(size.width, size.height)))
+        .or_else(|| {
+            corners
+                .into_iter()
+                .find(|&p| Rectangle::new(p, size).intersects(&view))
+        })
+}
+
+pub(super) fn draw_resting_states(
+    frame: &mut Frame<'_>,
+    molecules: &[Bounds],
+    camera: Camera,
+    bounds: Rectangle,
+) {
+    if !molecules.is_empty() {
+        let size = badge_size("RS");
+        for &ink in molecules {
+            if let Some(corner) = resting_state_corner(ink, size, camera, bounds) {
+                draw_badge(
+                    frame,
+                    "RS".into(),
+                    corner,
+                    size,
+                    crate::canvas::overlay::ACCENT,
+                );
+            }
+        }
+    }
+}
+
 fn draw_badge(frame: &mut Frame<'_>, label: String, corner: Point, size: Size, color: Color) {
     frame.fill(&Path::rounded_rectangle(corner, size, 4.into()), color);
     frame.fill_text(canvas::Text {

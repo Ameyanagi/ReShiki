@@ -875,6 +875,7 @@ fn reconstruct_atoms(
                 },
                 stereo: None,
                 label_h: 0,
+                resting_state: old.is_some_and(|a| a.resting_state),
                 cip_label: None,
                 steroid_label: None,
                 undefined_stereo: false,

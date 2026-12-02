@@ -13,6 +13,9 @@ use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::{EnergyProfile, EnergyProfileStateKind};
 use reshiki::qcdata::XtbMethod;
 
+const CYCLE_SESSION_NOTE: &str =
+    "Step details are available during this session. Calculate again after reopening to see them.";
+
 fn quantities(options: &StepOptions) -> [(Quantity, &'static str, &'static str, bool); 4] {
     [
         (
@@ -104,9 +107,9 @@ fn status_line(status: &StepStatus) -> (&str, Tone) {
 fn energy_rows(value: &StepValue, unit: EnergyUnit) -> Vec<(String, String)> {
     [
         ("ΔE", value.energy),
-        ("ΔE‡", value.barrier),
+        ("ΔE‡ from step reactants", value.barrier),
         ("ΔG (298 K)", value.gibbs),
-        ("ΔG‡ (298 K)", value.free_barrier),
+        ("ΔG‡ from step reactants (298 K)", value.free_barrier),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
@@ -132,6 +135,85 @@ fn overall(state: &State, free: bool) -> Option<f64> {
 }
 
 impl App {
+    pub(super) fn xtb_reference_barriers(&self, source: PathSource, state: &State) -> Vec<String> {
+        if state.plan.reference.is_none() && state.work.reference_state.is_none()
+            || state
+                .work
+                .reference_state
+                .as_ref()
+                .is_some_and(|choice| choice.kind == EnergyProfileStateKind::TransitionState)
+        {
+            return Vec::new();
+        }
+        let key = super::run::SummaryKey {
+            file: (self.tab.file_epoch, self.tab.revision),
+            unit: self.appearance.energy_unit,
+            cyclic: state.plan.cyclic,
+        };
+        if let Some((_, summary)) = state
+            .work
+            .reference_summary
+            .borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+        {
+            return summary.clone();
+        }
+        let result: Vec<_> = [false, true]
+            .into_iter()
+            .filter_map(|gibbs| {
+                use super::plan::RestingState;
+                let figure = self.xtb_path_profile_for(source, gibbs)?;
+                let reference = figure.reference.as_ref()?;
+                let reference_position = reference
+                    .state
+                    .or_else(|| match state.plan.reference {
+                        Some(RestingState::Level(level)) => {
+                            state.work.report.plotted_level(&figure, level)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                let origin = if reference.state.is_none() {
+                    "the resting state"
+                } else {
+                    &reference.label
+                };
+                let turnover =
+                    figure.states.last()?.energy_kcal - figure.states.first()?.energy_kcal;
+                let values: Vec<_> = figure
+                    .states
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, point)| point.kind == EnergyProfileStateKind::TransitionState)
+                    .filter_map(|(index, point)| {
+                        let wraps = index < reference_position;
+                        if wraps && !key.cyclic {
+                            return None;
+                        }
+                        let relative = point.energy_kcal + if wraps { turnover } else { 0. };
+                        let next = if wraps { " (next turnover)" } else { "" };
+                        Some(format!(
+                            "{} {}{next}",
+                            point.label,
+                            key.unit.format(relative)
+                        ))
+                    })
+                    .collect();
+                let quantity = match (key.cyclic, gibbs) {
+                    (true, false) => "Transition-state ΔE",
+                    (true, true) => "Transition-state ΔG",
+                    (false, false) => "ΔE‡",
+                    (false, true) => "ΔG‡",
+                };
+                (!values.is_empty())
+                    .then(|| format!("{quantity} from {origin} · {}", values.join(" · ")))
+            })
+            .collect();
+        *state.work.reference_summary.borrow_mut() = Some((key, result.clone()));
+        result
+    }
+
     pub(in crate::app) fn with_scheme_sheet<'a>(
         &'a self,
         base: Element<'a, Message>,
@@ -141,8 +223,13 @@ impl App {
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;
+        let title = if state.plan.cycle.is_some() {
+            "Calculate catalytic cycle"
+        } else {
+            "Calculate scheme"
+        };
         let mut content = column![
-            text(format!("Calculate scheme · {} steps", state.plan.steps.len())).size(21),
+            text(format!("{title} · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
             text("Method · gas phase").size(12),
             row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")].map(|(method, id)| {
@@ -153,6 +240,9 @@ impl App {
             })).spacing(4),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
+        if state.plan.cycle.is_some() && state.work.steps.is_empty() {
+            content = content.push(line(CYCLE_SESSION_NOTE, Tone::Muted));
+        }
         for (index, (options, reaction)) in state.options.iter().zip(&state.plan.steps).enumerate()
         {
             let [energy, barrier, free_energy, free_barrier] =
@@ -241,10 +331,26 @@ impl App {
             .scheme
             .as_ref()
             .filter(|_| self.xtb_scheme_selected());
+        let cycle = self.selected_cycle().is_some();
+        let setup_error = self.xtb_cycle_setup_error();
         let mut content = column![
-            text(state.map_or_else(|| "Reaction scheme".to_owned(), |s| s.plan.title())).size(14)
+            text(state.map_or_else(
+                || {
+                    if cycle {
+                        "Catalytic cycle"
+                    } else {
+                        "Reaction scheme"
+                    }
+                    .to_owned()
+                },
+                |s| s.plan.title()
+            ))
+            .size(14)
         ]
         .spacing(8);
+        if let Some(reason) = setup_error {
+            content = content.push(line(reason, Tone::Error));
+        }
         if let Some(state) = state {
             content = content.push(line(
                 format!(
@@ -303,18 +409,31 @@ impl App {
                 if let Some(error) = global_error(state) {
                     content = content.push(line(error, Tone::Error));
                 }
+                for barrier in self.xtb_reference_barriers(PathSource::Scheme, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
             }
-        } else {
-            content = content.push(line(
-                "Calculate the selected steps together. Shared species are calculated once.",
-                Tone::Muted,
-            ));
+        } else if setup_error.is_none() {
+            let note = if cycle {
+                CYCLE_SESSION_NOTE
+            } else {
+                "Calculate the selected steps together. Shared species are calculated once."
+            };
+            content = content.push(line(note, Tone::Muted));
         }
         content = content.push(
             accessible_command(
                 "xtb-scheme-setup",
-                "Choose quantities for the reaction scheme",
-                "Calculate scheme…",
+                if cycle {
+                    "Choose quantities for the catalytic cycle"
+                } else {
+                    "Choose quantities for the reaction scheme"
+                },
+                if cycle {
+                    "Calculate (xTB)"
+                } else {
+                    "Calculate scheme…"
+                },
             )
             .on_press_maybe(self.xtb_scheme_open_action()),
         );
@@ -350,7 +469,7 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_scheme_palette_visible(&self) -> bool {
-        self.tab.xtb.palette.open && self.xtb_scheme_selected() && self.tab.xtb.scheme.is_some()
+        self.tab.xtb.palette.open && self.xtb_scheme_result_selected()
     }
 
     fn xtb_scheme_progress<'a>(&'a self, state: &'a State, details: bool) -> Element<'a, Message> {
@@ -402,7 +521,7 @@ impl App {
                                         .chain(&step.products)
                                         .any(|term| term.species == index)
                             });
-                    if !used {
+                    if !used && state.plan.detached_reference() != Some(index) {
                         continue;
                     }
                     let status = if progress.species == Some(index) {
@@ -493,7 +612,11 @@ impl App {
         .spacing(8);
         if !current {
             content = content.push(line(
-                "The scheme changed. These energies refer to the earlier drawing.",
+                if state.plan.cycle.is_some() {
+                    "The catalytic cycle changed. These energies refer to the earlier drawing."
+                } else {
+                    "The scheme changed. These energies refer to the earlier drawing."
+                },
                 Tone::Warning,
             ));
         }
@@ -501,6 +624,17 @@ impl App {
             content = content.push(self.xtb_scheme_progress(state, false));
         }
         if let Some(profile) = profile {
+            let controls = (!state.busy()).then(|| {
+                super::super::profile::zero_controls(&profile, "xtb-path", |index| {
+                    send(Action::SetZero(source, index))
+                })
+            });
+            if !state.busy() && state.plan.reference.is_some() && profile.reference.is_none() {
+                content = content.push(line(
+                    "The resting-state energy is unavailable. The profile uses the first reactants as zero.",
+                    Tone::Warning,
+                ));
+            }
             let chart = SchemeChart::new(profile, &self.tab.doc, !current);
             let accessible = chart.accessible_name();
             content = content.push(reshiki::accessibility::image(
@@ -510,6 +644,12 @@ impl App {
                     .width(Length::Fill)
                     .height(if inspector { 290. } else { 260. }),
             ));
+            if let Some(controls) = controls {
+                content = content.push(controls);
+                for barrier in self.xtb_reference_barriers(source, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
+            }
         }
         for index in 0..state.plan.steps.len() {
             let mut step = column![
@@ -582,14 +722,20 @@ impl App {
                             let mut detail = format!("{from} → {to} · IRC verified");
                             if let Some(origin) = reference(false) {
                                 let barrier = (saddle - origin) * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔE‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔE‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             if let Some(origin) = reference(true)
                                 && let Some(thermo) = &segment.ts.thermo
                             {
                                 let barrier = (saddle + thermo.gibbs_correction_hartree - origin)
                                     * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔG‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔG‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             step = step.push(line(detail, Tone::Good));
                         }

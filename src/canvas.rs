@@ -1166,3 +1166,16 @@ pub(crate) fn select_drag(
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::profile_animation_gesture;
+
+#[cfg(test)]
+pub(crate) fn measure_referenced_profile_drag(doc: &Document, id: u64) -> bool {
+    let ids = [id];
+    let target = reshiki::scene::FigureTarget::Artwork(std::borrow::Cow::Borrowed(&ids));
+    std::hint::black_box(paper::FigurePlan::new(
+        doc,
+        &target,
+        Camera::default(),
+        Rectangle::with_size(iced::Size::new(1200., 800.)),
+    ))
+    .is_some()
+}

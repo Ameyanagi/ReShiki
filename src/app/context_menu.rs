@@ -187,6 +187,21 @@ impl Entry {
 }
 
 impl App {
+    #[cfg(test)]
+    pub(super) fn main_context_menu_action(&self, name: &str) -> Option<Message> {
+        self.context_entries(Page::Main)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item {
+                    label,
+                    action,
+                    enabled: true,
+                    ..
+                } if label == name => Some(Message::ContextMenu(action)),
+                _ => None,
+            })
+    }
+
     /// The inline 3D menu and its four ordinary overflow commands share actions.
     pub(super) fn model_commands(&self) -> Vec<super::workspace::RowCommand> {
         use super::workspace::RowCommand;
@@ -511,6 +526,13 @@ impl App {
                 parts,
             )]
             .into_iter()
+            .chain(super::xtb::available().then(|| {
+                Entry::command(
+                    "Calculate (xTB)",
+                    super::xtb::ts::scheme::open_message(),
+                    self.xtb_can_open_scheme(),
+                )
+            }))
             .chain(
                 [
                     ("Copy step as reaction SMILES", Action::CopySmiles),
@@ -636,6 +658,30 @@ impl App {
         let mut entries = vec![];
         if !atoms {
             return entries;
+        }
+        if super::xtb::available()
+            && let Some(atoms) =
+                reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+            && atoms.iter().all(|id| {
+                self.tab
+                    .doc
+                    .atom(*id)
+                    .is_some_and(|atom| atom.purpose.is_chemistry())
+            })
+        {
+            let marked = reshiki::reactions::resting_state_role(&self.tab.doc, &atoms);
+            let label = if marked {
+                "Remove resting-state role"
+            } else {
+                "Mark as resting state"
+            };
+            entries.push(command(
+                label,
+                Message::Xtb(super::xtb::Action::Ts(
+                    super::xtb::ts::Action::MarkRestingState(!marked),
+                )),
+                !self.tab.busy && !self.tab.drawing_edit_active(),
+            ));
         }
         if let Some(target) = self.context_name_target() {
             // One molecule's name is the Name row of its property caption. A
@@ -867,7 +913,7 @@ impl App {
         }
         // Builds that cannot calculate hide it, as they hide Run.
         if super::xtb::available() {
-            if self.xtb_scheme_selection() {
+            if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",
                     super::xtb::ts::scheme::open_message(),
