@@ -332,7 +332,7 @@ impl App {
     }
 
     /// The result title, tabs with `view` chosen, and dock commands.
-    fn xtb_palette_header(
+    pub(in crate::app::xtb) fn xtb_palette_header(
         &self,
         title: String,
         views: Vec<View>,
@@ -392,9 +392,25 @@ impl App {
             Action::Close,
             None,
         ));
-        let heading = row![text(title).size(13).width(Length::Fill), actions]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        // The narrow inspector gives a long title, such as two IUPAC names, its own
+        // full-width line below the commands, where it can wrap without overlap.
+        let title = text(title)
+            .size(13)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let heading: Element<'_, Message> = if inspector {
+            column![
+                row![Space::new().width(Length::Fill), actions].align_y(Alignment::Center),
+                title
+            ]
+            .spacing(4)
+            .into()
+        } else {
+            row![title, actions]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        };
         column![heading]
             .extend(has_tabs.then(|| tabs.wrap().vertical_spacing(4).into()))
             .spacing(6)

@@ -26,10 +26,35 @@ const TOP: usize = 5;
 const LISTED_CHANGE: f32 = 0.1;
 const SPARK_HEIGHT: f32 = 16.;
 
+/// Each path atom's element and number as the drawing shows it.
+pub(super) type Names = Arc<[(&'static str, u32)]>;
+
+/// A character named with the drawing's atom numbers, in the calculation's format:
+/// "n O3", "σ O3–C4", "π C1=C2", "delocalized π C4–C5–C6".
+fn named(c: &IboCharacter, names: &[(&str, u32)]) -> String {
+    let Some(mut atoms) = c
+        .atoms
+        .iter()
+        .map(|&i| names.get(i).copied())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return c.name.clone();
+    };
+    atoms.sort_by_key(|&(_, number)| number);
+    let atoms: Vec<_> = atoms.iter().map(|(s, n)| format!("{s}{n}")).collect();
+    match c.kind {
+        IboKind::LonePair => format!("n {}", atoms.join("")),
+        IboKind::Sigma => format!("σ {}", atoms.join("–")),
+        IboKind::Pi => format!("π {}", atoms.join("=")),
+        IboKind::Delocalized => format!("delocalized {}", atoms.join("–")),
+        IboKind::DelocalizedPi => format!("delocalized π {}", atoms.join("–")),
+    }
+}
+
 /// "π C1=C2 → σ C1–C6 · 0.95 e".
-pub(super) fn label(track: &IboTrack) -> String {
+pub(super) fn label(track: &IboTrack, names: &[(&str, u32)]) -> String {
     let name = |c: Option<&reshiki::qcdata::walsh::IboChange>| {
-        c.map_or_else(String::new, |c| c.character.name.clone())
+        c.map_or_else(String::new, |c| named(&c.character, names))
     };
     let (first, last) = (name(track.changes.first()), name(track.changes.last()));
     let mut label = if first == last {
@@ -208,17 +233,62 @@ impl canvas::Program<Message> for Spark {
 }
 
 /// "Becomes σ C1–C6 at frame 65." with one-based frames, as on the scrubber.
-fn changes_text(track: &IboTrack) -> Option<String> {
+fn changes_text(track: &IboTrack, names: &[(&str, u32)]) -> Option<String> {
     let later: Vec<_> = track
         .changes
         .iter()
         .skip(1)
-        .map(|c| format!("{} at frame {}", c.character.name, c.frame + 1))
+        .map(|c| format!("{} at frame {}", named(&c.character, names), c.frame + 1))
         .collect();
     (!later.is_empty()).then(|| format!("Becomes {}.", later.join(", then ")))
 }
 
 impl App {
+    /// Each path atom as the review and canvas number it: through the drawn
+    /// reactant, as Place curly arrows resolves it, to that atom's map number.
+    /// Unmapped atoms keep their path number. Cached per result and drawing revision.
+    pub(super) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
+        let revision = (self.tab.file_epoch, self.tab.revision);
+        let cache = &self.tab.xtb.orbital_diagram.names;
+        if let Some((shown, at, names)) = &*cache.borrow()
+            && std::ptr::eq(shown.as_ptr(), Arc::as_ptr(result))
+            && *at == revision
+        {
+            return names.clone();
+        }
+        let numbers = super::irc::saved(result).map_or(&[][..], |p| &p.trajectory.numbers[..]);
+        let drawn = self
+            .tab
+            .doc
+            .science
+            .results
+            .iter()
+            .find(|s| Arc::ptr_eq(&s.result, result))
+            .and_then(|s| {
+                self.xtb_reactant_atoms(result, s.attachment, numbers.len())
+                    .ok()
+            });
+        let names: Names = numbers
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| {
+                let symbol = reshiki::editing::ELEMENTS
+                    .get(usize::from(z).wrapping_sub(1))
+                    .copied()
+                    .unwrap_or("?");
+                let mapped = drawn
+                    .as_ref()
+                    .and_then(|drawn| drawn.get(i).copied().flatten())
+                    .and_then(|id| self.tab.doc.atom(id))
+                    .map(|atom| atom.map_num)
+                    .filter(|&number| number != 0);
+                (symbol, mapped.unwrap_or(i as u32 + 1))
+            })
+            .collect();
+        *cache.borrow_mut() = Some((Arc::downgrade(result), revision, names.clone()));
+        names
+    }
+
     /// The Localized view of the Path tab's orbital section.
     pub(super) fn xtb_localized_orbitals(
         &self,
@@ -291,6 +361,7 @@ impl App {
         );
         section = section.push(small(CAPTION.into()));
         let listed = listed(d);
+        let names = self.xtb_ibo_names(result);
         let shown = if view.more { d.ibos.len() } else { listed };
         if shown == 0 {
             section = section.push(text("No orbital changes by 0.1 e or more.").size(12));
@@ -312,7 +383,7 @@ impl App {
             })
             .width(Length::Fill)
             .height(SPARK_HEIGHT);
-            let name = label(track);
+            let name = label(track, &names);
             section = section.push(
                 reshiki::accessibility::button(
                     format!("xtb-ibo-{rank}"),
@@ -335,7 +406,7 @@ impl App {
             if !selected {
                 continue;
             }
-            if let Some(changes) = changes_text(track) {
+            if let Some(changes) = changes_text(track, &names) {
                 section = section.push(small(changes));
             }
             if !d.has_coefficients() {
@@ -387,9 +458,11 @@ impl App {
 fn picks(
     doc: &Document,
     drawn: &[Option<u64>],
+    names: &[(&str, u32)],
     from: &IboCharacter,
     to: &IboCharacter,
 ) -> Result<(Pick, Pick), String> {
+    let (from_name, to_name) = (named(from, names), named(to, names));
     let atoms = |c: &IboCharacter| -> Result<Vec<u64>, String> {
         c.atoms
             .iter()
@@ -399,7 +472,10 @@ fn picks(
                     .copied()
                     .flatten()
                     .filter(|&id| doc.atom(id).is_some())
-                    .ok_or_else(|| format!("atom {} is not drawn", i + 1))
+                    .ok_or_else(|| match names.get(i) {
+                        Some((symbol, number)) => format!("{symbol}{number} is not drawn"),
+                        None => format!("atom {} is not drawn", i + 1),
+                    })
             })
             .collect()
     };
@@ -414,9 +490,9 @@ fn picks(
     let source = match (from.kind, start.as_slice()) {
         (IboKind::LonePair, &[a]) => Pick::Atom(a),
         (IboKind::Sigma | IboKind::Pi, &[a, b]) => {
-            bond(a, b).ok_or_else(|| format!("{} is not a drawn bond", from.name))?
+            bond(a, b).ok_or_else(|| format!("{from_name} is not a drawn bond"))?
         }
-        _ => return Err(format!("{} is spread over several atoms", from.name)),
+        _ => return Err(format!("{from_name} is spread over several atoms")),
     };
     let target = match (to.kind, atoms(to)?.as_slice()) {
         (IboKind::LonePair, &[a]) => Pick::Atom(a),
@@ -424,9 +500,9 @@ fn picks(
             Some(pick) => pick,
             None if start.contains(&a) && !start.contains(&b) => Pick::Atom(b),
             None if start.contains(&b) && !start.contains(&a) => Pick::Atom(a),
-            None => return Err(format!("{} shares no atom with {}", to.name, from.name)),
+            None => return Err(format!("{to_name} shares no atom with {from_name}")),
         },
-        _ => return Err(format!("{} is spread over several atoms", to.name)),
+        _ => return Err(format!("{to_name} is spread over several atoms")),
     };
     Ok((source, target))
 }
@@ -466,11 +542,32 @@ fn reactant_atoms(
 }
 
 impl App {
+    /// The drawn reactant atom of each of the path's `atoms`, or why there is none.
+    fn xtb_reactant_atoms(
+        &self,
+        result: &CalcResult,
+        attachment: u64,
+        atoms: usize,
+    ) -> Result<Vec<Option<u64>>, &'static str> {
+        let doc = &self.tab.doc;
+        let linked = doc
+            .science
+            .attachment(attachment)
+            .map(|link| &link.atoms)
+            .filter(|linked| linked.len() == atoms)
+            .ok_or("No arrows placed: the path atoms no longer match the drawing")?;
+        super::super::saved_search(result)
+            .and_then(|search| search.arrow)
+            .and_then(|arrow| reshiki::reaction_mapping::reaction(doc, arrow).ok())
+            .and_then(|reaction| reactant_atoms(doc, reaction, linked))
+            .ok_or("Arrows go on the reactant · draw it or map the reaction")
+    }
+
     /// Draws every candidate arrow that maps to drawn atoms of the reactant as
     /// editable curly arrows, in one undo step.
     pub(super) fn xtb_place_curly_arrows(
         &mut self,
-        result: &CalcResult,
+        result: &Arc<CalcResult>,
         attachment: u64,
         plot: &Plot,
     ) {
@@ -490,34 +587,18 @@ impl App {
             .first()
             .and_then(|t| t.charges.len().checked_div(d.frames.len()))
             .unwrap_or(0);
-        let Some(drawn) = self
-            .tab
-            .doc
-            .science
-            .attachment(attachment)
-            .map(|link| link.atoms.clone())
-            .filter(|drawn| drawn.len() == atoms)
-        else {
-            self.xtb_set_palette_status(
-                crate::app::xtb::palette::StatusKind::Palette,
-                "No arrows placed: the path atoms no longer match the drawing",
-                true,
-            );
-            return;
+        let drawn = match self.xtb_reactant_atoms(result, attachment, atoms) {
+            Ok(drawn) => drawn,
+            Err(why) => {
+                self.xtb_set_palette_status(
+                    crate::app::xtb::palette::StatusKind::Palette,
+                    why,
+                    true,
+                );
+                return;
+            }
         };
-        let reaction = super::super::saved_search(result)
-            .and_then(|search| search.arrow)
-            .and_then(|arrow| reshiki::reaction_mapping::reaction(&self.tab.doc, arrow).ok());
-        let Some(drawn) =
-            reaction.and_then(|reaction| reactant_atoms(&self.tab.doc, reaction, &drawn))
-        else {
-            self.xtb_set_palette_status(
-                crate::app::xtb::palette::StatusKind::Palette,
-                "Arrows go on the reactant · draw it or map the reaction",
-                true,
-            );
-            return;
-        };
+        let names = self.xtb_ibo_names(result);
         let mut doc = self.tab.doc.clone();
         let (mut placed, mut skipped) = (vec![], vec![]);
         for (rank, track) in d.ibos.iter().enumerate() {
@@ -530,7 +611,7 @@ impl App {
             } else {
                 Preset::Curved
             };
-            match picks(&doc, &drawn, from, to).and_then(|(source, target)| {
+            match picks(&doc, &drawn, &names, from, to).and_then(|(source, target)| {
                 arrow_anchors::create(
                     &mut doc,
                     &source,
@@ -540,7 +621,11 @@ impl App {
                 )
             }) {
                 Ok(id) => placed.push(id),
-                Err(why) => skipped.push(format!("{} → {}: {why}", from.name, to.name)),
+                Err(why) => skipped.push(format!(
+                    "{} → {}: {why}",
+                    named(from, &names),
+                    named(to, &names)
+                )),
             }
         }
         let details = skipped.join("\n");

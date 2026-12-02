@@ -91,7 +91,11 @@ pub(crate) struct View {
     pub(super) more: bool,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
+    /// Path atom names for one result at one drawing revision.
+    pub(super) names: std::cell::RefCell<NamesCache>,
 }
+
+type NamesCache = Option<(std::sync::Weak<CalcResult>, (u64, u64), localized::Names)>;
 
 impl View {
     /// Candidate arrows of a diagram, counted the first time it is shown.
@@ -1042,6 +1046,10 @@ impl App {
             return iced::Task::none();
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
+        let reveal = matches!(
+            action,
+            Action::Select(_) | Action::SelectLocalized(_) | Action::Localized(_)
+        );
         match action {
             Action::Range(range) => view.range = range,
             // From any other window Frontier zooms in; from the frontier it shows all.
@@ -1095,6 +1103,13 @@ impl App {
             }
         }
         self.tab.xtb.orbital_diagram = view;
+        // A chosen orbital appears at once: open the 3D path at the scrubber's frame.
+        if reveal
+            && self.tab.xtb.orbital_diagram.shown().is_some()
+            && self.xtb_irc_frame().is_none()
+        {
+            self.xtb_seek_irc(0);
+        }
         iced::Task::none()
     }
 

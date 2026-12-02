@@ -80,8 +80,10 @@ fn drawn(app: &App) -> [u64; 6] {
 #[test]
 fn the_claisen_list_names_the_three_changing_bonds_first_and_collapses_the_rest() {
     let d = &*CLAISEN;
+    let (app, result) = claisen_app();
+    let names = app.xtb_ibo_names(&result);
     assert_eq!(listed(d), 5);
-    let labels: Vec<_> = d.ibos.iter().take(5).map(label).collect();
+    let labels: Vec<_> = d.ibos.iter().take(5).map(|t| label(t, &names)).collect();
     assert_eq!(
         labels,
         [
@@ -94,7 +96,7 @@ fn the_claisen_list_names_the_three_changing_bonds_first_and_collapses_the_rest(
     );
     assert_eq!(d.ibos.len() - listed(d), 12);
     assert_eq!(
-        changes_text(&d.ibos[1]).as_deref(),
+        changes_text(&d.ibos[1], &names).as_deref(),
         Some("Becomes delocalized C1–C2–C6 at frame 57, then σ C1–C6 at frame 65.")
     );
     // The sparkline starts at zero and ends at the endpoint redistribution.
@@ -319,8 +321,8 @@ fn arrows_through_undrawn_atoms_are_skipped_and_named() {
     assert_eq!(
         app.status,
         "Placed 1 candidate arrow from the orbital tracks · 2 skipped · ⌘Z undoes\n\
-         π C5=C6 → π C4=C5: atom 6 is not drawn\n\
-         π C1=C2 → σ C1–C6: atom 6 is not drawn"
+         π C5=C6 → π C4=C5: C6 is not drawn\n\
+         π C1=C2 → σ C1–C6: C6 is not drawn"
     );
     let sorted = |a: u64, b: u64| vec![a.min(b), a.max(b)];
     assert_eq!(arrows(&app), [(sorted(o3, c4), sorted(c2, o3))]);
@@ -869,4 +871,141 @@ fn a_path_that_does_not_start_at_the_reactant_places_nothing() {
     assert!(app.error);
     assert_eq!(app.status, "Arrows need a path that starts at the reactant");
     assert!(arrows(&app).is_empty());
+}
+
+#[test]
+fn labels_use_the_drawn_reactant_numbers_when_atom_ids_differ_from_the_map() {
+    let (mut app, result) = claisen_app();
+    // Path atoms 1–6 are drawn with map numbers 6–1, as when the drawing's
+    // atom order differs from its map.
+    let drawn = drawn(&app);
+    for (i, id) in drawn.iter().enumerate() {
+        app.tab.doc.atom_mut(*id).unwrap().map_num = 6 - i as u32;
+    }
+    let d = &*CLAISEN;
+    let names = app.xtb_ibo_names(&result);
+    let shown: Vec<_> = names[..7].iter().map(|(s, n)| format!("{s}{n}")).collect();
+    assert_eq!(shown, ["C6", "C5", "O4", "C3", "C2", "C1", "H7"]);
+    assert_eq!(label(&d.ibos[0], &names), "π C1=C2 → π C2=C3 · 0.99 e");
+    assert_eq!(label(&d.ibos[1], &names), "π C5=C6 → σ C1–C6 · 0.95 e");
+    assert_eq!(label(&d.ibos[2], &names), "σ C3–O4 → π O4=C5 · 0.81 e");
+    assert_eq!(label(&d.ibos[3], &names), "n O4 · 0.18 e");
+    assert_eq!(
+        changes_text(&d.ibos[1], &names).as_deref(),
+        Some("Becomes delocalized C1–C5–C6 at frame 57, then σ C1–C6 at frame 65.")
+    );
+    // Skipped arrows use the same names.
+    let attachment = app.tab.doc.science.results[0].attachment;
+    let plot = Plot::new(irc::saved(&result).unwrap()).unwrap();
+    let link = app
+        .tab
+        .doc
+        .science
+        .attachments
+        .iter_mut()
+        .find(|l| l.id == attachment)
+        .unwrap();
+    link.atoms[5] = None;
+    app.xtb_place_curly_arrows(&result, attachment, &plot);
+    assert!(
+        app.status.ends_with("π C5=C6 → σ C1–C6: C1 is not drawn"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn selecting_an_orbital_shows_it_on_the_3d_path_before_any_scrubbing() {
+    let (mut app, result) = claisen_app();
+    app.tab.xtb.palette.irc_playback = None;
+    assert_eq!(app.xtb_irc_frame(), None);
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::SelectLocalized(Some(1)));
+    assert_eq!(app.xtb_irc_frame(), Some(0));
+    let path = irc::saved(&result).unwrap();
+    let d = path.orbitals.get().unwrap();
+    let frame = path.orbital_frame(d.frames[0].path_index).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    assert_eq!(
+        path_surface(&mut app),
+        surfaces::key(&d, surfaces::Orbital::Localized(1), 0, iso, &frame)
+    );
+    // A canonical line opens the 3D path the same way.
+    let (mut app, _) = app_with_diagram();
+    app.tab.xtb.palette.irc_playback = None;
+    act(&mut app, Action::Select(Some(super::super::tests::HOMO)));
+    assert_eq!(app.xtb_irc_frame(), Some(0));
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_long_result_title_never_overlaps_the_dock_commands_in_the_inspector() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    let (app, _) = claisen_app();
+    let title = "3-(ethenyloxy)prop-1-ene → pent-4-enal";
+    let width = 288.;
+    let mut view: Element<'_, Message> = iced::widget::container(app.xtb_palette_header(
+        title.into(),
+        vec![crate::app::xtb::View::Path],
+        crate::app::xtb::View::Path,
+        true,
+    ))
+    .width(width)
+    .into();
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tree = Tree::new(view.as_widget());
+    let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, 2000.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+            self.0.push((content.to_owned(), bounds));
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    let find = |name: &str| texts.0.iter().find(|(t, _)| t == name).unwrap().1;
+    let heading = find(title);
+    // The title has the full inspector width, clear of the commands' row.
+    assert!(heading.width >= width - 1., "{heading:?}");
+    for command in ["Dock bottom", "Close"] {
+        let bounds = find(command);
+        assert!(
+            bounds.y + bounds.height <= heading.y || heading.y + heading.height <= bounds.y,
+            "{command}: {bounds:?} vs {heading:?}"
+        );
+    }
+    let Some(dir) = std::env::var_os("RESHIKI_ORBITAL_EVIDENCE_DIR") else {
+        return;
+    };
+    let mut renderer = renderer;
+    let size = node.size();
+    renderer.reset(Rectangle::with_size(size));
+    view.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(size),
+    );
+    let physical = iced::Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+    let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+    image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+        .unwrap()
+        .save(std::path::Path::new(&dir).join("inspector-header.png"))
+        .unwrap();
 }

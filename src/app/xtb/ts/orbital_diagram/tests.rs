@@ -7,7 +7,7 @@ use reshiki::qcdata::walsh::{
 };
 
 const LEVELS: usize = 12;
-const HOMO: usize = 5;
+pub(super) const HOMO: usize = 5;
 
 fn label(kind: OrbitalKind, name: &str, atoms: [usize; 2]) -> OrbitalLabel {
     OrbitalLabel {
