@@ -61,6 +61,8 @@ pub(in crate::app::xtb) struct Surfaces {
     pub(super) moved_at: Option<Instant>,
     /// The playback model draws the coarse mesh until the path rests.
     coarse: bool,
+    /// Whether the path was playing at the last sync, to settle when it stops.
+    was_playing: bool,
     failed: Vec<String>,
     thumbnails: Option<(Identity, [String; 3], Rc<[Thumbnail; 3]>)>,
     /// The thumbnail scenes being drawn, by their end keys.
@@ -272,11 +274,9 @@ impl App {
                 else {
                     return Task::none();
                 };
-                // A new track, path or isovalue: forget the superseded build, whose
-                // late answer still registers its mesh but holds nothing up.
-                let surfaces = &mut self.tab.xtb.path_surfaces;
-                surfaces.keys = Some((identity, keys.clone()));
-                surfaces.building = None;
+                // A new track, path or isovalue. A build in flight finishes (its mesh
+                // stays registered); the next build is the new selection's.
+                self.tab.xtb.path_surfaces.keys = Some((identity, keys.clone()));
                 keys
             }
         };
@@ -302,6 +302,7 @@ impl App {
         if frame_changed {
             surfaces.moved_at = Some(Instant::now());
         }
+        let stopped = std::mem::replace(&mut surfaces.was_playing, playing) && !playing;
         let moving = playing || surfaces.moved_at.is_some_and(|t| t.elapsed() < SETTLE);
         let mut coarse = false;
         if let Some(key) = keys.get(built.unwrap_or(current)) {
@@ -319,8 +320,8 @@ impl App {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut tasks = vec![];
         #[cfg(not(target_arch = "wasm32"))]
-        if frame_changed && !playing {
-            // One tick SETTLE after this step: the path rests unless another step follows.
+        if (frame_changed && !playing) || stopped {
+            // One tick SETTLE after this step or pause: the path rests unless it moves again.
             let tab = self.tab.id;
             tasks.push(Task::perform(
                 async { tokio::time::sleep(SETTLE).await },
@@ -386,7 +387,7 @@ impl App {
             ));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.tab.xtb.path_surfaces.building.is_none()
+        if self.xtb_path_build_free()
             && let Some((sample, key)) = order(&plot, current).into_iter().find_map(|k| {
                 let key = keys.get(k)?;
                 (draw::path_registered(key).is_none()
@@ -408,6 +409,7 @@ impl App {
             && let Some(frame) = self.xtb_path_sample_frame(&plot, sample)
         {
             self.tab.xtb.path_surfaces.building = Some(key.clone());
+            self.xtb.path_build = Some(self.tab.id);
             let points: Vec<_> = frame
                 .positions_angstrom
                 .iter()
@@ -452,7 +454,18 @@ impl App {
         }
     }
 
+    /// One path-surface build runs at a time in the whole app. A closed tab's
+    /// build no longer counts once its answer has nowhere to go.
+    fn xtb_path_build_free(&self) -> bool {
+        self.xtb.path_build.is_none_or(|tab| {
+            tab != self.tab.id && !self.tabs.background.iter().any(|t| t.id == tab)
+        })
+    }
+
     pub(super) fn xtb_path_surface_built(&mut self, key: String, built: Result<Built, String>) {
+        if self.xtb.path_build == Some(self.tab.id) {
+            self.xtb.path_build = None;
+        }
         let surfaces = &mut self.tab.xtb.path_surfaces;
         if surfaces.building.as_ref() == Some(&key) {
             surfaces.building = None;

@@ -140,6 +140,8 @@ pub(crate) struct Window {
     conformer_inversion_target: Option<(u64, u64, Vec<u64>)>,
     /// Where the results palette sits, for every document of the window.
     pub(super) dock: palette::Dock,
+    /// The tab whose path orbital surface is being built: one at a time.
+    path_build: Option<crate::app::document_tab::TabId>,
 }
 
 /// One document's run and the last outcome the card shows.

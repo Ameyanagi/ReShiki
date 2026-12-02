@@ -956,7 +956,7 @@ fn mesh_keys_include_the_sample_geometry_and_basis() {
 }
 
 #[test]
-fn a_new_selection_starts_its_first_mesh_at_once() {
+fn one_path_surface_builds_at_a_time_and_the_newest_selection_is_next() {
     let (mut app, result, diagram) = surface_app();
     let path = irc::saved(&result).unwrap();
     let iso = app.tab.xtb.orbitals.appearance().0;
@@ -966,18 +966,63 @@ fn a_new_selection_starts_its_first_mesh_at_once() {
         app.tab.xtb.path_surfaces.path_surfaces_building(),
         Some(&first)
     );
+    // Quick changes start no further threads while the first build runs.
     act(&mut app, Action::Select(Some(HOMO - 1)));
-    let next = sample_key(&diagram, path, HOMO - 1, 0, iso);
+    act(&mut app, Action::Select(Some(HOMO - 2)));
     assert_eq!(
         app.tab.xtb.path_surfaces.path_surfaces_building(),
-        Some(&next)
+        Some(&first)
     );
-    // The superseded build's late answer leaves the new one running.
+    // When it finishes, the newest selection builds next; HOMO−1 is dropped.
     act(&mut app, Action::Surface(first, Err("superseded".into())));
     assert_eq!(
         app.tab.xtb.path_surfaces.path_surfaces_building(),
-        Some(&next)
+        Some(&sample_key(&diagram, path, HOMO - 2, 0, iso))
     );
+}
+
+#[tokio::test]
+async fn pausing_playback_settles_to_the_full_detail_orbital() {
+    let (mut app, _, _) = surface_app();
+    act(&mut app, Action::Select(Some(HOMO)));
+    if !app.xtb_irc_playing() {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::PlayIrc)));
+    }
+    assert!(app.xtb_irc_playing());
+    // A built mesh, so the playback model shows a surface.
+    assert!(app.xtb_irc_model_mut().unwrap().turning);
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::PlayIrc)));
+    assert!(!app.xtb_irc_playing());
+    drive(&mut app, task, |app| !app.tab.xtb.path_surfaces.settling()).await;
+    assert!(!app.tab.xtb.path_surfaces.settling());
+}
+
+#[test]
+fn copying_a_placed_diagram_keeps_its_path_result() {
+    let (mut app, _) = app_with_diagram();
+    act(&mut app, Action::Select(Some(HOMO)));
+    place(&mut app);
+    let whole = reshiki::science::for_figures(&app.tab.doc);
+    assert_eq!(whole.results.len(), 1, "a copy of the whole drawing");
+    let part = reshiki::editing::selection(&app.tab.doc, &app.tab.doc.all_ids());
+    assert_eq!(part.science.results.len(), 1, "a copied selection");
+    let (mut other, _) = app_with_diagram();
+    let before = other.tab.doc.clone();
+    reshiki::editing::append(
+        &mut other.tab.doc,
+        &part,
+        reshiki::document::Point::new(0., 800.),
+    );
+    other.changed(before);
+    let link = other
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.orbital_path.as_deref())
+        .unwrap();
+    assert_ne!(link.attachment, 0);
+    assert_eq!(link.attachment, other.tab.doc.science.results[1].attachment);
 }
 
 #[test]

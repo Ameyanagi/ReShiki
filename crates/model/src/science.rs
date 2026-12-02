@@ -1321,7 +1321,14 @@ pub(crate) fn for_figures_from(
             }
         }
     }
-    if molecules.is_empty() {
+    // A placed orbital diagram names its path result and attachment exactly.
+    let paths: Vec<_> = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.orbital_path.as_deref())
+        .map(|link| (link.result.as_str(), link.attachment))
+        .collect();
+    if molecules.is_empty() && paths.is_empty() {
         return Science::default();
     }
     let results: Vec<_> = source
@@ -1330,15 +1337,18 @@ pub(crate) fn for_figures_from(
         .filter_map(|stored| {
             let attachment = source.attachment(stored.attachment)?;
             let key = result_key(&stored.result);
-            let linked = molecules.get(key.as_str())?;
-            let belongs = linked.iter().any(|atoms| {
-                attachment.atoms.iter().any(Option::is_some)
-                    && attachment
-                        .atoms
-                        .iter()
-                        .flatten()
-                        .all(|id| atoms.contains(id))
-            });
+            let path = paths.contains(&(key.as_str(), stored.attachment));
+            let belongs = path
+                || molecules.get(key.as_str()).is_some_and(|linked| {
+                    linked.iter().any(|atoms| {
+                        attachment.atoms.iter().any(Option::is_some)
+                            && attachment
+                                .atoms
+                                .iter()
+                                .flatten()
+                                .all(|id| atoms.contains(id))
+                    })
+                });
             belongs.then(|| Stored {
                 attachment: stored.attachment,
                 keep_full: false,
