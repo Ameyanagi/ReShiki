@@ -307,7 +307,7 @@ fn same_basin_irc_does_not_create_an_edge_or_repeat_a_search() {
     assert!(!report.complete());
     assert!(report.edges.is_empty());
     assert_eq!(report.gaps.len(), 1);
-    assert!(report.gaps[0].reason.contains("same minimum"));
+    assert!(report.gaps[0].reason.contains("same structure"));
     assert!(backend.searches.is_empty());
 }
 

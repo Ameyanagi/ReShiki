@@ -259,7 +259,7 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
             gap.reason.clone(),
         ));
     }
-    if found.minima.len() > 2 || !found.gaps.is_empty() {
+    if found.minima.len() > 2 {
         let steps = found.edges.len();
         let summary = if let Some(gap) = found.gaps.first() {
             format!(
@@ -298,10 +298,13 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
             .iter()
             .any(|edge| edge.reactant == 0 && edge.product == 1)
     {
-        Some(found.gaps.first().map_or_else(
-            || "IRC did not verify a connection between the requested minima".into(),
-            |gap| format!("The requested minima were not verified: {}", gap.reason),
-        ))
+        original.extras.connects = false;
+        matches!(original.result.status, qcdata::Status::Converged).then(|| {
+            found.gaps.first().map_or_else(
+                || "The reaction path did not connect the two drawn structures".into(),
+                |gap| gap.reason.clone(),
+            )
+        })
     } else {
         None
     };

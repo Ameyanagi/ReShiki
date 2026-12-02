@@ -428,7 +428,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
     report.frames[2].positions_angstrom[0][2] += 0.5;
     report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
     report.extras.connects = false;
-    let summary = "1 verified step · unresolved gap: discovery cancelled";
+    let summary = "1 verified step · unresolved gap: Search cancelled";
     report
         .extras
         .diagnostics
@@ -459,7 +459,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture() -> (App, u64, Document) {
         gaps: vec![job::DiscoveredGap {
             reactant: 2,
             product: 1,
-            reason: "discovery cancelled".into(),
+            reason: "Search cancelled".into(),
         }],
         diagnostics: vec![],
     });

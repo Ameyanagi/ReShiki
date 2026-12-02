@@ -519,7 +519,7 @@ fn single_arrow_path_plots_its_complexes_and_keeps_a_gap_without_placing_anythin
     path.gaps.push(DiscoveredGap {
         reactant: 1,
         product: 2,
-        reason: "discovery search limit reached".into(),
+        reason: "No further step found within the search limit".into(),
     });
     let original = doc.clone();
     let profile =

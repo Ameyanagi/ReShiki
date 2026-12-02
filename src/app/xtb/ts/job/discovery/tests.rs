@@ -116,7 +116,7 @@ fn discovery_report(report: &TsReport) -> discovery::Report<()> {
         gaps: vec![discovery::Gap {
             reactant: 0,
             product: 1,
-            reason: "both IRC branches reach the same minimum; no progress".into(),
+            reason: "Both ends of the reaction path lead back to the same structure".into(),
             attempt: Some(0),
         }],
         attempts: Vec::new(),
@@ -134,10 +134,31 @@ fn unresolved_single_step_cannot_keep_the_loose_original_connection_or_barrier()
     apply_discovery_verification(&mut report, &found);
     assert!(
         matches!(&report.result.status, qcdata::Status::NotConverged { reason }
-        if reason.contains("same minimum"))
+        if reason.contains("same structure"))
     );
     assert!(!report.extras.connects);
     assert!(report.discovered.is_none());
+}
+
+#[test]
+fn a_failed_single_step_keeps_its_specific_reason_and_recovery() {
+    let (launch, mut done) = completion();
+    done.report.connects = false;
+    for branch in done.report.irc.as_mut().unwrap() {
+        branch.reached = ts::Reached::Reactant;
+    }
+    let found = discovery_report(&done.report);
+    let mut report = complete_with_thermo(&launch, done, false).unwrap();
+    let original = report.result.status.clone();
+    apply_discovery_verification(&mut report, &found);
+    assert!(
+        report
+            .extras
+            .diagnostics
+            .iter()
+            .all(|(label, _)| label != super::super::super::view::DISCOVERED_PATH)
+    );
+    assert_eq!(report.result.status, original);
 }
 
 #[test]
@@ -305,7 +326,7 @@ fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
         (2, "Found an intermediate · path has 2 steps"),
         (
             1,
-            "1 verified step · unresolved gap: discovery search limit reached",
+            "1 verified step · unresolved gap: No further step found within the search limit",
         ),
     ] {
         let (launch, mut done) = completion();

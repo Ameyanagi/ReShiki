@@ -749,11 +749,11 @@ impl<T> Planner<'_, T> {
         }
         let mut branch_ids = None;
         let mut reason = if !report.saddle_converged {
-            "saddle refinement did not converge".to_string()
+            "The transition-state optimization did not converge".to_string()
         } else if report.imaginary != 1 {
-            "candidate does not have exactly one significant imaginary frequency".to_string()
+            "The frequency check did not find exactly one imaginary frequency".to_string()
         } else {
-            "candidate has no independently accepted two-branch IRC".to_string()
+            "The reaction path could not be confirmed in both directions".to_string()
         };
         if !self.result.cancelled
             && self.result.error.is_none()
@@ -783,16 +783,19 @@ impl<T> Planner<'_, T> {
                         branch_ids = Some([a, b]);
                     }
                     (Some(_), Some(_)) => {
-                        reason = "both IRC branches reach the same minimum; no progress".into()
+                        reason =
+                            "Both ends of the reaction path lead back to the same structure".into()
                     }
-                    _ => reason = "IRC endpoints did not verify as distinct minima".into(),
+                    _ => reason =
+                        "The two ends of the path could not be confirmed as different structures"
+                            .into(),
                 }
             } else {
-                reason = "IRC has no downhill evidence in both directions".into();
+                reason = "The energy did not decrease on both sides of the transition state".into();
             }
         }
         if self.result.cancelled {
-            reason = "discovery cancelled".into();
+            reason = "Search cancelled".into();
         } else if let Some(error) = &self.result.error {
             reason = format!("discovery stopped: {error}");
         }
@@ -879,7 +882,7 @@ impl<T> Planner<'_, T> {
                     });
                 }
             } else {
-                reason = "IRC connects nonadjacent discovered minima; adjacent gaps remain".into();
+                reason = "The path connected two structures but skipped a step between them".into();
             }
         }
         (attempt, reason)
@@ -940,7 +943,7 @@ pub fn discover<T>(
             report: initial.0,
             verification: initial.1,
         });
-        (0, "discovery cancelled".into())
+        (0, "Search cancelled".into())
     } else {
         planner.process(0, 1, initial.0, initial.1, backend)
     };
@@ -990,7 +993,7 @@ pub fn discover<T>(
             }
             Err(TsError::Cancelled) => {
                 planner.result.cancelled = true;
-                tried.insert((reactant, product), (None, "discovery cancelled".into()));
+                tried.insert((reactant, product), (None, "Search cancelled".into()));
             }
             Err(error @ TsError::Scf(_)) => {
                 tried.insert((reactant, product), (None, error.to_string()));
@@ -1015,11 +1018,11 @@ pub fn discover<T>(
             (
                 None,
                 if planner.result.cancelled {
-                    "discovery cancelled".into()
+                    "Search cancelled".into()
                 } else if let Some(error) = &planner.result.error {
                     format!("discovery stopped: {error}")
                 } else {
-                    "discovery search limit reached".into()
+                    "No further step found within the search limit".into()
                 },
             )
         });
