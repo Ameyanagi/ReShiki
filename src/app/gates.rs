@@ -100,6 +100,9 @@ impl App {
     }
 
     fn early_results_gate(&mut self, message: Message) -> Gate {
+        if let Message::Cube(action @ super::cube::Action::Built(..)) = message {
+            return Break(self.cube_action(action));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::GifExport(action @ super::gif_export::Action::Finished(..)) = message {
             return Break(self.gif_export_action(action));
@@ -190,9 +193,6 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::Orca(action) = message {
             return Break(self.orca_action(action));
-        }
-        if let Message::Cube(action @ super::cube::Action::Built(..)) = message {
-            return Break(self.cube_action(action));
         }
         if let Message::FilePrepared(opened) = message {
             return Break(self.file_prepared(opened));

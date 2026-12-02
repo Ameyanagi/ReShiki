@@ -22,11 +22,14 @@ fn synthetic(signal: impl Fn(f32, f32, f32) -> f32) -> Vec<u8> {
 }
 
 async fn build_pending(app: &mut App, work: Task<Message>) {
+    let _ = app.update(mesh_completion(work).await);
+}
+
+async fn mesh_completion(work: Task<Message>) -> Message {
     let mut stream = into_stream(work).unwrap();
     while let Some(action) = stream.next().await {
-        if let RuntimeAction::Output(Message::Cube(action @ Action::Built(..))) = action {
-            let _ = app.update(Message::Cube(action));
-            return;
+        if let RuntimeAction::Output(message @ Message::Cube(Action::Built(..))) = action {
+            return message;
         }
     }
     panic!("the model's mesh worker returned no surface");
@@ -241,4 +244,73 @@ async fn cube_can_attach_to_an_open_molden_model() {
     let _ = app.update(Message::FilePrepared(cube));
     assert_eq!(app.tab.id, id);
     assert!(app.tab.doc.models[0].volume.is_some());
+}
+
+#[tokio::test]
+async fn a_cube_model_can_be_pasted_into_an_empty_drawing() {
+    let (mut app, _) = App::new();
+    let opened = super::super::files::prepare_contents(
+        "copy.cube".into(),
+        Ok(synthetic(|x, y, z| 1. - x * x - y * y - z * z)),
+    )
+    .await;
+    let _ = app.update(Message::FilePrepared(opened));
+    let part = reshiki::editing::selection(&app.tab.doc, &app.tab.selected);
+    let volume = part.models[0].volume.as_ref().unwrap();
+
+    let _ = app.update(Message::New);
+    assert!(app.tab.doc.all_ids().is_empty());
+    assert!(app.tab.doc.version < reshiki::document::CUBE_SURFACES);
+    assert!(
+        app.append_pasted(&part),
+        "pasting the copied cube must succeed"
+    );
+
+    assert_eq!(app.tab.doc.version, reshiki::document::CUBE_SURFACES);
+    app.tab.doc.validate().unwrap();
+    assert_eq!(app.tab.doc.models[0].volume.as_ref(), Some(volume));
+}
+
+#[tokio::test]
+async fn closing_a_tab_during_meshing_does_not_block_the_next_cube() {
+    let (mut app, _) = App::new();
+    let first = super::super::files::prepare_contents(
+        "first.cube".into(),
+        Ok(synthetic(|x, y, z| 1.2 - x * x - y * y - z * z)),
+    )
+    .await;
+    let first_work = app.update(Message::FilePrepared(first));
+    let first_key = app.cubes.building.expect("the first mesh has started");
+    let closing = app.tab.id;
+    app.tab.mark_saved(app.tab.doc.clone());
+    let _ = app.update(Message::Tabs(super::super::tabs::Action::Close(Some(
+        closing,
+    ))));
+    assert!(app.tab_index(closing).is_none());
+
+    let next = super::super::files::prepare_contents(
+        "next.cube".into(),
+        Ok(synthetic(|x, y, z| 1.8 - x * x - y * y - z * z)),
+    )
+    .await;
+    let _ = app.update(Message::FilePrepared(next));
+    let next_key = draw::key(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    assert_ne!(first_key, next_key);
+    assert_eq!(app.cubes.building, Some(first_key));
+    let next_tab = app.tab.id;
+    let next_doc = app.tab.doc.clone();
+    let next_camera = app.tab.camera;
+
+    // Even if a caller has given the worker a tab tag, the completion must
+    // reach the app's shared mesh slot after that tab closes.
+    let completion = mesh_completion(first_work).await;
+    let next_work = app.update(Message::Tab(closing, Box::new(completion)));
+    assert_eq!(app.cubes.building, Some(next_key));
+    assert_eq!(app.tab.id, next_tab);
+    assert_eq!(app.tab.doc, next_doc);
+    assert_eq!(app.tab.camera.center, next_camera.center);
+    assert_eq!(app.tab.camera.zoom, next_camera.zoom);
+    build_pending(&mut app, next_work).await;
+    assert!(draw::registered(next_key).is_some());
+    assert!(app.cubes.building.is_none());
 }

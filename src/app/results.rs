@@ -23,6 +23,8 @@ enum Completion {
     /// Xtb(Event | Palette(Exported)): a calculation's progress and finish,
     /// and the results table's export.
     Xtb,
+    /// Cube(Built), which releases the shared mesh worker slot.
+    CubeMesh,
     /// Exported.
     Export,
     /// FigureExported.
@@ -127,6 +129,7 @@ impl Completion {
             | Self::Updates
             | Self::Accessibility
             | Self::Recovery
+            | Self::CubeMesh
             | Self::PngPreview => Owner::App,
             #[cfg(not(target_arch = "wasm32"))]
             Self::GifExport => Owner::App,
@@ -237,10 +240,11 @@ fn admission(completion: Completion) -> Admission {
         // early_results_gate handles Templates, and discards Generic while any of these modals
         // is open (generic_expansion_blocked), so no modal gate sees them.
         Completion::Templates | Completion::Generic => NOWHERE,
-        // Handled in App::update or update_front before any gate.
+        // Handled before modal admission.
         Completion::OfficePrepared
         | Completion::Accessibility
         | Completion::Recovery
+        | Completion::CubeMesh
         | Completion::PngPreview => NOWHERE,
         #[cfg(not(target_arch = "wasm32"))]
         Completion::GifExport => NOWHERE,
@@ -732,7 +736,7 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Orca(super::files::orca::Action::Finished(..)) => Some(Completion::FilePrepared),
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(super::files::orca::Action::Cancel(..)) => None,
-        Message::Cube(super::cube::Action::Built(..)) => Some(Completion::Xtb),
+        Message::Cube(super::cube::Action::Built(..)) => Some(Completion::CubeMesh),
         Message::Cube(super::cube::Action::Edit(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),
         #[cfg(any(windows, target_os = "linux"))]

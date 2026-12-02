@@ -1729,11 +1729,15 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
 /// [`crate::document::MODEL_POLISH`] for generated chemistry or label settings,
 /// [`crate::document::ORTEP`] for thermal ellipsoid settings,
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if models.iter().any(|model| model.volume.is_some()) {
+        return Some(crate::document::CUBE_SURFACES);
+    }
     if models.iter().any(Model3d::needs_polish_version) {
         return Some(crate::document::MODEL_POLISH);
     }

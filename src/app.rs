@@ -1963,7 +1963,9 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
 /// Marks the results of `task` as belonging to tab `id`, unless already marked.
 fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
     task.map(move |message| match message {
-        Message::Tab(..) | Message::CopyFrame(..) => message,
+        Message::Tab(..) | Message::CopyFrame(..) | Message::Cube(cube::Action::Built(..)) => {
+            message
+        }
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
