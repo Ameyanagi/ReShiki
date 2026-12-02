@@ -509,7 +509,7 @@ impl App {
 }
 
 /// The drawn source and destination of one candidate arrow. A bond that does not
-/// exist yet is pointed at through its new partner atom, as drawn by hand.
+/// exist yet is met at the midpoint of the two atoms it will join.
 fn picks(
     doc: &Document,
     drawn: &[Option<u64>],
@@ -551,12 +551,8 @@ fn picks(
     };
     let target = match (to.kind, atoms(to)?.as_slice()) {
         (IboKind::LonePair, &[a]) => Pick::Atom(a),
-        (IboKind::Sigma | IboKind::Pi, &[a, b]) => match bond(a, b) {
-            Some(pick) => pick,
-            None if start.contains(&a) && !start.contains(&b) => Pick::Atom(b),
-            None if start.contains(&b) && !start.contains(&a) => Pick::Atom(a),
-            None => return Err(format!("{to_name} shares no atom with {from_name}")),
-        },
+        // A bond that forms is met between its two atoms.
+        (IboKind::Sigma | IboKind::Pi, &[a, b]) => bond(a, b).unwrap_or(Pick::Pair { a, b }),
         _ => return Err(format!("{to_name} is spread over several atoms")),
     };
     Ok((source, target))

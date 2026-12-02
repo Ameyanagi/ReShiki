@@ -254,10 +254,27 @@ fn place_curly_arrows_draws_the_three_claisen_arrows_on_the_reactant_in_one_undo
         arrows(&app),
         [
             (sorted([c5, c6]), sorted([c4, c5])),
-            (sorted([c1, c2]), vec![c6]),
+            (sorted([c1, c2]), sorted([c1, c6])),
             (sorted([o3, c4]), sorted([c2, o3])),
         ]
     );
+    // The forming bond is not drawn: the head goes between C1 and C6, on an
+    // atom-pair anchor that follows both atoms.
+    let forming = &app.tab.doc.arrows[before + 1];
+    let end = forming.end_anchor.as_ref().unwrap();
+    assert_eq!(serde_json::to_value(&end.target).unwrap()["kind"], "pair");
+    let midpoint = {
+        let (a, b) = (
+            app.tab.doc.atom(c1).unwrap().position,
+            app.tab.doc.atom(c6).unwrap().position,
+        );
+        reshiki::document::Point::new((a.x + b.x) / 2., (a.y + b.y) / 2.)
+    };
+    assert_eq!(end.target.center(&app.tab.doc), Some(midpoint));
+    // The saved form reads back as the same link (the model tests a full native save).
+    let saved: reshiki::arrow_anchors::Anchor =
+        serde_json::from_value(serde_json::to_value(end).unwrap()).unwrap();
+    assert_eq!(&saved, end);
     let placed: Vec<_> = app.tab.doc.arrows[before..].iter().map(|a| a.id).collect();
     assert_eq!(app.tab.selected, placed);
     assert!(
@@ -638,7 +655,7 @@ fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
         placed,
         [
             (sorted([c5, c6]), sorted([c4, c5])),
-            (sorted([c1, c2]), vec![c6]),
+            (sorted([c1, c2]), sorted([c1, c6])),
             (sorted([o3, c4]), sorted([c2, o3])),
         ]
     );

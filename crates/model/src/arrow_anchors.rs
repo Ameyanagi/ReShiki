@@ -30,6 +30,12 @@ pub enum Target {
         atom: u64,
         mark: u64,
     },
+    /// The space between two atoms, such as a bond an arrow forms; `a < b`.
+    /// Its center is their midpoint, so it follows both atoms.
+    Pair {
+        a: u64,
+        b: u64,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
@@ -47,6 +53,7 @@ pub enum Pick {
     Atom(u64),
     Bond { a: u64, b: u64, fraction: f32 },
     LonePair { atom: u64, mark: AtomMark },
+    Pair { a: u64, b: u64 },
 }
 fn unit(v: Point) -> Point {
     let n = v.x.hypot(v.y);
@@ -78,7 +85,7 @@ impl Target {
     pub fn atoms(&self) -> impl Iterator<Item = u64> {
         let (first, second) = match *self {
             Self::Atom { atom } | Self::LonePair { atom, .. } => (atom, None),
-            Self::Bond { a, b, .. } => (a, Some(b)),
+            Self::Bond { a, b, .. } | Self::Pair { a, b } => (a, Some(b)),
         };
         std::iter::once(first).chain(second)
     }
@@ -103,6 +110,13 @@ impl Target {
                     .find(|m| m.id == Some(mark) && lone_pair(m.kind))?;
                 Some(a.position.offset(m.offset.x, m.offset.y))
             }
+            Self::Pair { a, b } => {
+                let (a, b) = doc.atom(a).zip(doc.atom(b))?;
+                Some(Point::new(
+                    (a.position.x + b.position.x) / 2.,
+                    (a.position.y + b.position.y) / 2.,
+                ))
+            }
         }
     }
     fn included(&self, moved: impl Fn(u64) -> bool) -> bool {
@@ -126,6 +140,12 @@ impl Target {
                     std::mem::swap(a, b);
                     *fraction = 1. - *fraction;
                 }
+            }
+            Self::Pair { a, b } => {
+                let Some((x, y)) = mapping.get(a).zip(mapping.get(b)) else {
+                    return false;
+                };
+                (*a, *b) = ((*x).min(*y), (*x).max(*y));
             }
         }
         true
@@ -161,6 +181,7 @@ impl Anchor {
             || self.direction.x.hypot(self.direction.y) < 0.00001
             || !(0.0..=1000.).contains(&self.gap)
             || matches!(self.target,Target::Bond{a,b,fraction} if a>=b || !fraction.is_finite() || !(0.0..=1.).contains(&fraction))
+            || matches!(self.target, Target::Pair { a, b } if a >= b)
             || self.target.center(doc).is_none()
         {
             return Err("Invalid mechanism-arrow attachment".into());
@@ -172,7 +193,7 @@ impl Anchor {
 // normal after an anisotropic stretch; a transformed old normal can become
 // nearly parallel to the new bond and cannot certify visible clearance.
 fn projection_direction(doc: &Document, target: &Target, hint: Point) -> Option<Point> {
-    if let Target::Bond { a, b, .. } = target {
+    if let Target::Bond { a, b, .. } | Target::Pair { a, b } = target {
         let (a, b) = doc
             .atom(doc.abbreviation_endpoint(*a, *b))
             .zip(doc.atom(doc.abbreviation_endpoint(*b, *a)))?;
@@ -222,6 +243,8 @@ fn clearance(doc: &Document, drawn: &Document, target: &Target, direction: Point
             };
             stroke + dot(normal, direction).abs() * rail_extent.max(wave)
         }
+        // Nothing is drawn between the atoms yet.
+        Target::Pair { .. } => 0.,
         Target::LonePair { atom, mark } => {
             let a = doc.atom(atom)?;
             let m = a
@@ -265,6 +288,7 @@ impl Pick {
                 .atom(*atom)
                 .filter(|a| a.marks.contains(mark))
                 .map(|a| a.position.offset(mark.offset.x, mark.offset.y)),
+            Self::Pair { a, b } => Target::Pair { a: *a, b: *b }.center(doc),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
@@ -276,6 +300,10 @@ impl Pick {
     fn commit(&self, doc: &mut Document) -> Result<Target, String> {
         match self {
             Self::Atom(atom) => Ok(Target::Atom { atom: *atom }),
+            Self::Pair { a, b } => Ok(Target::Pair {
+                a: (*a).min(*b),
+                b: (*a).max(*b),
+            }),
             Self::Bond { a, b, fraction } => Ok(Target::Bond {
                 a: *a,
                 b: *b,
@@ -535,6 +563,7 @@ fn new_target_visible(
     match target {
         Pick::Atom(id) => ink.atom(*id),
         Pick::LonePair { atom, .. } => ink.mark(*atom),
+        Pick::Pair { a, b } => ink.atom(*a) && ink.atom(*b),
         Pick::Bond { a, b, fraction } => doc.bond_between(*a, *b).is_some_and(|(index, bond)| {
             ink.bond(
                 index,
@@ -951,8 +980,9 @@ pub fn create(
         }
         _ => None,
     };
+    // A bond, or the space where one forms, is met along its normal.
     let bond_direction = |pick: &Pick, toward: Point| {
-        if let Pick::Bond { a, b, .. } = pick {
+        if let Pick::Bond { a, b, .. } | Pick::Pair { a, b } = pick {
             let (a, b) = doc
                 .atom(doc.abbreviation_endpoint(*a, *b))
                 .zip(doc.atom(doc.abbreviation_endpoint(*b, *a)))?;
@@ -971,7 +1001,9 @@ pub fn create(
         normal
     } else {
         match source {
-            Pick::Bond { .. } => bond_direction(source, chord).ok_or("Missing source bond")?,
+            Pick::Bond { .. } | Pick::Pair { .. } => {
+                bond_direction(source, chord).ok_or("Missing source bond")?
+            }
             Pick::LonePair { mark, .. } if mark.offset.distance(Point::default()) > 0.01 => {
                 unit(mark.offset)
             }
@@ -995,7 +1027,7 @@ pub fn create(
         (normal, 0.)
     } else {
         match destination {
-            Pick::Bond { .. } => (
+            Pick::Bond { .. } | Pick::Pair { .. } => (
                 bond_direction(destination, back).ok_or("Missing destination bond")?,
                 0.,
             ),

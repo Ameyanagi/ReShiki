@@ -385,6 +385,8 @@ pub const SCHEME_PROFILE_LINKS: u32 = 44;
 /// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
+/// Mechanism-arrow ends between two atoms, where a bond forms.
+pub const ARROW_ATOM_PAIRS: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -449,7 +451,8 @@ pub const MAP_PINS: u32 = 46;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-pub const VERSION: u32 = MAP_PINS;
+/// | 47 | Mechanism-arrow ends between two atoms, where a bond forms. |
+pub const VERSION: u32 = ARROW_ATOM_PAIRS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -931,7 +934,17 @@ impl Document {
         } else {
             DISTANCE_BONDS
         };
-        drawing_floor.max(pin_floor)
+        let pair_floor = if self.arrows.iter().any(|a| {
+            a.start_anchor
+                .iter()
+                .chain(&a.end_anchor)
+                .any(|anchor| matches!(anchor.target, crate::arrow_anchors::Target::Pair { .. }))
+        }) {
+            ARROW_ATOM_PAIRS
+        } else {
+            0
+        };
+        drawing_floor.max(pin_floor).max(pair_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

@@ -18,6 +18,7 @@ fn target_atoms_lists_each_referenced_atom() {
             vec![3, 9],
         ),
         (Target::LonePair { atom: 7, mark: 11 }, vec![7]),
+        (Target::Pair { a: 2, b: 5 }, vec![2, 5]),
     ] {
         assert_eq!(target.atoms().collect::<Vec<_>>(), expected);
     }
@@ -2010,4 +2011,74 @@ fn acetone_oxime_offset_rail_can_be_picked_past_its_backbone() {
                 && (expected_fraction - fraction).abs() < 0.002
         ));
     });
+}
+#[test]
+fn an_arrow_to_a_forming_bond_ends_between_its_two_atoms_and_follows_both() {
+    // Ethene's π bond attacks a separate carbon: the new bond forms between
+    // atoms `b` and `c`, which have no bond yet.
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(0., 0.));
+    let b = d.add_atom("C", Point::new(100., 0.));
+    let c = d.add_atom("C", Point::new(200., 60.));
+    d.add_bond(a, b, 2, "plain");
+    let midpoint = |d: &Document| {
+        let (p, q) = (d.atom(b).unwrap().position, d.atom(c).unwrap().position);
+        Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.)
+    };
+    let id = create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    let end = d.arrows[0].end_anchor.clone().unwrap();
+    assert_eq!(end.target, Target::Pair { a: b, b: c });
+    near(end.target.center(&d).unwrap(), midpoint(&d));
+    // The head stops just short of the midpoint, met along the pair's normal.
+    assert!(d.arrows[0].end.distance(midpoint(&d)) < DEFAULT.world(3.));
+    d.validate().unwrap();
+    // Moving either atom carries the head with the midpoint.
+    for (atom, dx, dy) in [(c, 30., -20.), (b, -10., 15.)] {
+        let before = d.arrows[0].end.distance(midpoint(&d));
+        d.translate(&[atom], dx, dy);
+        assert_eq!(d.arrows[0].id, id);
+        assert!(
+            (d.arrows[0].end.distance(midpoint(&d)) - before).abs() < 0.5,
+            "{atom}"
+        );
+    }
+    // A native save keeps the link, in the format version that introduced it.
+    assert_eq!(d.file_version(), crate::document::ARROW_ATOM_PAIRS);
+    let saved = Document::from_native_file(&d.file_json().unwrap()).unwrap();
+    assert_eq!(saved.arrows[0].end_anchor, d.arrows[0].end_anchor);
+    // External formats keep the curve and say the link is omitted.
+    assert_eq!(export_notice(&d).as_deref(), Some(EXPORT_NOTICE));
+    // A paste remaps both atoms; an out-of-order pair is invalid.
+    let all = editing::selection(&d, &d.all_ids());
+    let mut pasted = Document::default();
+    editing::append(&mut pasted, &all, Point::new(8., 9.));
+    pasted.validate().unwrap();
+    assert!(matches!(
+        pasted.arrows[0].end_anchor.as_ref().unwrap().target,
+        Target::Pair { a: x, b: y } if x < y
+    ));
+    let mut swapped = end.clone();
+    swapped.target = Target::Pair { a: c, b };
+    assert!(swapped.validate(&d).is_err());
+    // Deleting either atom detaches the end and keeps its geometry; undo restores it.
+    let mut next = d.clone();
+    let before = next.clone();
+    let mut history = History::default();
+    next.delete(&[c]);
+    transaction::apply(&mut next, &mut history, before, false).unwrap();
+    assert!(next.arrows[0].end_anchor.is_none());
+    assert_eq!(next.arrows[0].end, d.arrows[0].end);
+    assert!(history.undo(&mut next));
+    assert_eq!(next, d);
 }
