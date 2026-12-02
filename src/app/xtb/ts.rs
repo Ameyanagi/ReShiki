@@ -840,7 +840,7 @@ impl App {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                drawings: scheme::run::Drawings::new(Arc::new(self.tab.doc.clone()), vec![]),
+                drawings: scheme::run::Drawings::new(Arc::new(self.tab.doc.clone())),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 images,
                 retry,

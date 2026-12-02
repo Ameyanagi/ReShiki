@@ -477,10 +477,7 @@ fn calculate(
                 emit(EventKind::Progress(progress.clone()));
                 let result = backend.transition(
                     TransitionJob {
-                        drawings: Drawings::new(
-                            request.drawing.clone(),
-                            minima.values.values().cloned().collect(),
-                        ),
+                        drawings: Drawings::new(request.drawing.clone()),
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,

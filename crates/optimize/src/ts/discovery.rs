@@ -53,16 +53,6 @@ pub enum Event {
     Finished,
 }
 
-/// A drawn species optimized at the search method. Its element and isotope
-/// sequence agrees with the search, but equivalent atoms can have another order.
-#[derive(Clone)]
-pub struct DrawnReference {
-    pub minimum: Minimum,
-    pub isotopes: Vec<u16>,
-}
-
-mod drawn;
-
 /// Work supplied by the caller, using one consistent method and atom map.
 pub trait Backend {
     type Verification;
@@ -87,17 +77,10 @@ pub trait Backend {
         product: &Minimum,
     ) -> Result<(TsReport, Self::Verification), TsError>;
 
-    fn drawn_count(&self) -> usize {
-        0
+    /// Drawing identity by connectivity, isotope and stereo, without an energy calculation.
+    fn drawn_species(&self, _minimum: &Minimum) -> Option<usize> {
+        None
     }
-
-    fn drawn_reference(&mut self, _index: usize) -> Result<Option<DrawnReference>, TsError> {
-        Ok(None)
-    }
-
-    /// The two geometries differ only by a permutation of identical nuclei.
-    /// Backends can reuse properties evaluated in the original order.
-    fn reordered_reference(&mut self, _source: &Minimum, _mapped: &Minimum) {}
 
     fn on_event(&mut self, _event: Event) -> ControlFlow<()> {
         ControlFlow::Continue(())
@@ -392,7 +375,6 @@ struct Planner<'a, T> {
     relaxations: usize,
     /// Certified same-basin representations are cached; linked minima never move.
     canonical: BTreeMap<usize, Option<Minimum>>,
-    references: BTreeMap<usize, Option<DrawnReference>>,
 }
 
 impl<T> Planner<'_, T> {
@@ -535,62 +517,6 @@ impl<T> Planner<'_, T> {
         Some(matched)
     }
 
-    /// Resolve drawing identities only after the observed structure has passed
-    /// the same minimum checks as a new intermediate. Cache both successful
-    /// and unavailable reference optimizations across the searches for this arrow.
-    fn drawn_match(
-        &mut self,
-        observed: &Minimum,
-        backend: &mut impl Backend<Verification = T>,
-    ) -> Option<(usize, Minimum)> {
-        for index in 0..backend.drawn_count() {
-            if !self.references.contains_key(&index) {
-                if !self.relaxation_event(None, backend) {
-                    return None;
-                }
-                let reference = match backend.drawn_reference(index) {
-                    Ok(Some(mut reference)) => {
-                        if let Err(error) = validate_minimum(self.numbers, &reference.minimum) {
-                            self.fail(error);
-                            return None;
-                        }
-                        self.canonicalize(&reference.minimum, None, backend)
-                            .map(|minimum| {
-                                reference.minimum = minimum;
-                                reference
-                            })
-                    }
-                    Ok(None) => None,
-                    Err(TsError::Cancelled) => {
-                        self.result.cancelled = true;
-                        return None;
-                    }
-                    Err(error @ TsError::Scf(_)) => {
-                        self.result
-                            .diagnostics
-                            .push(format!("Drawn minimum: {error}"));
-                        None
-                    }
-                    Err(error) => {
-                        self.fail(error);
-                        return None;
-                    }
-                };
-                if self.result.cancelled || self.result.error.is_some() {
-                    return None;
-                }
-                self.references.insert(index, reference);
-            }
-            if let Some(Some(reference)) = self.references.get(&index)
-                && let Some(mapped) = drawn::matched(self.numbers, observed, reference)
-            {
-                backend.reordered_reference(&reference.minimum, &mapped);
-                return Some((index, mapped));
-            }
-        }
-        None
-    }
-
     fn minimum(
         &mut self,
         seed: &Minimum,
@@ -685,6 +611,30 @@ impl<T> Planner<'_, T> {
                 canonical = Some(normalized);
             }
         }
+        let resolved = canonical.as_ref().unwrap_or(&minimum);
+        let label = backend.drawn_species(resolved);
+        if self.options.accept_endpoint_conformers
+            && let Some(label) = label
+        {
+            for (id, end) in self.result.minima.iter().take(2).enumerate() {
+                if same_graph(self.numbers, resolved, end)
+                    && backend.drawn_species(end) == Some(label)
+                {
+                    return Some(id);
+                }
+            }
+        }
+        let known = label.and_then(|label| {
+            self.result
+                .drawn
+                .iter()
+                .find_map(|(&node, &drawn)| (drawn == label).then_some(node))
+        });
+        if let Some(node) = known
+            && same_graph(self.numbers, resolved, &self.result.minima[node])
+        {
+            return Some(node);
+        }
         if self.result.minima.len() >= self.options.max_minima {
             self.result
                 .diagnostics
@@ -692,24 +642,12 @@ impl<T> Planner<'_, T> {
             return None;
         }
         let id = self.result.minima.len();
-        let resolved = canonical.as_ref().unwrap_or(&minimum);
-        // Drawing identity is optional. A spent budget or cancellation during
-        // that comparison does not invalidate the already verified IRC minimum.
-        if let Some((index, reference)) = self.drawn_match(resolved, backend) {
-            if let Some((&known, _)) = self.result.drawn.iter().find(|(_, drawn)| **drawn == index)
-            {
-                // The strict comparison above uses this drawn species' atom permutation.
-                // A different mapped route identity must retain its own verified edges.
-                if same_minimum(self.numbers, &self.result.minima[known], &reference) {
-                    return Some(known);
-                }
-                self.result.diagnostics.push("A drawn minimum was reached with a different atom correspondence; the connection is unresolved".into());
-                return None;
-            }
-            self.result.drawn.insert(id, index);
-            self.canonical.insert(id, Some(reference.clone()));
-            self.result.minima.push(reference);
-            return Some(id);
+        // Keep an independently verified minimum reached with a different
+        // atom correspondence. Its edges belong to this mapping.
+        if known.is_none()
+            && let Some(label) = label
+        {
+            self.result.drawn.insert(id, label);
         }
         self.result.minima.push(minimum);
         if let Some(normalized) = canonical {
@@ -853,9 +791,11 @@ impl<T> Planner<'_, T> {
                         // Registry geometries can come from a different segment.
                         // A rotamer is the same structure for a single arrow. Its
                         // measured IRC end and energy remain part of the trace.
-                        if !self.options.accept_endpoint_conformers
-                            || branch.reached == Reached::Other
-                        {
+                        let classified = self.options.accept_endpoint_conformers
+                            && branch.reached != Reached::Other;
+                        let labelled_conformer = self.result.drawn.contains_key(&id)
+                            && !same_minimum(self.numbers, minimum, &branch.end);
+                        if !classified && !labelled_conformer {
                             branch.end = Minimum {
                                 positions: mapping::superpose(
                                     &branch.end.positions,
@@ -932,7 +872,6 @@ pub fn discover<T>(
         },
         relaxations: 0,
         canonical: BTreeMap::new(),
-        references: BTreeMap::new(),
     };
     let mut tried = BTreeMap::new();
     let mut searches = 1;
@@ -952,16 +891,34 @@ pub fn discover<T>(
         if planner.result.cancelled || planner.result.error.is_some() {
             break;
         }
-        let next = planner.result.order.windows(2).find_map(|pair| {
-            let key = (pair[0], pair[1]);
-            (!tried.contains_key(&key)
-                && !planner
-                    .result
-                    .edges
-                    .iter()
-                    .any(|e| (e.reactant, e.product) == key))
-            .then_some(key)
-        });
+        let next = planner
+            .result
+            .order
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .filter(|key| {
+                !tried.contains_key(key)
+                    && !planner
+                        .result
+                        .edges
+                        .iter()
+                        .any(|edge| (edge.reactant, edge.product) == *key)
+            })
+            .min_by_key(|&(a, b)| {
+                // First close a gap joining identified drawn structures. When
+                // there are several, prefer the fewest mapped bond changes.
+                let drawn = |id| id < 2 || planner.result.drawn.contains_key(&id);
+                if planner.result.drawn.is_empty() {
+                    return (0, 0);
+                }
+                let graphs = [a, b].map(|id| {
+                    endpoint::bonds_prevalidated(numbers, &planner.result.minima[id].positions)
+                });
+                let [left, right] = graphs;
+                let changes = left.iter().filter(|bond| !right.contains(bond)).count()
+                    + right.iter().filter(|bond| !left.contains(bond)).count();
+                (usize::from(!drawn(a)) + usize::from(!drawn(b)), changes)
+            });
         let Some((reactant, product)) = next else {
             break;
         };

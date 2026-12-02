@@ -95,6 +95,7 @@ pub(super) fn complete_scheme(
     };
     let mut original = complete(report.clone(), initial.clone(), changes)?;
     let mut backend = Native {
+        single_arrow: scope == ThermoScope::Endpoints,
         references: super::super::scheme::run::References::new(&request.drawings),
         workers,
         frame: &launch.frame,
@@ -228,9 +229,7 @@ pub(super) fn complete_scheme(
     let drawn = found
         .drawn
         .into_iter()
-        .filter_map(|(node, index)| {
-            Some((node, backend.references.identity(index, &launch.frame)?))
-        })
+        .filter_map(|(node, index)| Some((node, backend.references.identity(index)?)))
         .collect();
     original.discovered = Some(Discovered {
         drawn,
@@ -342,6 +341,7 @@ fn local_changes(numbers: &[u8], report: &TsReport) -> Result<Changes, Failure> 
 }
 
 struct Native<'a> {
+    single_arrow: bool,
     references: super::super::scheme::run::References<'a>,
     workers: &'a mut [Worker],
     frame: &'a Frame,
@@ -364,28 +364,8 @@ struct MinimumCheck {
 impl discovery::Backend for Native<'_> {
     type Verification = Analysis;
 
-    fn drawn_count(&self) -> usize {
-        self.references.count(self.frame)
-    }
-
-    fn drawn_reference(
-        &mut self,
-        index: usize,
-    ) -> Result<Option<discovery::DrawnReference>, ts::TsError> {
-        self.references
-            .minimum(index, self.frame, self.method, self.cancel)
-    }
-
-    fn reordered_reference(&mut self, source: &ts::Minimum, mapped: &ts::Minimum) {
-        if source.positions != mapped.positions
-            && let Some((_, correction)) = self
-                .minimum_thermo
-                .iter()
-                .find(|(positions, _)| positions == &source.positions)
-        {
-            self.minimum_thermo
-                .push((mapped.positions.clone(), *correction));
-        }
+    fn drawn_species(&self, minimum: &ts::Minimum) -> Option<usize> {
+        self.references.identify(self.frame, minimum)
     }
 
     fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
@@ -511,13 +491,16 @@ impl discovery::Backend for Native<'_> {
             tx: self.tx,
             trace: &trace,
         };
-        let (report, checked) = ts::search_with_verification(
+        let (mut report, checked) = ts::search_with_verification(
             self.workers,
             &search,
             observe,
             || control(self.cancel, self.tx),
             |worker, positions, imaginary| check.verify(worker, positions, imaginary),
         )?;
+        if self.single_arrow {
+            follows_single_irc(self.frame, &mut report);
+        }
         let mut trace = trace.into_inner();
         trace.finish();
         let evaluations = self

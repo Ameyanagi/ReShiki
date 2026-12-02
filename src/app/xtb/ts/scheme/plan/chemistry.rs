@@ -33,18 +33,6 @@ pub(super) struct Composition {
     charge: i64,
 }
 
-impl Species {
-    pub(in crate::app::xtb::ts::scheme) fn compatible(
-        &self,
-        counts: &composition::Counts,
-        frame: &reshiki::qcdata::Frame,
-    ) -> bool {
-        self.charge == frame.charge
-            && self.multiplicity == frame.multiplicity
-            && &self.composition.atoms == counts
-    }
-}
-
 impl Composition {
     fn add(&mut self, other: &Self, coefficient: i64) -> Result<(), String> {
         for (&atom, &count) in &other.atoms {
@@ -114,10 +102,7 @@ pub(super) fn calculation(doc: &Document, atoms: &[u64]) -> Document {
     }
 }
 
-pub(in crate::app::xtb::ts::scheme) fn molecule(
-    doc: &Document,
-    atoms: &[u64],
-) -> Result<Species, String> {
+pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String> {
     let calculation = calculation(doc, atoms);
     let prepared = document::prepare(&calculation).map_err(|error| error.to_string())?;
     let first = *atoms.first().ok_or("A reaction species has no atoms")?;

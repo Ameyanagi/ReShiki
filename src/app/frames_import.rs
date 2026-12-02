@@ -18,6 +18,8 @@ use reshiki::qcread::{self, Format, QcFile};
 use std::path::PathBuf;
 
 mod calculation_stereo;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app) use calculation_stereo::mapped_stereo;
 
 /// Geometry used when opening a whole job.
 pub(super) fn job_step(job: &qcread::Job) -> Option<&qcread::Step> {

@@ -358,25 +358,77 @@ fn run(
 fn finish_search(
     launch: &Launch,
     request: &super::Request,
-    done: Completion,
+    mut done: Completion,
     thermo: ThermoScope,
     workers: &mut [Worker],
     cancel: &Cancel,
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Result<Report, Failure> {
-    if thermo == ThermoScope::SaddleOnly || follows_irc(&done.report) {
+    if thermo == ThermoScope::SaddleOnly || follows_single_irc(&launch.frame, &mut done.report) {
         discovery::complete_scheme(launch, request, done, thermo, workers, cancel, tx)
     } else {
         complete(launch, done)
     }
 }
 
-fn follows_irc(report: &TsReport) -> bool {
-    report.irc.as_ref().is_some_and(|branches| {
-        branches
-            .iter()
-            .any(|branch| branch.reached == ts::Reached::Other && !branch.path.is_empty())
-    })
+fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
+    let Some(branches) = &mut report.irc else {
+        return false;
+    };
+    if !branches
+        .iter()
+        .any(|b| b.reached == ts::Reached::Other && !b.path.is_empty())
+    {
+        return false;
+    }
+    let ends = [&report.reactant, &report.product];
+    let graphs = ends.map(|m| ts::bonds(&frame.numbers, &m.positions).ok());
+    let stereo = |point: &ts::Minimum| {
+        crate::app::frames_import::mapped_stereo(&Frame {
+            positions_angstrom: point
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|xyz| xyz.map(|v| v * ANGSTROM_PER_BOHR))
+                .collect(),
+            ..frame.clone()
+        })
+    };
+    let signatures = ends.map(|_| std::cell::OnceCell::new());
+    let mut unexpected = false;
+    for branch in branches
+        .iter_mut()
+        .filter(|b| b.reached == ts::Reached::Other && !b.path.is_empty())
+    {
+        let graph = ts::bonds(&frame.numbers, &branch.end.positions).ok();
+        // RMSD alone can reject a rotamer when both endpoints have the same
+        // mapped graph. Only in that case compare the perceived 3D stereo.
+        let same_graph = graphs.each_ref().map(|g| g.is_some() && *g == graph);
+        let same = if same_graph.iter().any(|&same| same) {
+            let observed = stereo(&branch.end);
+            [0, 1].map(|i| {
+                same_graph[i]
+                    && observed.is_some()
+                    && observed.as_ref() == signatures[i].get_or_init(|| stereo(ends[i])).as_ref()
+            })
+        } else {
+            same_graph
+        };
+        match same {
+            [true, false] => branch.reached = ts::Reached::Reactant,
+            [false, true] => branch.reached = ts::Reached::Product,
+            [false, false] => unexpected = true,
+            // Chemically indistinguishable endpoints cannot identify a direction.
+            [true, true] => {}
+        }
+    }
+    report.connects = matches!(
+        branches.each_ref().map(|b| b.reached),
+        [ts::Reached::Reactant, ts::Reached::Product]
+            | [ts::Reached::Product, ts::Reached::Reactant]
+    );
+    unexpected
 }
 
 struct WorkerCheck<'a> {
@@ -637,7 +689,7 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
 /// The start geometry must still have the drawn bonds: an earlier
 /// optimization can open a strained ring while the drawing stays the same,
 /// and the search would then follow a different reaction.
-pub(super) fn check_drawn_bonds(launch: &Launch, drawn: &[(u64, u64)]) -> Result<(), Failure> {
+fn check_drawn_bonds(launch: &Launch, drawn: &[(u64, u64)]) -> Result<(), Failure> {
     let index = |id: u64| launch.atoms.iter().position(|&atom| atom == Some(id));
     let want: BTreeSet<_> = drawn
         .iter()

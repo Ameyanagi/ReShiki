@@ -178,6 +178,47 @@ fn alkene_candidate(graph: &Graph, adjacent: &[Vec<Neighbor>], index: usize) -> 
         })
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[derive(PartialEq, Eq)]
+pub(in crate::app) struct MappedStereo {
+    centers: Vec<u8>,
+    bonds: Vec<(usize, usize, u8)>,
+}
+
+/// Compare windings and double-bond stereo in the fixed atom order of an IRC.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app) fn mapped_stereo(frame: &reshiki::qcdata::Frame) -> Option<MappedStereo> {
+    let (doc, _) = super::drawing(frame).ok()?;
+    if doc.atoms.len() != frame.numbers.len()
+        || doc
+            .models
+            .first()?
+            .frame_sources()
+            .into_iter()
+            .ne(doc.atoms.iter().map(|a| Some(a.id)))
+    {
+        return None;
+    }
+    let mut graph = document::drawing_graph(&doc).ok()?;
+    for bond in &mut graph.bonds {
+        if bond.a > bond.b {
+            std::mem::swap(&mut bond.a, &mut bond.b)
+        }
+    }
+    graph.bonds.sort_unstable_by_key(|b| (b.a, b.b));
+    let stereo = perceive(&graph, &frame.positions_angstrom).metadata;
+    Some(MappedStereo {
+        centers: stereo.atoms.into_iter().map(|a| a.chiral_tag).collect(),
+        bonds: graph
+            .bonds
+            .iter()
+            .zip(stereo.bonds)
+            .filter(|(_, s)| s.stereo != 0)
+            .map(|(b, s)| (b.a, b.b, s.stereo))
+            .collect(),
+    })
+}
+
 pub(super) fn perceive(graph: &Graph, positions: &[[f64; 3]]) -> BondGeometry {
     let mut result = BondGeometry {
         metadata: Metadata::unspecified(graph),

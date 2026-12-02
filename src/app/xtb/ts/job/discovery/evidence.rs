@@ -143,6 +143,7 @@ fn manual_captured_claisen_retains_the_unexpected_conformer_and_searches_its_gap
         seconds: started.elapsed().as_secs_f64(),
     };
     let mut backend = Native {
+        single_arrow: false,
         references: Default::default(),
         workers: &mut workers,
         frame: &frame,

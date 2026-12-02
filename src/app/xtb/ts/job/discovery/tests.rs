@@ -17,9 +17,11 @@ fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
         branch.path = vec![branch.end.clone()];
     }
     let (tx, mut events) = mpsc::unbounded();
+    let mut request = request();
+    request.free_energy = true;
     let result = finish_search(
         &launch,
-        &request(),
+        &request,
         done,
         ThermoScope::Endpoints,
         &mut [],
@@ -37,11 +39,78 @@ fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
         result
             .extras
             .endpoint_thermo
+            .as_ref()
             .unwrap()
             .iter()
             .all(Option::is_some)
     );
-    assert_eq!(result.result.trajectory.unwrap().energies_hartree.len(), 3);
+    assert_eq!(
+        result
+            .result
+            .trajectory
+            .as_ref()
+            .unwrap()
+            .energies_hartree
+            .len(),
+        3
+    );
+    let delta_g = result.result.energy_hartree.unwrap()
+        + result
+            .result
+            .thermo
+            .as_ref()
+            .unwrap()
+            .gibbs_correction_hartree
+        - result.extras.endpoint_energies_hartree[0]
+        - result.extras.endpoint_thermo.as_ref().unwrap()[0]
+            .as_ref()
+            .unwrap()
+            .gibbs_correction_hartree;
+    assert!(delta_g.is_finite() && delta_g > 0.);
+    let session = super::super::super::Session {
+        arrow: request.arrow,
+        freshness: Default::default(),
+        extras: result.extras,
+    };
+    assert!(super::super::super::view::presentation(&result.result, Some(&session)).reliable());
+}
+
+#[test]
+fn stereo_distinguishes_a_rotamer_when_both_endpoint_graphs_are_the_same() {
+    let (launch, mut done) = completion();
+    let template = Frame {
+        numbers: vec![6, 9, 17, 35, 53],
+        ..(*launch.frame).clone()
+    };
+    let a = ts::Minimum {
+        positions: bohr(&[
+            [0., 0., 0.],
+            [0.78, 0.78, 0.78],
+            [-1.02, -1.02, 1.02],
+            [-1.12, 1.12, -1.12],
+            [1.18, -1.18, -1.18],
+        ]),
+        energy: -5.,
+    };
+    let mut b = a.clone();
+    for xyz in b.positions.as_chunks_mut::<3>().0 {
+        xyz[0] *= -1.;
+    }
+    done.report.reactant = a.clone();
+    done.report.product = b.clone();
+    done.report.connects = false;
+    for (branch, end) in done.report.irc.as_mut().unwrap().iter_mut().zip([a, b]) {
+        branch.end = end;
+        branch.end.positions[4] += 0.2;
+        branch.reached = ts::Reached::Other;
+        branch.path = vec![branch.end.clone()];
+    }
+    assert!(!follows_single_irc(&template, &mut done.report));
+    assert!(done.report.connects);
+    assert_eq!(
+        done.report.irc.unwrap().map(|b| b.reached),
+        [ts::Reached::Reactant, ts::Reached::Product]
+    );
 }
 
 #[test]
@@ -258,6 +327,7 @@ fn canonicalization_checks_cancellation_before_any_worker_evaluation() {
     cancel.cancel();
     let (tx, _rx) = mpsc::unbounded();
     let mut backend = Native {
+        single_arrow: false,
         references: Default::default(),
         workers: &mut [],
         frame: &launch.frame,
@@ -283,21 +353,9 @@ struct TestEngine<'a> {
 }
 impl discovery::Backend for TestEngine<'_> {
     type Verification = ();
-    fn drawn_count(&self) -> usize {
-        self.references.count(self.frame)
+    fn drawn_species(&self, minimum: &ts::Minimum) -> Option<usize> {
+        self.references.identify(self.frame, minimum)
     }
-    fn drawn_reference(
-        &mut self,
-        index: usize,
-    ) -> Result<Option<discovery::DrawnReference>, ts::TsError> {
-        self.references.minimum(
-            index,
-            self.frame,
-            qcdata::XtbMethod::Gfn2Xtb,
-            &Cancel::default(),
-        )
-    }
-
     fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
         Ok(Some(seed.clone()))
     }
@@ -329,28 +387,43 @@ fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
             "1 verified step · unresolved gap: No further step found within the search limit",
         ),
     ] {
-        let (launch, mut done) = completion();
-        let mut intermediate = done.report.product.clone();
-        intermediate.positions[5] =
-            (done.report.reactant.positions[5] + done.report.product.positions[5]) / 2.;
-        intermediate.energy -= 0.01;
-        let branches = done.report.irc.as_mut().unwrap();
-        branches[1].end = intermediate;
+        let (launch, done) = completion();
+        let frame = Frame {
+            numbers: vec![1, 1, 1],
+            ..(*launch.frame).clone()
+        };
+        let point = |x, y, energy| ts::Minimum {
+            positions: vec![0., 0., 0., x, 0., 0., y, 0., 0.],
+            energy,
+        };
+        let mut initial = done.report.clone();
+        initial.reactant = point(1.4, 8., -3.);
+        initial.product = point(6.6, 8., -2.);
+        initial.ts = point(3., 8., -1.);
+        initial.path = vec![
+            initial.reactant.clone(),
+            initial.ts.clone(),
+            initial.product.clone(),
+        ];
+        let branches = initial.irc.as_mut().unwrap();
+        branches[0].end = initial.reactant.clone();
+        branches[1].end = point(4., 8., -2.5);
         branches[1].reached = ts::Reached::Other;
         for branch in branches {
             branch.path = vec![branch.end.clone()];
         }
-        done.report.connects = false;
-        assert!(super::super::follows_irc(&done.report));
+        initial.connects = false;
+        assert!(follows_single_irc(&frame, &mut initial));
         let mut engine = TestEngine {
-            report: done.report.clone(),
-            frame: &launch.frame,
+            report: initial.clone(),
+            frame: &frame,
             references: Default::default(),
         };
         let found = discovery::discover(
-            &launch.frame.numbers,
-            (done.report.clone(), ()),
+            &frame.numbers,
+            (initial, ()),
             &discovery::Options {
+                accept_endpoint_conformers: true,
                 max_searches: limit,
                 ..Default::default()
             },
@@ -378,10 +451,10 @@ fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
 }
 
 #[test]
-fn an_irc_end_reuses_the_optimized_species_from_another_drawn_arrow() {
+fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_arrow() {
     use crate::app::xtb::ts::scheme::{
         plan::Plan,
-        run::{Drawings, References, SpeciesValue},
+        run::{Drawings, References},
     };
     use reshiki::{document::Point, reactions::Participant};
     let (mut doc, plan) = Plan::example();
@@ -413,26 +486,7 @@ fn an_irc_end_reuses_the_optimized_species_from_another_drawn_arrow() {
         numbers: vec![17, 17],
         ..(*launch.frame).clone()
     };
-    let known = Arc::new(Frame {
-        positions_angstrom: vec![[4., 0., 0.], [4., 0., 3. * ANGSTROM_PER_BOHR]],
-        ..target.clone()
-    });
-    let cached = SpeciesValue {
-        species: 0,
-        method: done.method,
-        frame: known.clone(),
-        result: Arc::new(
-            crate::app::xtb::run::example_computed(observed.energy, 0.)
-                .to_calc_result(&known, qcdata::Task::Optimize, &done.engine, None)
-                .unwrap(),
-        ),
-        launch: Some(Launch {
-            frame: known.clone(),
-            atoms: vec![Some(a), Some(b)],
-            baseline: reshiki::science::baseline(&doc, &[a, b]),
-        }),
-    };
-    let drawings = Drawings::new(Arc::new(doc), vec![cached]);
+    let drawings = Drawings::new(Arc::new(doc));
     let mut backend = TestEngine {
         report: initial.clone(),
         frame: &target,
@@ -448,13 +502,10 @@ fn an_irc_end_reuses_the_optimized_species_from_another_drawn_arrow() {
     assert!(found.complete(), "{:?}", found.gaps);
     assert_eq!(found.order, [0, 2, 1]);
     assert_eq!(found.minima.len(), 3);
-    let drawn = backend
-        .references
-        .identity(found.drawn[&2], &target)
-        .unwrap();
+    let drawn = backend.references.identity(found.drawn[&2]).unwrap();
     assert_eq!(drawn.atoms, [a, b]);
     assert_eq!(
         found.attempts[1].report.reactant.positions,
-        bohr(&known.positions_angstrom)
+        observed.positions
     );
 }

@@ -82,7 +82,7 @@ fn connected(a: &Minimum, b: &Minimum) -> TsReport {
 
 #[derive(Default)]
 struct Mock {
-    drawn: Vec<DrawnReference>,
+    drawn: Vec<Vec<f64>>,
     searches: Vec<(f64, f64)>,
     relaxations: Vec<f64>,
     reports: VecDeque<TsReport>,
@@ -101,12 +101,10 @@ struct Mock {
 impl Backend for Mock {
     type Verification = usize;
 
-    fn drawn_count(&self) -> usize {
-        self.drawn.len()
-    }
-
-    fn drawn_reference(&mut self, index: usize) -> Result<Option<DrawnReference>, TsError> {
-        Ok(self.drawn.get(index).cloned())
+    fn drawn_species(&self, seed: &Minimum) -> Option<usize> {
+        self.drawn
+            .iter()
+            .position(|group| group.contains(&coordinate(seed)))
     }
     fn canonicalize(&mut self, seed: &Minimum) -> Result<Option<Minimum>, TsError> {
         self.normalizations.push(coordinate(seed));
@@ -1181,10 +1179,6 @@ fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
     let start = point(0., 0.);
     let end = point(2., -2.);
     let intermediate = point(1., -1.);
-    let mut drawn = intermediate.clone();
-    for xyz in drawn.positions.as_chunks_mut::<3>().0 {
-        xyz[1] += 3.;
-    }
     let initial = candidate(
         start.clone(),
         end.clone(),
@@ -1192,11 +1186,8 @@ fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
         Some([start, intermediate.clone()]),
     );
     let mut engine = Mock {
-        reports: [connected(&drawn, &end)].into(),
-        drawn: vec![DrawnReference {
-            minimum: drawn.clone(),
-            isotopes: vec![],
-        }],
+        reports: [connected(&intermediate, &end)].into(),
+        drawn: vec![vec![coordinate(&intermediate)]],
         ..Default::default()
     };
     let found = discover(&NUMBERS, (initial, 0), &Options::default(), &mut engine).unwrap();
@@ -1205,8 +1196,8 @@ fn unexpected_irc_end_reconnects_to_a_drawn_minimum_from_another_arrow() {
     assert_eq!(found.minima.len(), 3);
     assert_eq!(found.drawn, BTreeMap::from([(2, 0)]));
     assert_eq!(
-        found.minima[2], drawn,
-        "the follow-up should use the matched drawn minimum"
+        found.minima[2], intermediate,
+        "follow the measured IRC geometry of the labelled species"
     );
 }
 
@@ -1220,10 +1211,7 @@ fn exhausted_drawn_reference_budget_preserves_the_verified_irc_leg() {
         Some([start, middle.clone()]),
     );
     let mut engine = Mock {
-        drawn: vec![DrawnReference {
-            minimum: middle,
-            isotopes: vec![],
-        }],
+        drawn: vec![vec![coordinate(&middle)]],
         ..Default::default()
     };
     let options = Options {
@@ -1234,44 +1222,94 @@ fn exhausted_drawn_reference_budget_preserves_the_verified_irc_leg() {
     let found = discover(&NUMBERS, (initial, 0), &options, &mut engine).unwrap();
     assert_eq!(found.edges.len(), 1);
     assert_eq!(found.order, [0, 2, 1]);
-    assert!(found.drawn.is_empty());
+    assert_eq!(
+        found.drawn.get(&2),
+        Some(&0),
+        "labelling costs no relaxation"
+    );
     assert_eq!(found.gaps.len(), 1);
     assert!(
         found
             .diagnostics
             .iter()
-            .any(|s| s.contains("relaxation limit"))
+            .all(|s| !s.contains("relaxation limit"))
     );
 }
 
 #[test]
-fn strict_drawn_identity_handles_permutation_but_preserves_isotopes_and_handedness() {
-    let numbers = [6, 1, 1, 1, 8];
-    let observed = Minimum {
-        energy: -5.,
-        positions: vec![
-            0., 0., 0., 2., 0., 0., 0., 1.8, 0., 0., 0., 1.7, -2., -1.6, -1.,
-        ],
+fn a_second_correspondence_to_the_same_label_keeps_its_own_unlabelled_minimum() {
+    let point = |xs: [f64; 3], energy| Minimum {
+        positions: xs.into_iter().flat_map(|x| [x, 0., 0.]).collect(),
+        energy,
     };
-    let mut source = DrawnReference {
-        minimum: observed.clone(),
-        isotopes: vec![],
-    };
-    let permutation = [0, 3, 1, 2, 4];
-    source.minimum.positions = permutation
-        .iter()
-        .flat_map(|i| &observed.positions[3 * i..3 * i + 3])
-        .copied()
-        .collect();
-    assert_eq!(
-        drawn::matched(&numbers, &observed, &source).unwrap(),
-        observed
-    );
-    source.isotopes = vec![0, 2, 0, 0, 0];
-    assert!(drawn::matched(&numbers, &observed, &source).is_none());
-    source.isotopes.clear();
-    for xyz in source.minimum.positions.as_chunks_mut::<3>().0 {
-        xyz[0] *= -1.;
+    let a = point([0., 8., 16.], 0.);
+    let b = point([0., 2.8, 5.6], -0.1);
+    let first = point([0., 2.8, 12.], -0.2);
+    let second = point([0., 11., 2.8], -0.3);
+    let mut initial = connected(&a, &b);
+    initial.ts = a.clone();
+    initial.ts.energy = 1.;
+    initial.path = vec![a, initial.ts.clone(), b];
+    for (branch, end) in initial
+        .irc
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([&first, &second])
+    {
+        branch.end = end.clone();
+        branch.path = vec![end.clone()];
     }
-    assert!(drawn::matched(&numbers, &observed, &source).is_none());
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&first), coordinate(&second)]],
+        ..Default::default()
+    };
+    let found = discover(
+        &[6; 3],
+        (initial, 0),
+        &Options {
+            max_searches: 1,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(found.drawn, BTreeMap::from([(2, 0)]));
+    assert_eq!(found.minima[2..], [first, second]);
+    assert_eq!(found.edges.len(), 1);
+    assert_eq!(found.gaps.len(), 2);
+}
+
+#[test]
+fn the_next_search_prefers_a_gap_between_identified_drawn_species() {
+    let [a, unnamed, named, b] = [point(0., 0.), point(1., -1.), point(2., -2.), point(4., 0.)];
+    let initial = candidate(
+        a.clone(),
+        b.clone(),
+        vec![
+            a,
+            point(0.5, 8.),
+            unnamed,
+            point(1.5, 7.),
+            named.clone(),
+            point(3., 6.),
+            b.clone(),
+        ],
+        None,
+    );
+    let mut backend = Mock {
+        drawn: vec![vec![coordinate(&named)]],
+        ..Default::default()
+    };
+    discover(
+        &NUMBERS,
+        (initial, 0),
+        &Options {
+            max_searches: 2,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert_eq!(backend.searches, [(coordinate(&named), coordinate(&b))]);
 }
