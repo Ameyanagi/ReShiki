@@ -15,10 +15,14 @@ use super::{
 use std::{
     collections::HashSet,
     hash::{BuildHasher, RandomState},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const TAB_HANDLE_PREFIX: &str = "tab_";
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn is_tab(handle: &DocHandle) -> bool {
     handle.as_str().starts_with(TAB_HANDLE_PREFIX)
@@ -94,11 +98,16 @@ struct State {
 }
 
 impl State {
-    fn resolve(&self, handle: &DocHandle, access: Access) -> Result<&LiveGrant, OpError> {
+    fn resolve(
+        &self,
+        who: &Principal,
+        handle: &DocHandle,
+        access: Access,
+    ) -> Result<&LiveGrant, OpError> {
         let grant = self
             .grants
             .iter()
-            .find(|grant| grant.handle == *handle)
+            .find(|grant| grant.handle == *handle && grant.connection == *who)
             .ok_or_else(unknown_document)?;
         policy::check(access, Some(grant.access))?;
         Ok(grant)
@@ -108,7 +117,7 @@ impl State {
         req.source
             .as_ref()
             .filter(|handle| is_tab(handle))
-            .map(|source| self.resolve(source, Access::Read))
+            .map(|source| self.resolve(&req.who, source, Access::Read))
             .transpose()
     }
 }
@@ -123,7 +132,9 @@ pub struct CompositeStore {
 }
 
 impl CompositeStore {
-    pub fn new(connection: Principal, tabs: Arc<dyn LiveTabs>) -> Self {
+    pub fn new(tabs: Arc<dyn LiveTabs>) -> Self {
+        let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
+        let connection = Principal::new(&format!("attach-{id}"));
         let budgets = Budgets::attach();
         Self {
             connection,
@@ -141,20 +152,18 @@ impl CompositeStore {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    pub fn consent(&self, connection: &Principal) -> Consent {
-        if connection == &self.connection {
-            self.lock().consent
-        } else {
-            Consent::Disconnected
-        }
+    /// The unique identity for this connection's requests and grants.
+    pub fn principal(&self) -> &Principal {
+        &self.connection
     }
 
-    /// Moves the first document call to Pending. The app layer will park
-    /// that call while it waits for its consent ticket.
-    pub(super) fn check_call(&self, connection: &Principal, document: bool) -> Result<(), OpError> {
-        if connection != &self.connection {
-            return Err(unknown_document());
-        }
+    pub fn consent(&self) -> Consent {
+        self.lock().consent
+    }
+
+    /// Moves the first decoded document call to Pending. The app layer
+    /// will park that call while it waits for its consent ticket.
+    pub(super) fn check_call(&self, document: bool) -> Result<(), OpError> {
         let mut state = self.lock();
         let message = match state.consent {
             Consent::Allowed => return Ok(()),
@@ -210,8 +219,17 @@ impl CompositeStore {
     /// Invalidates the handle for this exact tab drawing. The returned grant
     /// identifies which pending tickets and queued results the app can drop.
     pub fn revoke_tab(&self, tab: TabKey) -> Option<LiveGrant> {
+        self.revoke_where(|grant| grant.tab == tab)
+    }
+
+    /// Drops a tab grant on reset or close using only the stable tab ID.
+    pub fn drop_tab(&self, id: u64) -> Option<LiveGrant> {
+        self.revoke_where(|grant| grant.tab.id == id)
+    }
+
+    fn revoke_where(&self, matches: impl FnMut(&LiveGrant) -> bool) -> Option<LiveGrant> {
         let mut state = self.lock();
-        let index = state.grants.iter().position(|grant| grant.tab == tab)?;
+        let index = state.grants.iter().position(matches)?;
         Some(state.grants.remove(index))
     }
 
@@ -230,26 +248,16 @@ impl CompositeStore {
     /// before using the tab. The app also checks its actual tab epoch.
     pub fn check_grant(&self, req: &Req, grant: &LiveGrant) -> Result<Option<LiveGrant>, OpError> {
         let state = self.lock();
-        self.connected(&state, req)?;
-        if state.resolve(&grant.handle, req.access)? != grant {
+        if state.resolve(&req.who, &grant.handle, req.access)? != grant {
             return Err(unknown_document());
         }
         Ok(state.source(req)?.cloned())
     }
 
-    fn connected(&self, state: &State, req: &Req) -> Result<(), OpError> {
-        if req.who == self.connection && state.consent == Consent::Allowed {
-            Ok(())
-        } else {
-            Err(unknown_document())
-        }
-    }
-
     fn grant(&self, req: &Req, handle: &DocHandle, access: Access) -> Result<LiveGrant, OpError> {
         let state = self.lock();
-        self.connected(&state, req)?;
         state.source(req)?;
-        Ok(state.resolve(handle, access)?.clone())
+        Ok(state.resolve(&req.who, handle, access)?.clone())
     }
 
     fn scratch_in<'a>(
@@ -257,7 +265,9 @@ impl CompositeStore {
         state: &'a State,
         req: &Req,
     ) -> Result<&'a Arc<SessionStore>, OpError> {
-        self.connected(state, req)?;
+        if req.who != self.connection || state.consent != Consent::Allowed {
+            return Err(unknown_document());
+        }
         state.source(req)?;
         state.scratch.as_ref().ok_or_else(unknown_document)
     }
@@ -368,9 +378,7 @@ impl Documents for CompositeStore {
             Ok(receipt)
         } else {
             let receipt = self.scratch(req)?.receipt(req, handle, key)?;
-            let state = self.lock();
-            self.connected(&state, req)?;
-            state.source(req)?;
+            self.scratch_in(&self.lock(), req)?;
             Ok(receipt)
         }
     }
@@ -405,8 +413,9 @@ impl Documents for CompositeStore {
                 Edit::Replace { doc, .. } => self.budgets.check_objects(doc)?,
             }
             apply::require_live_key(change.key.as_ref())?;
-            // Once the app claims an edit, return its outcome even if access
-            // is revoked before the caller receives it.
+            // Once the app claims an edit, preserve its outcome here.
+            // The app writer will replace unsent results for revoked grants
+            // with UnknownDocument when it is wired up in PR 6.
             self.tabs.commit(req, &grant, change)
         } else if req.source.as_ref().is_some_and(is_tab) {
             // Keep source authorization and the scratch effect together.
@@ -433,14 +442,14 @@ impl Documents for CompositeStore {
     fn list(&self, req: &Req) -> Result<Vec<Listed>, OpError> {
         let grants = {
             let state = self.lock();
-            self.connected(&state, req)?;
+            self.scratch_in(&state, req)?;
             state.grants.clone()
         };
         let mut listed = Vec::new();
         if !grants.is_empty() {
             let tabs = self.tabs.list(req, &grants)?;
             let state = self.lock();
-            self.connected(&state, req)?;
+            self.scratch_in(&state, req)?;
             for tab in tabs {
                 let Some(grant) = state.grants.iter().find(|grant| grant.tab == tab.tab) else {
                     continue;

@@ -899,8 +899,7 @@ impl LiveTabs for EmptyTabs {
 
 #[test]
 fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
-    let who = Principal::local();
-    let store = Arc::new(CompositeStore::new(who.clone(), Arc::new(EmptyTabs)));
+    let store = Arc::new(CompositeStore::new(Arc::new(EmptyTabs)));
     let host = Arc::new(HeadlessHost::attached(
         fake_host::APP_VERSION,
         store.clone(),
@@ -921,7 +920,15 @@ fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
         reply
     };
     let ping = request(&mut session, "ping", json!({}));
-    assert_eq!(ping["error"]["code"], -32600, "{ping}");
+    assert_eq!(ping["result"], json!({}), "{ping}");
+    let discover = request(
+        &mut session,
+        "server/discover",
+        json!({"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }}),
+    );
     let init = request(
         &mut session,
         "initialize",
@@ -934,6 +941,18 @@ fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
         init["result"]["instructions"],
         server::attach_instructions()
     );
+    assert_eq!(
+        discover["result"]["instructions"],
+        init["result"]["instructions"]
+    );
+    assert_eq!(
+        discover["result"]["capabilities"],
+        init["result"]["capabilities"]
+    );
+    assert_eq!(
+        discover["result"]["_meta"]["io.modelcontextprotocol/serverInfo"],
+        init["result"]["serverInfo"],
+    );
     session.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
 
     let listed = request(&mut session, "tools/list", json!({}));
@@ -943,10 +962,6 @@ fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
         assert!(!tools.iter().any(|tool| tool["name"] == name));
         let reply = request(&mut session, "tools/call", json!({"name": name}));
         assert_eq!(reply["error"]["code"], -32602);
-    }
-    for method in ["ping", "server/discover"] {
-        let reply = request(&mut session, method, json!({}));
-        assert_eq!(reply["error"]["code"], -32600, "{reply}");
     }
     let info = request(&mut session, "tools/call", json!({"name": "info"}));
     assert_eq!(
@@ -958,7 +973,9 @@ fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
         list["result"]["structuredContent"]["error"]["code"],
         "rejected"
     );
-    assert_eq!(store.consent(&who), Consent::Pending);
+    assert_eq!(store.consent(), Consent::Pending);
+    let ping = request(&mut session, "ping", json!({}));
+    assert_eq!(ping["result"], json!({}), "{ping}");
 
     session.send(&era.call(100, "convert", json!({"text": "x".repeat(4 * 1024 * 1024)})));
     let large = session.receive("oversize line");
@@ -974,6 +991,30 @@ fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0]["document"], *scratch);
     assert_eq!(docs[0]["kind"], "scratch");
+    assert!(session.close().0.writer.wait(LINE_TIMEOUT));
+    assert!(session.rest().is_empty());
+}
+
+#[test]
+fn attach_denial_keeps_legacy_ping_available() {
+    let store = Arc::new(CompositeStore::new(Arc::new(EmptyTabs)));
+    let host = Arc::new(HeadlessHost::attached(
+        fake_host::APP_VERSION,
+        store.clone(),
+    ));
+    let mut session = Session::serve(host, None, Limits::default());
+    let era = Era::Legacy("2025-11-25");
+    era.open(&mut session);
+    session.send(&era.call(1, "document_list", json!({})));
+    let pending = session.receive("pending");
+    assert_eq!(
+        pending["result"]["structuredContent"]["error"]["code"],
+        "rejected"
+    );
+    store.deny();
+    assert_eq!(store.consent(), Consent::Denied);
+    session.send(r#"{"jsonrpc":"2.0","method":"ping","id":2}"#);
+    assert_eq!(session.receive("denied ping")["result"], json!({}));
     assert!(session.close().0.writer.wait(LINE_TIMEOUT));
     assert!(session.rest().is_empty());
 }

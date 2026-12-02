@@ -55,11 +55,15 @@ pub struct LiveGrant {
 }
 
 /// Checks the requested access against the grant. Edit implies Read.
-/// Absent and insufficient grants both look like an unknown handle.
+/// Absent grants look like unknown handles. Editing under a Read grant is rejected.
 pub fn check(required: Access, granted: Option<Access>) -> Result<(), OpError> {
     match (required, granted) {
         (_, Some(Access::Edit)) | (Access::Read, Some(Access::Read)) => Ok(()),
-        _ => Err(unknown_document()),
+        (Access::Edit, Some(Access::Read)) => Err(OpError::new(
+            ErrorKind::Rejected,
+            "This drawing is shared read-only",
+        )),
+        (_, None) => Err(unknown_document()),
     }
 }
 

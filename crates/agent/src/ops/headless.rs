@@ -10,9 +10,9 @@ use super::{
     export, export_input, files,
     host::{Call, ToolHost},
     import, inspect, label_atoms,
-    live::{CompositeStore, Consent},
+    live::CompositeStore,
     naming::{self, Hook, Naming},
-    policy::Access,
+    policy::unknown_document,
     predict_nmr, read_output, render,
     result::ToolResult,
     schema, selection,
@@ -155,19 +155,14 @@ async fn run(
         Op::Apply(args) => apply::apply(ctx, store, who, versions, args).await,
         Op::LabelAtoms(args) => label_atoms::label_atoms(ctx, store, who, versions, args).await,
         Op::Convert(args) => convert::convert(ctx, engine, naming, versions, budgets, args).await,
-        Op::Name(args) => naming::name(ctx, store, naming, who, versions, args, attached).await,
+        Op::Name(args) => naming::name(ctx, store, naming, who, versions, args).await,
         Op::Schema(args) => ctx.checkpoint().map(|()| schema::run(&args, &versions)),
         Op::ExportInput(args) => export_input::export_input(ctx, versions, budgets, args).await,
         Op::ReadOutput(args) => {
             read_output::read_output(ctx, grants, versions, budgets, args).await
         }
-        Op::Calculate { args, document } => {
+        Op::Calculate(args) => {
             let hook = calculations.ok_or_else(|| unknown_tool("calculate"))?;
-            if let Some(document) = document {
-                let req = ctx.request(who, Access::Read);
-                ctx.blocking(move || store.snapshot(&req, &document).map(drop))
-                    .await?;
-            }
             calculate::calculate(ctx, hook, versions, args).await
         }
     }
@@ -182,10 +177,8 @@ impl ToolHost for HeadlessHost {
         catalog::specs(self.attach.is_some(), self.calculations.is_some())
     }
 
-    fn attach_ready(&self, who: &Principal) -> Option<bool> {
-        self.attach
-            .as_ref()
-            .map(|store| store.consent(who) == Consent::Allowed)
+    fn attached_principal(&self) -> Option<&Principal> {
+        self.attach.as_deref().map(CompositeStore::principal)
     }
 
     /// Checks attach consent and decodes arguments before admitting work to
@@ -201,6 +194,9 @@ impl ToolHost for HeadlessHost {
         } = call;
         let attached = self.attach.is_some();
         if let Some(store) = &self.attach {
+            if &principal != store.principal() {
+                return Ok(ToolResult::error(&unknown_document(), &self.versions));
+            }
             if !self.catalog().iter().any(|spec| spec.name == tool) {
                 return Err(unknown_tool(&tool));
             }
@@ -212,12 +208,6 @@ impl ToolHost for HeadlessHost {
                     "Tool arguments exceed the attach request limit",
                 );
                 return Ok(ToolResult::error(&error, &self.versions));
-            }
-            if !matches!(tool.as_str(), "info" | "schema") {
-                let document = !matches!(tool.as_str(), "convert" | "export_input");
-                if let Err(error) = store.check_call(&principal, document) {
-                    return Ok(ToolResult::error(&error, &self.versions));
-                }
             }
         }
         let op = match catalog::decode(
@@ -231,6 +221,14 @@ impl ToolHost for HeadlessHost {
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        if let Some(store) = &self.attach
+            && !matches!(op, Op::Info | Op::Schema(_))
+        {
+            let document = !matches!(op, Op::Convert(_) | Op::ExportInput(_) | Op::Calculate(_));
+            if let Err(error) = store.check_call(document) {
+                return Ok(ToolResult::error(&error, &self.versions));
+            }
+        }
         let who = principal.clone();
         let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
@@ -239,7 +237,7 @@ impl ToolHost for HeadlessHost {
         let grants = Arc::clone(&self.grants);
         let naming = self.naming.clone();
         let calculations = self.calculations.clone();
-        let deadline = if matches!(op, Op::Calculate { .. }) {
+        let deadline = if matches!(op, Op::Calculate(_)) {
             budgets.calc_deadline
         } else {
             budgets.op_deadline

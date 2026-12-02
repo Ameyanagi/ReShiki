@@ -6,7 +6,6 @@ fn the_policy_matrix() {
         (Access::Read, None, false),
         (Access::Edit, None, false),
         (Access::Read, Some(Access::Read), true),
-        (Access::Edit, Some(Access::Read), false),
         (Access::Read, Some(Access::Edit), true),
         (Access::Edit, Some(Access::Edit), true),
     ] {
@@ -20,6 +19,13 @@ fn the_policy_matrix() {
             "{required:?} with {granted:?}"
         );
     }
+    assert_eq!(
+        check(Access::Edit, Some(Access::Read)),
+        Err(OpError::new(
+            ErrorKind::Rejected,
+            "This drawing is shared read-only"
+        )),
+    );
 }
 
 #[test]

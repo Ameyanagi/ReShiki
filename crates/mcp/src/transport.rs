@@ -42,8 +42,6 @@ pub(crate) struct Stdio {
     /// it has, `notifications/initialized` is dropped: rmcp ends the
     /// connection on a notification before its lifecycle starts.
     pub(crate) initialize_delivered: bool,
-    /// Attach consent gates MCP bootstrap requests rmcp may handle itself.
-    pub(crate) attach_ready: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// The error reply to an admitted request rmcp never sees, held until
     /// the outbound queue has room. rmcp drops [`Transport::receive`]
     /// whenever another event wins its select, so the reply must outlive
@@ -136,22 +134,6 @@ impl Transport<RoleServer> for Stdio {
             match inbound {
                 Inbound::Request { key, line } => match parse(&line) {
                     Ok(JsonRpcMessage::Request(request)) => {
-                        if matches!(
-                            request.request,
-                            ClientRequest::PingRequest(_) | ClientRequest::DiscoverRequest(_)
-                        ) && self.attach_ready.as_ref().is_some_and(|ready| !ready())
-                        {
-                            let line = error_line(
-                                Some(&key),
-                                INVALID_REQUEST,
-                                "Access has not been granted in ReShiki",
-                            );
-                            self.pending = Some(Outbound {
-                                key: Some(key),
-                                line,
-                            });
-                            continue;
-                        }
                         if matches!(request.request, ClientRequest::InitializeRequest(_)) {
                             self.initialize_delivered = true;
                         }

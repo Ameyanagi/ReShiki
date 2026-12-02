@@ -27,9 +27,9 @@ pub trait ToolHost: Send + Sync + 'static {
     /// The tools, in a fixed order.
     fn catalog(&self) -> &'static [ToolSpec];
 
-    /// Whether the attached connection has consent. Headless hosts return
-    /// None and serve the usual MCP lifecycle.
-    fn attach_ready(&self, _who: &Principal) -> Option<bool> {
+    /// The identity minted by an attached host for its one connection.
+    /// Headless hosts use the principal supplied by the transport.
+    fn attached_principal(&self) -> Option<&Principal> {
         None
     }
 

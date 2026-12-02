@@ -14,7 +14,10 @@ use crate::{
     transaction,
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const FIRST: TabKey = TabKey { id: 10, epoch: 2 };
 const SECOND: TabKey = TabKey { id: 11, epoch: 7 };
@@ -24,6 +27,7 @@ struct Tabs {
     doc: Arc<Document>,
     ids: Vec<u64>,
     bond: Option<(u64, u64)>,
+    revoke_on_snapshot: Mutex<Option<Weak<CompositeStore>>>,
     commits: AtomicUsize,
     receipt: Mutex<Option<(IdempotencyKey, Arc<ToolResult>)>>,
 }
@@ -34,6 +38,7 @@ impl Tabs {
             doc: Arc::new(doc),
             ids: vec![],
             bond: None,
+            revoke_on_snapshot: Mutex::new(None),
             commits: AtomicUsize::new(0),
             receipt: Mutex::new(None),
         }
@@ -72,6 +77,12 @@ impl LiveTabs for Tabs {
             }
             _ => self.doc.clone(),
         };
+        if let Some(store) = self.revoke_on_snapshot.lock().unwrap().take() {
+            assert_eq!(
+                store.upgrade().unwrap().revoke_tab(grant.tab).unwrap(),
+                *grant
+            );
+        }
         Ok(Selected {
             snapshot: Snapshot {
                 handle: grant.handle.clone(),
@@ -127,9 +138,9 @@ fn chain() -> Document {
     doc
 }
 
-fn setup(name: &str, tabs: Arc<Tabs>) -> (Principal, Arc<CompositeStore>, HeadlessHost) {
-    let who = Principal::new(name);
-    let store = Arc::new(CompositeStore::new(who.clone(), tabs));
+fn setup(tabs: Arc<Tabs>) -> (Principal, Arc<CompositeStore>, HeadlessHost) {
+    let store = Arc::new(CompositeStore::new(tabs));
+    let who = store.principal().clone();
     let host = HeadlessHost::attached("1.2.3", store.clone());
     (who, store, host)
 }
@@ -181,9 +192,9 @@ async fn allow(
         &invoke(host, who, "document_list", json!({})).await,
         ErrorKind::Rejected,
     );
-    assert_eq!(store.consent(who), Consent::Pending);
+    assert_eq!(store.consent(), Consent::Pending);
     store.allow(tabs, access);
-    assert_eq!(host.attach_ready(who), Some(true));
+    assert_eq!(host.attached_principal(), Some(who));
 }
 
 fn handle(entry: &Value) -> DocHandle {
@@ -194,10 +205,10 @@ const XYZ: &str = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
 
 #[tokio::test]
 async fn catalogs_and_dispatch_are_distinct_and_consent_is_explicit() {
-    let (who, store, host) = setup("attached", Arc::new(Tabs::new(chain())));
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
     let stdio = HeadlessHost::new("1.2.3", Budgets::default());
-    assert_eq!(stdio.attach_ready(&who), None);
-    assert_eq!(host.attach_ready(&who), Some(false));
+    assert_eq!(stdio.attached_principal(), None);
+    assert_eq!(host.attached_principal(), Some(&who));
     let names = |host: &HeadlessHost| {
         host.catalog()
             .iter()
@@ -249,47 +260,58 @@ async fn catalogs_and_dispatch_are_distinct_and_consent_is_explicit() {
     let info = ok(invoke(&host, &who, "info", json!({})).await);
     assert_eq!(info["budgets"]["max_request_bytes"], 4 * 1024 * 1024);
     assert_eq!(info["budgets"]["max_retained_bytes"], 8 * 1024 * 1024);
+    for budget in ["max_connection_tickets", "max_app_tickets"] {
+        assert!(info["budgets"].get(budget).is_none(), "{budget}");
+    }
     assert!(info.get("files").is_none());
     assert!(info.get("grants").is_none());
     ok(invoke(&host, &who, "schema", json!({"name": "sketch"})).await);
-    for tool in ["convert", "export_input"] {
-        error(
-            &invoke(&host, &who, tool, json!({})).await,
-            ErrorKind::Rejected,
-        );
-        assert_eq!(store.consent(&who), Consent::Unrequested);
+    for (tool, args) in [
+        (
+            "convert",
+            json!({"input": {"format": "smiles", "text": "CC"}, "to": "smiles"}),
+        ),
+        (
+            "export_input",
+            json!({"xyz": XYZ, "program": "gaussian", "job": "single_point"}),
+        ),
+    ] {
+        error(&invoke(&host, &who, tool, args).await, ErrorKind::Rejected);
+        assert_eq!(store.consent(), Consent::Unrequested);
     }
     store.allow(&[FIRST], Access::Edit);
-    assert_eq!(store.consent(&who), Consent::Unrequested);
+    assert_eq!(store.consent(), Consent::Unrequested);
+    error(
+        &invoke(&host, &who, "document_list", json!({"unexpected": true})).await,
+        ErrorKind::InvalidArguments,
+    );
+    assert_eq!(store.consent(), Consent::Unrequested);
     error(
         &invoke(&host, &who, "document_list", json!({})).await,
         ErrorKind::Rejected,
     );
-    assert_eq!(store.consent(&who), Consent::Pending);
-    for spec in host
-        .catalog()
-        .iter()
-        .filter(|spec| !matches!(spec.name, "info" | "schema"))
-    {
-        error(
-            &invoke(&host, &who, spec.name, json!({})).await,
-            ErrorKind::Rejected,
-        );
-    }
+    assert_eq!(store.consent(), Consent::Pending);
+    error(
+        &invoke(&host, &who, "document_new", json!({})).await,
+        ErrorKind::Rejected,
+    );
     store.deny();
     store.allow(&[FIRST], Access::Edit);
     error(
         &invoke(&host, &who, "document_list", json!({})).await,
         ErrorKind::Rejected,
     );
-    assert_eq!(store.consent(&who), Consent::Denied);
+    assert_eq!(store.consent(), Consent::Denied);
 }
 
 #[tokio::test]
 async fn list_and_revoke_are_scoped_to_the_connection_and_exact_tab_epoch() {
     let tabs = Arc::new(Tabs::new(chain()));
-    let (who, store, host) = setup("first connection", tabs.clone());
-    let (other, other_store, other_host) = setup("second connection", tabs);
+    let (who, store, host) = setup(tabs.clone());
+    let (other, other_store, other_host) = setup(tabs);
+    assert_ne!(who, other);
+    assert_ne!(who, Principal::local());
+    assert_ne!(other, Principal::local());
     allow(&host, &who, &store, &[FIRST, SECOND], Access::Read).await;
     allow(&other_host, &other, &other_store, &[FIRST], Access::Edit).await;
     let scratch = ok(invoke(&host, &who, "document_new", json!({})).await)["document"].clone();
@@ -314,6 +336,12 @@ async fn list_and_revoke_are_scoped_to_the_connection_and_exact_tab_epoch() {
     let other_first = handle(&list(&other_host, &other).await[0]);
     assert_ne!(first, other_first);
     assert!(store.snapshot(&other_read, &first).is_err());
+    assert!(store.list(&other_read).is_err());
+    assert!(
+        store
+            .create(&Req::detached(other.clone(), Access::Edit), chain())
+            .is_err()
+    );
     assert!(other_store.snapshot(&other_read, &first).is_err());
     assert!(
         other_store
@@ -321,8 +349,10 @@ async fn list_and_revoke_are_scoped_to_the_connection_and_exact_tab_epoch() {
             .is_err()
     );
     assert!(store.revoke_tab(RESET).is_none());
-    let revoked = store.revoke_tab(FIRST).unwrap();
+    let revoked = store.drop_tab(RESET.id).unwrap();
+    assert_eq!(revoked.tab, FIRST);
     assert_eq!(revoked.handle, first);
+    assert!(store.drop_tab(FIRST.id).is_none());
     assert_eq!(revoked.connection, who);
     assert_eq!(
         store.check_grant(&read, &revoked).unwrap_err().kind,
@@ -337,7 +367,7 @@ async fn list_and_revoke_are_scoped_to_the_connection_and_exact_tab_epoch() {
 
     assert_eq!(store.revoke_connection()[0].handle, second);
     assert!(store.revoke_connection().is_empty());
-    assert_eq!(store.consent(&who), Consent::Disconnected);
+    assert_eq!(store.consent(), Consent::Disconnected);
     assert!(store.snapshot(&read, &second).is_err());
     assert!(store.snapshot(&read, &handle(&docs[2])).is_err());
     assert!(store.list(&read).is_err());
@@ -383,7 +413,7 @@ impl Calculations for Hooks {
     }
 }
 
-fn reads(handle: &DocHandle) -> [(&'static str, Value); 8] {
+fn reads(handle: &DocHandle) -> [(&'static str, Value); 7] {
     [
         ("selection", json!({"handle": handle})),
         ("inspect", json!({"document": handle})),
@@ -392,10 +422,6 @@ fn reads(handle: &DocHandle) -> [(&'static str, Value); 8] {
         ("render", json!({"document": handle, "format": "svg"})),
         ("name", json!({"document": handle})),
         ("export", json!({"document": handle, "format": "smiles"})),
-        (
-            "calculate",
-            json!({"document": handle, "xyz": XYZ, "task": "energy"}),
-        ),
     ]
 }
 
@@ -433,11 +459,8 @@ fn edits(document: &DocHandle, source: &DocHandle) -> [(&'static str, Value); 5]
 async fn document_tools_enforce_read_and_edit_access() {
     let tabs = Arc::new(Tabs::new(chain()));
     for access in [Access::Read, Access::Edit] {
-        let (who, store, host) = setup("attached", tabs.clone());
-        let host = host
-            .with_naming(Arc::new(Hooks))
-            .with_calculations(Arc::new(Hooks));
-        assert_eq!(host.catalog().last().unwrap().name, "calculate");
+        let (who, store, host) = setup(tabs.clone());
+        let host = host.with_naming(Arc::new(Hooks));
         allow(&host, &who, &store, &[FIRST], access).await;
         let shared = handle(&list(&host, &who).await[0]);
         let foreign = DocHandle::new("tab_unknown").unwrap();
@@ -448,40 +471,31 @@ async fn document_tools_enforce_read_and_edit_access() {
             );
         }
         for (tool, args) in reads(&shared) {
-            let result = invoke(&host, &who, tool, args).await;
-            if tool == "calculate" {
-                error(&result, ErrorKind::Failed);
-                assert_eq!(
-                    result.value["error"]["message"],
-                    "calculation reached its worker hook"
-                );
-            } else {
-                ok(result);
-            }
+            ok(invoke(&host, &who, tool, args).await);
         }
-        let mut args = reads(&shared).last().unwrap().1.clone();
-        args.as_object_mut().unwrap().remove("document");
-        error(
-            &invoke(&host, &who, "calculate", args).await,
-            ErrorKind::InvalidArguments,
-        );
 
         let scratch = store
             .create(&Req::detached(who.clone(), Access::Edit), chain())
             .unwrap()
             .handle;
-        for (tool, args) in edits(&foreign, &scratch) {
-            error(
-                &invoke(&host, &who, tool, args).await,
-                ErrorKind::UnknownDocument,
-            );
+        for unknown in [foreign, DocHandle::new("garbage").unwrap()] {
+            for (tool, args) in edits(&unknown, &scratch) {
+                error(
+                    &invoke(&host, &who, tool, args).await,
+                    ErrorKind::UnknownDocument,
+                );
+            }
         }
         for (tool, args) in edits(&shared, &scratch) {
             let result = invoke(&host, &who, tool, args).await;
             if access == Access::Edit {
                 assert_eq!(ok(result)["revision"], "4");
             } else {
-                error(&result, ErrorKind::UnknownDocument);
+                error(&result, ErrorKind::Rejected);
+                assert_eq!(
+                    result.value["error"]["message"],
+                    "This drawing is shared read-only"
+                );
             }
         }
 
@@ -509,7 +523,7 @@ async fn document_tools_enforce_read_and_edit_access() {
 
 #[tokio::test]
 async fn live_writes_require_a_base_and_nonempty_key_but_scratch_history_still_works() {
-    let (who, store, host) = setup("attached", Arc::new(Tabs::new(chain())));
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
     allow(&host, &who, &store, &[FIRST], Access::Edit).await;
     let shared = handle(&list(&host, &who).await[0]);
     let scratch = store
@@ -559,7 +573,7 @@ async fn live_writes_require_a_base_and_nonempty_key_but_scratch_history_still_w
 
 #[tokio::test]
 async fn import_and_compose_create_scratch_drawings_and_convert_needs_no_tab() {
-    let (who, store, host) = setup("attached", Arc::new(Tabs::new(chain())));
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
     allow(&host, &who, &store, &[FIRST], Access::Read).await;
     let shared = handle(&list(&host, &who).await[0]);
     let proposal = json!({"reactions": [], "molecules": [{
@@ -610,7 +624,7 @@ async fn import_and_compose_create_scratch_drawings_and_convert_needs_no_tab() {
 
 #[tokio::test]
 async fn apply_replay_requires_the_live_source_grant() {
-    let (who, store, host) = setup("attached", Arc::new(Tabs::new(chain())));
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
     allow(&host, &who, &store, &[FIRST, SECOND], Access::Edit).await;
     let docs = list(&host, &who).await;
     let target = handle(&docs[1]);
@@ -647,7 +661,7 @@ async fn selection_includes_abbreviation_members_and_the_selected_bond() {
         bond: Some((1, 2)),
         ..Tabs::new(doc)
     });
-    let (who, store, host) = setup("attached", tabs);
+    let (who, store, host) = setup(tabs);
     allow(&host, &who, &store, &[FIRST], Access::Read).await;
     let id = handle(&list(&host, &who).await[0]);
     let selection = ok(invoke(&host, &who, "selection", json!({"handle": id})).await);
@@ -675,13 +689,13 @@ async fn attach_caps_requests_snapshots_and_commit_candidates() {
             atom
         }));
     let tabs = Arc::new(Tabs::new(doc));
-    let (who, store, host) = setup("attached", tabs.clone());
+    let (who, store, host) = setup(tabs.clone());
     let oversize = json!({"text": "x".repeat(Budgets::attach().max_request_bytes)});
     error(
         &invoke(&host, &who, "import", oversize).await,
         ErrorKind::Budget,
     );
-    assert_eq!(store.consent(&who), Consent::Unrequested);
+    assert_eq!(store.consent(), Consent::Unrequested);
     allow(&host, &who, &store, &[FIRST], Access::Edit).await;
     let id = handle(&list(&host, &who).await[0]);
     let result = invoke(&host, &who, "inspect", json!({"document": id})).await;
@@ -729,4 +743,70 @@ async fn attach_caps_requests_snapshots_and_commit_candidates() {
     );
     assert_eq!(result.unwrap_err().kind, ErrorKind::Budget);
     assert_eq!(tabs.commits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn attach_calculate_uses_only_xyz_and_does_not_request_consent() {
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
+    let host = host.with_calculations(Arc::new(Hooks));
+    let spec = host.catalog().last().unwrap();
+    assert_eq!(spec.name, "calculate");
+
+    let args = json!({"xyz": XYZ, "task": "energy"});
+    error(
+        &invoke(&host, &who, "calculate", args.clone()).await,
+        ErrorKind::Rejected,
+    );
+    assert_eq!(store.consent(), Consent::Unrequested);
+    allow(&host, &who, &store, &[FIRST], Access::Read).await;
+    let mut with_document = args.clone();
+    with_document["document"] = json!(handle(&list(&host, &who).await[0]));
+    error(
+        &invoke(&host, &who, "calculate", with_document).await,
+        ErrorKind::InvalidArguments,
+    );
+    assert!(
+        (spec.input_schema)()["properties"]
+            .get("document")
+            .is_none()
+    );
+
+    store.revoke_tab(FIRST).unwrap();
+    assert!(list(&host, &who).await.is_empty());
+    let result = invoke(&host, &who, "calculate", args).await;
+    error(&result, ErrorKind::Failed);
+    assert_eq!(
+        result.value["error"]["message"],
+        "calculation reached its worker hook"
+    );
+}
+
+#[tokio::test]
+async fn reads_discard_a_snapshot_revoked_before_the_backend_returns() {
+    for (tool, field) in [("inspect", "document"), ("selection", "handle")] {
+        let tabs = Arc::new(Tabs::new(chain()));
+        let (who, store, host) = setup(tabs.clone());
+        allow(&host, &who, &store, &[FIRST], Access::Read).await;
+        let shared = handle(&list(&host, &who).await[0]);
+        *tabs.revoke_on_snapshot.lock().unwrap() = Some(Arc::downgrade(&store));
+        error(
+            &invoke(&host, &who, tool, json!({field: shared})).await,
+            ErrorKind::UnknownDocument,
+        );
+        assert!(list(&host, &who).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn attach_name_without_a_hook_does_not_take_a_snapshot() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST], Access::Read).await;
+    let shared = handle(&list(&host, &who).await[0]);
+    *tabs.revoke_on_snapshot.lock().unwrap() = Some(Arc::downgrade(&store));
+    error(
+        &invoke(&host, &who, "name", json!({"document": shared})).await,
+        ErrorKind::Unsupported,
+    );
+    assert_eq!(list(&host, &who).await.len(), 1);
 }

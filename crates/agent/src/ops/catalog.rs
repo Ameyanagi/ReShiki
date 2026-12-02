@@ -20,7 +20,6 @@ use super::{
     render::{self, Render},
     schema::{self, Schema},
     selection::{self, Selection},
-    wire::DocHandle,
 };
 use crate::tool_spec::ToolSpec;
 use serde::de::DeserializeOwned;
@@ -75,7 +74,7 @@ const ATTACH_SPECS: &[ToolSpec] = &[
     naming::NAME,
     schema::SCHEMA,
     export_input::EXPORT_INPUT,
-    calculate::ATTACH_CALCULATE,
+    calculate::CALCULATE,
 ];
 
 pub(super) fn specs(attached: bool, calculations: bool) -> &'static [ToolSpec] {
@@ -384,10 +383,7 @@ pub(crate) enum Op {
     Schema(Schema),
     ExportInput(ExportInput),
     ReadOutput(ReadOutput),
-    Calculate {
-        args: CalcRequest,
-        document: Option<DocHandle>,
-    },
+    Calculate(CalcRequest),
 }
 
 /// Decodes `args` for `tool`, with every input budget check, before any work
@@ -427,8 +423,7 @@ pub(crate) fn decode(
         "schema" => schema::decode(args).map(Op::Schema),
         "export_input" => export_input::decode(args, budgets).map(Op::ExportInput),
         "read_output" => read_output::decode(args, budgets).map(Op::ReadOutput),
-        "calculate" => calculate::decode_for_host(args, budgets, attached)
-            .map(|(args, document)| Op::Calculate { args, document }),
+        "calculate" => calculate::decode(args, budgets).map(Op::Calculate),
         _ => return None,
     })
 }

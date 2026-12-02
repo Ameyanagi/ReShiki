@@ -38,7 +38,6 @@ fn blocked() -> (
         log: Log::silent(),
         max_line: usize::MAX,
         initialize_delivered: false,
-        attach_ready: None,
         pending: None,
     };
     (stdio, requests, written, tracker)

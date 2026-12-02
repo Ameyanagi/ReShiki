@@ -217,8 +217,9 @@ impl fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
-/// Serves `host`'s tools as `principal` on one connection until its input
-/// ends or its output fails. `make_writer` runs on the writer thread, as in
+/// Serves `host`'s tools on one connection until its input ends or its
+/// output fails. Attached hosts supply their own principal. Other hosts use
+/// `principal`. `make_writer` runs on the writer thread, as in
 /// [`framing::start`].
 ///
 /// The catalog is checked before anything is read; an invalid one is
@@ -245,7 +246,9 @@ where
     F: FnOnce() -> W + Send + 'static,
     W: Write,
 {
-    let attached = host.attach_ready(&principal).is_some();
+    let attachment = host.attached_principal();
+    let attached = attachment.is_some();
+    let principal = attachment.cloned().unwrap_or(principal);
     let limits = if attached {
         let attach = Limits::from_budgets(&Budgets::attach());
         Limits {
@@ -279,11 +282,6 @@ where
         status,
         writer,
     } = framing::start(reader, make_writer, limits, log.clone(), Some(on_cancel));
-    let attach_ready = attached.then(|| {
-        let host = Arc::clone(&host);
-        let principal = principal.clone();
-        Arc::new(move || host.attach_ready(&principal) == Some(true)) as Arc<_>
-    });
     let transport = Stdio {
         inbound,
         outbound,
@@ -292,7 +290,6 @@ where
         log: log.clone(),
         max_line: limits.max_result_bytes.saturating_add(ENVELOPE_BYTES),
         initialize_delivered: false,
-        attach_ready,
         pending: None,
     };
     // One deadline for starting and serving alike: rmcp's bootstrap awaits
@@ -435,7 +432,7 @@ impl<H: ToolHost> ServerHandler for Server<H> {
                 .with_description(NOTICE)
                 .with_website_url(GUIDE_URL),
         )
-        .with_instructions(if self.host.attach_ready(&self.principal).is_some() {
+        .with_instructions(if self.host.attached_principal().is_some() {
             attach_instructions()
         } else {
             instructions(&self.identity.grants)

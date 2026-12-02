@@ -155,17 +155,10 @@ pub(crate) fn info(
     if attached {
         let mut limits = budgets_json(budgets);
         if let Some(fields) = limits.as_object_mut() {
-            fields.extend([
-                (
-                    "max_retained_bytes".into(),
-                    json!(Budgets::ATTACH_RETAINED_BYTES),
-                ),
-                (
-                    "max_connection_tickets".into(),
-                    json!(Budgets::ATTACH_CONNECTION_TICKETS),
-                ),
-                ("max_app_tickets".into(), json!(Budgets::ATTACH_APP_TICKETS)),
-            ]);
+            fields.insert(
+                "max_retained_bytes".into(),
+                json!(Budgets::ATTACH_RETAINED_BYTES),
+            );
         }
         return ok(
             [
