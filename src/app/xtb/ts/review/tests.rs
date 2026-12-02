@@ -1373,6 +1373,7 @@ fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
     assert!(app.xtb_running(), "{}", app.status);
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 const CLAISEN_SHIFT: &str = "forms C1–C6 · breaks O3–C4";
 
 /// The [1,3] map an older mapper could give the Claisen: the allyl C4,
@@ -2268,4 +2269,112 @@ fn a_direct_run_of_a_fully_pinned_map_is_not_remembered_as_reviewed() {
         !app.xtb_map_reviewed(&doc, arrow, false),
         "the sheet was never shown, so the map was never reviewed"
     );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_silent_rerun_found_by_the_mapper_keeps_its_map_among_the_most_recent() {
+    let (doc, arrow) = drawn_claisen();
+    let mut app = app(doc, arrow);
+    let rerun_starts = |app: &mut App| {
+        let _ = app.update(Message::Undo);
+        assert!(app.tab.doc.reactions.is_empty());
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+        finish_mapping(app);
+        let direct = !app.ts_review_open() && app.xtb_running();
+        let _ = app.update(Message::Xtb(XtbAction::Cancel));
+        direct
+    };
+    open(&mut app, Mode::TransitionState);
+    finish_mapping(&mut app);
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let scope = (app.tab.file_epoch, arrow);
+    let other = |i: u64| -> MapKey { (vec![(i, i)], vec![], [String::new(), String::new()]) };
+    for i in 0..63 {
+        app.tab
+            .xtb
+            .ts_card
+            .accept_reviewed_map(scope, other(i), false);
+    }
+    assert!(rerun_starts(&mut app));
+    app.tab
+        .xtb
+        .ts_card
+        .accept_reviewed_map(scope, other(63), false);
+    assert!(
+        rerun_starts(&mut app),
+        "the silent rerun counts as recent use"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn an_energy_only_run_remembers_the_map_a_rerun_rebuilds() {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let mut app = app(doc, arrow);
+    let calculate = |app: &mut App| {
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    };
+    calculate(&mut app);
+    // C1 onto the other product carbon: still no bond change.
+    click(&mut app, Action::Pin(left[&1])).await;
+    click(&mut app, Action::Pin(right[&2])).await;
+    assert_eq!(sheet(&app).pins.pairs, [(left[&1], right[&2])]);
+    assert_eq!(sheet(&app).run_label(), "Run energy only");
+    let _ = app.update(send(Action::Accept));
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    calculate(&mut app);
+    assert!(!app.ts_review_open(), "the drawn map was run as energy");
+    assert!(app.tab.xtb.energy_state.in_progress());
+}
+
+/// Energy results attach to the saved reaction, so an energy-only run of an
+/// arrow-only drawing saves its inferred roles, as every energy run does.
+/// It writes nothing else: no map numbers, no pins, no other edits.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn energy_only_on_an_arrow_only_drawing_saves_just_the_inferred_roles() {
+    use crate::app::xtb::ts::card::tests::molecule;
+    let mut doc = Document::default();
+    for _ in 0..2 {
+        molecule(&mut doc, &[("C", 0), ("C", 0)], &[(0, 0, 0)]);
+    }
+    doc.bonds.clear();
+    let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+    doc.add_bond(ids[0], ids[1], 2, "plain");
+    doc.add_bond(ids[2], ids[3], 2, "plain");
+    for (index, &id) in ids.iter().enumerate() {
+        let x = if index < 2 { 0. } else { 300. } + 28. * (index % 2) as f32;
+        doc.atom_mut(id).unwrap().position = Point::new(x, 0.);
+    }
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(100., 0.),
+        Point::new(200., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let before = doc.clone();
+    let mut app = app(doc, arrow);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    finish_mapping(&mut app);
+    assert_eq!(sheet(&app).run_label(), "Run energy only");
+    let _ = app.update(send(Action::Accept));
+    assert!(app.tab.xtb.energy_state.in_progress());
+    assert_eq!(
+        app.tab.doc.reactions.len(),
+        1,
+        "the roles results attach to"
+    );
+    assert_eq!(app.tab.doc.atoms, before.atoms, "no map numbers or pins");
+    assert_eq!(app.tab.history.undo_frames().len(), 1);
+    let _ = app.update(Message::Xtb(XtbAction::Cancel));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
 }

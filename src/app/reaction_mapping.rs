@@ -78,7 +78,7 @@ impl Preview {
         preview
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn document(&self) -> Option<&Document> {
         self.document.as_ref()
     }

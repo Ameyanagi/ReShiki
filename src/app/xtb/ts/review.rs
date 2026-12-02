@@ -438,7 +438,9 @@ impl Dialog {
         }
     }
 
-    /// Runs only the energy batch and leaves the drawing's map alone.
+    /// Runs only the energy batch and leaves the drawing's map alone. Like
+    /// every energy run, it saves inferred reactant and product roles,
+    /// because the results attach to the saved reaction.
     fn energy_alone(&self) -> bool {
         self.energy_only() || (self.mode == Mode::Energy && self.energy_accepted)
     }
@@ -1299,6 +1301,9 @@ impl App {
                             key.as_ref()
                                 .is_some_and(|key| card.reviewed_map(scope, key, energy))
                         });
+                        // A remembered automatic map counts as reviewed, so its
+                        // silent rerun refreshes its place among the recent.
+                        dialog.reviewed = dialog.accepted;
                         if dialog.energy_fallback && dialog.mode == Mode::Energy {
                             Mapping::Drawing
                         } else {
@@ -1423,12 +1428,19 @@ impl App {
         let energy_only = dialog.energy_only();
         let energy_alone = dialog.energy_alone();
         let proposal = dialog.mapping.proposal().filter(|_| !energy_alone);
-        // The map this run used, remembered (or refreshed) even though
-        // energy alone does not write it to the drawing.
+        // The map a rerun will rebuild, remembered (or refreshed). A barrier
+        // run writes the map it used. Energy alone writes none, so a rerun
+        // finds the map the sheet opened with: the drawing's, or the
+        // automatic one.
         let key = (dialog.mode == Mode::TransitionState || energy_alone)
             .then(|| {
-                let source = dialog.detached(&self.tab.doc).ok()?;
-                let doc = match dialog.mapping.proposal() {
+                let (source, mapping) = if energy_alone {
+                    let opened = dialog.pins.original.as_ref().unwrap_or(&dialog.mapping);
+                    (with_roles(&self.tab.doc, arrow).ok()?, opened)
+                } else {
+                    (dialog.detached(&self.tab.doc).ok()?, &dialog.mapping)
+                };
+                let doc = match mapping.proposal() {
                     Some(proposal) => proposal.apply(&source, true).ok()?,
                     None => source.into_owned(),
                 };
