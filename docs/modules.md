@@ -264,6 +264,9 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
+- `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
+- `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
+- `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
 - `src/app/xtb/ts/review.rs`: Review reaction participants, atom correspondence and electronic state before xTB.

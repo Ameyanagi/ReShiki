@@ -26,6 +26,7 @@ pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod job;
+pub(in crate::app) mod orbital_diagram;
 pub(in crate::app) mod profile;
 mod refine;
 pub(in crate::app) mod review;
@@ -43,6 +44,7 @@ pub(crate) enum Action {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Walsh(walsh::Action),
     Card(card::Action),
+    OrbitalDiagram(orbital_diagram::Action),
     Scheme(scheme::Action),
     PlaceEnergyProfile(Option<u64>),
     EditEnergyProfile(u64, profile::Edit),
@@ -629,6 +631,7 @@ impl App {
         match action {
             Action::Scheme(action) => self.xtb_scheme_action(action),
             Action::Card(action) => self.xtb_ts_card_action(action),
+            Action::OrbitalDiagram(action) => self.xtb_orbital_diagram_action(action),
             Action::PlaceEnergyProfile(arrow) => {
                 self.xtb_place_energy_profile(arrow);
                 Task::none()

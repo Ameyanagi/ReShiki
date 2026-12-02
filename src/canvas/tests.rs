@@ -1244,6 +1244,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         result_label: None,
         bond_changes: vec![],
         outdated_models: vec![],
+        outdated_figures: vec![],
         element: "C",
         atom_label: None,
         joining: None,
