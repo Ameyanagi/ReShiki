@@ -412,7 +412,7 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) stale: bool,
     pub(super) presentation: Option<view::Presentation>,
     pub(super) endpoint_energy: Option<f64>,
-    pub(super) batch: Option<EndpointResult<'a>>,
+    pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
 }

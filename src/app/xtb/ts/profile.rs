@@ -397,7 +397,7 @@ impl App {
         &self,
         doc: &Document,
         reaction: &Reaction,
-        EndpointResult { totals, frames }: EndpointResult<'_>,
+        EndpointResult { totals, frames }: EndpointResult,
     ) -> EnergyProfile {
         let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
         let mut states = vec![
@@ -405,6 +405,7 @@ impl App {
             state(Kind::Product, product, totals.energy),
         ];
         for (state, frames) in states.iter_mut().zip(frames) {
+            let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
             state.geometry = super::thumbnails::profile_side(&frames);
         }
         self.make_energy_profile(doc, reaction, totals.method.label().into(), states, vec![])

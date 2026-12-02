@@ -19,6 +19,7 @@ const TEMPERATURE_K: f64 = 298.15;
 /// weight the final sum and never make a multi-molecule calculation input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app::xtb) struct Species {
+    /// Empty for neutral H₂ supplied by the arrow conditions.
     pub atoms: Vec<u64>,
     pub coefficient: u32,
     pub product: bool,
@@ -69,17 +70,19 @@ struct Summary {
 /// calculations of the same species. Attachment IDs alone are not unique to
 /// results, and a frame can have several calculations with different values.
 struct Input {
-    attachment: u64,
+    attachment: Option<u64>,
     result: Arc<CalcResult>,
     previous: Vec<Weak<CalcResult>>,
+    calculation_frame: Option<Arc<Frame>>,
 }
 
 impl Input {
     fn from_view(view: &science::ResultView<'_>) -> Self {
         Self {
-            attachment: view.stored.attachment,
+            attachment: Some(view.stored.attachment),
             result: Arc::clone(&view.stored.result),
             previous: Vec::new(),
+            calculation_frame: None,
         }
     }
 
@@ -90,6 +93,12 @@ impl Input {
                 .iter()
                 .any(|previous| xtb::is(previous, result))
     }
+
+    fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
+        self.calculation_frame
+            .as_ref()
+            .or_else(|| doc.science.frame(&self.result.frame))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -99,9 +108,9 @@ pub(super) struct Totals {
     pub gibbs: Option<f64>,
 }
 
-pub(super) struct EndpointResult<'a> {
+pub(super) struct EndpointResult {
     pub(super) totals: Totals,
-    pub(super) frames: [Vec<&'a Frame>; 2],
+    pub(super) frames: [Vec<Arc<Frame>>; 2],
 }
 
 impl Totals {
@@ -172,13 +181,16 @@ fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
         .iter()
         .map(|species| science::baseline(doc, &species.atoms))
         .collect();
+    let conditions = added_hydrogen_note(species)
+        .map(|_| reshiki::reactions::condition_text(doc, reaction).collect::<Vec<_>>());
     Some(
         serde_json::json!([
             reaction.reactants,
             reaction.products,
             atoms?,
             bonds,
-            chemistry
+            chemistry,
+            conditions
         ])
         .to_string(),
     )
@@ -190,12 +202,37 @@ fn valid_species(doc: &Document, species: &[Species]) -> bool {
         && species.iter().all(|s| {
             s.coefficient > 0
                 && s.multiplicity > 0
-                && s.atoms.first().is_some_and(|&atom| {
-                    let molecule = reshiki::molecule_names::component(doc, atom);
-                    molecule.len() == s.atoms.len()
-                        && molecule.iter().all(|id| s.atoms.contains(id))
-                })
+                && s.atoms.first().map_or_else(
+                    || !s.product && s.charge == 0 && s.multiplicity == 1,
+                    |&atom| {
+                        let molecule = reshiki::molecule_names::component(doc, atom);
+                        molecule.len() == s.atoms.len()
+                            && molecule.iter().all(|id| s.atoms.contains(id))
+                    },
+                )
         })
+}
+
+fn added_hydrogen_note(species: &[Species]) -> Option<String> {
+    use super::scheme::plan::{HYDROGEN, addition_note};
+    let hydrogen = species.iter().find(|species| species.atoms.is_empty())?;
+    Some(addition_note(HYDROGEN, hydrogen.coefficient))
+}
+
+fn hydrogen_launch() -> science::Launch {
+    science::Launch {
+        frame: Arc::new(Frame {
+            numbers: vec![1, 1],
+            positions_angstrom: vec![[0., 0., 0.], [0.7767, 0., 0.]],
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        }),
+        atoms: vec![None, None],
+        baseline: String::new(),
+    }
 }
 
 /// axtb's automatic rotational symmetry number for its detected point group.
@@ -469,12 +506,16 @@ fn current_totals<'a>(
     let science = &doc.science;
     if inputs.clone().count() != species.len()
         || !inputs.clone().all(|input| {
-            science.results.iter().any(|stored| {
-                stored.attachment == input.attachment && input.matches(&stored.result)
-            }) && science.frame(&input.result.frame).is_some()
-                && science
-                    .attachment(input.attachment)
-                    .is_some_and(|attachment| attachment.freshness(doc) == Freshness::Current)
+            input.frame(doc).is_some()
+                && input.attachment.is_none_or(|id| {
+                    science
+                        .results
+                        .iter()
+                        .any(|stored| stored.attachment == id && input.matches(&stored.result))
+                        && science.attachment(id).is_some_and(|attachment| {
+                            attachment.freshness(doc) == Freshness::Current
+                        })
+                })
         })
     {
         return None;
@@ -488,19 +529,19 @@ fn current_totals<'a>(
     )
 }
 
-fn profile_data<'a, 'b>(
-    doc: &'a Document,
+fn profile_data<'a>(
+    doc: &Document,
     species: &[Species],
-    inputs: impl Iterator<Item = &'b Input> + Clone,
+    inputs: impl Iterator<Item = &'a Input> + Clone,
     task: CalcTask,
     method: qcdata::XtbMethod,
-) -> Option<EndpointResult<'a>> {
+) -> Option<EndpointResult> {
     let totals = current_totals(doc, species, inputs.clone(), task, method)?;
     let mut frames = [vec![], vec![]];
     for (species, input) in species.iter().zip(inputs) {
         frames
             .get_mut(usize::from(species.product))?
-            .push(doc.science.frame(&input.result.frame)?.as_ref());
+            .push(Arc::clone(input.frame(doc)?));
     }
     Some(EndpointResult { totals, frames })
 }
@@ -513,12 +554,7 @@ impl State {
 
     /// The last stored result can finish the batch along with cached terms.
     /// Build the picture before committing so Undo restores the previous one.
-    fn finishing_result<'a>(
-        &self,
-        doc: &'a Document,
-        arrow: u64,
-        serial: u64,
-    ) -> Option<EndpointResult<'a>> {
+    fn finishing_result(&self, doc: &Document, arrow: u64, serial: u64) -> Option<EndpointResult> {
         let batch = self
             .batch
             .as_ref()
@@ -565,7 +601,7 @@ impl State {
                     .flat_map(|summary| &mut summary.inputs),
             );
         for input in inputs {
-            if input.attachment == old.attachment && input.matches(&old.result) {
+            if input.attachment == Some(old.attachment) && input.matches(&old.result) {
                 input
                     .previous
                     .retain(|previous| previous.strong_count() > 0);
@@ -675,6 +711,9 @@ impl App {
                     return Task::none();
                 };
                 self.status = totals.line(self.appearance.energy_unit);
+                if let Some(note) = added_hydrogen_note(&batch.species) {
+                    self.status.push_str(&format!(" · {note}"));
+                }
                 if self.xtb_selected_reaction() == Some(batch.arrow) {
                     self.tab.xtb.ts_card.status = Some((
                         batch.arrow,
@@ -729,16 +768,20 @@ impl App {
             };
             let arrow = batch.arrow;
             self.tab.xtb.energy_state.batch = Some(batch);
-            let task = self.xtb_begin(Request {
-                atoms: species.atoms,
-                config,
-                spin_typed: true,
-                keep_full: false,
-                start: None,
-                search: None,
-                ts: None,
-                reaction: Some(arrow),
-            });
+            let launch = species.atoms.is_empty().then(hydrogen_launch);
+            let task = self.xtb_begin_from(
+                Request {
+                    atoms: species.atoms,
+                    config,
+                    spin_typed: true,
+                    keep_full: false,
+                    start: None,
+                    search: None,
+                    ts: None,
+                    reaction: Some(arrow),
+                },
+                launch,
+            );
             let serial = self.tab.xtb.run.as_ref().map(|r| r.serial);
             if let Some(batch) = &mut self.tab.xtb.energy_state.batch {
                 batch.active = serial;
@@ -748,6 +791,47 @@ impl App {
             }
             return task;
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_complete_added_hydrogen(
+        &mut self,
+        serial: u64,
+        pending: super::super::Pending,
+    ) -> Task<Message> {
+        let Some(batch) = &mut self.tab.xtb.energy_state.batch else {
+            return Task::none();
+        };
+        if !batch.is_current(&self.tab.doc) {
+            let reason = "Reaction energy stopped: the reaction changed";
+            self.tab.xtb.energy_state.stop(reason);
+            self.status = reason.into();
+            return Task::none();
+        }
+        let frame = batch
+            .species
+            .get(batch.next)
+            .filter(|species| batch.active == Some(serial) && species.atoms.is_empty())
+            .and_then(|species| {
+                pending.frames.into_iter().next().filter(|frame| {
+                    matching(&pending.result, frame, species, batch.task, batch.method)
+                })
+            });
+        let Some(frame) = frame else {
+            let reason = "Reaction energy stopped: the H₂ optimization did not converge";
+            self.tab.xtb.energy_state.stop(reason);
+            self.status = reason.into();
+            return Task::none();
+        };
+        batch.inputs.push(Input {
+            attachment: None,
+            result: Arc::new(pending.result),
+            previous: Vec::new(),
+            calculation_frame: Some(Arc::new(frame)),
+        });
+        batch.next += 1;
+        batch.active = None;
+        self.xtb_reaction_energy_next()
     }
 
     /// Called after ordinary storage (including Apply anyway). A stereo
@@ -808,7 +892,7 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
         finishing_serial: Option<u64>,
-    ) -> (Option<EndpointResult<'a>>, Option<&'a str>) {
+    ) -> (Option<EndpointResult>, Option<&'a str>) {
         let state = &self.tab.xtb.energy_state;
         let summary = state.summaries.iter().find(|summary| {
             summary.arrow == arrow
@@ -909,6 +993,9 @@ impl App {
                     ),
                     Tone::Muted,
                 ));
+            }
+            if showing_batch && let Some(note) = added_hydrogen_note(&summary.species) {
+                body = body.push(line(note, Tone::Muted));
             }
         }
         Some(body.into())

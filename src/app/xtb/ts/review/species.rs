@@ -1,5 +1,6 @@
 //! Chemical composition and electronic settings from the species drawings.
 use super::super::energy::Species;
+use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
 use reshiki::chemistry::{ELEMENTS, document as chemistry};
 use reshiki::document::Document;
@@ -138,9 +139,85 @@ pub(super) fn inputs(
 ) -> Result<(Vec<Input>, (usize, usize)), String> {
     let mut left = side(doc, &reaction.reactants, false)?;
     let right = side(doc, &reaction.products, true)?;
-    let shape = (left.len(), right.len());
+    let reactants = left.len();
+    let products = right.len();
     left.extend(right);
+    if let Some(coefficient) = hydrogen_coefficient(doc, reaction, &left) {
+        let mut drawing = Document::default();
+        let ids = hydrogen_drawing(&mut drawing)?;
+        left.insert(
+            reactants,
+            Input {
+                label: if coefficient == 1 {
+                    HYDROGEN.into()
+                } else {
+                    format!("{coefficient} {HYDROGEN}")
+                },
+                charge: "0".into(),
+                unpaired: "0".into(),
+                counts: counts(&drawing, &ids)?,
+                species: Species {
+                    atoms: vec![],
+                    coefficient,
+                    product: false,
+                    charge: 0,
+                    multiplicity: 1,
+                },
+            },
+        );
+    }
+    let shape = (left.len() - products, products);
     Ok((left, shape))
+}
+
+pub(super) fn added_hydrogen(inputs: &[Input]) -> Option<u32> {
+    inputs
+        .iter()
+        .find(|input| input.species.atoms.is_empty())
+        .map(|input| input.species.coefficient)
+}
+
+pub(super) fn hydrogen_conditions<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = Option<u32>> + 'a {
+    reactions::condition_text(doc, reaction)
+        .flat_map(condition_parts)
+        .filter_map(hydrogen_token)
+}
+
+fn hydrogen_coefficient(doc: &Document, reaction: &Reaction, inputs: &[Input]) -> Option<u32> {
+    let mut amounts = hydrogen_conditions(doc, reaction);
+    let specified = amounts.next()?;
+    if amounts.next().is_some() {
+        return None;
+    }
+    let (atoms, charge) = difference(inputs.iter().map(|input| (input, input.species.charge)));
+    let count = atoms.get(&(1, 0)).copied()?;
+    let coefficient = u32::try_from(count / 2).ok()?;
+    (charge == 0
+        && count > 0
+        && count % 2 == 0
+        && atoms.len() == 1
+        && specified.is_none_or(|specified| specified == coefficient))
+    .then_some(coefficient)
+}
+
+fn condition_parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && *part != "+")
+}
+
+fn hydrogen_token(part: &str) -> Option<Option<u32>> {
+    let mut words = part.split_whitespace();
+    match (words.next()?, words.next(), words.next()) {
+        ("H2" | HYDROGEN, None, None) => Some(None),
+        (count, Some("H2" | HYDROGEN), None) if count.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Some(Some(count.parse().ok()?))
+        }
+        _ => None,
+    }
 }
 
 /// Match the planner's molecular shape without requiring a map or preparing
@@ -161,7 +238,11 @@ pub(super) fn shape(doc: &Document, reaction: &Reaction) -> Result<(usize, usize
     Ok((count(&reaction.reactants)?, count(&reaction.products)?))
 }
 
-pub(super) fn ignored(doc: &Document, reaction: &Reaction) -> Option<String> {
+pub(super) fn ignored(
+    doc: &Document,
+    reaction: &Reaction,
+    hydrogen: Option<u32>,
+) -> Option<String> {
     let mut labels: Vec<_> = reaction
         .agents
         .iter()
@@ -172,16 +253,22 @@ pub(super) fn ignored(doc: &Document, reaction: &Reaction) -> Option<String> {
                 .unwrap_or_else(|_| format!("Reagent {}", index + 1))
         })
         .collect();
-    labels.extend(
-        doc.annotations
-            .iter()
-            .filter(|a| reaction.annotations.contains(&a.id))
-            .map(|a| a.text.split_whitespace().collect::<Vec<_>>().join(" "))
-            // A drawn plus between species is part of the scheme, not a condition.
-            .filter(|text| !text.is_empty() && text != "+"),
-    );
-    (!labels.is_empty())
-        .then(|| format!("Ignored: reagents and conditions · {}", labels.join(" · ")))
+    labels.extend(reactions::condition_text(doc, reaction).filter_map(|text| {
+        let text = if hydrogen.is_some() {
+            condition_parts(text)
+                .filter(|part| hydrogen_token(part).is_none())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        (!text.is_empty() && text != "+").then_some(text)
+    }));
+    let note = hydrogen.map(|coefficient| addition_note(HYDROGEN, coefficient));
+    let ignored = (!labels.is_empty())
+        .then(|| format!("Ignored: reagents and conditions · {}", labels.join(" · ")));
+    let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
+    (!combined.is_empty()).then(|| combined.join("\n"))
 }
 
 fn count_label(count: i64) -> String {
@@ -214,8 +301,6 @@ fn imbalance(atoms: Counts, charge: i64) -> Option<String> {
 }
 
 pub(super) fn validate(inputs: &[Input]) -> Result<Vec<Species>, String> {
-    let mut atoms = Counts::new();
-    let mut total_charge = 0;
     let mut species = Vec::with_capacity(inputs.len());
     for input in inputs {
         let mut item = input.species.clone();
@@ -225,13 +310,17 @@ pub(super) fn validate(inputs: &[Input]) -> Result<Vec<Species>, String> {
             .replace('−', "-")
             .parse()
             .map_err(|_| format!("{} needs a whole-number charge", input.label))?;
-        let coefficient = i64::from(item.coefficient) * if item.product { 1 } else { -1 };
-        total_charge += coefficient * i64::from(item.charge);
-        for (&atom, &count) in &input.counts {
-            *atoms.entry(atom).or_default() += coefficient * count;
+        if item.atoms.is_empty() && (item.charge != 0 || input.unpaired.trim() != "0") {
+            return Err("Added H₂ must be neutral and closed-shell".into());
         }
         species.push(item);
     }
+    let (atoms, total_charge) = difference(
+        inputs
+            .iter()
+            .zip(&species)
+            .map(|(input, item)| (input, item.charge)),
+    );
     if let Some(error) = imbalance(atoms, total_charge) {
         return Err(error);
     }
@@ -258,6 +347,21 @@ pub(super) fn validate(inputs: &[Input]) -> Result<Vec<Species>, String> {
             .map_err(|error| format!("{} · {error}", input.label))?;
     }
     Ok(species)
+}
+
+fn difference<'a>(inputs: impl Iterator<Item = (&'a Input, i32)>) -> (Counts, i64) {
+    let mut atoms = Counts::new();
+    let mut charge = 0;
+    for (input, reviewed_charge) in inputs {
+        let item = &input.species;
+        let coefficient = i64::from(item.coefficient) * if item.product { 1 } else { -1 };
+        charge += coefficient * i64::from(reviewed_charge);
+        for (&atom, &count) in &input.counts {
+            *atoms.entry(atom).or_default() += coefficient * count;
+        }
+    }
+    atoms.retain(|_, count| *count != 0);
+    (atoms, charge)
 }
 
 /// The TS calculation follows one spin surface. Two fragments can couple

@@ -1001,7 +1001,11 @@ impl App {
             return None;
         }
         let reaction = reactions::preview(&self.tab.doc, arrow).ok()?;
-        species::ignored(&self.tab.doc, &reaction).map(|text| line(text, Tone::Muted))
+        let added = species::hydrogen_conditions(&self.tab.doc, &reaction)
+            .next()
+            .and_then(|_| species::inputs(&self.tab.doc, &reaction).ok())
+            .and_then(|(inputs, _)| species::added_hydrogen(&inputs));
+        species::ignored(&self.tab.doc, &reaction, added).map(|text| line(text, Tone::Muted))
     }
 
     fn xtb_map_reviewed(&self, doc: &Document, arrow: u64, energy_only: bool) -> bool {
@@ -1119,7 +1123,20 @@ impl App {
         }
         let source = with_roles(doc, arrow)?;
         let (inputs, shape) = species::inputs(&source, &reaction)?;
-        let plan = ts_plan::plan_for_review(&source, arrow);
+        let added_hydrogen = species::added_hydrogen(&inputs);
+        let plan = if added_hydrogen.is_some() {
+            match shape {
+                (2, 1) => Err(TsPlanError::Unsupported(
+                    "Barrier needs the hydrogen in the drawing".into(),
+                )),
+                (reactants, products) => Err(TsPlanError::Shape {
+                    reactants,
+                    products,
+                }),
+            }
+        } else {
+            ts_plan::plan_for_review(&source, arrow)
+        };
         // A map with no bond changes keeps the barrier sheet, where a pin
         // can set the reaction.
         if energy_fallback && plan != Err(TsPlanError::NoChange) && barrier_refusal(&plan).is_some()
@@ -1207,7 +1224,7 @@ impl App {
             changes,
             inferred: matches!(source, Cow::Owned(_)),
             unmapped_isotope_hydrogen,
-            ignored: species::ignored(&source, &reaction),
+            ignored: species::ignored(&source, &reaction, added_hydrogen),
             target_stereo_note: (mode == Mode::TransitionState)
                 .then(|| self.xtb_target_stereo_note(&reaction, shape))
                 .flatten(),
