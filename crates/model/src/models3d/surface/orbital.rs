@@ -16,6 +16,8 @@ use super::{
 /// One molecular orbital with its contractions and angular coefficients prepared for evaluation.
 pub struct OrbitalField {
     shells: Vec<FieldShell>,
+    /// Most threads one grid sampling may use.
+    workers: usize,
 }
 
 struct FieldShell {
@@ -110,7 +112,16 @@ impl OrbitalField {
             }
             shells.push(prepared);
         }
-        Ok(Self { shells })
+        Ok(Self {
+            shells,
+            workers: usize::MAX,
+        })
+    }
+
+    /// Sample the grid on at most `workers` threads, for work behind the visible one.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers.max(1);
+        self
     }
 
     /// Signed ψ in atomic units (bohr^(-3/2)) at a model-space point in Å.
@@ -153,6 +164,7 @@ impl OrbitalField {
         } else {
             thread::available_parallelism()
                 .map_or(1, usize::from)
+                .min(self.workers)
                 .min(zs.len())
         };
         if workers > 1 {

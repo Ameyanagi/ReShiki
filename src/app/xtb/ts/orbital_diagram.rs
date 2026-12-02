@@ -47,6 +47,8 @@ pub(crate) enum Action {
     Settle,
     /// A path orbital's meshes finished building, or could not be built.
     Surface(String, Result<surfaces::Built, String>),
+    /// The reactant, TS and product thumbnail scenes are ready.
+    Pictures(Result<surfaces::Pictures, String>),
 }
 
 fn send(action: Action) -> Message {
@@ -920,6 +922,10 @@ impl App {
                 return iced::Task::none();
             }
             Action::Settle => return iced::Task::none(),
+            Action::Pictures(pictures) => {
+                self.xtb_path_pictures(pictures);
+                return iced::Task::none();
+            }
             _ => {}
         }
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
@@ -955,7 +961,7 @@ impl App {
                 // The path timeline keeps arrow keys while focused: hand them back.
                 return crate::app::focus_drawing();
             }
-            Action::Surface(..) | Action::Settle => {}
+            Action::Surface(..) | Action::Settle | Action::Pictures(..) => {}
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 return self.xtb_export_orbital_diagram(&result, &plot, &view, format);

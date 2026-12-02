@@ -526,8 +526,8 @@ impl Science {
     }
 
     /// Take in an inserted drawing's data, its atom IDs already remapped;
-    /// its attachments get new IDs.
-    pub(crate) fn extend(&mut self, other: Self) {
+    /// its attachments get new IDs, returned as old → new.
+    pub(crate) fn extend(&mut self, other: Self) -> HashMap<u64, u64> {
         let mut hashes: HashSet<FrameHash> = self.frames.iter().map(|f| f.hash()).collect();
         for frame in other.frames {
             if hashes.insert(frame.hash()) {
@@ -547,6 +547,7 @@ impl Science {
                 });
             }
         }
+        ids
     }
 }
 

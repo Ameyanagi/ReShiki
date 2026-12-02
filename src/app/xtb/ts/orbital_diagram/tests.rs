@@ -779,8 +779,29 @@ fn path_surface(app: &mut App) -> Option<String> {
         .map(|f| f.orbital.result.clone())
 }
 
-#[test]
-fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
+/// Run a task's outputs through the app until `stop` holds or the outputs end.
+async fn drive(app: &mut App, task: iced::Task<Message>, stop: impl Fn(&App) -> bool) {
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return;
+    };
+    while !stop(app) {
+        match stream.next().await {
+            Some(iced_runtime::Action::Output(message)) => {
+                let _ = app.update(message);
+            }
+            Some(_) => {}
+            None => return,
+        }
+    }
+}
+
+fn sample_key(diagram: &WalshDiagram, path: &IrcPath, track: usize, k: usize, iso: f32) -> String {
+    surfaces::key(diagram, track, k, iso, &path.orbital_frame(k).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
     use reshiki::models3d::surface::draw;
     let (mut app, result) = app_with_diagram();
     let path = irc::saved(&result).unwrap();
@@ -790,7 +811,7 @@ fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
     let diagram = path.orbitals.get().unwrap();
     let iso = app.tab.xtb.orbitals.appearance().0;
     let keys: Vec<_> = (0..3)
-        .map(|k| surfaces::key(&diagram, HOMO, k, iso).unwrap())
+        .map(|k| sample_key(&diagram, path, HOMO, k, iso))
         .collect();
     assert!(keys[0] != keys[1] && keys[1] != keys[2]);
 
@@ -837,18 +858,20 @@ fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
     built(&mut app, 2);
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(2))));
     assert_eq!(path_surface(&mut app), Some(keys[2].clone()));
-    // A step draws the coarse mesh and starts the settle timer. Other messages
-    // within the settle time keep it coarse; the timer's tick after it rests
-    // brings in the fine mesh without any other input.
-    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(1))));
+    // A step draws the coarse mesh. Its own one-shot timer, SETTLE after the
+    // step, brings in the fine mesh without any other input.
+    let started = std::time::Instant::now();
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(1))));
     assert!(app.xtb_irc_model_mut().unwrap().turning);
-    assert!(app.tab.xtb.path_surfaces.settling());
     act(&mut app, Action::Range(None));
     assert!(app.xtb_irc_model_mut().unwrap().turning);
-    app.tab.xtb.path_surfaces.moved_at = Some(std::time::Instant::now() - surfaces::SETTLE * 2);
-    act(&mut app, Action::Settle);
+    drive(&mut app, task, |app| !app.tab.xtb.path_surfaces.settling()).await;
+    let settled = started.elapsed();
+    assert!(
+        settled >= surfaces::SETTLE && settled < surfaces::SETTLE * 2,
+        "{settled:?}"
+    );
     assert!(!app.xtb_irc_model_mut().unwrap().turning);
-    assert!(!app.tab.xtb.path_surfaces.settling());
     let plot = chart(&app, &result).plot;
     assert!(
         app.tab
@@ -857,14 +880,152 @@ fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails() {
             .thumbnails(&plot.diagram, HOMO, iso)
             .is_none()
     );
-    built(&mut app, 1);
+    // The thumbnail scenes are drawn off the UI thread.
+    let task = app.update(send(Action::Surface(keys[1].clone(), {
+        let frame = path.orbital_frame(1).unwrap();
+        let points: Vec<_> = frame
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|x| x as f32))
+            .collect();
+        let row: Vec<f64> = diagram
+            .point(&diagram.tracks[HOMO], 1)
+            .unwrap()
+            .coefficients
+            .unwrap()
+            .iter()
+            .map(|&c| f64::from(c))
+            .collect();
+        Ok(surfaces::Built(
+            crate::app::xtb::orbitals::compute::meshes(
+                diagram.frames[1].basis.as_ref().unwrap(),
+                &row,
+                &points,
+                iso,
+            )
+            .unwrap()
+            .0,
+        ))
+    })));
     assert!(
         app.tab
             .xtb
             .path_surfaces
             .thumbnails(&plot.diagram, HOMO, iso)
-            .is_some()
+            .is_none()
     );
+    let thumbnails = |app: &App| {
+        app.tab
+            .xtb
+            .path_surfaces
+            .thumbnails(&plot.diagram, HOMO, iso)
+            .is_some()
+    };
+    drive(&mut app, task, thumbnails).await;
+    assert!(thumbnails(&app));
     act(&mut app, Action::Select(None));
     assert_eq!(path_surface(&mut app), None);
+}
+
+fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
+    let (mut app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcSeek(0))));
+    (app, result.clone(), path.orbitals.get().unwrap())
+}
+
+#[test]
+fn mesh_keys_include_the_sample_geometry_and_basis() {
+    let (_, result, diagram) = surface_app();
+    let path = irc::saved(&result).unwrap();
+    let frame = path.orbital_frame(0).unwrap();
+    let key = |d: &WalshDiagram, frame: &reshiki::qcdata::Frame| {
+        surfaces::key(d, HOMO, 0, 0.05, frame).unwrap()
+    };
+    let mut moved = frame.clone();
+    for p in &mut moved.positions_angstrom {
+        p[0] += 1.;
+    }
+    assert_ne!(key(&diagram, &frame), key(&diagram, &moved));
+    let mut other = (*diagram).clone();
+    other.frames[0].basis.as_mut().unwrap().shells[0].exponents_per_bohr2[0] *= 2.;
+    assert_ne!(key(&diagram, &frame), key(&other, &frame));
+}
+
+#[test]
+fn a_new_selection_starts_its_first_mesh_at_once() {
+    let (mut app, result, diagram) = surface_app();
+    let path = irc::saved(&result).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    act(&mut app, Action::Select(Some(HOMO)));
+    let first = sample_key(&diagram, path, HOMO, 0, iso);
+    assert_eq!(
+        app.tab.xtb.path_surfaces.path_surfaces_building(),
+        Some(&first)
+    );
+    act(&mut app, Action::Select(Some(HOMO - 1)));
+    let next = sample_key(&diagram, path, HOMO - 1, 0, iso);
+    assert_eq!(
+        app.tab.xtb.path_surfaces.path_surfaces_building(),
+        Some(&next)
+    );
+    // The superseded build's late answer leaves the new one running.
+    act(&mut app, Action::Surface(first, Err("superseded".into())));
+    assert_eq!(
+        app.tab.xtb.path_surfaces.path_surfaces_building(),
+        Some(&next)
+    );
+}
+
+#[test]
+fn mesh_completions_reach_their_own_tab_in_the_background() {
+    let (mut app, result, diagram) = surface_app();
+    let path = irc::saved(&result).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    act(&mut app, Action::Select(Some(HOMO)));
+    let key = sample_key(&diagram, path, HOMO, 0, iso);
+    let origin = app.tab.id;
+    app.add_tab();
+    assert_ne!(app.tab.id, origin);
+    let _ = app.update(Message::Tab(
+        origin,
+        Box::new(send(Action::Surface(key.clone(), Err("failed".into())))),
+    ));
+    let background = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
+    assert_ne!(
+        background.xtb.path_surfaces.path_surfaces_building(),
+        Some(&key)
+    );
+    assert!(background.xtb.path_surfaces.failed_keys().contains(&key));
+    assert!(app.tab.xtb.path_surfaces.failed_keys().is_empty());
+}
+
+#[test]
+fn inserting_a_drawing_with_a_placed_diagram_remaps_its_attachment() {
+    let (mut source, _) = app_with_diagram();
+    act(&mut source, Action::Select(Some(HOMO)));
+    place(&mut source);
+    let (mut app, _) = app_with_diagram();
+    let before = app.tab.doc.clone();
+    let ids = reshiki::editing::append(
+        &mut app.tab.doc,
+        &source.tab.doc,
+        reshiki::document::Point::new(0., 800.),
+    );
+    assert!(!ids.is_empty());
+    app.changed(before);
+    let results = &app.tab.doc.science.results;
+    assert_eq!(results.len(), 2);
+    assert_ne!(results[0].attachment, results[1].attachment);
+    let link = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.orbital_path.as_deref())
+        .unwrap();
+    assert_eq!(link.attachment, results[1].attachment);
 }

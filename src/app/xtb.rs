@@ -429,7 +429,9 @@ pub(super) fn is_progress(message: &Message) -> bool {
                 | Action::Vibrations(vibrations::Action::Tick)
                 | Action::Ts(ts::Action::Tick)
                 | Action::Ts(ts::Action::OrbitalDiagram(
-                    ts::orbital_diagram::Action::Settle | ts::orbital_diagram::Action::Surface(..)
+                    ts::orbital_diagram::Action::Settle
+                        | ts::orbital_diagram::Action::Surface(..)
+                        | ts::orbital_diagram::Action::Pictures(..)
                 ))
         )
     );

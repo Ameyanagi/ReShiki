@@ -59,21 +59,25 @@ fn gap_band(edges: &[(f32, f64, f64)], (lo, hi): (f64, f64)) -> Vec<Vec<(f32, f6
         let Some(&b) = edges.get(i + 1) else {
             continue;
         };
-        let mut cuts: Vec<f64> = [(a.1, b.1), (a.2, b.2)]
+        // Each cut is (t, edge curve, window bound). The cut curve takes the bound
+        // exactly, so rounding never moves it outside the window.
+        let mut cuts: Vec<(f64, bool, f64)> = [(a.1, b.1, false), (a.2, b.2, true)]
             .into_iter()
-            .flat_map(|(from, to)| {
+            .flat_map(|(from, to, lumo)| {
                 [lo, hi]
                     .into_iter()
                     .filter(move |edge| (from - edge) * (to - edge) < 0.)
-                    .map(move |edge| (edge - from) / (to - from))
+                    .map(move |edge| ((edge - from) / (to - from), lumo, edge))
             })
             .collect();
-        cuts.sort_by(f64::total_cmp);
-        points.extend(cuts.into_iter().map(|t| {
+        cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+        points.extend(cuts.into_iter().map(|(t, lumo, edge)| {
+            let homo = a.1 + (b.1 - a.1) * t;
+            let other = a.2 + (b.2 - a.2) * t;
             (
                 a.0 + (b.0 - a.0) * t as f32,
-                a.1 + (b.1 - a.1) * t,
-                a.2 + (b.2 - a.2) * t,
+                if lumo { homo } else { edge },
+                if lumo { edge } else { other },
             )
         }));
     }
@@ -464,6 +468,28 @@ mod tests {
             ]]
         );
         assert!(gap_band(&[(0., 3., 4.), (1., 3., 4.)], (-2., 2.)).is_empty());
+    }
+
+    #[test]
+    fn an_edge_meeting_the_window_lands_exactly_on_it() {
+        // Interpolating the HOMO at its own cut gives hi + 1 ulp. The band must
+        // still reach that cut instead of ending at the earlier LUMO cut.
+        let (homo, lumo) = (
+            [-13.978701653569583, -3.543143063308616],
+            [-13.140876123589113, -2.681218386409687],
+        );
+        let window = (-10.986406139597843, -7.060379836271067);
+        let band = gap_band(&[(0., homo[0], lumo[0]), (1., homo[1], lumo[1])], window);
+        let [polygon] = band.as_slice() else {
+            panic!("{band:?}")
+        };
+        let end = ((window.1 - homo[0]) / (homo[1] - homo[0])) as f32;
+        assert!(
+            polygon
+                .iter()
+                .any(|&(x, e)| (x - end).abs() < 1e-6 && e == window.1),
+            "{polygon:?}"
+        );
     }
 
     #[test]

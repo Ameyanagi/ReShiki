@@ -180,7 +180,7 @@ async fn manual_claisen_orbital_diagram_png() {
         let meshes =
             crate::app::xtb::orbitals::compute::meshes(point.basis.unwrap(), &row, &points, iso)
                 .unwrap();
-        let key = surfaces::key(&plot.diagram, track, k, iso).unwrap();
+        let key = surfaces::key(&plot.diagram, track, k, iso, &frame).unwrap();
         reshiki::models3d::surface::draw::register_path(key.clone(), meshes.0);
         keys.push((key, frame));
     }

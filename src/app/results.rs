@@ -817,6 +817,12 @@ fn completion(message: &Message) -> Option<Completion> {
                     | super::xtb::palette::Action::IrcExported(..)
                     | super::xtb::palette::Action::IrExported(..),
                 ) => Some(Completion::Xtb),
+                // Path orbital work finishes in the drawing that asked for it.
+                Action::Ts(super::xtb::ts::Action::OrbitalDiagram(
+                    super::xtb::ts::orbital_diagram::Action::Surface(..)
+                    | super::xtb::ts::orbital_diagram::Action::Pictures(..)
+                    | super::xtb::ts::orbital_diagram::Action::Settle,
+                )) => Some(Completion::Xtb),
                 Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,
                 Action::Vibrations(super::xtb::VibrationsAction::CaptionCopied(..)) => {
                     Some(Completion::Clipboard)

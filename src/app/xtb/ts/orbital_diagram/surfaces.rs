@@ -2,7 +2,7 @@
 //! Each frame shows the nearest computed sample's phase-aligned orbital; meshes are
 //! built lazily, one at a time, off the UI thread.
 use super::{Action, Plot, send};
-use crate::app::models3d::thumbnail::Thumbnail;
+use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::{App, Message};
 use iced::Task;
 use reshiki::models3d::surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh};
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 /// A frame that stays this long counts as resting and gets the full-detail surface.
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
+/// Sampling threads for one background mesh.
+const BACKGROUND_THREADS: usize = 2;
 
 /// Finished meshes, compared by identity.
 #[derive(Clone)]
@@ -22,6 +24,20 @@ pub(crate) struct Built(pub Arc<[Mesh; 2]>);
 impl PartialEq for Built {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Reactant, TS and product thumbnail scenes, drawn off the UI thread.
+#[derive(Clone, Debug)]
+pub(crate) struct Pictures {
+    identity: Identity,
+    ends: [String; 3],
+    parts: Arc<std::sync::Mutex<Option<[Parts; 3]>>>,
+}
+
+impl PartialEq for Pictures {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.parts, &other.parts)
     }
 }
 
@@ -45,23 +61,44 @@ pub(in crate::app::xtb) struct Surfaces {
     coarse: bool,
     failed: Vec<String>,
     thumbnails: Option<(Identity, [String; 3], Rc<[Thumbnail; 3]>)>,
+    /// The thumbnail scenes being drawn, by their end keys.
+    picturing: Option<[String; 3]>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Identity {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Identity {
     diagram: usize,
     track: usize,
     iso: u32,
 }
 
-/// One sample's mesh key: its phase-aligned row, position on the path and isovalue.
-pub(super) fn key(diagram: &WalshDiagram, track: usize, sample: usize, iso: f32) -> Option<String> {
+/// One sample's mesh key: its phase-aligned row, geometry, basis and isovalue.
+/// The registry is shared by every path, so two paths only share a mesh when
+/// they would build the same one.
+pub(super) fn key(
+    diagram: &WalshDiagram,
+    track: usize,
+    sample: usize,
+    iso: f32,
+    frame: &Frame,
+) -> Option<String> {
     let point = diagram.point(diagram.tracks.get(track)?, sample)?;
     let row = point.coefficients?;
+    let basis = point.basis?;
     let mut hash = std::hash::DefaultHasher::new();
-    (point.path_index, point.coordinate.to_bits(), iso.to_bits()).hash(&mut hash);
+    iso.to_bits().hash(&mut hash);
     for c in row {
         c.to_bits().hash(&mut hash);
+    }
+    frame.numbers.hash(&mut hash);
+    for xyz in &frame.positions_angstrom {
+        xyz.map(f64::to_bits).hash(&mut hash);
+    }
+    for shell in &basis.shells {
+        (shell.atom, shell.l, shell.pure).hash(&mut hash);
+        for value in shell.exponents_per_bohr2.iter().chain(&shell.coefficients) {
+            value.to_bits().hash(&mut hash);
+        }
     }
     Some(format!("{}{:016x}", draw::PATH_ORBITAL, hash.finish()))
 }
@@ -102,9 +139,15 @@ fn order(plot: &Plot, current: usize) -> Vec<usize> {
 }
 
 impl Surfaces {
-    /// A paused path still shows the coarse surface: the settle timer runs.
-    pub(in crate::app::xtb) fn settling(&self) -> bool {
+    /// A paused path still shows the coarse surface until its settle tick.
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn settling(&self) -> bool {
         self.coarse
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn failed_keys(&self) -> &[String] {
+        &self.failed
     }
 
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -214,12 +257,24 @@ impl App {
             Some((id, keys)) if *id == identity => keys.clone(),
             _ => {
                 let Some(keys) = (0..plot.samples())
-                    .map(|k| key(&plot.diagram, track, k, appearance.0))
+                    .map(|k| {
+                        key(
+                            &plot.diagram,
+                            track,
+                            k,
+                            appearance.0,
+                            &self.xtb_path_sample_frame(&plot, k)?,
+                        )
+                    })
                     .collect::<Option<Arc<[String]>>>()
                 else {
                     return Task::none();
                 };
-                self.tab.xtb.path_surfaces.keys = Some((identity, keys.clone()));
+                // A new track, path or isovalue: forget the superseded build, whose
+                // late answer still registers its mesh but holds nothing up.
+                let surfaces = &mut self.tab.xtb.path_surfaces;
+                surfaces.keys = Some((identity, keys.clone()));
+                surfaces.building = None;
                 keys
             }
         };
@@ -241,7 +296,8 @@ impl App {
         let frame = self.xtb_irc_frame();
         let playing = self.xtb_irc_playing();
         let surfaces = &mut self.tab.xtb.path_surfaces;
-        if std::mem::replace(&mut surfaces.frame, frame) != frame {
+        let frame_changed = std::mem::replace(&mut surfaces.frame, frame) != frame;
+        if frame_changed {
             surfaces.moved_at = Some(Instant::now());
         }
         let moving = playing || surfaces.moved_at.is_some_and(|t| t.elapsed() < SETTLE);
@@ -258,6 +314,17 @@ impl App {
         }
         self.tab.xtb.path_surfaces.coarse = coarse;
         let samples = [0, plot.ts, plot.samples() - 1];
+        let mut tasks = vec![];
+        #[cfg(not(target_arch = "wasm32"))]
+        if frame_changed && !playing {
+            // One tick SETTLE after this step: the path rests unless another step follows.
+            let tab = self.tab.id;
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(SETTLE).await },
+                move |()| Message::Tab(tab, Box::new(send(Action::Settle))),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(ends) = samples
             .iter()
             .map(|&k| keys.get(k).cloned())
@@ -270,36 +337,50 @@ impl App {
                 .thumbnails
                 .as_ref()
                 .is_none_or(|(id, k, _)| (*id, k) != (identity, &ends))
+            && self.tab.xtb.path_surfaces.picturing.as_ref() != Some(&ends)
             && ends.iter().all(|k| draw::path_registered(k).is_some())
             && let Some(frames) = samples
                 .iter()
                 .map(|&k| self.xtb_path_sample_frame(&plot, k))
                 .collect::<Option<Vec<_>>>()
         {
-            let points: Vec<_> = frames
-                .get(1)
-                .into_iter()
-                .flat_map(|ts| &ts.positions_angstrom)
-                .map(|p| p.map(|x| x as f32))
-                .collect();
-            let rotation = reshiki::models3d::initial_rotation(&points);
-            let thumbnails: Option<Vec<_>> = frames
-                .iter()
-                .zip(&ends)
-                .map(|(frame, key)| {
-                    Thumbnail::with_surface(
-                        frame,
-                        &super::super::thumbnails::bonds(frame).unwrap_or_default(),
-                        &[],
-                        &[],
-                        rotation,
-                        Some(figure(key, appearance)),
-                    )
-                })
-                .collect();
-            if let Some(Ok(thumbnails)) = thumbnails.map(<[Thumbnail; 3]>::try_from) {
-                self.tab.xtb.path_surfaces.thumbnails = Some((identity, ends, Rc::new(thumbnails)));
-            }
+            self.tab.xtb.path_surfaces.picturing = Some(ends.clone());
+            let tab = self.tab.id;
+            let keys = ends.clone();
+            tasks.push(Task::perform(
+                crate::app::xtb::orbitals::off_thread(move || {
+                    let points: Vec<_> = frames
+                        .get(1)
+                        .into_iter()
+                        .flat_map(|ts| &ts.positions_angstrom)
+                        .map(|p| p.map(|x| x as f32))
+                        .collect();
+                    let rotation = reshiki::models3d::initial_rotation(&points);
+                    let parts: Option<Vec<_>> = frames
+                        .iter()
+                        .zip(&keys)
+                        .map(|(frame, key)| {
+                            Thumbnail::prepare(
+                                frame,
+                                &super::super::thumbnails::bonds(frame).unwrap_or_default(),
+                                &[],
+                                &[],
+                                rotation,
+                                Some(figure(key, appearance)),
+                            )
+                        })
+                        .collect();
+                    let parts = parts
+                        .and_then(|parts| <[Parts; 3]>::try_from(parts).ok())
+                        .ok_or("The thumbnail models could not be drawn")?;
+                    Ok(Pictures {
+                        identity,
+                        ends: keys,
+                        parts: Arc::new(std::sync::Mutex::new(Some(parts))),
+                    })
+                }),
+                move |pictures| Message::Tab(tab, Box::new(send(Action::Pictures(pictures)))),
+            ));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.tab.xtb.path_surfaces.building.is_none()
@@ -330,15 +411,42 @@ impl App {
                 .map(|p| p.map(|x| x as f32))
                 .collect();
             let tab = self.tab.id;
-            return Task::perform(
+            // Background meshing leaves most cores to the drawing and the barrier.
+            tasks.push(Task::perform(
                 crate::app::xtb::orbitals::off_thread(move || {
-                    crate::app::xtb::orbitals::compute::meshes(&basis, &row, &points, appearance.0)
-                        .map(|m| Built(m.0))
+                    crate::app::xtb::orbitals::compute::meshes_on(
+                        &basis,
+                        &row,
+                        &points,
+                        appearance.0,
+                        BACKGROUND_THREADS,
+                    )
+                    .map(|m| Built(m.0))
                 }),
                 move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
-            );
+            ));
         }
-        Task::none()
+        Task::batch(tasks)
+    }
+
+    pub(super) fn xtb_path_pictures(&mut self, pictures: Result<Pictures, String>) {
+        let surfaces = &mut self.tab.xtb.path_surfaces;
+        let Ok(Pictures {
+            identity,
+            ends,
+            parts,
+        }) = pictures
+        else {
+            surfaces.picturing = None;
+            return;
+        };
+        if surfaces.picturing.as_ref() == Some(&ends) {
+            surfaces.picturing = None;
+        }
+        let parts = parts.lock().ok().and_then(|mut parts| parts.take());
+        if let Some(parts) = parts {
+            surfaces.thumbnails = Some((identity, ends, Rc::new(parts.map(Parts::finish))));
+        }
     }
 
     pub(super) fn xtb_path_surface_built(&mut self, key: String, built: Result<Built, String>) {
