@@ -1549,7 +1549,7 @@ async fn a_file_read_for_a_replaced_drawing_is_dropped() {
 }
 
 #[tokio::test]
-async fn a_file_read_for_a_spectrum_replaced_under_its_id_is_refused() {
+async fn a_file_read_after_the_drawing_was_edited_is_refused() {
     let mut app = opened();
     let (curve, _) = placed(&mut app);
     let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
@@ -1561,9 +1561,10 @@ async fn a_file_read_for_a_spectrum_replaced_under_its_id_is_refused() {
         curve,
         crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
     );
-    // Meanwhile the spectrum is deleted and another one is pasted under the
-    // same curve ID (here: its bands differ, as another molecule's would).
+    // Meanwhile the drawing is edited: here the spectrum is replaced under
+    // its curve ID, as a delete and paste of another spectrum would.
     let other = vec![[5.0, 0.1]];
+    let before = app.tab.doc.clone();
     app.tab
         .doc
         .graphics
@@ -1572,6 +1573,7 @@ async fn a_file_read_for_a_spectrum_replaced_under_its_id_is_refused() {
         .unwrap()
         .bands
         .clone_from(&other);
+    app.changed(before);
     let mut stream = iced_runtime::task::into_stream(task).unwrap();
     while let Some(action) = stream.next().await {
         if let iced_runtime::Action::Output(message) = action {
@@ -1589,8 +1591,39 @@ async fn a_file_read_for_a_spectrum_replaced_under_its_id_is_refused() {
     assert!(app.error);
     assert_eq!(
         app.status,
-        "The spectrum changed while the file was read · choose it again"
+        "The drawing changed while the file was read · choose it again"
     );
+}
+
+#[tokio::test]
+async fn a_file_read_while_the_spectrum_is_deselected_still_updates_it() {
+    let mut app = opened();
+    let (curve, _) = placed(&mut app);
+    let water = "O 0.0 0.0 0.01\nH 0.9572 0.0 0.0\nH -0.24 0.9266 0.0";
+    let dir = std::env::temp_dir().join(format!("reshiki-uv-deselect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rerun-deselect.out");
+    std::fs::write(&path, orca_water(water, 0.06, 0.25)).unwrap();
+    let task = app.uv_file_task(
+        curve,
+        crate::app::files::read_paths(vec![path], crate::app::import::open_limit),
+    );
+    app.tab.selected.clear();
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    assert!(!app.error, "{}", app.status);
+    let figure = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.uv.as_deref())
+        .unwrap();
+    assert_eq!(figure.bands, [[7.0, 0.06], [8.5, 0.25]]);
 }
 
 #[tokio::test]

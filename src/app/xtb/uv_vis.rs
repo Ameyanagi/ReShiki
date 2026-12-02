@@ -626,7 +626,8 @@ pub(crate) struct Request {
     id: u64,
     /// The tab's file epoch: a replaced drawing drops the reply.
     epoch: u64,
-    figure: UvFigure,
+    /// The drawing's revision: any edit meanwhile refuses the reply.
+    revision: u64,
 }
 
 /// Parse an output and check it against the figure: excited states for the
@@ -1111,7 +1112,7 @@ impl App {
         let request = Box::new(Request {
             id,
             epoch: self.tab.file_epoch,
-            figure: figure.clone(),
+            revision: self.tab.revision,
         });
         Task::perform(
             async move {
@@ -1133,16 +1134,22 @@ impl App {
     /// Attach a checked rerun to the figure's molecule and redraw the figure
     /// from it, as one Undo step; a detached figure only takes its states.
     fn uv_update_from_file(&mut self, request: &Request, update: FileUpdate) -> Result<(), String> {
+        // Any edit while the file was read (the figure edited, or deleted and
+        // pasted back under the same IDs) means it may not be the figure the
+        // file was chosen for.
+        if self.tab.revision != request.revision {
+            return Err("The drawing changed while the file was read · choose it again".into());
+        }
+        // Unchanged drawing: the figure is the one asked for, even if the
+        // selection moved meanwhile.
+        if !self.tab.selected.contains(&request.id) {
+            self.tab.selected = vec![request.id];
+        }
         let Some((curve, stored, members)) = self.selected_uv_figure() else {
             return Err(OWNERSHIP_ERROR.into());
         };
         if curve != request.id {
             return Ok(());
-        }
-        // A figure edited, or deleted and replaced under the same ID, while
-        // the file was read is not the one the file was chosen for.
-        if *stored != request.figure {
-            return Err("The spectrum changed while the file was read · choose it again".into());
         }
         let stored = stored.clone();
         let FileUpdate {
