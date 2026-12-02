@@ -448,6 +448,9 @@ fn reactant_atoms(
     if holds(&reaction.reactants) {
         return Some(linked.to_vec());
     }
+    if !holds(&reaction.products) {
+        return None;
+    }
     let numbered: std::collections::HashMap<u32, u64> = reaction
         .reactants
         .iter()

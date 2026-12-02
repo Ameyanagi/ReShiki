@@ -661,6 +661,21 @@ fn a_product_start_search_places_the_arrows_on_the_mapped_reactant() {
 }
 
 #[test]
+fn an_attachment_outside_the_reaction_is_not_mapped_by_number() {
+    let (mut app, _) = claisen_app();
+    let product = product_start(&mut app);
+    let linked: Vec<_> = product.iter().map(|&id| Some(id)).collect();
+    // The mapped atoms are no longer this reaction's product (moved to an
+    // agent, say): matching map numbers alone must not pick the reactant.
+    let mut reaction = app.tab.doc.reactions[0].clone();
+    reaction.products.clear();
+    assert_eq!(
+        super::reactant_atoms(&app.tab.doc, &reaction, &linked),
+        None
+    );
+}
+
+#[test]
 fn place_arrows_checks_the_shown_result_and_its_freshness() {
     let (mut app, _) = claisen_app();
     act(&mut app, Action::Localized(true));
