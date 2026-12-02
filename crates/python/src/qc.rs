@@ -382,6 +382,8 @@ struct InputOptions {
     geometry: GeometryData,
     program: qc_input::Program,
     job: String,
+    #[serde(default)]
+    excited_states: qc_input::ExcitedStateSettings,
     method: String,
     basis: String,
     cores: u32,
@@ -405,6 +407,7 @@ fn input_data(options_json: &str) -> Result<String, String> {
     let settings = qc_input::Settings {
         program: options.program,
         job,
+        excited_states: options.excited_states,
         method: options.method,
         basis: options.basis,
         metal_basis: String::new(),

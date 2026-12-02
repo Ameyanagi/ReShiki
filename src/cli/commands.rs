@@ -351,7 +351,7 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--job",
             value: Some("JOB"),
-            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts.",
+            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states.",
             sets: Some("export_input.job"),
             ..QC_OPTION
         },

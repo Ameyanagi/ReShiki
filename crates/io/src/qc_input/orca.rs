@@ -210,6 +210,7 @@ pub(super) fn write(
     }
     text.push_str(match settings.job {
         Job::SinglePoint => " SP",
+        Job::ExcitedStates => "",
         Job::Optimize | Job::OptFreq => " Opt",
         Job::TransitionState => " OptTS",
         Job::Irc => " IRC",
@@ -244,6 +245,28 @@ pub(super) fn write(
     }
     if !method.builtin_basis {
         write_metal_basis(&mut text, settings, geometry.frame)?;
+    }
+
+    if settings.job == Job::ExcitedStates {
+        let options = &settings.excited_states;
+        let _ = writeln!(
+            text,
+            "%tddft\n  NRoots {}\n  TDA {}",
+            options.n_states, options.tda
+        );
+        if options.triplets {
+            text.push_str("  Triplets true\n");
+        }
+        if !options.nto_states.is_empty() {
+            let roots = options
+                .nto_states
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = writeln!(text, "  DoNTO true\n  NTOStates {roots}");
+        }
+        text.push_str("end\n");
     }
 
     let has_companions = endpoints.is_some()

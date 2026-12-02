@@ -460,6 +460,7 @@ impl Dialog {
         Ok(Settings {
             program: self.program,
             job: self.job,
+            excited_states: self.template.excited_states.clone(),
             method: self.method.clone(),
             basis: if self.uses_method_basis() {
                 String::new()
@@ -784,6 +785,7 @@ impl App {
                         basis: dialog.basis.clone(),
                         metal_basis: dialog.metal_basis.clone(),
                         job: settings.job,
+                        excited_states: settings.excited_states,
                         cores: settings.cores,
                         memory_gb: settings.memory_gb,
                         extra: settings.extra,

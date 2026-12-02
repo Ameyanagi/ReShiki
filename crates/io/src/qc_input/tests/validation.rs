@@ -69,12 +69,12 @@ fn validation_messages() {
         (
             Program::Gaussian,
             Job::NebTs,
-            "Gaussian offers Single point, Optimize, Opt + freq, Transition state, QST2, QST3, IRC.",
+            "Gaussian offers Single point, Optimize, Opt + freq, Transition state, QST2, QST3, IRC, Excited states.",
         ),
         (
             Program::Orca,
             Job::Qst2,
-            "ORCA offers Single point, Optimize, Opt + freq, Transition state, IRC, NEB-TS.",
+            "ORCA offers Single point, Optimize, Opt + freq, Transition state, IRC, NEB-TS, Excited states.",
         ),
         (
             Program::Gamess,
@@ -554,7 +554,8 @@ fn public_catalogs_and_template_defaults() {
             Job::TransitionState,
             Job::Qst2,
             Job::Qst3,
-            Job::Irc
+            Job::Irc,
+            Job::ExcitedStates
         ]
     );
     assert_eq!(
@@ -565,7 +566,8 @@ fn public_catalogs_and_template_defaults() {
             Job::OptFreq,
             Job::TransitionState,
             Job::Irc,
-            Job::NebTs
+            Job::NebTs,
+            Job::ExcitedStates
         ]
     );
     assert_eq!(
@@ -597,6 +599,7 @@ fn public_catalogs_and_template_defaults() {
         "qst3",
         "irc",
         "neb-ts",
+        "excited-states",
     ];
     let labels = [
         "Single point",
@@ -607,6 +610,7 @@ fn public_catalogs_and_template_defaults() {
         "QST3",
         "IRC",
         "NEB-TS",
+        "Excited states",
     ];
     for ((job, name), label) in Job::ALL.into_iter().zip(names).zip(labels) {
         assert_eq!(job_key(job), name);
@@ -614,7 +618,10 @@ fn public_catalogs_and_template_defaults() {
         assert_eq!(job.label(), label);
         assert_eq!(
             job.is_transition_state(),
-            !matches!(job, Job::SinglePoint | Job::Optimize | Job::OptFreq)
+            !matches!(
+                job,
+                Job::SinglePoint | Job::Optimize | Job::OptFreq | Job::ExcitedStates
+            )
         );
     }
     for (name, job) in [

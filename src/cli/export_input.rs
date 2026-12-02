@@ -40,6 +40,7 @@ pub(crate) fn run(
     let settings = Settings {
         program: command.program,
         job: command.job,
+        excited_states: Default::default(),
         method: command.method,
         basis: command.basis,
         metal_basis: String::new(),

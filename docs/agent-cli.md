@@ -571,7 +571,7 @@ tool. The command also supports XYZ output and transition-state jobs.
 | Option              | Commands     | Meaning                                                                                              |
 | ------------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
 | `--program PROGRAM` | export-input | gaussian, orca, gamess or xyz                                                                        |
-| `--job JOB`         | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts                   |
+| `--job JOB`         | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states   |
 | `--template N`      | export-input | Built-in template 1 to 3                                                                             |
 | `--method M`        | export-input | Method, with `--basis`                                                                               |
 | `--basis B`         | export-input | Basis, which can be empty for ORCA composites                                                        |
@@ -585,6 +585,9 @@ tool. The command also supports XYZ output and transition-state jobs.
 | `--product P.xyz`   | export-input | First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                            |
 | `--hessian H.hess`  | export-input | ORCA Cartesian Hessian for ORCA ts or irc.                                                           |
 | `--out PATH`        | export-input | Replaces the main file and writes new companions beside it. Required for ORCA neb-ts or `--hessian`. |
+
+For Gaussian and ORCA, `--job excited-states` requests ten TD-DFT roots and
+uses ωB97X-D/def2-TZVP by default. A template or an explicit method and basis can override it.
 
 Endpoint flags are only for Gaussian `qst2` and `qst3` and ORCA `neb-ts`.
 All XYZ files are read in ångströms and must list the same elements in the

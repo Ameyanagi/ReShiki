@@ -71,8 +71,17 @@ impl Program {
                 Qst2,
                 Qst3,
                 Irc,
+                ExcitedStates,
             ],
-            Self::Orca => &[SinglePoint, Optimize, OptFreq, TransitionState, Irc, NebTs],
+            Self::Orca => &[
+                SinglePoint,
+                Optimize,
+                OptFreq,
+                TransitionState,
+                Irc,
+                NebTs,
+                ExcitedStates,
+            ],
             Self::Gamess => &[SinglePoint, Optimize, OptFreq, TransitionState],
             Self::Xyz => &[],
         }
@@ -99,10 +108,11 @@ pub enum Job {
     Qst3,
     Irc,
     NebTs,
+    ExcitedStates,
 }
 
 impl Job {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::SinglePoint,
         Self::Optimize,
         Self::OptFreq,
@@ -111,6 +121,7 @@ impl Job {
         Self::Qst3,
         Self::Irc,
         Self::NebTs,
+        Self::ExcitedStates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -123,6 +134,7 @@ impl Job {
             Self::Qst3 => "QST3",
             Self::Irc => "IRC",
             Self::NebTs => "NEB-TS",
+            Self::ExcitedStates => "Excited states",
         }
     }
 
@@ -143,6 +155,7 @@ impl Job {
             "qst3" => Some(Self::Qst3),
             "irc" => Some(Self::Irc),
             "neb-ts" => Some(Self::NebTs),
+            "excited-states" | "td-dft" | "tddft" | "td" => Some(Self::ExcitedStates),
             _ => None,
         }
     }
@@ -156,6 +169,8 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub metal_basis: String,
     pub job: Job,
+    #[serde(default, skip_serializing_if = "ExcitedStateSettings::is_default")]
+    pub excited_states: ExcitedStateSettings,
     pub cores: u32,
     pub memory_gb: u32,
     #[serde(default)]
@@ -196,12 +211,86 @@ pub fn builtin_templates() -> [Template; 3] {
         basis: basis.into(),
         metal_basis: String::new(),
         job,
+        excited_states: ExcitedStateSettings::default(),
         cores: 8,
         memory_gb: 16,
         extra: String::new(),
         solvation: Solvation::GasPhase,
         only,
     })
+}
+
+/// Default TD-DFT input settings for Gaussian and ORCA.
+pub fn excited_states_template() -> Template {
+    Template {
+        name: "ωB97X-D/def2-TZVP excited states".into(),
+        method: "wB97X-D".into(),
+        basis: "def2-TZVP".into(),
+        metal_basis: String::new(),
+        job: Job::ExcitedStates,
+        excited_states: ExcitedStateSettings::default(),
+        cores: 8,
+        memory_gb: 16,
+        extra: String::new(),
+        solvation: Solvation::GasPhase,
+        only: None,
+    }
+}
+
+/// Options for the excited-states input job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExcitedStateSettings {
+    /// Number of roots in each requested manifold.
+    pub n_states: u32,
+    /// Use the Tamm–Dancoff approximation.
+    pub tda: bool,
+    /// Request triplets from a closed-shell reference. ORCA also computes singlets.
+    pub triplets: bool,
+    /// One-based ORCA roots for natural transition orbital output. Empty disables NTOs.
+    pub nto_states: Vec<u32>,
+}
+
+impl Default for ExcitedStateSettings {
+    fn default() -> Self {
+        Self {
+            n_states: 10,
+            tda: false,
+            triplets: false,
+            nto_states: Vec::new(),
+        }
+    }
+}
+
+impl ExcitedStateSettings {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    fn validate(&self, settings: &Settings) -> Result<(), Error> {
+        if self.n_states == 0 {
+            return Err(Error::Invalid("Request at least one excited state.".into()));
+        }
+        if self.triplets && settings.multiplicity != 1 {
+            return Err(Error::Invalid(
+                "Triplet roots require a singlet reference.".into(),
+            ));
+        }
+        if !self.nto_states.is_empty() {
+            if settings.program != Program::Orca {
+                return Err(Error::Invalid(
+                    "The NTO state list is available for ORCA.".into(),
+                ));
+            }
+            if self.nto_states.iter().any(|&n| n == 0 || n > self.n_states) {
+                return Err(Error::Invalid(format!(
+                    "NTO state numbers must be between 1 and {}.",
+                    self.n_states
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Suggest a built-in GAMESS basis, or keep an already supported name or alias.
@@ -225,6 +314,8 @@ pub fn nearest_gamess_basis(basis: &str) -> Option<&'static str> {
 pub struct Settings {
     pub program: Program,
     pub job: Job,
+    #[serde(default, skip_serializing_if = "ExcitedStateSettings::is_default")]
+    pub excited_states: ExcitedStateSettings,
     pub method: String,
     pub basis: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -252,6 +343,7 @@ impl Settings {
         Self {
             program,
             job: t.job,
+            excited_states: t.excited_states.clone(),
             method: t.method.clone(),
             basis: t.basis.clone(),
             metal_basis: t.metal_basis.clone(),
@@ -388,6 +480,9 @@ pub fn write(
     }
     if program != Program::Orca && is_orca_wb97x_d3(&method_name) {
         return Err(Error::Invalid(format!("{method_name} is for ORCA only.")));
+    }
+    if job == Job::ExcitedStates {
+        settings.excited_states.validate(settings)?;
     }
     let method = Method::parse(&method_name, program);
     if method.composite && program != Program::Orca {
