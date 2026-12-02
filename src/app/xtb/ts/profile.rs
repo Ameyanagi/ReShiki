@@ -137,7 +137,8 @@ fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -> St
     format!("{:x}", hash.finalize())
 }
 
-pub(crate) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
+#[cfg(test)]
+pub(in crate::app) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
     source_reactions(doc, profile).is_some()
 }
 
@@ -160,14 +161,13 @@ fn linked_cycle(doc: &Document, profile: &EnergyProfile) -> Option<Document> {
         .map(|(drawing, _)| drawing)
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(in crate::app::xtb) struct SourceCache {
     stamp: Option<(u64, u64)>,
     cycles: BTreeMap<u64, Option<Arc<Document>>>,
     figures: BTreeMap<u64, CachedSources>,
 }
 
-#[derive(Debug)]
 struct CachedSources {
     prefix: Arc<[Reaction]>,
     current: Option<bool>,
@@ -234,31 +234,6 @@ impl SourceCache {
             cached.current = Some(current);
         }
         current.then_some(prefix)
-    }
-}
-
-/// A revision-scoped view of the live drawing's placed-profile sources.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ProfileSourceLookup<'a> {
-    drawing: &'a Document,
-    cache: &'a std::cell::RefCell<SourceCache>,
-    stamp: (u64, u64),
-}
-
-impl ProfileSourceLookup<'_> {
-    fn current(self, id: u64, profile: &EnergyProfile) -> Option<Arc<[Reaction]>> {
-        let mut cache = self.cache.borrow_mut();
-        cache.at(self.stamp);
-        cache.current(self.drawing, id, profile)
-    }
-
-    pub(crate) fn current_for(
-        self,
-        doc: &Document,
-        id: u64,
-        profile: &EnergyProfile,
-    ) -> Option<bool> {
-        std::ptr::eq(self.drawing, doc).then(|| self.current(id, profile).is_some())
     }
 }
 
@@ -469,20 +444,14 @@ impl App {
         cache.cycle(&self.tab.doc, id)
     }
 
-    pub(in crate::app) fn xtb_profile_source_lookup(&self) -> ProfileSourceLookup<'_> {
-        ProfileSourceLookup {
-            drawing: &self.tab.doc,
-            cache: &self.tab.xtb.profile_sources,
-            stamp: (self.tab.file_epoch, self.tab.revision),
-        }
-    }
-
     pub(in crate::app) fn xtb_placed_profile_reactions(
         &self,
         id: u64,
         figure: &EnergyProfile,
     ) -> Option<Arc<[Reaction]>> {
-        self.xtb_profile_source_lookup().current(id, figure)
+        let mut cache = self.tab.xtb.profile_sources.borrow_mut();
+        cache.at((self.tab.file_epoch, self.tab.revision));
+        cache.current(&self.tab.doc, id, figure)
     }
 
     pub(in crate::app) fn xtb_placed_profile_prefix(

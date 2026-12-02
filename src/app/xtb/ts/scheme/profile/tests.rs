@@ -1360,7 +1360,7 @@ fn the_detached_zero_includes_the_energy_of_the_complement() {
 }
 
 #[test]
-#[ignore = "manual timing of source validation and drag-plan construction"]
+#[ignore = "manual timing of the first drag plan after a drawing edit"]
 fn manual_referenced_profile_drag_start() {
     use reshiki::document::Arrow;
     use reshiki::reactions::{Participant, Reaction};
@@ -1403,6 +1403,7 @@ fn manual_referenced_profile_drag_start() {
     reshiki::reactions::set_resting_state(&mut doc, &row[10], true);
     let plan = Plan::read(&doc, &arrows).unwrap();
     let figure = build(&doc, &plan, &report(&plan), false, EnergyUnit::KcalPerMol).unwrap();
+    assert!(figure.resting_source_key.is_some());
     let id = doc.next_id();
     let (w, h) = figure.natural_size(&doc.drawing_style);
     doc.graphics.push(Graphic::energy_profile(
@@ -1412,57 +1413,31 @@ fn manual_referenced_profile_drag_start() {
         figure,
         Default::default(),
     ));
-    let figure = doc
-        .graphics
-        .last()
-        .unwrap()
-        .energy_profile
-        .as_deref()
-        .unwrap();
-    let stats = |measure: &mut dyn FnMut()| {
-        for _ in 0..3 {
-            measure();
-        }
-        let mut ms: Vec<_> = (0..21)
-            .map(|_| {
-                let began = std::time::Instant::now();
-                measure();
-                began.elapsed().as_secs_f64() * 1000.
-            })
-            .collect();
-        ms.sort_by(f64::total_cmp);
-        (ms[10], ms[19])
-    };
-    let (resolve, resolve_p95) = stats(&mut || assert!(profile::source_current(&doc, figure)));
-    let (drag, drag_p95) = stats(&mut || {
-        assert!(crate::canvas::measure_referenced_profile_drag(
-            &doc, id, None
-        ))
-    });
     let mut app = App::new().0;
     app.tab.doc = doc;
-    let lookup = app.xtb_profile_source_lookup();
-    let figure = app
-        .tab
-        .doc
-        .graphics
-        .last()
-        .unwrap()
-        .energy_profile
-        .as_deref()
-        .unwrap();
-    let (cached, cached_p95) =
-        stats(&mut || assert_eq!(lookup.current_for(&app.tab.doc, id, figure), Some(true)));
-    let (warm, warm_p95) = stats(&mut || {
+    let edited = app.tab.doc.atoms.last().unwrap().id;
+    let mut ms = Vec::new();
+    for i in 0..24 {
+        let revision = app.tab.revision;
+        let before = app.tab.doc.clone();
+        app.tab.doc.atom_mut(edited).unwrap().position.x += 0.125;
+        app.changed(before);
+        assert_ne!(app.tab.revision, revision);
+        let began = std::time::Instant::now();
         assert!(crate::canvas::measure_referenced_profile_drag(
             &app.tab.doc,
-            id,
-            Some(lookup)
-        ))
-    });
+            id
+        ));
+        if i >= 3 {
+            ms.push(began.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+    ms.sort_by(f64::total_cmp);
     println!(
-        "24 steps, {} atoms. Source median {resolve:.3} ms p95 {resolve_p95:.3} ms. Uncached drag-plan median {drag:.3} ms p95 {drag_p95:.3} ms. Cached source median {cached:.4} ms p95 {cached_p95:.4} ms. Cached drag-plan median {warm:.3} ms p95 {warm_p95:.3} ms",
-        app.tab.doc.atoms.len()
+        "24 steps, {} atoms. First drag after an edit median {:.3} ms p95 {:.3} ms",
+        app.tab.doc.atoms.len(),
+        ms[10],
+        ms[19]
     );
 }
 

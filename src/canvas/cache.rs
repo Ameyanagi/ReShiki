@@ -421,7 +421,6 @@ impl SceneCache {
         target: &scene::FigureTarget<'_>,
         camera: Camera,
         bounds: Rectangle,
-        sources: Option<crate::app::ProfileSourceLookup<'_>>,
     ) -> Option<Rc<FigurePlan>> {
         self.document(doc);
         if let Some((key, plan)) = &self.figure
@@ -429,7 +428,7 @@ impl SceneCache {
         {
             return plan.clone();
         }
-        let plan = FigurePlan::new(doc, target, camera, bounds, sources).map(Rc::new);
+        let plan = FigurePlan::new(doc, target, camera, bounds).map(Rc::new);
         self.moved_geometry = plan
             .as_ref()
             .map(|plan| SceneGeometryCache::for_figure(plan.selection));

@@ -308,7 +308,6 @@ impl MoleculeCanvas<'_> {
                             target,
                             (self.camera, bounds),
                             delta,
-                            self.graphics.profile_sources,
                         )
                     {
                         return Some(figure);
