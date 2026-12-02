@@ -155,6 +155,32 @@ pub(in crate::app) fn source_reaction_prefix(
     if profile.steps.is_empty() {
         return vec![];
     }
+    if !profile.cycle_steps.is_empty() {
+        let Some((drawing, _)) = profile
+            .source
+            .and_then(|id| reshiki::cycles::steps::calculation_reactions(doc, id).ok())
+        else {
+            return vec![];
+        };
+        if profile.cycle_steps.last().copied() != drawing.reactions.len().checked_sub(1) {
+            return vec![];
+        }
+        return profile
+            .steps
+            .iter()
+            .zip(&profile.cycle_steps)
+            .enumerate()
+            .map_while(|(index, (step, &source_step))| {
+                let reaction = drawing.reactions.get(source_step)?;
+                let key = if index == 0 {
+                    &profile.source_key
+                } else {
+                    step.source_key.as_ref()?
+                };
+                (source_key(&drawing, reaction) == *key).then(|| reaction.clone())
+            })
+            .collect();
+    }
     // Before format 44, inferred roles used reactions::preview even for a
     // scheme. Its end-side inference can include a molecule above the shaft
     // as a reactant/product where the newer scheme preview calls it an agent.

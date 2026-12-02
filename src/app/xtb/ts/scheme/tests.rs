@@ -486,3 +486,28 @@ async fn single_arrow_path_tab_places_its_own_profile_and_editable_steps() {
         2
     );
 }
+
+#[test]
+fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let structure = app.tab.doc.add_atom("C", Point::new(160., 60.));
+    let caption = app.tab.doc.next_id();
+    app.tab.doc.annotations.push(reshiki::document::Annotation {
+        id: caption,
+        text: "Resting state".into(),
+        position: Point::new(-160., -60.),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let (cycle, _) = reshiki::cycles::make(&mut app.tab.doc, &[structure, caption]).unwrap();
+    app.tab.selected = vec![cycle];
+    let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
+    let _ = app.update(command);
+    assert_eq!(
+        app.status,
+        "Draw a structure for “Resting state” to calculate this cycle"
+    );
+    assert!(app.error);
+    assert!(!app.scheme_sheet_visible());
+}

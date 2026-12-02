@@ -5,6 +5,7 @@
 //! molecule; a formula match alone never chooses between structural isomers.
 use reshiki::document::{Document, Point};
 use reshiki::reactions::{self, Participant, Reaction};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod chemistry;
@@ -180,6 +181,7 @@ pub(in crate::app::xtb::ts) struct Plan {
     pub notes: Vec<String>,
     pub snapshot: String,
     pub cyclic: bool,
+    pub(super) cycle: Option<u64>,
     pub(super) reference: Option<RestingState>,
     balance_notes: Vec<BalanceNote>,
 }
@@ -197,14 +199,24 @@ impl Plan {
     }
 
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
-        Self::read_path(doc, selected, false)
+        Self::read_path(doc, selected, false, None)
     }
 
     pub(super) fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
-        Self::read_path(doc, &[arrow], true)
+        Self::read_path(doc, &[arrow], true, None)
     }
 
-    fn read_path(doc: &Document, selected: &[u64], single: bool) -> Result<Self, String> {
+    pub(super) fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
+        let (drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+        Self::read_path(&drawing, &arrows, false, Some(id))
+    }
+
+    fn read_path(
+        doc: &Document,
+        selected: &[u64],
+        single: bool,
+        cycle: Option<u64>,
+    ) -> Result<Self, String> {
         let selected: HashSet<_> = selected.iter().copied().collect();
         let mut plan = Self {
             arrows: Vec::new(),
@@ -213,6 +225,7 @@ impl Plan {
             notes: Vec::new(),
             snapshot: String::new(),
             cyclic: false,
+            cycle,
             reference: None,
             balance_notes: Vec::new(),
         };
@@ -251,7 +264,11 @@ impl Plan {
         if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
         }
-        let (order, cyclic) = order(&plan.steps)?;
+        let (order, cyclic) = if cycle.is_some() {
+            ((0..plan.steps.len()).collect(), true)
+        } else {
+            order(&plan.steps)?
+        };
         plan.cyclic = cyclic;
         plan.steps = order
             .into_iter()
@@ -284,7 +301,7 @@ impl Plan {
             plan.notes.extend(step.notes.iter().cloned());
         }
         plan.read_reference(doc, &resting);
-        plan.snapshot = snapshot(doc, &plan.arrows)?;
+        plan.snapshot = snapshot(doc, &plan.arrows, cycle.is_some())?;
         Ok(plan)
     }
 
@@ -349,7 +366,47 @@ impl Plan {
     }
 
     pub fn current(&self, doc: &Document) -> bool {
-        snapshot(doc, &self.arrows).as_ref() == Ok(&self.snapshot)
+        let current = if let Some(id) = self.cycle {
+            reshiki::cycles::steps::calculation_reactions(doc, id)
+                .and_then(|(drawing, arrows)| snapshot(&drawing, &arrows, true))
+        } else {
+            snapshot(doc, &self.arrows, false)
+        };
+        current.as_ref() == Ok(&self.snapshot)
+    }
+
+    pub(super) fn changed_message(&self) -> &'static str {
+        if self.cycle.is_some() {
+            "The catalytic cycle changed. Calculate it again."
+        } else {
+            "The scheme changed. Select its arrows and calculate again."
+        }
+    }
+
+    /// Keep the review and worker IDs stable within a run. Their source is
+    /// still the same authored cycle and ordinal step even if new drawing
+    /// objects change the IDs the adapter would allocate now.
+    pub(super) fn source_document<'a>(
+        &self,
+        doc: &'a Document,
+    ) -> Result<Cow<'a, Document>, String> {
+        let Some(id) = self.cycle else {
+            return Ok(Cow::Borrowed(doc));
+        };
+        let (mut drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+        if arrows.len() != self.arrows.len() {
+            return Err("The catalytic cycle changed. Calculate it again.".into());
+        }
+        for ((arrow, reaction), &id) in drawing
+            .arrows
+            .iter_mut()
+            .zip(&mut drawing.reactions)
+            .zip(&self.arrows)
+        {
+            arrow.id = id;
+            reaction.arrow = id;
+        }
+        Ok(Cow::Owned(drawing))
     }
 
     pub fn refresh_calculations(&mut self, doc: &Document) {
@@ -576,6 +633,8 @@ impl Plan {
         if !self.current(doc) {
             return Err("The reaction scheme changed; review the selected arrows again".into());
         }
+        let drawing = self.source_document(doc)?;
+        let doc = &drawing;
         let step = self.steps.get(index).ok_or("Unknown reaction step")?;
         let count = |side: &[Term]| {
             side.iter()
@@ -1183,10 +1242,13 @@ fn path_order(
     Ok((order, cyclic))
 }
 
-fn snapshot(doc: &Document, arrows: &[u64]) -> Result<String, String> {
+fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, String> {
     let mut entries = Vec::new();
-    for &arrow in arrows {
-        let reaction = preview(doc, arrow)?;
+    for (index, &arrow) in arrows.iter().enumerate() {
+        let mut reaction = preview(doc, arrow)?;
+        if detached {
+            reaction.arrow = index as u64 + 1;
+        }
         let mut atoms: Vec<_> = reaction
             .reactants
             .iter()

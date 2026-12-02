@@ -204,8 +204,11 @@ pub struct EnergyProfileReference {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnergyProfile {
-    /// Source reaction arrow, when this figure follows the scheme.
+    /// Source reaction arrow or catalytic cycle, while linked to the drawing.
     pub source: Option<u64>,
+    /// The cycle step behind each plotted step. Discovered legs share an index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_steps: Vec<usize>,
     /// Renumber-stable reaction identity supplied by the calculation workflow.
     pub source_key: String,
     pub linked: bool,
@@ -232,6 +235,7 @@ impl EnergyProfile {
     ) -> Self {
         Self {
             source: Some(source),
+            cycle_steps: Vec::new(),
             source_key,
             linked: true,
             method,
@@ -292,6 +296,7 @@ impl EnergyProfile {
     pub fn unlink(&mut self) {
         self.source = None;
         self.linked = false;
+        self.cycle_steps.clear();
         for step in &mut self.steps {
             step.source = None;
         }
@@ -438,6 +443,17 @@ impl EnergyProfile {
                     EnergyProfileStateKind::TransitionState | EnergyProfileStateKind::Intermediate
                 )
         }) || self.steps.len() != minima.len().saturating_sub(1)
+            || (!self.cycle_steps.is_empty()
+                && (self.cycle_steps.len() != self.steps.len()
+                    || self.cycle_steps.first() != Some(&0)
+                    || self.cycle_steps.last().is_none_or(|last| *last == 0)
+                    || self
+                        .cycle_steps
+                        .array_windows::<2>()
+                        .any(|[from, to]| !matches!(to.checked_sub(*from), Some(0 | 1)))
+                    || self.steps.iter().enumerate().any(|(index, step)| {
+                        step.source.is_some() || (index > 0 && step.source_key.is_none())
+                    })))
             || self.steps.iter().zip(minima.windows(2)).any(|(s, pair)| {
                 let &[from, to] = pair else {
                     return true;

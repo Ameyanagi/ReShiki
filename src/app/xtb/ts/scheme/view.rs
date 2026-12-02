@@ -173,8 +173,13 @@ impl App {
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;
+        let title = if state.plan.cycle.is_some() {
+            "Calculate catalytic cycle"
+        } else {
+            "Calculate scheme"
+        };
         let mut content = column![
-            text(format!("Calculate scheme · {} steps", state.plan.steps.len())).size(21),
+            text(format!("{title} · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
             text("Method · gas phase").size(12),
             row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")].map(|(method, id)| {
@@ -528,7 +533,11 @@ impl App {
         .spacing(8);
         if !current {
             content = content.push(line(
-                "The scheme changed. These energies refer to the earlier drawing.",
+                if state.plan.cycle.is_some() {
+                    "The catalytic cycle changed. These energies refer to the earlier drawing."
+                } else {
+                    "The scheme changed. These energies refer to the earlier drawing."
+                },
                 Tone::Warning,
             ));
         }

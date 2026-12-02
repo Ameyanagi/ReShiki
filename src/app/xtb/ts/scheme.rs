@@ -118,7 +118,14 @@ impl State {
         doc: &reshiki::document::Document,
         figure: &reshiki::graphics::EnergyProfile,
     ) -> bool {
+        if let Some(cycle) = self.plan.cycle {
+            return figure.linked
+                && figure.source == Some(cycle)
+                && !figure.cycle_steps.is_empty()
+                && super::profile::source_current(doc, figure);
+        }
         figure.linked
+            && figure.cycle_steps.is_empty()
             && (self.plan.arrows.len() > 1
                 || figure.steps.len() > 1
                 || !reshiki::reactions::resting_states(doc).is_empty())
@@ -164,11 +171,16 @@ impl State {
             .iter()
             .filter_map(plan::Step::skipped_barrier)
             .collect();
+        let name = if self.plan.cycle.is_some() {
+            "Cycle"
+        } else {
+            "Scheme"
+        };
         let mut summary = self.work.error.clone().unwrap_or_else(|| {
             if failed == 0 {
-                "Scheme complete".into()
+                format!("{name} complete")
             } else {
-                format!("Scheme finished · {done} calculated · {failed} failed")
+                format!("{name} finished · {done} calculated · {failed} failed")
             }
         });
         if !skipped.is_empty() {
@@ -327,20 +339,22 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_scheme_selection(&self) -> bool {
-        self.tab
-            .doc
-            .arrows
-            .iter()
-            .filter(|arrow| {
-                self.tab.selected.contains(&arrow.id)
-                    && arrow.purpose.is_chemistry()
-                    && reshiki::arrows::Preset::from_kind(&arrow.kind)
-                        .reaction_role_refusal()
-                        .is_none()
-            })
-            .take(2)
-            .count()
-            == 2
+        self.selected_cycle().is_some()
+            || self
+                .tab
+                .doc
+                .arrows
+                .iter()
+                .filter(|arrow| {
+                    self.tab.selected.contains(&arrow.id)
+                        && arrow.purpose.is_chemistry()
+                        && reshiki::arrows::Preset::from_kind(&arrow.kind)
+                            .reaction_role_refusal()
+                            .is_none()
+                })
+                .take(2)
+                .count()
+                == 2
     }
 
     pub(in crate::app) fn xtb_scheme_selected(&self) -> bool {
@@ -356,10 +370,15 @@ impl App {
             .arrows
             .iter()
             .filter(|arrow| self.tab.selected.contains(&arrow.id));
+        let selected_source = if let Some(cycle) = state.plan.cycle {
+            self.selected_cycle().is_some_and(|(id, _)| id == cycle)
+        } else {
+            selected_arrows.clone().count() == state.plan.arrows.len()
+                && selected_arrows.all(|arrow| state.plan.arrows.contains(&arrow.id))
+        };
         state.busy()
             || state.sheet
-            || (selected_arrows.clone().count() == state.plan.arrows.len()
-                && selected_arrows.all(|arrow| state.plan.arrows.contains(&arrow.id)))
+            || selected_source
             || self
                 .selected_energy_profile()
                 .and_then(|graphic| graphic.energy_profile.as_deref())
@@ -584,22 +603,34 @@ impl App {
         if self.naming_can_edit() {
             self.xtb_refresh_scheme_names();
         }
+        let cycle = if requested.is_none() {
+            self.selected_cycle().map(|(id, _)| id)
+        } else {
+            None
+        };
         let selected = self.tab.xtb.scheme.as_ref().filter(|state| {
             requested.map_or_else(
-                || self.xtb_scheme_selected(),
-                |arrow| state.plan.arrows == [arrow],
+                || {
+                    cycle.map_or_else(
+                        || self.xtb_scheme_selected(),
+                        |id| state.plan.cycle == Some(id),
+                    )
+                },
+                |arrow| state.plan.cycle.is_none() && state.plan.arrows == [arrow],
             )
         });
         let current = selected.is_some() && self.xtb_scheme_current();
-        let plan = match (selected, requested) {
+        let cycle = cycle.or_else(|| selected.and_then(|state| state.plan.cycle));
+        let plan = match (selected, requested, cycle) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
-            (Some(state), _) if current => Ok(state.plan.clone()),
-            (_, Some(arrow)) => Plan::single(&self.tab.doc, arrow),
-            (Some(state), _) if let [arrow] = state.plan.arrows.as_slice() => {
+            (Some(state), _, _) if current => Ok(state.plan.clone()),
+            (_, Some(arrow), _) => Plan::single(&self.tab.doc, arrow),
+            (_, _, Some(cycle)) => Plan::cycle(&self.tab.doc, cycle),
+            (Some(state), _, _) if let [arrow] = state.plan.arrows.as_slice() => {
                 Plan::single(&self.tab.doc, *arrow)
             }
-            (Some(state), _) if self.selected_energy_profile().is_some() => {
+            (Some(state), _, _) if self.selected_energy_profile().is_some() => {
                 Plan::read(&self.tab.doc, &state.plan.arrows)
             }
             _ => Plan::read(&self.tab.doc, &self.tab.selected),
@@ -740,8 +771,7 @@ impl App {
                 {
                     state.work.cancel();
                     if !draining {
-                        self.status =
-                            "The scheme changed. Select its arrows and calculate again.".into();
+                        self.status = state.plan.changed_message().into();
                     }
                     return Task::none();
                 }
@@ -778,7 +808,7 @@ impl App {
             return Task::none();
         }
         if state.epoch != self.tab.file_epoch || !state.plan.current(&self.tab.doc) {
-            self.status = "The scheme changed. Select its arrows and calculate again.".into();
+            self.status = state.plan.changed_message().into();
             self.error = true;
             state.sheet = false;
             return Task::none();
@@ -864,8 +894,13 @@ impl App {
             palette.open = true;
             palette.collapsed = false;
             palette.view = xtb::results::View::Path;
+            self.status = if state.plan.cycle.is_some() {
+                "Calculating catalytic cycle…"
+            } else {
+                "Calculating reaction scheme…"
+            }
+            .into();
             self.xtb_reveal_results_dock();
-            self.status = "Calculating reaction scheme…".into();
             self.error = false;
             return Task::run(events, |event| send(Action::Event(Box::new(event))));
         }

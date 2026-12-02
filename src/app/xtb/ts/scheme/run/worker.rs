@@ -29,6 +29,10 @@ pub(super) struct Request {
 }
 
 pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver<Event> {
+    #[cfg(test)]
+    if let Some(events) = tests::take_fake_run(&request, &cancel) {
+        return events;
+    }
     let (tx, rx) = mpsc::unbounded();
     let serial = request.serial;
     let failure_tx = tx.clone();

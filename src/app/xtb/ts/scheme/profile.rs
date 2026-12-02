@@ -27,6 +27,8 @@ pub(super) fn build(
     gibbs: bool,
     unit: EnergyUnit,
 ) -> Option<EnergyProfile> {
+    let drawing = plan.source_document(doc).ok()?;
+    let doc = &drawing;
     let levels = profile_levels(plan, report, gibbs)?;
     let ends = single_ends(plan, report);
     let first = plan.steps.first()?;
@@ -39,6 +41,7 @@ pub(super) fn build(
     };
     let mut states = vec![reactant];
     let mut steps = Vec::new();
+    let mut cycle_steps = Vec::new();
     let mut rotation = None;
     for (index, step) in plan.steps.iter().enumerate() {
         let value = report.steps.get(index)?.as_ref()?;
@@ -140,10 +143,13 @@ pub(super) fn build(
                     to: states.len() - 1,
                     transition,
                     unresolved: segment.is_none(),
-                    source: later.then_some(step.arrow),
+                    source: (later && plan.cycle.is_none()).then_some(step.arrow),
                     source_key: later.then(|| source_key.clone()),
                     irc: samples,
                 });
+                if plan.cycle.is_some() {
+                    cycle_steps.push(index);
+                }
             }
             continue;
         }
@@ -216,19 +222,23 @@ pub(super) fn build(
             from,
             to: states.len() - 1,
             transition,
-            source: (index > 0).then_some(step.arrow),
+            source: (index > 0 && plan.cycle.is_none()).then_some(step.arrow),
             source_key: (index > 0).then(|| profile::source_key(doc, &current)),
             irc: samples,
         });
+        if plan.cycle.is_some() {
+            cycle_steps.push(index);
+        }
     }
     let method = report.steps.first()?.as_ref()?.method.label().into();
     let mut figure = EnergyProfile::new(
-        first.arrow,
+        plan.cycle.unwrap_or(first.arrow),
         profile::source_key(doc, &reaction),
         method,
         states,
         steps,
     );
+    figure.cycle_steps = cycle_steps;
     figure.energy_kind = if gibbs {
         EnergyProfileKind::Gibbs
     } else {
@@ -604,13 +614,17 @@ impl App {
             self.xtb_relink_and_select_profile(index, fresh);
             return;
         }
-        let ids: Vec<_> = state
-            .plan
-            .arrows
-            .iter()
-            .filter_map(|arrow| preview(&self.tab.doc, *arrow).ok())
-            .flat_map(|reaction| reaction.ids())
-            .collect();
+        let ids: Vec<_> = if let Some(cycle) = state.plan.cycle {
+            vec![cycle]
+        } else {
+            state
+                .plan
+                .arrows
+                .iter()
+                .filter_map(|arrow| preview(&self.tab.doc, *arrow).ok())
+                .flat_map(|reaction| reaction.ids())
+                .collect()
+        };
         let (width, height) = fresh.natural_size(&self.tab.doc.drawing_style);
         let size = Point::new(width, height);
         let Some(origin) = profile::profile_origin_for_ids(&self.tab.doc, &ids, size) else {

@@ -194,6 +194,7 @@ struct Fake {
     mock_optimization: Option<(usize, MockOptimization)>,
     discovered: Option<DiscoveredPath>,
     cancel_after_ts: bool,
+    energies: Vec<f64>,
 }
 
 impl Backend for Fake {
@@ -255,10 +256,13 @@ impl Backend for Fake {
         }
         Ok(SpeciesComputed {
             value: cached.unwrap_or_else(|| {
+                let energy = self.energies.get(index).copied().unwrap_or(-1.);
                 if self.thermo && frequencies {
-                    thermo_value(index, -1., 0.01 * (index + 1) as f64)
+                    thermo_value(index, energy, 0.01 * (index + 1) as f64)
                 } else {
-                    species_value(index, method)
+                    let mut value = species_value(index, method);
+                    Arc::make_mut(&mut value.result).energy_hartree = Some(energy);
+                    value
                 }
             }),
             warning: (self.frequency_warning && frequencies).then(|| "Fake Hessian failure".into()),
@@ -1449,4 +1453,139 @@ fn free_barrier_request_survives_the_partial_electronic_endpoint_event() {
     assert!(value.energy.is_some());
     assert!(value.gibbs.is_none());
     assert!(fake.transitions.is_empty());
+}
+
+thread_local! {
+    static FAKE_RUN: std::cell::Cell<Option<Fake>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn take_fake_run(
+    request: &Request,
+    cancel: &Cancel,
+) -> Option<mpsc::UnboundedReceiver<Event>> {
+    let mut fake = FAKE_RUN.take()?;
+    let (tx, rx) = mpsc::unbounded();
+    let serial = request.serial;
+    let result = calculate(request, &mut fake, cancel, |kind| {
+        tx.unbounded_send(Event { serial, kind }).unwrap();
+    });
+    tx.unbounded_send(Event {
+        serial,
+        kind: EventKind::Finished(result),
+    })
+    .unwrap();
+    Some(rx)
+}
+
+#[test]
+fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle() {
+    use crate::app::Message;
+    use crate::app::xtb::ts::{
+        profile,
+        scheme::{self, Action, PathSource, Quantity},
+    };
+    use iced::Task;
+
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let centers = [(0., -220.), (240., 140.), (-280., 150.)];
+    let bonds = [
+        [(0, 1), (1, 2), (2, 3)],
+        [(0, 1), (1, 2), (1, 3)],
+        [(0, 1), (1, 3), (3, 2)],
+    ];
+    let mut selected = Vec::new();
+    for ((x, y), bonds) in centers.into_iter().zip(bonds) {
+        let atoms = ["C", "C", "C", "O"].map(|element| {
+            let index = selected.len() % 4;
+            let id = doc.add_atom(
+                element,
+                Point::new(x + 31. * index as f32, y + 15. * (index % 2) as f32),
+            );
+            selected.push(id);
+            id
+        });
+        for (a, b) in bonds {
+            doc.add_bond(atoms[a], atoms[b], 1, "plain");
+        }
+    }
+    let (cycle, _) = reshiki::cycles::make(doc, &selected).unwrap();
+    let cycle_data = doc
+        .graphics
+        .iter()
+        .find(|g| g.id == cycle)
+        .unwrap()
+        .cycle
+        .as_ref()
+        .unwrap();
+    let resting = cycle_data.intermediates[1].clone();
+    reshiki::reactions::set_resting_state(doc, &resting, true);
+    app.tab.selected = vec![cycle];
+    let entry = app
+        .context_commands()
+        .into_iter()
+        .find(|entry| entry.menu == "Calculate (xTB)")
+        .unwrap();
+    assert!(entry.enabled);
+    let _ = app.update(entry.message);
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    for index in 0..3 {
+        let _ = app.update(scheme::send(Action::Toggle(index, Quantity::Barrier)));
+    }
+    FAKE_RUN.set(Some(Fake {
+        energies: vec![-1., -1.02, -0.98],
+        ..Default::default()
+    }));
+    let task = app.update(scheme::send(Action::Run));
+    iced::futures::executor::block_on(async {
+        let mut pending: Vec<Task<Message>> = vec![task];
+        while let Some(task) = pending.pop() {
+            if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+                while let Some(event) = stream.next().await {
+                    if let iced_runtime::Action::Output(message) = event {
+                        pending.push(app.update(message));
+                    }
+                }
+            }
+        }
+    });
+    assert!(app.status.starts_with("Cycle complete"), "{}", app.status);
+    assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Path);
+    assert!(app.xtb_scheme_selected() && app.xtb_scheme_current());
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
+    assert_eq!(figure.source, Some(cycle));
+    assert_eq!(figure.cycle_steps, [0, 1, 2]);
+    assert!(figure.steps.iter().all(|step| step.source.is_none()));
+    assert_eq!(figure.states[1].energy_kcal, 0.);
+    assert!(figure.states[0].energy_kcal > 0.);
+    assert_eq!(figure.reference.as_ref().unwrap().label, "Resting state");
+    assert!(app.tab.doc.arrows.is_empty() && app.tab.doc.reactions.is_empty());
+
+    let temporary = app.tab.xtb.scheme.as_ref().unwrap().plan.arrows[0];
+    let before = app.tab.doc.clone();
+    let unrelated = app.tab.doc.add_atom("Ne", Point::new(1200., 1200.));
+    assert_eq!(unrelated, temporary);
+    app.changed(before);
+    assert!(app.xtb_scheme_current());
+    assert!(profile::source_current(&app.tab.doc, &figure));
+
+    app.xtb_place_path_profile(PathSource::Scheme);
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let placed = reopened
+        .graphics
+        .last()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(placed, &figure);
+    assert!(profile::source_current(&reopened, placed));
+
+    let before = app.tab.doc.clone();
+    app.tab.doc.atom_mut(resting[0]).unwrap().isotope = 13;
+    app.changed(before);
+    assert!(!app.xtb_scheme_current());
+    assert!(!profile::source_current(&app.tab.doc, placed));
+    assert!(app.xtb_path_profile(PathSource::Scheme).is_none());
 }

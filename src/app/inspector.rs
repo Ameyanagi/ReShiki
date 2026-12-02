@@ -2956,6 +2956,12 @@ impl App {
         let mut link = row![
             text(if !figure.linked {
                 "Unlinked"
+            } else if !figure.cycle_steps.is_empty() {
+                if profile::source_current(doc, figure) {
+                    "Linked to the catalytic cycle"
+                } else {
+                    "Source cycle changed or was removed"
+                }
             } else if profile::source_current(doc, figure) {
                 "Linked to the reaction"
             } else {

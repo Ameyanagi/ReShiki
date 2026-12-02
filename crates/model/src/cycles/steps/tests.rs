@@ -459,3 +459,45 @@ fn every_step_maps_in_turn_and_the_maps_agree_around_the_cycle() {
     let ethane = [map(t.ethane[0]), map(t.ethane[1])];
     assert!(ethane.contains(&map(t.mebr[0])) && ethane.contains(&map(t.meli[0])));
 }
+
+#[test]
+fn cycle_calculation_preserves_the_resting_role_and_checks_every_intermediate() {
+    let Toy {
+        mut doc,
+        id,
+        pd,
+        oa,
+        ..
+    } = toy(false);
+    crate::reactions::set_resting_state(&mut doc, &pd, true);
+    let (detached, arrows) = super::calculation_reactions(&doc, id).unwrap();
+    assert_eq!(arrows.len(), 3);
+    assert_eq!(
+        crate::reactions::resting_states(&detached),
+        std::slice::from_ref(&pd)
+    );
+    assert_eq!(detached.reactions[0].reactants[0].atoms, pd);
+    assert_eq!(detached.reactions[0].products[0].atoms, oa);
+    assert!(doc.arrows.is_empty());
+
+    let note = doc.next_id();
+    doc.annotations.push(Annotation {
+        id: note,
+        text: "Resting state".into(),
+        position: Point::new(55., -240.),
+        angle: 0.,
+        format: TextFormat::default(),
+    });
+    doc.graphics
+        .iter_mut()
+        .find(|graphic| graphic.id == id)
+        .unwrap()
+        .cycle
+        .as_mut()
+        .unwrap()
+        .intermediates[0] = vec![note];
+    assert_eq!(
+        super::calculation_reactions(&doc, id).unwrap_err(),
+        "Draw a structure for “Resting state” to calculate this cycle"
+    );
+}

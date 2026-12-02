@@ -526,6 +526,13 @@ impl App {
                 parts,
             )]
             .into_iter()
+            .chain(super::xtb::available().then(|| {
+                Entry::command(
+                    "Calculate (xTB)",
+                    super::xtb::ts::scheme::open_message(),
+                    self.xtb_can_open_scheme(),
+                )
+            }))
             .chain(
                 [
                     ("Copy step as reaction SMILES", Action::CopySmiles),
@@ -904,7 +911,7 @@ impl App {
         }
         // Builds that cannot calculate hide it, as they hide Run.
         if super::xtb::available() {
-            if self.xtb_scheme_selection() {
+            if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",
                     super::xtb::ts::scheme::open_message(),

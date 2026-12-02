@@ -53,12 +53,20 @@ impl Artwork {
                 .checked_sub(1)
                 .and_then(|i| reactions.get(i))
                 .is_none_or(|previous| previous.arrow != current.arrow);
-            let to_drawn = profile
-                .steps
-                .get(index + 1)
-                .is_none_or(|next| next.source != Some(current.arrow));
+            let to_drawn = profile.steps.get(index + 1).is_none_or(|next| {
+                if profile.cycle_steps.is_empty() {
+                    next.source != Some(current.arrow)
+                } else {
+                    profile.cycle_steps.get(index) != profile.cycle_steps.get(index + 1)
+                }
+            });
             artwork.matched_steps.insert(index);
-            artwork.selection.extend(current.ids());
+            artwork.selection.extend(
+                current
+                    .ids()
+                    .into_iter()
+                    .filter(|id| profile.cycle_steps.is_empty() || *id != current.arrow),
+            );
             // Implicit atoms can leave some or all of the saddle's changes off the drawing.
             let boxed_transition =
                 step.transition
