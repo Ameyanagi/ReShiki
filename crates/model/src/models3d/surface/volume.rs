@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+#[cfg(any(test, feature = "canvas-metrics"))]
+thread_local! {
+    pub static MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Limit samples across all fields stored with one model (32 MB as f32).
 pub const MAX_VALUES: usize = 8_000_000;
 pub const MAX_FIELDS: usize = 64;
@@ -22,6 +27,7 @@ pub enum Kind {
     Density,
     Potential,
     Orbital,
+    Gradient,
 }
 
 /// The voxel origin and the full three voxel vectors, in ångströms.
@@ -36,16 +42,12 @@ pub struct Lattice {
 
 impl Lattice {
     pub fn sample_count(self) -> Option<usize> {
-        let padded = self.size.into_iter().try_fold(1usize, |n, side| {
-            (side >= 2).then_some(())?;
-            n.checked_mul(side.checked_add(2)?)
-        })?;
-        if padded > mesh::MAX_FIXED_SAMPLES
-            || self
-                .origin
-                .into_iter()
-                .chain(self.axes.into_iter().flatten())
-                .any(|v| !v.is_finite())
+        self.within_mesh_budget()?;
+        if self
+            .origin
+            .into_iter()
+            .chain(self.axes.into_iter().flatten())
+            .any(|v| !v.is_finite())
             || !self.interchange().is_some_and(|(det, inverse)| {
                 det.is_finite() && inverse.into_iter().flatten().all(f64::is_finite)
             })
@@ -66,6 +68,35 @@ impl Lattice {
             }
         }
         Some(self.size.into_iter().product())
+    }
+
+    fn within_mesh_budget(self) -> Option<()> {
+        let padded = self.size.into_iter().try_fold(1usize, |n, side| {
+            (side >= 2).then_some(())?;
+            n.checked_mul(side.checked_add(2)?)
+        })?;
+        (padded <= mesh::MAX_FIXED_SAMPLES).then_some(())
+    }
+
+    /// Stride over large input lattices before allocating any voxel values.
+    /// Keep at least two samples on each axis and retain the original origin.
+    pub fn for_import(self, value_budget: usize) -> Option<(Self, [usize; 3])> {
+        let mut spacing = 1;
+        loop {
+            let strides = self.size.map(|n| spacing.min(n.saturating_sub(1)).max(1));
+            let size = std::array::from_fn(|i| 1 + self.size[i].saturating_sub(1) / strides[i]);
+            let axes = std::array::from_fn(|i| self.axes[i].map(|v| v * strides[i] as f64));
+            let lattice = Self { size, axes, ..self };
+            if lattice.within_mesh_budget().is_some()
+                && size.into_iter().product::<usize>() <= value_budget
+            {
+                return lattice.sample_count().map(|_| (lattice, strides));
+            }
+            if size == [2; 3] || size.contains(&1) {
+                return None;
+            }
+            spacing = spacing.checked_mul(2)?;
+        }
     }
 
     fn point(self, p: [f64; 3]) -> [f64; 3] {
@@ -113,6 +144,32 @@ impl Lattice {
                         .all(|(x, y)| (x - y).abs() * (n - 1) as f64 <= 1e-4)
                 })
     }
+
+    /// Whether the potential lattice contains the density lattice in Cartesian space.
+    pub fn covers(self, density: Self) -> bool {
+        if self.matches(density) {
+            return true;
+        }
+        let Some((_, inverse)) = self.interchange() else {
+            return false;
+        };
+        (0..8).all(|corner| {
+            let position = density.point(std::array::from_fn(|i| {
+                if corner & (1 << i) == 0 {
+                    0.
+                } else {
+                    (density.size[i] - 1) as f64
+                }
+            }));
+            inverse.iter().zip(self.size).all(|(axis, n)| {
+                let index: f64 = (0..3)
+                    .map(|i| axis[i] * (position[i] - self.origin[i]))
+                    .sum();
+                let tolerance = 1e-4 * axis[0].hypot(axis[1]).hypot(axis[2]);
+                index >= -tolerance && index <= (n - 1) as f64 + tolerance
+            })
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +178,7 @@ pub struct FieldData {
     pub label: String,
     pub kind: Kind,
     pub lattice: Lattice,
+    #[serde(with = "samples_wire")]
     pub values: Vec<f32>,
 }
 
@@ -201,7 +259,7 @@ impl Field {
 
     pub fn isovalue(&self) -> f32 {
         let preferred = if self.data.kind == Kind::Density {
-            0.002
+            0.001
         } else {
             0.05
         };
@@ -253,7 +311,8 @@ pub struct Placement {
 #[serde(deny_unknown_fields)]
 pub struct Esp {
     pub field: usize,
-    pub limit: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -294,7 +353,8 @@ impl Volume {
                 .any(|&p| {
                     self.build_placement(p).is_none()
                         || p.esp
-                            .is_some_and(|esp| !esp.limit.is_finite() || esp.limit <= 0.)
+                            .and_then(|esp| esp.limit)
+                            .is_some_and(|limit| !limit.is_finite() || limit <= 0.)
                 })
         {
             return Err("The 3D model has an invalid cube surface placement".into());
@@ -329,6 +389,8 @@ impl Volume {
     }
 
     pub fn matches(&self, points: &[(&str, [f32; 3])]) -> bool {
+        #[cfg(any(test, feature = "canvas-metrics"))]
+        MATCHES.set(MATCHES.get() + 1);
         points.len() == self.geometry.numbers.len()
             && points.len() == self.geometry.positions_angstrom.len()
             && points
@@ -348,11 +410,34 @@ impl Volume {
                 })
     }
 
-    /// Match cube geometries even when their atom records are reordered.
-    pub fn same_geometry(&self, other: &Self) -> bool {
+    /// Return a geometry ordered like the model, allowing reordered cube atoms.
+    pub fn geometry_for(&self, points: &[(&str, [f32; 3])]) -> Option<Arc<Frame>> {
+        if self.matches(points) {
+            return Some(Arc::clone(&self.geometry));
+        }
+        if points.len() != self.geometry.numbers.len() {
+            return None;
+        }
+        let numbers = points
+            .iter()
+            .map(|(element, _)| {
+                let index = crate::editing::ELEMENTS.iter().position(|s| s == element)?;
+                u8::try_from(index + 1).ok()
+            })
+            .collect::<Option<_>>()?;
+        let frame = Frame {
+            numbers,
+            positions_angstrom: points
+                .iter()
+                .map(|(_, point)| point.map(f64::from))
+                .collect(),
+            ..(*self.geometry).clone()
+        };
+        Self::same_geometry(&self.geometry, &frame).then(|| Arc::new(frame))
+    }
+
+    fn same_geometry(a: &Frame, b: &Frame) -> bool {
         const TOLERANCE: f64 = 1e-4;
-        let a = &self.geometry;
-        let b = &other.geometry;
         if a.numbers.len() != b.numbers.len() {
             return false;
         }
@@ -395,18 +480,16 @@ impl Volume {
         let a = self.fields.get(density)?;
         let b = self.fields.get(potential)?;
         (density != potential
-            && a.data.kind != Kind::Potential
-            && a.data.kind != Kind::Orbital
-            && b.data.kind != Kind::Density
-            && b.data.kind != Kind::Orbital
-            && a.data.lattice.matches(b.data.lattice))
+            && matches!(a.data.kind, Kind::Density | Kind::Scalar)
+            && matches!(b.data.kind, Kind::Potential | Kind::Scalar)
+            && b.data.lattice.covers(a.data.lattice))
         .then_some((a, b))
     }
 
     /// Prefer named density and ESP fields if several pairs are available.
     pub fn mapping(&self, field: usize) -> Option<(usize, usize)> {
         let picked = self.fields.get(field)?.data.kind;
-        if picked == Kind::Orbital {
+        if matches!(picked, Kind::Orbital | Kind::Gradient) {
             return None;
         }
         let matches = |density, potential| self.pair(density, potential);
@@ -493,9 +576,9 @@ impl Build {
         if self
             .esp
             .as_ref()
-            .is_some_and(|esp| !lattice.matches(esp.data.lattice))
+            .is_some_and(|esp| !esp.data.lattice.covers(lattice))
         {
-            return Err("The density and ESP cubes use different grids".into());
+            return Err("The ESP grid does not cover the density grid".into());
         }
         let (determinant, inverse) = lattice
             .interchange()
@@ -537,8 +620,9 @@ impl Build {
             let (_, inverse) = grid
                 .interchange()
                 .ok_or("The ESP cube axes are degenerate")?;
+            let mut limit = None;
             for mesh in &mut meshes {
-                mesh.esp = mesh
+                let values: Vec<_> = mesh
                     .positions
                     .iter()
                     .map(|point| {
@@ -547,10 +631,24 @@ impl Build {
                         esp.sample(inverse.map(|row| (0..3).map(|i| row[i] * offset[i]).sum()))
                     })
                     .collect();
+                let limit = *limit.get_or_insert_with(|| {
+                    let peak = values.iter().map(|v| v.abs()).fold(0., f32::max);
+                    if peak > 0. { peak } else { 0.001 }
+                });
+                mesh.esp = Some(mesh::EspSamples { values, limit });
             }
         }
         Ok(Arc::new(meshes))
     }
+}
+
+pub fn esp_labels(limit: f32) -> [String; 3] {
+    let amount = if (0.001..1000.).contains(&limit) {
+        format!("{limit:.3}")
+    } else {
+        format!("{limit:.2e}")
+    };
+    [format!("−{amount}"), "0 a.u.".into(), format!("+{amount}")]
 }
 
 /// Red for negative potential, blue for positive, grey at zero.
@@ -565,6 +663,8 @@ pub fn esp_color(t: f32) -> [u8; 3] {
         (neutral[i] + (end[i] - neutral[i]) * (2. * t - 1.).abs()).round() as u8
     })
 }
+
+mod samples_wire;
 
 #[cfg(test)]
 mod tests;

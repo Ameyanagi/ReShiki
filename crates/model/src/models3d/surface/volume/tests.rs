@@ -61,7 +61,7 @@ fn esp_interpolates_on_a_skew_grid_and_range_keeps_the_mesh_key() {
     placement.iso = 0.5;
     placement.esp = Some(Esp {
         field: 1,
-        limit: 1.,
+        limit: Some(1.),
     });
     volume.placed = Some(placement);
     let build = volume.build().unwrap();
@@ -69,17 +69,24 @@ fn esp_interpolates_on_a_skew_grid_and_range_keeps_the_mesh_key() {
     let meshes = build.meshes(1).unwrap();
     assert!(!meshes[0].triangles.is_empty());
     for mesh in meshes.iter() {
-        assert_eq!(mesh.esp.len(), mesh.positions.len());
-        assert!(mesh.esp.iter().any(|v| *v > 0.));
-        assert!(mesh.esp.iter().any(|v| *v < 0.));
-        for (&[x, y, z], &value) in mesh.positions.iter().zip(&mesh.esp) {
+        let samples = mesh.esp.as_ref().unwrap();
+        assert_eq!(samples.values.len(), mesh.positions.len());
+        assert!(samples.values.iter().any(|v| *v > 0.));
+        assert!(samples.values.iter().any(|v| *v < 0.));
+        assert_eq!(samples.limit, meshes[0].esp.as_ref().unwrap().limit);
+        for (&[x, y, z], &value) in mesh.positions.iter().zip(&samples.values) {
             assert!(
                 (value - (x + 2. * y - z)).abs() < 1e-6,
                 "{value} at {x}, {y}, {z}"
             );
         }
     }
-    volume.placed.as_mut().unwrap().esp.as_mut().unwrap().limit = 0.2;
+    let samples = meshes[0].esp.as_ref().unwrap();
+    assert_eq!(
+        samples.limit,
+        samples.values.iter().map(|v| v.abs()).fold(0., f32::max)
+    );
+    volume.placed.as_mut().unwrap().esp.as_mut().unwrap().limit = Some(0.2);
     assert_eq!(key, draw::volume_key(&volume.build().unwrap()));
     assert_eq!(esp_color(0.5), [230; 3]);
     assert!(esp_color(0.)[0] > esp_color(0.)[2]);
@@ -126,4 +133,49 @@ fn reference_80_cubed_mesh_is_built_on_a_worker_and_cached() {
         meshes[0].triangles.len(),
         meshes[1].triangles.len()
     );
+}
+
+#[test]
+fn cube_samples_use_a_compact_exact_little_endian_wire_format() {
+    let grid = Lattice {
+        origin: [0.; 3],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        size: [2; 3],
+    };
+    let field = field("Data", Kind::Scalar, grid, |[x, y, z]| {
+        (x + 2. * y - z) as f32
+    });
+    let wire = serde_json::to_value(&field).unwrap();
+    let expected = "AAAAAAAAgD8AAABAAABAQAAAgL8AAAAAAACAPwAAAEA=";
+    assert_eq!(wire["values"], expected);
+    let restored: Field = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(*field, restored);
+    let mut legacy = wire.clone();
+    legacy["values"] = serde_json::json!(field.data().values);
+    assert_eq!(serde_json::from_value::<Field>(legacy).unwrap(), restored);
+    let mut short = wire;
+    short["values"] = serde_json::json!("AAAAAA==");
+    assert!(serde_json::from_value::<Field>(short).is_err());
+}
+
+#[test]
+fn coarser_esp_lattice_covers_a_finer_density_lattice() {
+    let density = Lattice {
+        origin: [-2.; 3],
+        axes: [[0.25, 0., 0.], [0., 0.25, 0.], [0., 0., 0.25]],
+        size: [17; 3],
+    };
+    let esp = Lattice {
+        axes: density.axes.map(|axis| axis.map(|step| 2. * step)),
+        size: [9; 3],
+        ..density
+    };
+    let volume = volume(vec![
+        field("Density", Kind::Density, density, |p| {
+            (1. - p.iter().map(|v| v * v).sum::<f64>()).max(0.) as f32
+        }),
+        field("ESP", Kind::Potential, esp, |[x, _, _]| x as f32),
+    ]);
+    assert_eq!(volume.mapping(0), Some((0, 1)));
+    assert_eq!(volume.placement(0).unwrap().iso, 0.001);
 }

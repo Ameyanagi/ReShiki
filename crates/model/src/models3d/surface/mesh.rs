@@ -26,8 +26,15 @@ pub struct Mesh {
     pub triangles: Vec<[u32; 3]>,
     pub positive: Vec<bool>,
     /// Interpolated electrostatic potential per vertex, when mapped.
-    pub esp: Vec<f32>,
+    pub esp: Option<EspSamples>,
     pub truncated: bool,
+}
+
+#[derive(Clone)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
+pub struct EspSamples {
+    pub values: Vec<f32>,
+    pub limit: f32,
 }
 
 /// A regular sample lattice in model space.

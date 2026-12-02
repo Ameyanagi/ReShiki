@@ -448,7 +448,12 @@ pub(super) fn limit(path: &Path) -> u64 {
 /// structure files at their [`limit`], as Insert does.
 /// Drawings and pictures are read whole.
 pub(super) fn open_limit(path: &Path) -> u64 {
-    if super::files::is_qc_file(path, &extension(path)) {
+    let extension = extension(path);
+    if extension == "gbw" {
+        super::files::MAX_GBW_BYTES as u64
+    } else if matches!(extension.as_str(), "cub" | "cube") {
+        reshiki::qcread::cube::MAX_FILE_BYTES as u64
+    } else if super::files::is_qc_file(path, &extension) {
         reshiki::qcread::MAX_FILE_BYTES as u64
     } else {
         match kind(path) {

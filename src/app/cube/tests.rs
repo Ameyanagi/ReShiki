@@ -97,7 +97,10 @@ async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
         "{:?}",
         svg.get(..300)
     );
-    assert!(draw::registered(key).is_some());
+    let limit = draw::esp_limit(doc, &doc.models[0]).unwrap();
+    let meshes = draw::registered(key).unwrap();
+    assert_eq!(limit, meshes[0].esp.as_ref().unwrap().limit);
+    assert!(svg.contains("a.u."));
     let bytes = doc.file_json().unwrap();
     let reopened = Document::from_native_file(&bytes).unwrap();
     assert_eq!(draw::key(&reopened, &reopened.models[0]), Some(key));
@@ -132,4 +135,25 @@ async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
             .snapshot
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn cube_can_attach_to_an_open_molden_model() {
+    let (mut app, _) = App::new();
+    let molden = super::super::files::prepare_contents(
+        "atom.molden".into(),
+        Ok(b"[Molden Format]\n[Atoms] Angs\nC 1 6 0 0 0\n".to_vec()),
+    )
+    .await;
+    let _ = app.update(Message::FilePrepared(molden));
+    let id = app.tab.id;
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    let cube = super::super::files::prepare_contents(
+        "atom.cube".into(),
+        Ok(synthetic(|x, y, z| 1. - x * x - y * y - z * z)),
+    )
+    .await;
+    let _ = app.update(Message::FilePrepared(cube));
+    assert_eq!(app.tab.id, id);
+    assert!(app.tab.doc.models[0].volume.is_some());
 }

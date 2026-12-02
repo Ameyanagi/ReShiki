@@ -44,7 +44,7 @@ fn discovers_orca_2mkl_from_configuration_path_and_versioned_install() {
     assert!(find("orca_2mkl", &[], None, &[]).is_none());
     assert_eq!(
         prepare_with(None, Path::new("water.gbw"), b"", &AtomicBool::new(false)).unwrap_err(),
-        "Open the .gbw with ORCA's orca_2mkl: orca_2mkl name -molden, then open name.molden.input"
+        "Set RESHIKI_ORCA_PATH to your ORCA installation, or run orca_2mkl name -molden and open name.molden.input"
     );
 }
 
@@ -151,5 +151,51 @@ async fn orca_water_gbw_opens_in_the_orbitals_palette() {
     eprintln!(
         "ORCA H₂O generation {generated:?}; conversion and open {:?}",
         start.elapsed() - generated
+    );
+}
+
+#[test]
+fn discovers_installer_named_folders() {
+    let root = tempfile::tempdir().unwrap();
+    for folder in [
+        "orca_6_1_1_linux_x86-64_shared_openmpi418",
+        "ORCA_6.1.1",
+        "ORCA 6.1.1",
+    ] {
+        let scan = root.path().join(folder);
+        let installed = scan.join(folder).join("bin");
+        std::fs::create_dir_all(&installed).unwrap();
+        let helper = installed.join(executable("orca_2mkl"));
+        enabled(&helper);
+        assert_eq!(
+            find("orca_2mkl", &[], None, &[scan]),
+            Some(helper.canonicalize().unwrap())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn resolves_a_shell_wrapper_without_executing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let install = root.path().join("ORCA distribution");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(&install).unwrap();
+    let wrapper = bin.join("orca");
+    enabled(&wrapper);
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexport ORCA_DIR=\"{}\"\nexec \"$ORCA_DIR/orca\" \"$@\"\n",
+            install.display()
+        ),
+    )
+    .unwrap();
+    let helper = install.join("orca_2mkl");
+    enabled(&helper);
+    assert_eq!(
+        find("orca_2mkl", &[], Some(bin.as_os_str()), &[]),
+        Some(helper.canonicalize().unwrap())
     );
 }

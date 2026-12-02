@@ -475,6 +475,9 @@ pub(super) fn native_drawing_name(name: &str) -> String {
     }
 }
 
+pub(super) const MAX_GBW_BYTES: usize = 512 * 1024 * 1024;
+const GBW_HELP: &str = "Set RESHIKI_ORCA_PATH to your ORCA installation, or run orca_2mkl name -molden and open name.molden.input";
+
 fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String> {
     let extension = path
         .extension()
@@ -506,13 +509,13 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             reshiki::document::View::read(&contents),
         ))
     } else if extension == "gbw" {
-        if contents.len() > reshiki::qcread::MAX_FILE_BYTES {
-            return Err("The GBW file exceeds 128 MB".into());
+        if contents.len() > MAX_GBW_BYTES {
+            return Err("The GBW file exceeds 512 MB".into());
         }
         #[cfg(not(target_arch = "wasm32"))]
         return Ok(Prepared::Gbw(std::sync::Arc::new(contents)));
         #[cfg(target_arch = "wasm32")]
-        return Err("Open the .gbw with ORCA's orca_2mkl: orca_2mkl name -molden, then open name.molden.input".into());
+        return Err(GBW_HELP.into());
     } else if matches!(extension.as_str(), "cub" | "cube") {
         super::cube::prepare(path, &contents).map(|cube| Prepared::Cube(Box::new(cube)))
     } else if is_qc_file(path, &extension) {

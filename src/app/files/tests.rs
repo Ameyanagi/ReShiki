@@ -1275,12 +1275,13 @@ fn program_outputs_use_the_qc_reader_byte_limit() {
         "run.com",
         "run.gau",
         "run.inp",
-        "run.GBW",
-        "run.cub",
-        "run.CUBE",
     ] {
         let open_limit = super::super::import::open_limit(std::path::Path::new(path));
         assert_eq!(read_length(u64::MAX, open_limit), limit + 1, "{path}");
+    }
+    for path in ["run.GBW", "run.cub", "run.CUBE"] {
+        let limit = super::super::import::open_limit(std::path::Path::new(path));
+        assert_eq!(limit, 512 * 1024 * 1024, "{path}");
     }
 }
 

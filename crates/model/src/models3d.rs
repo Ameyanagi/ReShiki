@@ -3647,7 +3647,8 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             }
         }
     }
-    if model.surface.is_none() && surface::draw::volume_build(doc, model).is_none() {
+    let cube = surface::draw::volume_build(doc, model).is_some();
+    if model.surface.is_none() && !cube {
         return;
     }
     let Some(meshes) = surface::draw::meshes(doc, model) else {
@@ -3664,15 +3665,18 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
         Some(surface::Snapshot {
+            esp_limit: surface::draw::esp_limit(doc, render_model),
             shapes: surface::snapshot::encode(&primitive, view.origin)?,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
         })
     });
-    if let Some(figure) = &mut model.surface {
+    if cube {
+        if let Some(volume) = &mut model.volume {
+            volume.snapshot = snapshot;
+        }
+    } else if let Some(figure) = &mut model.surface {
         figure.snapshot = snapshot;
-    } else if let Some(volume) = &mut model.volume {
-        volume.snapshot = snapshot;
     }
 }
 
@@ -3686,22 +3690,61 @@ fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Opti
 
 /// The potential scale shares the model's bounds, so it travels with figures
 /// in the drawing and in vector or raster exports.
+type LegendStyle = (u32, u32, [u8; 3]);
+
+thread_local! {
+    static CUBE_LEGENDS: std::cell::RefCell<Vec<(LegendStyle, Vec<Primitive>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    pub static CUBE_LEGEND_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
-    let Some(esp) = model
-        .volume
-        .as_ref()
-        .and_then(|v| v.placed)
-        .and_then(|p| p.esp)
-        .filter(|_| surface::draw::volume_build(doc, model).is_some())
-    else {
+    let Some(limit) = surface::draw::esp_limit(doc, model) else {
         return vec![];
     };
     let width = hi.x - lo.x;
-    let middle = (lo.x + hi.x) / 2.;
+    let color = doc.canvas_theme.color([24, 24, 24]);
+    let key = (width.to_bits(), limit.to_bits(), color);
+    let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
+        if let Some(i) = cache.iter().position(|(style, _)| *style == key) {
+            let item = cache.remove(i);
+            let ink = item.1.clone();
+            cache.push(item);
+            return ink;
+        }
+        let ink = cube_legend_ink(width, limit, color);
+        if cache.len() == 16 {
+            cache.remove(0);
+        }
+        cache.push((key, ink.clone()));
+        ink
+    });
+    let center = (lo.x + hi.x) * 0.5;
+    let place = |point: &mut Point| *point = point.offset(center, hi.y);
+    for shape in &mut ink {
+        match shape {
+            Primitive::ShadedQuad {
+                corners, from, to, ..
+            } => {
+                corners.iter_mut().for_each(place);
+                place(from);
+                place(to);
+            }
+            Primitive::Text { position, .. } => place(position),
+            _ => {}
+        }
+    }
+    ink
+}
+
+fn cube_legend_ink(width: f32, limit: f32, color: [u8; 3]) -> Vec<Primitive> {
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    CUBE_LEGEND_BUILDS.set(CUBE_LEGEND_BUILDS.get() + 1);
+    let middle = 0.;
     let size = (width * 0.048).clamp(7., 14.);
-    let y = hi.y + size * 0.35;
-    let left = middle - width * 0.3;
-    let right = middle + width * 0.3;
+    let y = size * 0.35;
+    let left = -width * 0.3;
+    let right = width * 0.3;
     let stops = [0., 0.5, 1.].map(surface::volume::esp_color);
     let height = size * 0.45;
     let bar = |x1, x2, from, to| Primitive::ShadedQuad {
@@ -3722,17 +3765,16 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
         bar(middle, right, stops[1], stops[2]),
     ];
     let style = crate::typography::TextStyle::default();
-    for (x, text) in [
-        (left, format!("−{:.2e}", esp.limit)),
-        (middle, "0".into()),
-        (right, format!("+{:.2e}", esp.limit)),
-    ] {
+    for (x, text) in [left, middle, right]
+        .into_iter()
+        .zip(surface::volume::esp_labels(limit))
+    {
         let label_width = crate::style::styled_text_width(&text, size, &style);
         result.push(Primitive::Text {
             position: Point::new(x - label_width / 2., y + height + size * 0.42),
             text,
             size,
-            color: doc.canvas_theme.color([24, 24, 24]),
+            color,
             style: style.clone(),
         });
     }
@@ -4324,7 +4366,7 @@ fn paint_model(
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
-        let saved = surface::draw::snapshot(model)?;
+        let saved = surface::draw::snapshot(doc, model)?;
         let primitive =
             surface::snapshot::decode_scaled(&saved.shapes, view.origin, snapshot_scale).ok()?;
         matches!(&primitive, Primitive::Surface { groups } if !groups.is_empty())

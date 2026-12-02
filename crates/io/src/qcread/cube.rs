@@ -3,7 +3,9 @@
 // Grid dimensions and sample indices are validated before transposition.
 #![allow(clippy::indexing_slicing)]
 
-use super::{Error, MAX_FILE_BYTES};
+use super::Error;
+
+pub const MAX_FILE_BYTES: usize = 512 * 1024 * 1024;
 use reshiki_model::models3d::surface::volume::{
     Field, FieldData, Kind, Lattice, MAX_FIELDS, MAX_VALUES,
 };
@@ -15,13 +17,14 @@ pub struct Cube {
     pub comments: [String; 2],
     pub geometry: Arc<Frame>,
     pub fields: Vec<Arc<Field>>,
+    pub warning: Option<String>,
 }
 
 /// Read the two comment lines, Cartesian grid and atoms, and interleaved
 /// voxel values. MO indices may wrap onto multiple lines.
 pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     if bytes.len() > MAX_FILE_BYTES {
-        return Err(Error::Unsupported("The cube file exceeds 128 MB".into()));
+        return Err(Error::Unsupported("The cube file exceeds 512 MB".into()));
     }
     let content = std::str::from_utf8(bytes)
         .map_err(|_| Error::Invalid("The cube file is not UTF-8 text".into()))?;
@@ -62,25 +65,21 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
             ));
         }
     }
-    let scale = if signed.iter().all(|n| *n > 0) {
-        ANGSTROM_PER_BOHR
-    } else if signed.iter().all(|n| *n < 0) {
-        1.
-    } else {
-        return Err(Error::at(
-            at,
-            "Cube voxel counts must use the same unit sign",
-        ));
-    };
+    // The first voxel count is the unit flag, including files with mixed signs.
+    let scale = if signed[0] > 0 { ANGSTROM_PER_BOHR } else { 1. };
     let scale_point = |p: [f64; 3]| p.map(|v| v * scale);
-    let lattice = Lattice {
+    let original = Lattice {
         origin: scale_point(origin),
         axes: axes.map(scale_point),
         size: signed.map(|n| n.unsigned_abs() as usize),
     };
-    let voxels = lattice.sample_count().ok_or_else(|| {
-        Error::Unsupported("The cube voxel grid is too large or degenerate".into())
-    })?;
+    let [nx, ny, nz] = original.size;
+    let yz = ny
+        .checked_mul(nz)
+        .ok_or_else(|| Error::at(at, "Cube voxel count overflows"))?;
+    let voxels = nx
+        .checked_mul(yz)
+        .ok_or_else(|| Error::at(at, "Cube voxel count overflows"))?;
     let mut geometry = Frame {
         numbers: Vec::with_capacity(count),
         positions_angstrom: Vec::with_capacity(count),
@@ -111,6 +110,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     if geometry.numbers.is_empty() {
         return Err(Error::Invalid("The cube has no atoms to draw".into()));
     }
+    geometry.multiplicity = 1 + geometry.numbers.iter().map(|&z| u32::from(z)).sum::<u32>() % 2;
     let mut samples =
         lines.flat_map(|(i, row)| row.split_ascii_whitespace().map(move |s| (i + 1, s)));
     let (nval, first_index_line) = if natoms < 0 {
@@ -123,13 +123,8 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     };
     let fields = usize::try_from(nval)
         .ok()
-        .filter(|&n| (1..=MAX_FIELDS).contains(&n) && voxels <= MAX_VALUES / n)
-        .ok_or_else(|| {
-            Error::at(
-                first_index_line,
-                "The cube field count or sample count exceeds the limit",
-            )
-        })?;
+        .filter(|&n| (1..=MAX_FIELDS).contains(&n))
+        .ok_or_else(|| Error::at(first_index_line, "The cube field count exceeds the limit"))?;
     let mut indices = Vec::new();
     if natoms < 0 {
         for _ in 0..fields {
@@ -143,14 +138,29 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     } else {
         kind(name, &comments)
     };
-    let mut data = vec![Vec::new(); fields];
-    let [nx, ny, nz] = lattice.size;
-    // File order is axis 3 fastest. Transpose each field to the mesher's order.
+    let (lattice, [sx, sy, sz]) = original.for_import(MAX_VALUES / fields).ok_or_else(|| {
+        Error::Unsupported(
+            "The cube voxel grid is degenerate or outside the supported coordinates".into(),
+        )
+    })?;
+    let warning = (lattice.size != original.size).then(|| {
+        let dimensions = |[x, y, z]: [usize; 3]| format!("{x} × {y} × {z}");
+        format!(
+            "Reduced the cube grid from {} to {} samples",
+            dimensions(original.size),
+            dimensions(lattice.size)
+        )
+    });
+    let kept = lattice.size.into_iter().product();
+    let mut data = vec![vec![0.; kept]; fields];
+    let [width, height, _] = lattice.size;
+    // File order is axis 3 fastest. Transpose the retained samples while reading.
     for offset in 0..voxels {
-        let x = offset / (ny * nz);
+        let x = offset / yz;
         let y = offset / nz % ny;
         let z = offset % nz;
-        let target = x + nx * (y + ny * z);
+        let keep = x % sx == 0 && y % sy == 0 && z % sz == 0;
+        let target = x / sx + width * (y / sy + height * (z / sz));
         for values in &mut data {
             let (at, token) = sample_token(&mut samples)?;
             let value = real(Some(token), at, "voxel sample")? as f32;
@@ -160,10 +170,9 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
                     "Cube voxel sample is outside the supported range",
                 ));
             }
-            if values.is_empty() {
-                *values = vec![0.; voxels];
+            if keep {
+                values[target] = value;
             }
-            values[target] = value;
         }
     }
     if let Some((at, _)) = samples.next() {
@@ -172,12 +181,22 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
             "The cube has more values than its grid and field count specify",
         ));
     }
+    let gradient = natoms > 0
+        && fields == 4
+        && comments
+            .iter()
+            .any(|s| terms(s).any(|word| word.eq_ignore_ascii_case("gradient")));
     let fields = data
         .into_iter()
         .enumerate()
         .map(|(i, values)| {
             let label = if let Some(index) = indices.get(i) {
                 format!("{name} · MO {index}")
+            } else if gradient {
+                format!(
+                    "{name} · {}",
+                    ["Value", "Gradient X", "Gradient Y", "Gradient Z"][i]
+                )
             } else if fields > 1 {
                 format!("{name} · Field {}", i + 1)
             } else {
@@ -185,7 +204,11 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
             };
             Field::try_from(FieldData {
                 label,
-                kind,
+                kind: if gradient && i > 0 {
+                    Kind::Gradient
+                } else {
+                    kind
+                },
                 lattice,
                 values,
             })
@@ -197,6 +220,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
         comments,
         geometry: Arc::new(geometry),
         fields,
+        warning,
     })
 }
 
@@ -242,20 +266,29 @@ fn point<'a>(tokens: &mut impl Iterator<Item = &'a str>, at: usize) -> Result<[f
     Ok(point)
 }
 
+fn terms(description: &str) -> impl Iterator<Item = &str> {
+    description.split(|c: char| !c.is_ascii_alphanumeric())
+}
+
 fn kind(name: &str, comments: &[String; 2]) -> Kind {
-    let description = format!("{name} {} {}", comments[0], comments[1]).to_ascii_lowercase();
-    let words = || description.split(|c: char| !c.is_ascii_alphanumeric());
-    if words().any(|w| matches!(w, "esp" | "elpot" | "mep"))
-        || description.contains("electrostatic potential")
-    {
-        Kind::Potential
-    } else if words().any(|w| matches!(w, "density" | "eldens" | "scfp")) {
-        Kind::Density
-    } else if words().any(|w| matches!(w, "orbital" | "homo" | "lumo")) {
-        Kind::Orbital
-    } else {
-        Kind::Scalar
-    }
+    [&comments[1], &comments[0], name]
+        .into_iter()
+        .find_map(|description| {
+            let description = description.to_ascii_lowercase();
+            let words = || terms(&description);
+            if words().any(|w| matches!(w, "esp" | "elpot" | "mep"))
+                || description.contains("electrostatic potential")
+            {
+                Some(Kind::Potential)
+            } else if words().any(|w| matches!(w, "density" | "eldens" | "scfp")) {
+                Some(Kind::Density)
+            } else if words().any(|w| matches!(w, "orbital" | "homo" | "lumo")) {
+                Some(Kind::Orbital)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

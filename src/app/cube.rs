@@ -23,7 +23,8 @@ pub struct Import {
 pub(super) fn prepare(path: &Path, bytes: &[u8]) -> Result<Import, String> {
     let cube = reshiki::qcread::cube::read(&super::import::name(path), bytes)
         .map_err(|e| e.to_string())?;
-    let (mut drawing, warnings) = super::frames_import::drawing(&cube.geometry)?;
+    let (mut drawing, mut warnings) = super::frames_import::drawing(&cube.geometry)?;
+    warnings.extend(cube.warning);
     let model = drawing.models.first_mut().ok_or("The cube has no model")?;
     let mut volume = Volume {
         geometry: cube.geometry,
@@ -41,6 +42,7 @@ pub(super) fn prepare(path: &Path, bytes: &[u8]) -> Result<Import, String> {
 #[derive(Default)]
 pub(super) struct State {
     building: Option<u64>,
+    synced: Option<(u64, u64, usize, u64)>,
     failed: Vec<(u64, String)>,
     sliding: Option<(u64, u64, usize, bool)>,
 }
@@ -72,19 +74,29 @@ pub enum Edit {
     Map(usize, usize),
     Unmap,
     Range(f32),
+    AutoRange,
     Release,
 }
 
-fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<usize> {
-    tab.doc.models.iter().position(|model| {
-        let Some(volume) = &model.volume else {
-            return false;
-        };
-        model.points(&tab.doc).is_some_and(|points| {
-            let points = model.in_frame_order(points);
-            volume.matches(&points) && (incoming.matches(&points) || volume.same_geometry(incoming))
+fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<(usize, Arc<reshiki::qcdata::Frame>)> {
+    tab.doc
+        .models
+        .iter()
+        .enumerate()
+        .find_map(|(index, model)| {
+            if model.cell.is_some() || (model.volume.is_none() && !model.is_file_derived()) {
+                return None;
+            }
+            let points = model.in_frame_order(model.points(&tab.doc)?);
+            if model
+                .volume
+                .as_ref()
+                .is_some_and(|volume| !volume.matches(&points))
+            {
+                return None;
+            }
+            Some((index, incoming.geometry_for(&points)?))
         })
-    })
 }
 
 impl App {
@@ -99,39 +111,42 @@ impl App {
             return Task::none();
         };
         let target = matching(&self.tab, &incoming)
-            .map(|index| (self.tab.id, index))
+            .map(|(index, geometry)| (self.tab.id, index, geometry))
             .or_else(|| {
-                self.strip()
-                    .find_map(|t| matching(t, &incoming).map(|index| (t.id, index)))
+                self.strip().find_map(|t| {
+                    matching(t, &incoming).map(|(index, geometry)| (t.id, index, geometry))
+                })
             });
-        let index = if let Some((id, index)) = target {
+        let index = if let Some((id, index, geometry)) = target {
             if let Some(tab) = self.tab_index(id) {
                 self.select_tab(tab);
             }
             let before = self.tab.doc.clone();
-            let Some(volume) = self
-                .tab
-                .doc
-                .models
-                .get_mut(index)
-                .and_then(|m| m.volume.as_mut())
-            else {
+            let Some(model) = self.tab.doc.models.get_mut(index) else {
                 return Task::none();
             };
-            let first = match volume.append(std::mem::take(&mut incoming.fields)) {
-                Ok(first) => first,
-                Err(error) => {
-                    self.status = error.into();
-                    self.error = true;
-                    return Task::none();
+            if let Some(volume) = &mut model.volume {
+                let first = match volume.append(std::mem::take(&mut incoming.fields)) {
+                    Ok(first) => first,
+                    Err(error) => {
+                        self.status = error.into();
+                        self.error = true;
+                        return Task::none();
+                    }
+                };
+                if volume
+                    .placed
+                    .is_none_or(|placement| placement.field != first)
+                {
+                    volume.placed = volume.placement(first);
+                    volume.snapshot = None;
                 }
-            };
-            if volume
-                .placed
-                .is_none_or(|placement| placement.field != first)
-            {
-                volume.placed = volume.placement(first);
-                volume.snapshot = None;
+            } else {
+                incoming.geometry = geometry;
+                model.volume = Some(incoming);
+                self.tab
+                    .doc
+                    .require_version(reshiki::document::CUBE_SURFACES);
             }
             if self
                 .tab
@@ -143,6 +158,12 @@ impl App {
                 models3d::set_display(&mut self.tab.doc, index, Display::ThreeD);
             }
             self.changed(before);
+            if self.error {
+                return Task::none();
+            }
+            let _ = self.xtb_action(super::xtb::Action::Palette(
+                super::xtb::palette::Action::View(super::xtb::View::Summary),
+            ));
             index
         } else {
             let Some(model) = cube.drawing.models.first_mut() else {
@@ -176,6 +197,15 @@ impl App {
             return Task::none();
         }
         let doc = self.display_document();
+        let stamp = (
+            self.tab.file_epoch,
+            self.tab.revision,
+            std::ptr::from_ref(doc) as usize,
+            draw::generation(),
+        );
+        if self.cubes.synced == Some(stamp) {
+            return Task::none();
+        }
         let needs_mesh = |model: &models3d::Model3d| {
             let build = draw::volume_build(doc, model)?;
             let key = draw::volume_key(&build);
@@ -193,6 +223,7 @@ impl App {
                     .find_map(|(panel, _)| needs_mesh(panel))
             })
         });
+        self.cubes.synced = Some(stamp);
         let Some((key, build, atoms)) = next else {
             return Task::none();
         };
@@ -217,6 +248,7 @@ impl App {
             Action::Built(key, outcome) => {
                 if self.cubes.building == Some(key) {
                     self.cubes.building = None;
+                    self.cubes.synced = None;
                 }
                 match outcome {
                     Ok(meshes) => {
@@ -295,7 +327,7 @@ impl App {
                 }
             }
             Edit::Map(density, potential) => {
-                if let Some((_, esp)) = volume.pair(density, potential)
+                if volume.pair(density, potential).is_some()
                     && let Some(mut placed) = volume
                         .placed
                         .filter(|p| p.field == density)
@@ -303,7 +335,7 @@ impl App {
                 {
                     placed.esp = Some(Esp {
                         field: potential,
-                        limit: esp.peak().clamp(f32::MIN_POSITIVE, 0.05),
+                        limit: None,
                     });
                     volume.placed = Some(placed);
                 }
@@ -315,7 +347,12 @@ impl App {
             }
             Edit::Range(limit) if limit.is_finite() && limit > 0. => {
                 if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut()) {
-                    esp.limit = limit;
+                    esp.limit = Some(limit);
+                }
+            }
+            Edit::AutoRange => {
+                if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut()) {
+                    esp.limit = None;
                 }
             }
             _ => {}
@@ -406,15 +443,20 @@ impl App {
             }
             if let Some(esp) = placed.esp
                 && let Some(potential) = volume.fields.get(esp.field)
+                && let Some(limit) = draw::esp_limit(&self.tab.doc, model)
             {
-                controls = controls.push(esp_bar(esp.limit)).push(value_slider(
+                controls = controls.push(esp_bar(limit)).push(value_slider(
                     "ESP range (±)",
-                    esp.limit,
+                    limit,
                     potential.peak(),
                     enabled,
                     move |v| edit(Edit::Range(v)),
                     edit(Edit::Release),
                 ));
+                if esp.limit.is_some() {
+                    controls =
+                        controls.push(button("cube.esp.auto", "Auto range", Edit::AutoRange));
+                }
             }
             let panel = if volume
                 .panels
@@ -511,6 +553,7 @@ fn value_slider<'a>(
 }
 
 fn esp_bar(limit: f32) -> Element<'static, Message> {
+    let [negative, center, positive] = volume::esp_labels(limit);
     let colors = row((0..17).map(|i| {
         let [r, g, b] = volume::esp_color(i as f32 / 16.);
         container(Space::new())
@@ -522,11 +565,11 @@ fn esp_bar(limit: f32) -> Element<'static, Message> {
     column![
         colors,
         row![
-            text(format!("−{limit:.3e}")).size(11),
+            text(negative).size(11),
             Space::new().width(Length::Fill),
-            text("0").size(11),
+            text(center).size(11),
             Space::new().width(Length::Fill),
-            text(format!("+{limit:.3e}")).size(11)
+            text(positive).size(11)
         ]
     ]
     .spacing(3)

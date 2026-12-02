@@ -515,7 +515,7 @@ fn collapse_into_an_unmoved_high_degree_vertex() {
         positive: vec![true; triangles.len()],
         positions,
         triangles,
-        esp: vec![],
+        esp: None,
         truncated: false,
     };
     let target = mesh.triangles.len() - 2;
@@ -587,7 +587,7 @@ fn tetrahedron_survives_an_unreachable_budget() {
         triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
         normals: vec![[0., 0., 1.]; 4],
         positive: vec![false; 4],
-        esp: vec![],
+        esp: None,
         truncated: false,
     };
     let result = simplify(&mesh, 0);
@@ -618,7 +618,7 @@ fn collapses_preserve_embedding_between_incident_faces() {
         ],
         normals: vec![[0., 0., 1.]; 6],
         positive: vec![true; 8],
-        esp: vec![],
+        esp: None,
         truncated: false,
     };
     assert_eq!(topology(&mesh), [(true, 2)]);
@@ -654,7 +654,7 @@ fn collapses_preserve_embedding_against_spatial_neighbours() {
         ],
         normals: vec![[0., 0., 1.]; 6],
         positive: vec![true; 8],
-        esp: vec![],
+        esp: None,
         truncated: false,
     };
     assert_eq!(topology(&mesh), [(true, 2)]);
@@ -688,7 +688,7 @@ fn unit_octahedron() -> Mesh {
             [0, 3, 5],
         ],
         positive: vec![true; 8],
-        esp: vec![],
+        esp: None,
         truncated: false,
     }
 }

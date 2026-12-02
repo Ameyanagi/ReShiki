@@ -109,19 +109,56 @@ type Meshes = Arc<[Mesh; 2]>;
 static REGISTERED: Mutex<Vec<(u64, Meshes)>> = Mutex::new(Vec::new());
 const REGISTERED_LIMIT: usize = 24;
 
+type SameGeometry = (Arc<reshiki_qcdata::Frame>, u64, bool);
+
+thread_local! {
+    static CUBE_GEOMETRIES: RefCell<Vec<SameGeometry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cube_geometry_matches(doc: &Document, model: &Model3d, volume: &volume::Volume) -> Option<bool> {
+    // Rotation, translation and panel placement leave physical coordinates
+    // unchanged. Hash the source symbols as well to catch atom label edits.
+    let mut stamp = DefaultHasher::new();
+    for (i, atom) in model.atoms.iter().enumerate() {
+        (model.symbol(doc, i)?, atom.xyz.map(f32::to_bits)).hash(&mut stamp);
+    }
+    for hydrogen in &model.hydrogens {
+        hydrogen.xyz.map(f32::to_bits).hash(&mut stamp);
+    }
+    (
+        model.atoms.len(),
+        model.hydrogens.len(),
+        &model.frame_atom_order,
+    )
+        .hash(&mut stamp);
+    let stamp = stamp.finish();
+    CUBE_GEOMETRIES.with_borrow_mut(|entries| {
+        if let Some(index) = entries
+            .iter()
+            .position(|(geometry, key, _)| *key == stamp && Arc::ptr_eq(geometry, &volume.geometry))
+        {
+            let entry = entries.remove(index);
+            let matches = entry.2;
+            entries.push(entry);
+            return Some(matches);
+        }
+        let matches = volume.matches(&model.in_frame_order(model.points(doc)?));
+        if entries.len() == REGISTERED_LIMIT {
+            entries.remove(0);
+        }
+        entries.push((Arc::clone(&volume.geometry), stamp, matches));
+        Some(matches)
+    })
+}
+
 /// A cube surface that still matches the atoms of the displayed model.
 pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
-    if !supported(model)
-        || model.surface.is_some()
-        || model.display == crate::models3d::Display::TwoD
-    {
+    if !supported(model) || model.display == crate::models3d::Display::TwoD {
         return None;
     }
     let volume = model.volume.as_ref()?;
     let build = volume.build()?;
-    volume
-        .matches(&model.in_frame_order(model.points(doc)?))
-        .then_some(build)
+    cube_geometry_matches(doc, model, volume)?.then_some(build)
 }
 
 /// The mesh identity of the model's placed surface and geometry.
@@ -347,10 +384,10 @@ pub(crate) fn ready_result<'a>(
 }
 
 pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
-    if model.surface.is_some() {
-        registered(key(doc, model)?).filter(|_| figure_ready(doc, model))
-    } else if let Some(build) = volume_build(doc, model) {
+    if let Some(build) = volume_build(doc, model) {
         registered(volume_key(&build))
+    } else if model.surface.is_some() {
+        registered(key(doc, model)?).filter(|_| figure_ready(doc, model))
     } else if supported(model) {
         demo_meshes(doc, model)
     } else {
@@ -358,21 +395,43 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
     }
 }
 
-pub(in crate::models3d) fn snapshot(model: &Model3d) -> Option<&super::Snapshot> {
-    if let Some(figure) = &model.surface {
-        figure.snapshot.as_ref()
-    } else {
+pub(in crate::models3d) fn snapshot<'a>(
+    doc: &Document,
+    model: &'a Model3d,
+) -> Option<&'a super::Snapshot> {
+    if volume_build(doc, model).is_some() {
         model.volume.as_ref()?.snapshot.as_ref()
+    } else {
+        model.surface.as_ref()?.snapshot.as_ref()
     }
 }
 
 pub(in crate::models3d) fn snapshot_reach(doc: &Document, model: &Model3d) -> Option<f32> {
-    let saved = snapshot(model)?;
+    let saved = snapshot(doc, model)?;
     (saved.reach.is_finite()
         && saved.reach > 0.
         && (figure_ready(doc, model) || volume_build(doc, model).is_some())
         && saved.view == view_signature(doc, model))
     .then_some(saved.reach)
+}
+
+/// The manual range, or the range measured on the cached isosurface.
+pub fn esp_limit(doc: &Document, model: &Model3d) -> Option<f32> {
+    let esp = model.volume.as_ref()?.placed?.esp?;
+    let key = volume_key(&volume_build(doc, model)?);
+    esp.limit
+        .or_else(|| {
+            registered(key)?
+                .first()?
+                .esp
+                .as_ref()
+                .map(|samples| samples.limit)
+        })
+        .or_else(|| {
+            snapshot_reach(doc, model)?;
+            snapshot(doc, model)?.esp_limit
+        })
+        .filter(|limit| limit.is_finite() && *limit > 0.)
 }
 
 fn demo_meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
@@ -742,12 +801,15 @@ pub(in crate::models3d) fn live(
     if model.morph.is_some_and(|m| m < 1.) {
         return None;
     }
-    let look = model
-        .surface
-        .as_ref()
-        .map(|figure| figure.look)
-        .or_else(|| model.volume.as_ref()?.placed.map(|p| p.look))
-        .or_else(|| switch().map(|(_, _, look)| look))?;
+    let look = if volume_build(doc, model).is_some() {
+        model.volume.as_ref()?.placed?.look
+    } else {
+        model
+            .surface
+            .as_ref()
+            .map(|figure| figure.look)
+            .or_else(|| switch().map(|(_, _, look)| look))?
+    };
     // Changing angles need fresh coarse geometry. Skip key construction and
     // retention until a turning view is requested again at the same angle.
     if model.turning && LAST_TURN.replace(Some(model.rotation)) != Some(model.rotation) {
@@ -903,12 +965,14 @@ impl Prepared {
             .volume
             .as_ref()
             .and_then(|v| v.placed)
-            .and_then(|p| p.esp)
-            .filter(|esp| esp.limit.is_finite() && esp.limit > 0. && !mesh.esp.is_empty());
-        let lightness: Vec<f32> = if let Some(esp) = esp {
-            mesh.esp
+            .and_then(|p| p.esp);
+        let mapped = esp.zip(mesh.esp.as_ref());
+        let lightness: Vec<f32> = if let Some((esp, samples)) = mapped {
+            let limit = esp.limit.unwrap_or(samples.limit);
+            samples
+                .values
                 .iter()
-                .map(|&v| (0.5 + 0.5 * (v / esp.limit)).clamp(0., 1.))
+                .map(|&v| (0.5 + 0.5 * (v / limit)).clamp(0., 1.))
                 .collect()
         } else {
             mesh.normals
@@ -920,7 +984,7 @@ impl Prepared {
                 .collect()
         };
         let mut tones = phase_tone_counts(look, colors, backdrop, fade);
-        if esp.is_some() {
+        if mapped.is_some() {
             tones = vec![if model.turning { 12 } else { 33 }];
         } else if model.turning {
             tones.truncate(1);
@@ -966,7 +1030,7 @@ impl Prepared {
             look,
             tones,
             turning: model.turning,
-            mapped: esp.is_some(),
+            mapped: mapped.is_some(),
         }
     }
 
