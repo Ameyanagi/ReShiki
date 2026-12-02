@@ -120,7 +120,18 @@ pub(crate) struct HydrogenChip {
     pub pick: Option<u64>,
 }
 
-const HYDROGEN_OFFSET: iced::Vector = iced::Vector::new(-10., 12.);
+/// Spots tried around a hydrogen chip's atoms, the preferred first: below
+/// left, away from the map chip at the upper right.
+const HYDROGEN_SPOTS: [iced::Vector; 8] = [
+    iced::Vector::new(-10., 12.),
+    iced::Vector::new(10., 12.),
+    iced::Vector::new(-15., 0.),
+    iced::Vector::new(15., 0.),
+    iced::Vector::new(0., 16.),
+    iced::Vector::new(-10., -12.),
+    iced::Vector::new(0., -16.),
+    iced::Vector::new(10., -12.),
+];
 const AMBER: Color = Color::from_rgb8(184, 116, 0);
 
 fn hydrogen_rect(center: Point, label: &str) -> Rectangle {
@@ -170,10 +181,12 @@ type OverlayKey = (
 #[derive(Default)]
 pub(crate) struct PinState {
     drawing: PreviewState,
-    overlay: std::cell::RefCell<Option<(OverlayKey, Vec<CachedGeometry>)>>,
+    /// The overlay, and where its hydrogen chips sit for hit tests.
+    overlay: std::cell::RefCell<Option<CachedOverlay>>,
 }
 
 type CachedGeometry = <Geometry as iced::advanced::graphics::cache::Cached>::Cache;
+type CachedOverlay = (OverlayKey, Vec<CachedGeometry>, Vec<Option<Point>>);
 
 #[cfg(test)]
 thread_local! {
@@ -194,37 +207,109 @@ impl PinPicker<'_> {
 
     /// Where a hydrogen chip sits: beside the atoms it leaves, or above
     /// the atoms that get it when it comes from elsewhere.
-    fn hydrogen_center(
+    fn fresh(
         &self,
-        chip: &HydrogenChip,
-        screen: impl Fn(u64) -> Option<Point>,
-    ) -> Option<Point> {
+        (marks, chips, hydrogens, rings, size): &OverlayKey,
+        bounds: Rectangle,
+    ) -> bool {
+        *size == bounds.size()
+            && marks == self.marks
+            && chips == self.chips
+            && hydrogens == self.hydrogens
+            && rings == self.rings
+    }
+
+    /// Where each hydrogen chip sits: beside the atoms it leaves, or above
+    /// the atoms that get it when it comes from elsewhere, at the first
+    /// spot that keeps clear of atom centres, map chips and earlier chips.
+    fn hydrogen_layout(&self, bounds: Rectangle) -> Vec<Option<Point>> {
+        let camera = self.camera(bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
+        let atoms: Vec<Point> = self
+            .document
+            .atoms
+            .iter()
+            .map(|atom| camera.screen(atom.position, bounds))
+            .collect();
+        let mut taken: Vec<Rectangle> = self
+            .chips
+            .iter()
+            .filter_map(|chip| Some(chip_rect(screen(chip.atom)?, chip.number)))
+            .collect();
         let centroid = |ids: &mut dyn Iterator<Item = u64>| {
             let (x, y, n) = ids
-                .filter_map(&screen)
+                .filter_map(screen)
                 .fold((0., 0., 0.), |(x, y, n), p| (x + p.x, y + p.y, n + 1.));
             (n > 0.).then(|| Point::new(x / n, y / n))
         };
-        centroid(&mut chip.from.iter().copied())
-            .map(|at| at + HYDROGEN_OFFSET)
-            .or_else(|| {
-                centroid(&mut chip.to.iter().map(|&(id, _)| id))
-                    .map(|at| at + iced::Vector::new(0., -24.))
+        self.hydrogens
+            .iter()
+            .map(|chip| {
+                let base = centroid(&mut chip.from.iter().copied()).or_else(|| {
+                    centroid(&mut chip.to.iter().map(|&(id, _)| id))
+                        .map(|at| at + iced::Vector::new(0., -12.))
+                })?;
+                // Clearance counts up to 16 px, so any clear spot beats a
+                // later one only by being earlier.
+                let clearance = |centre: Point| {
+                    let rect = hydrogen_rect(centre, &chip.label);
+                    let atom = atoms
+                        .iter()
+                        .map(|at| at.distance(centre))
+                        .fold(16_f32, f32::min);
+                    let overlaps = taken.iter().filter(|other| other.intersects(&rect)).count();
+                    atom - 100. * overlaps as f32
+                };
+                let mut best = (f32::NEG_INFINITY, base);
+                for offset in HYDROGEN_SPOTS {
+                    let centre = base + offset;
+                    let score = clearance(centre);
+                    if score > best.0 {
+                        best = (score, centre);
+                    }
+                }
+                taken.push(hydrogen_rect(best.1, &chip.label));
+                Some(best.1)
             })
+            .collect()
     }
 
-    /// The pointer inside a hydrogen chip picks it; inside a map chip, that
-    /// chip's atom; otherwise the nearest atom centre within reach. Ties go
-    /// to the lower atom ID.
-    fn hit(&self, p: Point, bounds: Rectangle) -> Option<Hit> {
-        let camera = self.camera(bounds);
-        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
-        if let Some(chip) = self.hydrogens.iter().find(|chip| {
-            self.hydrogen_center(chip, screen)
-                .is_some_and(|at| hydrogen_rect(at, &chip.label).contains(p))
-        }) {
+    /// The hydrogen chip layout cached with the overlay, or worked out now.
+    fn with_layout<R>(
+        &self,
+        state: &PinState,
+        bounds: Rectangle,
+        use_layout: impl FnOnce(&[Option<Point>]) -> R,
+    ) -> R {
+        if let Some((_, _, layout)) = state
+            .overlay
+            .borrow()
+            .as_ref()
+            // The layout reads only the size, the map chips and the H chips.
+            .filter(|((_, chips, hydrogens, _, size), ..)| {
+                *size == bounds.size() && chips == self.chips && hydrogens == self.hydrogens
+            })
+        {
+            return use_layout(layout);
+        }
+        use_layout(&self.hydrogen_layout(bounds))
+    }
+
+    /// The pointer inside a hydrogen chip picks it, the last drawn first;
+    /// inside a map chip, that chip's atom; otherwise the nearest atom
+    /// centre within reach. Ties go to the lower atom ID.
+    fn hit(&self, p: Point, bounds: Rectangle, layout: &[Option<Point>]) -> Option<Hit> {
+        if let Some((chip, _)) = self
+            .hydrogens
+            .iter()
+            .zip(layout)
+            .rev()
+            .find(|(chip, at)| at.is_some_and(|at| hydrogen_rect(at, &chip.label).contains(p)))
+        {
             return Some(Hit::Hydrogen(chip.pick));
         }
+        let camera = self.camera(bounds);
+        let screen = |id| Some(camera.screen(self.document.atom(id)?.position, bounds));
         let nearest = |hits: &mut dyn Iterator<Item = (u64, f32)>| {
             hits.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
                 .map(|(id, _)| id)
@@ -243,7 +328,13 @@ impl PinPicker<'_> {
         .map(Hit::Atom)
     }
 
-    fn overlay(&self, renderer: &Renderer, bounds: Rectangle, camera: Camera) -> Vec<Geometry> {
+    fn overlay(
+        &self,
+        renderer: &Renderer,
+        bounds: Rectangle,
+        camera: Camera,
+        layout: &[Option<Point>],
+    ) -> Vec<Geometry> {
         let mut frame =
             layered::Frame::new(renderer, bounds.size()).with_canvas(self.document.canvas_theme);
         draw_bond_changes(&mut frame, self.document, self.marks, camera, bounds);
@@ -285,8 +376,8 @@ impl PinPicker<'_> {
                 ..Default::default()
             });
         }
-        for chip in self.hydrogens {
-            let Some(center) = self.hydrogen_center(chip, screen) else {
+        for (chip, &center) in self.hydrogens.iter().zip(layout) {
+            let Some(center) = center else {
                 continue;
             };
             for &(atom, tone) in &chip.to {
@@ -336,13 +427,15 @@ fn hydrogen_ink(tone: HydrogenTone, muted: Color) -> Color {
 fn draw_hydrogen_arrow(frame: &mut layered::Frame, from: Point, to: Point, color: Color) {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     let length = (dx * dx + dy * dy).sqrt();
-    if length < 20. {
+    // Too short to leave the chip and stop before the atom.
+    if length < 18. {
         return;
     }
     let (ux, uy) = (dx / length, dy / length);
     let start = Point::new(from.x + ux * 8., from.y + uy * 8.);
     let end = Point::new(to.x - ux * 9., to.y - uy * 9.);
-    let bend = length * 0.25;
+    // Short arrows stay straight so their head is not lost in the curve.
+    let bend = if length < 30. { 0. } else { length * 0.25 };
     let control = Point::new(
         (start.x + end.x) * 0.5 + uy * bend,
         (start.y + end.y) * 0.5 - ux * bend,
@@ -378,7 +471,7 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
 
     fn update(
         &self,
-        _: &mut Self::State,
+        state: &mut Self::State,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -386,10 +479,12 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
         let (atom, hydrogen) = self.on_pick?;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let message = match self.hit(cursor.position_in(bounds)?, bounds)? {
-                    Hit::Atom(id) => atom(id),
-                    Hit::Hydrogen(donor) => hydrogen(donor),
-                };
+                let p = cursor.position_in(bounds)?;
+                let message =
+                    match self.with_layout(state, bounds, |layout| self.hit(p, bounds, layout))? {
+                        Hit::Atom(id) => atom(id),
+                        Hit::Hydrogen(donor) => hydrogen(donor),
+                    };
                 Some(Action::publish(message).and_capture())
             }
             _ => None,
@@ -398,15 +493,15 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
 
     fn mouse_interaction(
         &self,
-        _: &Self::State,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         if self.on_pick.is_some()
-            && cursor
-                .position_in(bounds)
-                .and_then(|p| self.hit(p, bounds))
-                .is_some()
+            && cursor.position_in(bounds).is_some_and(|p| {
+                self.with_layout(state, bounds, |layout| self.hit(p, bounds, layout))
+                    .is_some()
+            })
         {
             mouse::Interaction::Pointer
         } else {
@@ -435,19 +530,17 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
                     draw_document(&mut frame, self.document, camera, bounds);
                     frame.finish()
                 });
-        let fresh = |(marks, chips, hydrogens, rings, size): &OverlayKey| {
-            *size == bounds.size()
-                && marks == self.marks
-                && chips == self.chips
-                && hydrogens == self.hydrogens
-                && rings == self.rings
-        };
         let mut overlay = state.overlay.borrow_mut();
-        if redrawn || overlay.as_ref().is_none_or(|(cached, _)| !fresh(cached)) {
+        if redrawn
+            || overlay
+                .as_ref()
+                .is_none_or(|(cached, ..)| !self.fresh(cached, bounds))
+        {
             #[cfg(test)]
             OVERLAYS_BUILT.with(|built| built.set(built.get() + 1));
+            let layout = self.hydrogen_layout(bounds);
             let built = self
-                .overlay(renderer, bounds, camera)
+                .overlay(renderer, bounds, camera, &layout)
                 .into_iter()
                 .map(|g| g.cache(Group::unique(), None))
                 .collect();
@@ -458,9 +551,9 @@ impl canvas::Program<crate::app::Message> for PinPicker<'_> {
                 self.rings.to_vec(),
                 bounds.size(),
             );
-            *overlay = Some((key, built));
+            *overlay = Some((key, built, layout));
         }
-        if let Some((_, cached)) = overlay.as_ref() {
+        if let Some((_, cached, _)) = overlay.as_ref() {
             geometry.extend(cached.iter().map(Cached::load));
         }
         geometry
@@ -575,34 +668,48 @@ fn a_click_inside_a_chip_picks_its_atom_and_elsewhere_the_nearest_atom() {
         on_pick: None,
     };
     assert_eq!(
-        picker.hit(pointer, bounds),
+        picker.hit(pointer, bounds, &[]),
         Some(Hit::Atom(a)),
         "inside the drawn chip"
     );
     let outside = Point::new(chip.x + chip.width + 3., chip.center_y());
     assert_eq!(
-        picker.hit(outside, bounds),
+        picker.hit(outside, bounds, &[]),
         Some(Hit::Atom(b)),
         "the nearest atom"
     );
 
-    // A hydrogen chip sits below-left of its donor and wins over the atom.
-    let hydrogens = [HydrogenChip {
-        from: vec![b],
-        to: vec![(a, HydrogenTone::Automatic)],
-        label: "H".into(),
-        tone: HydrogenTone::Automatic,
-        pick: Some(b),
-    }];
+    // Two hydrogen chips on one donor, an H and a mapped D: they keep clear
+    // of each other and of the map chip, and each click finds its own.
+    let hydrogens = [
+        HydrogenChip {
+            from: vec![b],
+            to: vec![(a, HydrogenTone::Automatic)],
+            label: "H".into(),
+            tone: HydrogenTone::Automatic,
+            pick: Some(b),
+        },
+        HydrogenChip {
+            from: vec![b],
+            to: vec![(a, HydrogenTone::Automatic)],
+            label: "D".into(),
+            tone: HydrogenTone::Automatic,
+            pick: None,
+        },
+    ];
     let picker = PinPicker {
         hydrogens: &hydrogens,
         ..picker
     };
-    let donor = camera.screen(doc.atom(b).unwrap().position, bounds);
-    assert_eq!(
-        picker.hit(donor + HYDROGEN_OFFSET, bounds),
-        Some(Hit::Hydrogen(Some(b)))
-    );
+    let layout = picker.hydrogen_layout(bounds);
+    let [Some(h), Some(d)] = layout[..] else {
+        panic!("both chips are placed: {layout:?}");
+    };
+    let [h_rect, d_rect] = [(h, "H"), (d, "D")].map(|(at, label)| hydrogen_rect(at, label));
+    assert!(!h_rect.intersects(&d_rect));
+    assert!(!h_rect.intersects(&chip) && !d_rect.intersects(&chip));
+    assert_eq!(picker.hit(h, bounds, &layout), Some(Hit::Hydrogen(Some(b))));
+    assert_eq!(picker.hit(d, bounds, &layout), Some(Hit::Hydrogen(None)));
 }
 
 /// Prints the cost of a steady frame and of a pointer move over the sheet.

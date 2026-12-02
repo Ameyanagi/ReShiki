@@ -438,9 +438,10 @@ fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     let Ok(plan) = review::current_plan(doc, arrow) else {
         return true;
     };
-    let mut drawn = card::BondChanges::from_plan(doc, &plan).0;
-    drawn.automatic = search.mapping.automatic;
-    drawn != search.mapping
+    let drawn = card::BondChanges::from_plan(doc, &plan).0;
+    drawn.formed != search.mapping.formed
+        || drawn.broken != search.mapping.broken
+        || !card::same_hydrogen_sites(&drawn, &search.mapping)
         || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
         || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
 }

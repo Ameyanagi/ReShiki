@@ -2955,6 +2955,16 @@ fn hydrogen_chips_of(app: &App) -> [Vec<HydrogenChip>; 2] {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn pin_pairs(app: &App) -> Vec<(u64, u64)> {
+    sheet(app)
+        .pins
+        .hydrogens
+        .iter()
+        .map(|pin| (pin.donor, pin.acceptor))
+        .collect()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 fn hydrogen_summary(app: &App) -> String {
     sheet(app).changes.as_ref().unwrap().hydrogens.clone()
 }
@@ -3036,7 +3046,7 @@ fn keto_enol_and_a_methyl_1_5_shift_show_one_h_chip_on_each_side() {
             vec![chip(&[right[1]], &[right[2]], HydrogenTone::Automatic)],
         ]
     );
-    assert!(!sheet(&app).hydrogen_choice);
+    assert!(sheet(&app).hydrogen_choice.is_none());
 
     // Three equivalent methyl H: one chip, nothing to choose.
     let (doc, arrow, [left, right]) = pentadiene_shift();
@@ -3052,7 +3062,7 @@ fn keto_enol_and_a_methyl_1_5_shift_show_one_h_chip_on_each_side() {
         ]
     );
     let dialog = sheet(&app);
-    assert!(!dialog.hydrogen_choice);
+    assert!(dialog.hydrogen_choice.is_none());
     assert!(dialog.validate().is_ok());
     assert_eq!(dialog.run_label(), "Run: transfer hydrogen");
 }
@@ -3092,12 +3102,12 @@ async fn h2_addition_shows_one_h2_chip_with_an_arrow_to_each_new_c_h_or_n_h() {
             ],
             "drawn H₂: {drawn}"
         );
-        assert!(!sheet(&app).hydrogen_choice);
+        assert!(sheet(&app).hydrogen_choice.is_none());
         click(&mut app, Action::PinHydrogen(None)).await;
         let pins = &sheet(&app).pins;
         assert_eq!(
             pins.refused.as_ref().unwrap().1,
-            "H₂: both H are alike; nothing to choose."
+            "Nothing to choose for this H."
         );
         assert!(pins.hydrogens.is_empty());
     }
@@ -3135,7 +3145,7 @@ async fn an_ambiguous_h_transfer_is_amber_and_one_pin_resolves_the_rest() {
     let mut app = app(doc, arrow);
     open(&mut app, Mode::TransitionState);
     assert!(app.ts_review_visible());
-    assert!(sheet(&app).hydrogen_choice);
+    assert!(sheet(&app).hydrogen_choice.is_some());
     assert!(
         hydrogen_chips_of(&app)
             .iter()
@@ -3158,8 +3168,8 @@ async fn an_ambiguous_h_transfer_is_amber_and_one_pin_resolves_the_rest() {
     assert_eq!(sheet(&app).pins.rings, [(left[&1], false)]);
     click(&mut app, Action::Pin(right[&4])).await;
     let dialog = sheet(&app);
-    assert_eq!(dialog.pins.hydrogens, [(left[&1], left[&4])]);
-    assert!(!dialog.hydrogen_choice && dialog.pins.rings.is_empty());
+    assert_eq!(pin_pairs(&app), [(left[&1], left[&4])]);
+    assert!(dialog.hydrogen_choice.is_none() && dialog.pins.rings.is_empty());
     assert_eq!(
         dialog.plan.as_ref().unwrap().hydrogen_moves,
         [(left[&1], left[&4]), (left[&2], left[&3])]
@@ -3178,7 +3188,7 @@ async fn an_ambiguous_h_transfer_is_amber_and_one_pin_resolves_the_rest() {
     // A pinned chip comes off with one click, and the choice returns.
     click(&mut app, Action::PinHydrogen(Some(right[&1]))).await;
     assert!(sheet(&app).pins.hydrogens.is_empty());
-    assert!(sheet(&app).hydrogen_choice);
+    assert!(sheet(&app).hydrogen_choice.is_some());
 
     // An atom that gains no H is refused at the pair.
     click(&mut app, Action::PinHydrogen(Some(left[&2]))).await;
@@ -3189,8 +3199,8 @@ async fn an_ambiguous_h_transfer_is_amber_and_one_pin_resolves_the_rest() {
     assert!(pins.hydrogens.is_empty());
 
     click(&mut app, Action::PinHydrogen(Some(left[&2]))).await;
-    click(&mut app, Action::Pin(left[&3])).await;
-    assert_eq!(sheet(&app).pins.hydrogens, [(left[&2], left[&3])]);
+    click(&mut app, Action::Pin(right[&3])).await;
+    assert_eq!(pin_pairs(&app), [(left[&2], left[&3])]);
     let _ = app.update(send(Action::Accept));
     assert_eq!(
         run_moves(&app),
@@ -3204,21 +3214,24 @@ fn a_pinned_h_reruns_as_pinned_and_another_h_route_needs_a_new_review() {
     let (doc, arrow, [left, right]) = two_donors(true);
     let mut app = app(doc, arrow);
     open(&mut app, Mode::TransitionState);
-    assert!(!sheet(&app).hydrogen_choice, "least motion is clear");
+    assert!(
+        sheet(&app).hydrogen_choice.is_none(),
+        "least motion is clear"
+    );
     assert_eq!(
         sheet(&app).plan.as_ref().unwrap().hydrogen_moves,
         [(left[&1], left[&4]), (left[&2], left[&3])]
     );
     // Against least motion: C1 gives its H to O3.
     let _ = app.update(send(Action::PinHydrogen(Some(right[&1]))));
-    let _ = app.update(send(Action::Pin(right[&3])));
+    let _ = app.update(send(Action::Pin(left[&3])));
     let pinned = [(left[&1], left[&3]), (left[&2], left[&4])];
     assert_eq!(sheet(&app).plan.as_ref().unwrap().hydrogen_moves, pinned);
     let _ = app.update(send(Action::Accept));
     assert_eq!(run_moves(&app), pinned);
     let _ = app.update(Message::Xtb(XtbAction::Cancel));
 
-    let pins = [(left[&1], left[&3])];
+    let pins = [HydrogenPin::new(&app.tab.doc, arrow, left[&1], left[&3]).unwrap()];
     assert!(app.xtb_map_reviewed(&app.tab.doc, arrow, false, &pins));
     assert!(!app.xtb_map_reviewed(&app.tab.doc, arrow, false, &[]));
     open(&mut app, Mode::TransitionState);
@@ -3234,4 +3247,237 @@ fn a_pinned_h_reruns_as_pinned_and_another_h_route_needs_a_new_review() {
         app.ts_review_visible(),
         "the search would move other hydrogens"
     );
+}
+
+/// A saved run whose route has C1's H pinned to O3, against least motion.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_run_with_a_pinned_h_stays_fresh_on_the_same_drawing() {
+    use reshiki::qcdata::{TransitionStateContext, TransitionStateRun};
+    use reshiki::reactions::Role;
+    let (doc, arrow, [left, _]) = two_donors(true);
+    let mut plan = current_plan(&doc, arrow).unwrap();
+    assert_eq!(
+        plan.hydrogen_moves,
+        [(left[&1], left[&4]), (left[&2], left[&3])]
+    );
+    plan.hydrogen_moves = vec![(left[&1], left[&3]), (left[&2], left[&4])];
+    let reaction = reshiki::reaction_mapping::reaction(&doc, arrow).unwrap();
+    let chemistry = |role| super::super::endpoint_chemistry(&doc, reaction, role);
+    let search = TransitionStateRun {
+        method: Default::default(),
+        refined_from: None,
+        irc: None,
+        arrow: Some(arrow),
+        context: Some(TransitionStateContext {
+            reactant_chemistry: chemistry(Role::Reactant),
+            product_chemistry: chemistry(Role::Product),
+            title: String::new(),
+            reactant: String::new(),
+            endpoint_complex: Some(false),
+        }),
+        free_energy: false,
+        endpoint_energies_hartree: None,
+        endpoint_thermo: None,
+        reached_positions_angstrom: vec![],
+        saddle_converged: true,
+        imaginary: 1,
+        imaginary_cm1: Some(-400.),
+        climbing_image: 1,
+        forming_bonds: vec![],
+        breaking_bonds: vec![],
+        mapping: crate::app::xtb::ts::card::BondChanges::from_plan(&doc, &plan).0,
+        diagnostics: vec![],
+    };
+    assert!(
+        !super::super::saved_search_stale(&doc, &search),
+        "the run's own route still fits the drawing"
+    );
+    let mut impossible = search.clone();
+    let first = impossible.mapping.hydrogen_moves[0].clone();
+    impossible.mapping.hydrogen_moves = vec![first.clone(), first];
+    assert!(super::super::saved_search_stale(&doc, &impossible));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn an_h_choice_in_a_scheme_step_opens_that_steps_sheet() {
+    // Mapped in the drawing.
+    let (doc, arrow, _) = two_donors(false);
+    let mut app = app(doc.clone(), arrow);
+    let _ = app.xtb_review_scheme_step(0, doc, arrow, false, false);
+    assert!(app.ts_review_visible(), "a pre-mapped step");
+    assert_eq!(sheet(&app).validate().unwrap_err(), HYDROGEN_CHOICE_NOTE);
+
+    // Mapped automatically.
+    let (mut doc, arrow, _) = two_donors(false);
+    for atom in &mut doc.atoms {
+        if atom.map_num == 5 {
+            atom.map_num = 0;
+        }
+    }
+    let mut app = self::app(doc.clone(), arrow);
+    let _ = app.xtb_review_scheme_step(0, doc, arrow, false, false);
+    finish_mapping(&mut app);
+    assert!(app.ts_review_visible(), "an automatically mapped step");
+    assert_eq!(sheet(&app).validate().unwrap_err(), HYDROGEN_CHOICE_NOTE);
+}
+
+/// C1 and C7 each give two H, to C3 or C5: hepta-2,5-diyne to
+/// hepta-1,6-diyne.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn diyne_shift() -> (Document, u64, [std::collections::BTreeMap<u32, u64>; 2]) {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let atoms: Vec<_> = (1..=7).map(|map| ("C", map)).collect();
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 1),
+            (2, 3, 3),
+            (3, 4, 1),
+            (4, 5, 1),
+            (5, 6, 3),
+            (6, 7, 1),
+        ],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 3),
+            (2, 3, 1),
+            (3, 4, 1),
+            (4, 5, 1),
+            (5, 6, 1),
+            (6, 7, 3),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    (doc, arrow, [left, right])
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn a_donor_giving_two_h_takes_a_pin_for_each() {
+    let (doc, arrow, [left, right]) = diyne_shift();
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert_eq!(hydrogen_summary(&app), "H moves: C1 → C3 ×2, C7 → C5 ×2");
+    for _ in 0..2 {
+        click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+        click(&mut app, Action::Pin(right[&5])).await;
+    }
+    let dialog = sheet(&app);
+    assert_eq!(dialog.pins.hydrogens.len(), 2, "two pins from one CH₃");
+    assert_eq!(
+        dialog.plan.as_ref().unwrap().hydrogen_moves,
+        [
+            (left[&1], left[&5]),
+            (left[&1], left[&5]),
+            (left[&7], left[&3]),
+            (left[&7], left[&3])
+        ]
+    );
+    assert_eq!(dialog.pin_labels, ["C1 → C5", "C1 → C5"]);
+    // Its own button removes one pin; the other stays.
+    click(&mut app, Action::UnpinHydrogen(0)).await;
+    assert_eq!(pin_pairs(&app), [(left[&1], left[&5])]);
+    assert_eq!(sheet(&app).pin_labels, ["C1 → C5"]);
+    // The chip still has an unpinned H, so a click starts the next pin.
+    click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+    assert_eq!(sheet(&app).pins.pick, Some(Pick::Hydrogen(left[&1])));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn a_heavy_atom_pin_that_moves_an_h_pins_partner_drops_that_pin() {
+    use reshiki::document::MapOrigin;
+    let (mut doc, arrow, [left, right]) = two_donors(true);
+    for atom in &mut doc.atoms {
+        atom.map_origin = MapOrigin::Automatic;
+    }
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+    click(&mut app, Action::Pin(right[&4])).await;
+    assert_eq!(sheet(&app).pins.hydrogens.len(), 1);
+    // Reactant O4 now becomes product O3: the H pin's acceptor moved.
+    click(&mut app, Action::Pin(left[&4])).await;
+    click(&mut app, Action::Pin(right[&3])).await;
+    let pins = &sheet(&app).pins;
+    assert_eq!(pins.pairs, [(left[&4], right[&3])]);
+    assert!(pins.hydrogens.is_empty(), "no silently retargeted H pin");
+    assert_eq!(
+        pins.refused.as_ref().unwrap().1,
+        "The atom map changed, so an H pin was removed."
+    );
+}
+
+/// A mapped deuterium moves from C2 to O3 in a keto–enol shift.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_mapped_deuterium_transfer_has_its_own_chip_and_line() {
+    use crate::app::xtb::ts::card::tests::{assign, molecule};
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("H", 5)];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 4, 1), (2, 4, 1), (3, 4, 2), (2, 5, 1)],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 4, 1), (2, 4, 2), (3, 4, 1), (3, 5, 1)],
+    );
+    for side in [&left, &right] {
+        doc.atom_mut(side[&5]).unwrap().isotope = 2;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    assert!(app.ts_review_visible());
+    assert_eq!(hydrogen_summary(&app), "D moves: C2 → O3");
+    let fixed = |from: u64, to: u64| HydrogenChip {
+        label: "D".into(),
+        pick: None,
+        ..chip(&[from], &[to], HydrogenTone::Automatic)
+    };
+    assert_eq!(
+        hydrogen_chips_of(&app),
+        [
+            vec![fixed(left[&2], left[&3])],
+            vec![fixed(right[&2], right[&3])]
+        ]
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn an_h_acceptor_is_clicked_on_the_other_side_only() {
+    let (doc, arrow, [left, _]) = two_donors(false);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+    click(&mut app, Action::Pin(left[&4])).await;
+    assert!(
+        sheet(&app).pins.hydrogens.is_empty(),
+        "same side is no acceptor"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn pinning_the_automatic_h_route_still_changes_the_rerun_key() {
+    let (doc, arrow, [left, right]) = two_donors(true);
+    let mut app = app(doc, arrow);
+    open(&mut app, Mode::TransitionState);
+    let automatic = map_key(&app.tab.doc, arrow, &[]).unwrap();
+    click(&mut app, Action::PinHydrogen(Some(left[&1]))).await;
+    click(&mut app, Action::Pin(right[&4])).await;
+    let pins = sheet(&app).pins.hydrogens.clone();
+    assert_eq!(pins.len(), 1);
+    assert_ne!(map_key(&app.tab.doc, arrow, &pins).unwrap(), automatic);
 }

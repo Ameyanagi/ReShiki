@@ -79,12 +79,31 @@ impl App {
             if let Some(changes) = changes
                 && !changes.hydrogens.is_empty()
             {
-                let tone = if dialog.hydrogen_choice {
+                let tone = if dialog.hydrogen_choice.is_some() {
                     Tone::Warning
                 } else {
                     Tone::Muted
                 };
                 picture = picture.push(line(&changes.hydrogens, tone));
+            }
+            // One remove button per H pin, so a donor giving several H can
+            // lose one pin and keep the others.
+            if !dialog.pin_labels.is_empty() {
+                let mut pinned = row![text("Pinned H:").size(11)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                for (index, label) in dialog.pin_labels.iter().enumerate() {
+                    pinned = pinned.push(
+                        accessible_command(
+                            format!("ts.review.unpin-h.{index}"),
+                            format!("Unpin H {label}"),
+                            format!("{label} ×"),
+                        )
+                        .style(iced::widget::button::text)
+                        .on_press_maybe(pinnable.then(|| send(Action::UnpinHydrogen(index)))),
+                    );
+                }
+                picture = picture.push(pinned);
             }
             match dialog.pin_notice() {
                 Some(Notice::Confirm(question)) => {

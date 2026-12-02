@@ -35,7 +35,7 @@ pub(in crate::app::xtb) struct State {
     /// Flagged when the run was energy only, which skips only energy reruns.
     reviewed_maps: Vec<(Scope, super::review::MapKey, bool)>,
     /// Hydrogen transfers pinned in the sheet for each reaction's last barrier run.
-    hydrogen_pins: Vec<(Scope, Vec<(u64, u64)>)>,
+    hydrogen_pins: Vec<(Scope, Vec<super::review::HydrogenPin>)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -74,7 +74,11 @@ impl State {
             .any(|(at, mapped)| *at == scope && mapped == plan)
     }
 
-    pub(super) fn keep_hydrogen_pins(&mut self, scope: Scope, pins: Vec<(u64, u64)>) {
+    pub(super) fn keep_hydrogen_pins(
+        &mut self,
+        scope: Scope,
+        pins: Vec<super::review::HydrogenPin>,
+    ) {
         self.hydrogen_pins
             .retain(|(at, _)| at.0 == scope.0 && *at != scope);
         if !pins.is_empty() {
@@ -82,7 +86,7 @@ impl State {
         }
     }
 
-    pub(super) fn hydrogen_pins(&self, scope: Scope) -> Vec<(u64, u64)> {
+    pub(super) fn hydrogen_pins(&self, scope: Scope) -> Vec<super::review::HydrogenPin> {
         self.hydrogen_pins
             .iter()
             .find(|(at, _)| *at == scope)
@@ -255,6 +259,23 @@ fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
+
+/// Each atom gives and gets as many hydrogens in both. Which donor feeds
+/// which acceptor is a run's own choice, pinned or by least motion, so a
+/// saved route stays current while the drawing still allows it.
+pub(super) fn same_hydrogen_sites(a: &TransitionStateMapping, b: &TransitionStateMapping) -> bool {
+    let ends = |mapping: &TransitionStateMapping| {
+        let [mut donors, mut acceptors] = [Vec::new(), Vec::new()];
+        for [donor, acceptor] in &mapping.hydrogen_moves {
+            donors.push((donor.element.clone(), donor.number));
+            acceptors.push((acceptor.element.clone(), acceptor.number));
+        }
+        donors.sort_unstable();
+        acceptors.sort_unstable();
+        (donors, acceptors)
+    };
+    ends(a) == ends(b)
+}
 
 pub(super) fn mapped_atom(
     doc: &Document,
@@ -526,7 +547,7 @@ impl App {
         if let Some(mapping) = previous
             && drawn.0.formed == mapping.formed
             && drawn.0.broken == mapping.broken
-            && drawn.0.hydrogen_moves == mapping.hydrogen_moves
+            && same_hydrogen_sites(&drawn.0, mapping)
         {
             return Some((BondChanges(mapping.clone()), false));
         }
