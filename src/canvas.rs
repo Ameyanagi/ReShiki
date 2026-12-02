@@ -96,7 +96,7 @@ pub use previews::{
     ArrowPreview, DrawingThumbnail, OwnedDrawingPreview, PalettePreview, ScientificPreview,
     TemplateAnchorPreview, TemplateThumbnail,
 };
-pub(crate) use previews::{MapChip, PinPicker};
+pub(crate) use previews::{HydrogenChip, HydrogenTone, MapChip, Picks, PinPicker};
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},

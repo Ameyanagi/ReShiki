@@ -10,6 +10,10 @@ fn pin(atom: u64) -> Message {
     send(Action::Pin(atom))
 }
 
+fn pin_hydrogen(donor: Option<u64>) -> Message {
+    send(Action::PinHydrogen(donor))
+}
+
 impl App {
     pub(in crate::app) fn with_ts_review<'a>(
         &'a self,
@@ -36,12 +40,16 @@ impl App {
         let changes = dialog.changes.as_ref().ok();
         if let Some(pictures) = &dialog.pictures {
             let pinnable = dialog.pinnable();
-            let on_pick = pinnable.then_some(pin as fn(u64) -> Message);
+            let on_pick = pinnable.then_some((
+                pin as fn(u64) -> Message,
+                pin_hydrogen as fn(Option<u64>) -> Message,
+            ));
             let mut sides = row![].spacing(8);
             for picture in pictures {
                 if let Some(drawing) = picture.preview.pin_picker(
                     &picture.marks,
                     &picture.chips,
+                    &picture.hydrogens,
                     &dialog.pins.rings,
                     on_pick,
                     230,
@@ -67,6 +75,55 @@ impl App {
                 && !changes.bonds.is_empty()
             {
                 picture = picture.push(line(&changes.bonds, Tone::Muted));
+            }
+            if let Some(changes) = changes
+                && !changes.hydrogens.is_empty()
+            {
+                let tone = if dialog.hydrogen_choice.is_some() {
+                    Tone::Warning
+                } else {
+                    Tone::Muted
+                };
+                picture = picture.push(line(&changes.hydrogens, tone));
+            }
+            // Each route a pin could take, as buttons Tab and Enter reach:
+            // the keyboard's way to the same pin as the two clicks.
+            if !dialog.routes.is_empty() {
+                let mut routes = row![text("Pick a route:").size(11)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                for (index, (donor, acceptor, label)) in dialog.routes.iter().enumerate() {
+                    routes = routes.push(
+                        accessible_command(
+                            format!("ts.review.route.{index}"),
+                            format!("Pin H {label}"),
+                            label.as_str(),
+                        )
+                        .on_press_maybe(
+                            pinnable.then(|| send(Action::PinTransfer(*donor, *acceptor))),
+                        ),
+                    );
+                }
+                picture = picture.push(routes.wrap());
+            }
+            // One remove button per H pin, so a donor giving several H can
+            // lose one pin and keep the others.
+            if !dialog.pin_labels.is_empty() {
+                let mut pinned = row![text("Pinned H:").size(11)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                for (index, label) in dialog.pin_labels.iter().enumerate() {
+                    pinned = pinned.push(
+                        accessible_command(
+                            format!("ts.review.unpin-h.{index}"),
+                            format!("Unpin H {label}"),
+                            format!("{label} ×"),
+                        )
+                        .style(iced::widget::button::text)
+                        .on_press_maybe(pinnable.then(|| send(Action::UnpinHydrogen(index)))),
+                    );
+                }
+                picture = picture.push(pinned);
             }
             match dialog.pin_notice() {
                 Some(Notice::Confirm(question)) => {
@@ -120,14 +177,6 @@ impl App {
                 ));
             }
         }
-        if let Some(changes) = changes
-            && !changes.hydrogens.is_empty()
-        {
-            content = content.push(line("Hydrogens that move", Tone::Muted));
-            for entry in &changes.hydrogens {
-                content = content.push(line(entry, Tone::Muted));
-            }
-        }
         if dialog.inferred {
             content = content.push(line(
                 "Reactants and products detected from the drawing",
@@ -144,7 +193,7 @@ impl App {
             content = content.push(line(note, Tone::Muted));
         }
         let barrier_refusal = dialog.barrier_refusal();
-        if dialog.unmapped_isotope_hydrogen && barrier_refusal.is_none() {
+        if dialog.isotope_note() && barrier_refusal.is_none() {
             content = content.push(line(
                 "Isotope-labelled hydrogens need an explicit atom map.",
                 Tone::Muted,
@@ -260,7 +309,7 @@ impl App {
             Err("The reaction drawing changed. Close this review and try again.".into())
         };
         if let Err(error) = &valid
-            && dialog.pins.confirm.is_none()
+            && dialog.shows_run_error(error)
         {
             content = content.push(line(
                 error,
@@ -295,28 +344,30 @@ impl App {
                     .then(|| send(Action::EditMap)),
             )
         };
-        content = content
-            .push(
-                row![
-                    edit,
-                    Space::new().width(Length::Fill),
-                    accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                        .on_press(send(Action::Cancel)),
-                ]
-                .spacing(8),
-            )
-            .push(
-                accessible_command("ts.review.accept", run.clone(), run)
-                    .width(Length::Fill)
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(valid.is_ok().then(|| send(Action::Accept))),
-            );
+        // The actions stay below the scrolling review, so Run is always
+        // in view however long the review grows.
+        let edit_row = row![
+            edit,
+            Space::new().width(Length::Fill),
+            accessible_command("ts.review.cancel", "Cancel", "Cancel")
+                .on_press(send(Action::Cancel)),
+        ]
+        .spacing(8);
+        let accept = accessible_command("ts.review.accept", run.clone(), run)
+            .width(Length::Fill)
+            .style(crate::appearance::primary)
+            .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
         modal(
             base,
-            scrollable(content).into(),
-            640.,
+            // A fixed height, at most the window's, leaves the review the
+            // space the actions do not use. A sheet that fits its content
+            // would let the review take that space first.
+            column![scrollable(content).height(Length::Fill), edit_row, accept]
+                .spacing(12)
+                .into(),
+            720.,
             700.,
-            Placement::Fit,
+            Placement::Center,
             send(Action::Cancel),
         )
     }
