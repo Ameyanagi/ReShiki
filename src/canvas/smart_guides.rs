@@ -517,6 +517,43 @@ fn badge_size(label: &str) -> Size {
     Size::new(crate::app::text_width(label, 11.) + 10., 16.)
 }
 
+pub(super) fn draw_resting_states(
+    frame: &mut Frame<'_>,
+    doc: &Document,
+    camera: Camera,
+    bounds: Rectangle,
+) {
+    let size = badge_size("RS");
+    for atom in doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.resting_state && atom.purpose.is_chemistry())
+    {
+        let owner = if doc.atom_drawn(atom.id) {
+            Some(atom)
+        } else {
+            doc.abbreviations
+                .iter()
+                .find(|group| group.members.contains(&atom.id))
+                .and_then(|group| doc.atom(group.anchor))
+                .filter(|anchor| doc.atom_drawn(anchor.id))
+        };
+        if let Some(owner) = owner {
+            let at = camera.screen(owner.position, bounds);
+            let corner = at + Vector::new(7., -size.height - 6.);
+            if Rectangle::new(corner, size).intersects(&Rectangle::with_size(bounds.size())) {
+                draw_badge(
+                    frame,
+                    "RS".into(),
+                    corner,
+                    size,
+                    crate::canvas::overlay::ACCENT,
+                );
+            }
+        }
+    }
+}
+
 fn draw_badge(frame: &mut Frame<'_>, label: String, corner: Point, size: Size, color: Color) {
     frame.fill(&Path::rounded_rectangle(corner, size, 4.into()), color);
     frame.fill_text(canvas::Text {

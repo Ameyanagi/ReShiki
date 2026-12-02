@@ -873,3 +873,39 @@ fn cached_card_names_keep_drawn_number_precedence_and_do_not_change_the_snapshot
     assert_eq!(plan.snapshot, snapshot);
     assert!(plan.current(&doc));
 }
+
+#[test]
+fn detached_adduct_uses_the_unused_level_terms() {
+    detached_complex(true);
+}
+
+#[test]
+fn detached_dimer_consumes_both_catalyst_copies() {
+    detached_complex(false);
+}
+
+fn detached_complex(adduct: bool) {
+    let mut doc = Document::default();
+    let pd = molecule_at(&mut doc, &["Pd"], &[], 0.);
+    let h2 = molecule_at(&mut doc, &["H", "H"], &[(0, 1, 1)], -100.);
+    let solvent = molecule_at(&mut doc, &["O"], &[], -200.);
+    let complex = if adduct {
+        molecule_at(&mut doc, &["H", "Pd", "H"], &[(0, 1, 1), (1, 2, 1)], 0.)
+    } else {
+        molecule_at(&mut doc, &["Pd", "Pd"], &[(0, 1, 1)], 0.)
+    };
+    doc.translate(&complex, 0., 120.);
+    let mut side = vec![(pd, if adduct { 1 } else { 2 }), one(&solvent)];
+    if adduct {
+        side.push(one(&h2));
+    }
+    let arrow = step(&mut doc, &side, &side, 130.);
+    reactions::set_resting_state(&mut doc, &complex, true);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    let Some(RestingState::Detached { complement, .. }) = &plan.reference else {
+        panic!("{:?}", plan.notes);
+    };
+    assert_eq!(complement.len(), 1);
+    assert_eq!(plan.species[complement[0].species].formula, "H2O");
+    assert_eq!(complement[0].coefficient, 1);
+}

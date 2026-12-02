@@ -38,10 +38,54 @@ pub(in crate::app::xtb::ts) fn addition_note(label: &str, coefficient: u32) -> S
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Composition {
     atoms: composition::Counts,
     charge: i64,
+}
+
+/// Find which copies of level-zero species are represented by the detached
+/// complex. Explore only nonnegative atom inventories and charge exact matches.
+pub(super) fn occupied_terms(
+    species: &[Species],
+    terms: impl Iterator<Item = Term>,
+    target: &Composition,
+) -> Result<Option<Vec<Term>>, String> {
+    let mut states = std::collections::BTreeMap::from([(target.clone(), Vec::new())]);
+    let mut budget = 32_768usize;
+    for term in terms {
+        let part = &species
+            .get(term.species)
+            .ok_or("Unknown reaction species")?
+            .composition;
+        let mut next = std::collections::BTreeMap::new();
+        for (mut remaining, used) in states {
+            for coefficient in 0..=term.coefficient {
+                budget = budget
+                    .checked_sub(1)
+                    .ok_or("Too many ways to match the resting state to the starting inventory")?;
+                if coefficient != 0 {
+                    remaining.add(part, -1)?;
+                    if remaining.atoms.values().any(|&count| count < 0) {
+                        break;
+                    }
+                }
+                let mut copies = used.clone();
+                if coefficient != 0 {
+                    copies.push(Term {
+                        coefficient,
+                        ..term
+                    });
+                }
+                if remaining.is_zero() {
+                    return Ok(Some(copies));
+                }
+                next.entry(remaining.clone()).or_insert(copies);
+            }
+        }
+        states = next;
+    }
+    Ok(None)
 }
 
 impl Composition {

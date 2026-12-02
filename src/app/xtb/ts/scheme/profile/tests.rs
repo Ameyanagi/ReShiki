@@ -880,10 +880,8 @@ fn reopening_a_reordered_drawing_keeps_species_indices_for_retained_energies() {
     assert_eq!(app.xtb_path_profile(PathSource::Scheme).unwrap(), figure);
 }
 
-#[test]
-fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
+fn insert_discovered_fixture(app: &mut App) {
     use super::super::run::{DiscoveredGap, DiscoveredMinimum, DiscoveredPath, DiscoveredSegment};
-    let mut app = app();
     let scheme = app.tab.xtb.scheme.as_mut().unwrap();
     let report = &mut scheme.work.report;
     let first = &scheme.plan.steps[0];
@@ -922,6 +920,12 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
     value.discovered = Some(path);
     // A previous enclosing barrier must not be substituted for the missing local connection.
     value.barrier = Some(999.);
+}
+
+#[test]
+fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
+    let mut app = app();
+    insert_discovered_fixture(&mut app);
     assert!(app.xtb_path_profile_for(PathSource::Scheme, true).is_none());
     let p = app.xtb_path_profile_for(PathSource::Scheme, false).unwrap();
     assert_eq!(p.states[1].label, "TS1.1‡");
@@ -1145,10 +1149,14 @@ fn an_incompatible_detached_resting_state_explains_the_inventory_mismatch() {
     app.tab.doc = doc;
     app.tab.busy = false;
     app.tab.selected = vec![oxygen];
-    let mark = app
-        .main_context_menu_action("Mark as resting state")
-        .unwrap();
-    let _ = app.update(mark);
+    if super::super::xtb::available() {
+        let mark = app
+            .main_context_menu_action("Mark as resting state")
+            .unwrap();
+        let _ = app.update(mark);
+    } else {
+        reshiki::reactions::set_resting_state(&mut app.tab.doc, &[oxygen], true);
+    }
     let doc = &app.tab.doc;
     let plan = Plan::read(doc, &plan.arrows).unwrap();
     assert_eq!(plan.reference, None);
@@ -1215,4 +1223,138 @@ fn set_as_zero_updates_the_live_path_and_the_placed_figure() {
         reopened.graphics.last().unwrap().energy_profile.as_deref(),
         Some(placed.as_ref())
     );
+}
+
+#[test]
+fn reference_summary_uses_only_saddles_reachable_from_the_zero() {
+    let mut app = app();
+    app.tab.busy = false;
+    app.tab.xtb.scheme.as_mut().unwrap().plan.reference = Some(RestingState::Level(1));
+    let summary = |app: &App| {
+        let state = app.tab.xtb.scheme.as_ref().unwrap();
+        app.xtb_reference_barriers(PathSource::Scheme, state)
+            .join("\n")
+    };
+    let linear = summary(&app);
+    assert!(linear.contains("ΔG‡ from the resting state"), "{linear}");
+    assert!(linear.contains("TS2‡"), "{linear}");
+    assert!(!linear.contains("TS1‡"), "{linear}");
+    app.tab.xtb.scheme.as_mut().unwrap().plan.cyclic = true;
+    let cyclic = summary(&app);
+    assert!(
+        cyclic.contains("Transition-state ΔG from the resting state"),
+        "{cyclic}"
+    );
+    assert!(
+        cyclic.contains("TS1‡ 7.0 kcal/mol (next turnover)"),
+        "{cyclic}"
+    );
+    assert!(
+        cyclic.contains("TS1‡ 9.0 kcal/mol (next turnover)"),
+        "{cyclic}"
+    );
+    let _ = app.update(super::super::send(super::super::Action::SetZero(
+        PathSource::Scheme,
+        1,
+    )));
+    assert!(summary(&app).is_empty());
+}
+
+#[test]
+fn a_mark_in_another_reaction_leaves_this_path_current() {
+    let (mut doc, path) = Plan::example();
+    let unrelated = doc.add_atom("C", Point::new(900., 900.));
+    let product = doc.add_atom("C", Point::new(1100., 900.));
+    let arrow = doc.next_id();
+    doc.arrows.push(reshiki::document::Arrow::new(
+        arrow,
+        Point::new(970., 900.),
+        Point::new(1030., 900.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = reshiki::reactions::Reaction::new(arrow);
+    reaction.reactants.push(reshiki::reactions::Participant {
+        atoms: vec![unrelated],
+        coefficient: 1,
+    });
+    reaction.products.push(reshiki::reactions::Participant {
+        atoms: vec![product],
+        coefficient: 1,
+    });
+    doc.reactions.push(reaction);
+    let profile = build(&doc, &path, &report(&path), false, EnergyUnit::KcalPerMol).unwrap();
+    reshiki::reactions::set_resting_state(&mut doc, &[unrelated], true);
+    assert!(path.current(&doc));
+    assert!(profile::source_current(&doc, &profile));
+    assert!(!Plan::arrow_has_resting_state(&doc, path.arrows[0]));
+    assert!(
+        Plan::single(&doc, path.arrows[0])
+            .unwrap()
+            .notes
+            .iter()
+            .all(|note| !note.contains("resting state"))
+    );
+}
+
+#[test]
+fn one_marked_arrow_keeps_its_reaction_card() {
+    let (mut doc, path) = Plan::example();
+    let atoms = doc.reactions[0].reactants[0].atoms.clone();
+    reshiki::reactions::set_resting_state(&mut doc, &atoms, true);
+    let mut app = app();
+    app.tab.doc = doc;
+    app.tab.selected = vec![path.arrows[0]];
+    let state = app.tab.xtb.scheme.as_mut().unwrap();
+    state.plan = Plan::single(&app.tab.doc, path.arrows[0]).unwrap();
+    assert!(!app.xtb_scheme_selected());
+    assert!(app.xtb_scheme_result_selected());
+}
+
+#[test]
+fn live_zero_tracks_the_same_label_after_a_step_expands() {
+    let mut app = app();
+    app.tab.busy = false;
+    let _ = app.update(super::super::send(super::super::Action::SetZero(
+        PathSource::Scheme,
+        2,
+    )));
+    let before = app.xtb_path_profile(PathSource::Scheme).unwrap();
+    let name = before.states[2].label.clone();
+    insert_discovered_fixture(&mut app);
+    let profile = app.xtb_path_profile(PathSource::Scheme).unwrap();
+    let reference = profile.reference.unwrap();
+    assert_eq!(reference.state, Some(3));
+    assert_eq!(reference.label, name);
+    assert_eq!(profile.states[3].energy_kcal, 0.);
+}
+
+#[test]
+fn the_detached_zero_includes_the_energy_of_the_complement() {
+    let (mut doc, path) = Plan::example();
+    let arrow = path.arrows[0];
+    let mut terms = doc.reactions[0].products.clone();
+    terms.push(reshiki::reactions::Participant {
+        atoms: super::super::plan::hydrogen_drawing(&mut doc).unwrap(),
+        coefficient: 1,
+    });
+    let water = doc.add_atom("O", Point::new(40., -130.));
+    terms.push(reshiki::reactions::Participant {
+        atoms: vec![water],
+        coefficient: 1,
+    });
+    let ethane = doc.reactions[1].products[0].atoms.clone();
+    doc.reactions.truncate(1);
+    doc.arrows.truncate(1);
+    doc.translate(&ethane, -350., 120.);
+    reshiki::reactions::set_resting_state(&mut doc, &ethane, true);
+    doc.reactions[0].reactants = terms.clone();
+    doc.reactions[0].products = terms;
+    let plan = Plan::single(&doc, arrow).unwrap();
+    assert!(plan.detached_reference().is_some(), "{:?}", plan.notes);
+    let profile = build(&doc, &plan, &report(&plan), false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(energies(&profile), [3., 13., 3.]);
+    assert!(profile::source_current(&doc, &profile));
+    reshiki::reactions::set_resting_state(&mut doc, &ethane, false);
+    assert!(!profile::source_current(&doc, &profile));
 }

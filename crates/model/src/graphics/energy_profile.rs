@@ -211,6 +211,9 @@ pub struct EnergyProfile {
     pub cycle_steps: Vec<usize>,
     /// Renumber-stable reaction identity supplied by the calculation workflow.
     pub source_key: String,
+    /// Identity of the resting system selected for this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_source_key: Option<String>,
     pub linked: bool,
     pub method: String,
     pub energy_kind: EnergyProfileKind,
@@ -237,6 +240,7 @@ impl EnergyProfile {
             source: Some(source),
             cycle_steps: Vec::new(),
             source_key,
+            resting_source_key: None,
             linked: true,
             method,
             energy_kind: EnergyProfileKind::Electronic,
@@ -293,10 +297,32 @@ impl EnergyProfile {
         };
         self.set_reference(state.energy_kcal, state.label.clone(), Some(index))
     }
+
+    pub fn sync_reference_label(&mut self) {
+        if let Some(reference) = &mut self.reference
+            && let Some(state) = reference.state.and_then(|index| self.states.get(index))
+        {
+            reference.label.clone_from(&state.label);
+        }
+    }
+
+    pub(crate) fn source_available(&self, doc: &Document) -> bool {
+        self.source.is_some_and(|id| {
+            if self.cycle_steps.is_empty() {
+                self.source_ids()
+                    .all(|source| doc.arrows.iter().any(|arrow| arrow.id == source))
+            } else {
+                doc.graphics
+                    .iter()
+                    .any(|graphic| graphic.id == id && graphic.cycle.is_some())
+            }
+        })
+    }
     pub fn unlink(&mut self) {
         self.source = None;
         self.linked = false;
         self.cycle_steps.clear();
+        self.resting_source_key = None;
         for step in &mut self.steps {
             step.source = None;
         }
@@ -326,7 +352,6 @@ impl EnergyProfile {
                 .and_then(|reference| reference.state)
             && let Some((old, new)) = self.states.get(index).zip(fresh.states.get(index))
             && old.kind == new.kind
-            && old.label == new.label
         {
             fresh.set_zero(index);
         }
@@ -372,6 +397,7 @@ impl EnergyProfile {
     }
     pub(crate) fn heap_bytes(&self) -> usize {
         self.source_key.len()
+            + self.resting_source_key.as_ref().map_or(0, String::len)
             + self
                 .reference
                 .as_ref()
@@ -400,6 +426,10 @@ impl EnergyProfile {
     }
     pub(super) fn validate(&self, g: &Graphic) -> Result<(), String> {
         if (!self.source_key.is_empty() || self.linked) && !valid_source_key(&self.source_key)
+            || self
+                .resting_source_key
+                .as_deref()
+                .is_some_and(|key| !valid_source_key(key))
             || self.source.is_some_and(|id| id == 0 || id == u64::MAX)
             || self.method.len() > 128
             || self.method.chars().any(char::is_control)
@@ -411,11 +441,8 @@ impl EnergyProfile {
             || self.reference.as_ref().is_some_and(|r| {
                 !valid_energy(r.offset_kcal)
                     || !valid_reference_label(&r.label)
-                    || r.state.is_some_and(|i| {
-                        self.states
-                            .get(i)
-                            .is_none_or(|s| s.energy_kcal != 0. || s.label != r.label)
-                    })
+                    || r.state
+                        .is_some_and(|i| self.states.get(i).is_none_or(|s| s.energy_kcal != 0.))
             })
             || self
                 .states

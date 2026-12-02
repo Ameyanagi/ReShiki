@@ -447,7 +447,10 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         // Copy image on needs a native clipboard, as Copy image does.
         .filter(|label| *label != "Copy image on" || reshiki::clipboard::available())
         // Calculate needs a build with xTB, as Run does.
-        .filter(|label| *label != "Calculate (xTB)" || super::super::xtb::available())
+        .filter(
+            |label| !matches!(*label, "Calculate (xTB)" | "Mark as resting state")
+                || super::super::xtb::available()
+        )
         .collect::<Vec<_>>()
     );
     // Join and Merge both stay, unavailable below their minimum selection.

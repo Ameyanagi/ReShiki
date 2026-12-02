@@ -501,3 +501,13 @@ fn cycle_calculation_preserves_the_resting_role_and_checks_every_intermediate() 
         "Draw a structure for “Resting state” to calculate this cycle"
     );
 }
+
+#[test]
+fn non_chemistry_nodes_are_distinguished_from_text_placeholders() {
+    let Toy {
+        mut doc, id, pd, ..
+    } = toy(false);
+    doc.atom_mut(pd[0]).unwrap().purpose = crate::purpose::Purpose::Reference;
+    let error = super::calculation_reactions(&doc, id).unwrap_err();
+    assert_eq!(error, "“intermediate 1” is not a Chemistry molecule");
+}

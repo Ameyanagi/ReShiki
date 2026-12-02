@@ -124,6 +124,7 @@ impl Row {
             // A labelled minimum beside the scheme is a reference structure.
             // A labelled molecule in the reaction row keeps its inferred role.
             if resting.contains(members.as_slice()) && (below > 0.15 || above < -0.15) {
+                row.agents.push(index);
                 continue;
             }
             if hi < -tolerance {
@@ -144,6 +145,19 @@ impl Row {
 /// Chemistry molecules in its scheme row, before and after the arrow, with
 /// its condition text. Reference and Illustration objects never take part.
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
+    preview_with_resting_agents(doc, arrow, false)
+}
+
+/// Keep a marked molecule beside the scheme out of its calculation endpoints.
+pub fn calculation_preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
+    preview_with_resting_agents(doc, arrow, true)
+}
+
+fn preview_with_resting_agents(
+    doc: &Document,
+    arrow: u64,
+    calculation: bool,
+) -> Result<Reaction, &'static str> {
     let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
         return Err("Select a reaction arrow first.");
     };
@@ -190,7 +204,11 @@ pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
         .iter()
         .filter(|a| a.purpose.is_chemistry())
         .collect();
-    let resting = resting_states_in(doc, &parts);
+    let resting = if calculation {
+        resting_states_in(doc, &parts)
+    } else {
+        HashSet::new()
+    };
     let row = Row::new(target, &arrows, &parts, &positions, &resting)
         .ok_or("The reaction arrow needs distinct start and end points.")?;
     if row.ambiguous {
@@ -383,11 +401,26 @@ pub fn set_resting_state(doc: &mut Document, atoms: &[u64], marked: bool) {
     }
 }
 
+fn resting_caption(text: &str) -> bool {
+    let mut words = text
+        .trim()
+        .trim_end_matches('.')
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '‑'))
+        .filter(|word| !word.is_empty());
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("resting"))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("state"))
+        && words.next().is_none()
+}
+
 fn resting_states_in<'a>(doc: &Document, molecules: &'a [Vec<u64>]) -> HashSet<&'a [u64]> {
     let captions: HashSet<_> = doc
         .annotations
         .iter()
-        .filter(|text| text.text.trim().eq_ignore_ascii_case("resting state"))
+        .filter(|text| resting_caption(&text.text))
         .map(|text| text.id)
         .collect();
     let linked: Vec<_> = doc
@@ -428,7 +461,7 @@ pub fn resting_states(doc: &Document) -> Vec<Vec<u64>> {
         && !doc
             .annotations
             .iter()
-            .any(|text| text.text.trim().eq_ignore_ascii_case("resting state"))
+            .any(|text| resting_caption(&text.text))
     {
         return Vec::new();
     }

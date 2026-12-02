@@ -168,6 +168,21 @@ fn plot_source_moves(
     let Some(profile) = graphic.energy_profile.as_deref().filter(|p| p.linked) else {
         return false;
     };
+    if !profile.cycle_steps.is_empty() {
+        return profile.source.is_some_and(|id| {
+            moving(id)
+                || doc
+                    .graphics
+                    .iter()
+                    .find(|graphic| graphic.id == id)
+                    .and_then(|graphic| graphic.cycle.as_deref())
+                    .is_some_and(|cycle| {
+                        cycle
+                            .parts()
+                            .any(|(_, part)| part.iter().copied().any(moving))
+                    })
+        });
+    }
     // A stationary profile paints its saved state pictures. Only a known,
     // moving source can connect it to this molecular fragment.
     let step_moves = |arrow: Option<u64>| {

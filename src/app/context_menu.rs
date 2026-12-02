@@ -659,7 +659,9 @@ impl App {
         if !atoms {
             return entries;
         }
-        if let Some(atoms) = reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+        if super::xtb::available()
+            && let Some(atoms) =
+                reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
             && atoms.iter().all(|id| {
                 self.tab
                     .doc

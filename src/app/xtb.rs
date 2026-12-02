@@ -154,6 +154,7 @@ pub(crate) struct State {
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
     single_path: Option<ts::scheme::State>,
+    profile_sources: std::cell::RefCell<ts::profile::SourceCache>,
     ts_sessions: ts::Sessions,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,

@@ -5,6 +5,7 @@
 //! molecule; a formula match alone never chooses between structural isomers.
 use reshiki::document::{Document, Point};
 use reshiki::reactions::{self, Participant, Reaction};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -186,10 +187,13 @@ pub(in crate::app::xtb::ts) struct Plan {
     balance_notes: Vec<BalanceNote>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RestingState {
     Level(usize),
-    Detached(usize),
+    Detached {
+        species: usize,
+        complement: Vec<Term>,
+    },
 }
 
 impl Plan {
@@ -211,6 +215,38 @@ impl Plan {
         Self::read_path(&drawing, &arrows, false, Some(id))
     }
 
+    pub(in crate::app::xtb::ts) fn resting_fingerprint(
+        doc: &Document,
+        arrows: &[u64],
+        cycle: Option<u64>,
+    ) -> Option<String> {
+        Self::read_path(doc, arrows, arrows.len() == 1, cycle)
+            .ok()?
+            .resting_source_key()
+    }
+
+    pub(super) fn resting_source_key(&self) -> Option<String> {
+        let description = match self.reference.as_ref()? {
+            RestingState::Level(index) => serde_json::json!(["level", index]),
+            RestingState::Detached {
+                species,
+                complement,
+            } => {
+                let reference = self.species.get(*species)?;
+                let mut terms: Vec<_> = complement
+                    .iter()
+                    .filter_map(|term| {
+                        let species = self.species.get(term.species)?;
+                        Some((resting_species_key(species), term.coefficient))
+                    })
+                    .collect();
+                terms.sort_unstable();
+                serde_json::json!(["detached", resting_species_key(reference), terms])
+            }
+        };
+        Some(format!("{:x}", Sha256::digest(description.to_string())))
+    }
+
     fn read_path(
         doc: &Document,
         selected: &[u64],
@@ -229,8 +265,8 @@ impl Plan {
             reference: None,
             balance_notes: Vec::new(),
         };
-        let resting = reactions::resting_states(doc);
         let mut excluded = HashSet::new();
+        let mut reactions = Vec::new();
         for arrow in doc
             .arrows
             .iter()
@@ -260,6 +296,7 @@ impl Plan {
                 drawn_reactants,
                 drawn_products,
             });
+            reactions.push(reaction);
         }
         if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
@@ -290,6 +327,7 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
+        let resting = path_resting_states(doc, &reactions);
         if !single || !resting.is_empty() {
             let drawn_candidates = plan.species.len();
             let candidates = chemistry::candidates()?;
@@ -306,9 +344,9 @@ impl Plan {
     }
 
     fn read_reference(&mut self, doc: &Document, marked: &[Vec<u64>]) {
-        let Some(first) = marked.first() else {
+        if marked.is_empty() {
             return;
-        };
+        }
         let on_path = self.steps.iter().enumerate().find_map(|(index, step)| {
             [&step.drawn_reactants, &step.drawn_products]
                 .into_iter()
@@ -320,59 +358,97 @@ impl Plan {
                         .then_some(index + side)
                 })
         });
-        let inventories = self.levels().and_then(|levels| {
+        let Some(levels) = self.levels() else {
+            return;
+        };
+        let inventories = {
             levels
                 .iter()
                 .map(|level| chemistry::inventory(&self.species, level.terms()).ok())
                 .collect::<Option<Vec<_>>>()
-        });
-        let incompatible = "The resting state cannot be the energy zero because its atom inventory or charge differs from the full path, including spectators.";
+        };
+        let incompatible = "The resting state cannot be the energy zero because its atom inventory or charge differs from the full path, including spectators, and the starting species cannot supply the difference.";
         let Some(inventories) =
             inventories.filter(|all| all.array_windows::<2>().all(|[a, b]| a == b))
         else {
-            self.notes.push(incompatible.into());
+            self.notes.push("The path does not conserve the same atoms or charge at every minimum. Balance the path to compare energies on a common reference.".into());
             return;
         };
         if let Some(index) = on_path {
             self.reference = Some(RestingState::Level(index));
             return;
         }
-        let mut species = match molecule(doc, first) {
-            Ok(species) => species,
-            Err(reason) => {
-                self.notes.push(format!(
-                    "Could not prepare the resting state for calculation. {reason}"
-                ));
-                return;
-            }
+        let Some(initial) = levels.first() else {
+            return;
         };
-        if inventories.first() != Some(&species.composition) {
-            self.notes.push(incompatible.into());
+        let mut refusal = incompatible.to_owned();
+        for atoms in marked {
+            let mut reference = match molecule(doc, atoms) {
+                Ok(species) => species,
+                Err(reason) => {
+                    refusal =
+                        format!("Could not prepare the resting state for calculation. {reason}");
+                    continue;
+                }
+            };
+            let complement = if inventories.first() == Some(&reference.composition) {
+                Vec::new()
+            } else {
+                match chemistry::occupied_terms(
+                    &self.species,
+                    initial.terms(),
+                    &reference.composition,
+                ) {
+                    Ok(Some(occupied)) => {
+                        let Some(remaining) = initial.spectators(&occupied) else {
+                            continue;
+                        };
+                        remaining.terms().collect()
+                    }
+                    Ok(None) => continue,
+                    Err(reason) => {
+                        refusal = reason;
+                        continue;
+                    }
+                }
+            };
+            // A separate drawing can represent a different starting conformer.
+            reference.key = format!("resting state: {}", reference.key);
+            let species = self.species.len();
+            self.species.push(reference);
+            self.reference = Some(RestingState::Detached {
+                species,
+                complement,
+            });
             return;
         }
-        // A separately drawn reference can have its own input geometry even
-        // when it has the same chemical identity as a path species.
-        species.key = format!("resting state: {}", species.key);
-        let index = self.species.len();
-        self.species.push(species);
-        self.reference = Some(RestingState::Detached(index));
+        self.notes.push(refusal);
     }
 
     pub(super) fn detached_reference(&self) -> Option<usize> {
         match self.reference {
-            Some(RestingState::Detached(index)) => Some(index),
+            Some(RestingState::Detached { species, .. }) => Some(species),
             _ => None,
         }
     }
 
+    pub(super) fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
+        !reactions::resting_states(doc).is_empty()
+            && Self::single(doc, arrow).is_ok_and(|plan| plan.reference.is_some())
+    }
+
     pub fn current(&self, doc: &Document) -> bool {
-        let current = if let Some(id) = self.cycle {
+        if let Some(id) = self.cycle {
             reshiki::cycles::steps::calculation_reactions(doc, id)
-                .and_then(|(drawing, arrows)| snapshot(&drawing, &arrows, true))
+                .is_ok_and(|(drawing, _)| self.current_cycle(&drawing))
         } else {
-            snapshot(doc, &self.arrows, false)
-        };
-        current.as_ref() == Ok(&self.snapshot)
+            snapshot(doc, &self.arrows, false).as_ref() == Ok(&self.snapshot)
+        }
+    }
+
+    pub(super) fn current_cycle(&self, drawing: &Document) -> bool {
+        let arrows: Vec<_> = drawing.arrows.iter().map(|arrow| arrow.id).collect();
+        snapshot(drawing, &arrows, true).as_ref() == Ok(&self.snapshot)
     }
 
     pub(super) fn changed_message(&self) -> &'static str {
@@ -936,7 +1012,7 @@ fn validate_side(doc: &Document, participants: &[Participant]) -> Result<(), Str
 /// Scheme inference treats molecules above or below the shaft as agents even
 /// when they sit in its left or right half. Explicitly assigned roles win.
 pub(in crate::app::xtb::ts) fn preview(doc: &Document, arrow: u64) -> Result<Reaction, String> {
-    let mut reaction = reactions::preview(doc, arrow).map_err(str::to_owned)?;
+    let mut reaction = reactions::calculation_preview(doc, arrow).map_err(str::to_owned)?;
     if doc.reactions.iter().any(|reaction| reaction.arrow == arrow) {
         return Ok(reaction);
     }
@@ -982,6 +1058,80 @@ pub(in crate::app::xtb::ts) fn preview(doc: &Document, arrow: u64) -> Result<Rea
         *side = participants;
     }
     Ok(reaction)
+}
+
+fn path_resting_states(doc: &Document, path: &[Reaction]) -> Vec<Vec<u64>> {
+    let contains =
+        |term: &Participant, atoms: &[u64]| atoms.iter().all(|atom| term.atoms.contains(atom));
+    let belongs = |reaction: &Reaction, atoms: &[u64]| {
+        reaction
+            .reactants
+            .iter()
+            .chain(&reaction.products)
+            .chain(&reaction.agents)
+            .any(|term| contains(term, atoms))
+    };
+    let selected = |arrow: u64| path.iter().any(|reaction| reaction.arrow == arrow);
+    reactions::resting_states(doc)
+        .into_iter()
+        .filter(|atoms| {
+            if path.iter().any(|reaction| {
+                reaction
+                    .reactants
+                    .iter()
+                    .chain(&reaction.products)
+                    .any(|term| contains(term, atoms))
+            }) {
+                return true;
+            }
+            // Explicit roles are a stronger association than page coordinates.
+            let mut owners = doc
+                .reactions
+                .iter()
+                .filter(|reaction| belongs(reaction, atoms))
+                .peekable();
+            if owners.peek().is_some() {
+                return owners.any(|reaction| selected(reaction.arrow));
+            }
+            let center = reshiki::editing::center(doc, atoms);
+            doc.arrows
+                .iter()
+                .filter(|arrow| super::super::review::reaction_arrow(doc, arrow.id))
+                .filter_map(|arrow| {
+                    let start = arrow.start;
+                    let end = arrow.end;
+                    let length = start.distance(end);
+                    if length == 0. {
+                        return None;
+                    }
+                    let t = ((center.x - start.x) * (end.x - start.x)
+                        + (center.y - start.y) * (end.y - start.y))
+                        / length.powi(2);
+                    let distance = center.distance(start.lerp(end, t.clamp(0., 1.)));
+                    (distance <= (3. * length).max(6. * doc.drawing_style.bond_length_world))
+                        .then_some((distance, arrow.id))
+                })
+                .min_by(|(a, _), (b, _)| a.total_cmp(b))
+                .is_some_and(|(_, owner)| selected(owner))
+        })
+        .collect()
+}
+
+fn resting_species_key(species: &Species) -> (String, i32, u32) {
+    let mut groups = BTreeMap::new();
+    let ids: Vec<_> = species
+        .calculation
+        .atoms
+        .iter()
+        .map(|atom| atom.id)
+        .collect();
+    let chemistry =
+        reshiki::science::baseline_with_stereo_groups(&species.calculation, &ids, |mut group| {
+            let next = groups.len() as u32 + 1;
+            group.number = *groups.entry(group).or_insert(next);
+            group
+        });
+    (chemistry, species.charge, species.multiplicity)
 }
 
 type DrawnInstances = BTreeSet<Vec<u64>>;
@@ -1244,8 +1394,10 @@ fn path_order(
 
 fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, String> {
     let mut entries = Vec::new();
+    let mut path = Vec::new();
     for (index, &arrow) in arrows.iter().enumerate() {
         let mut reaction = preview(doc, arrow)?;
+        path.push(reaction.clone());
         if detached {
             reaction.arrow = index as u64 + 1;
         }
@@ -1288,7 +1440,7 @@ fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, St
             conditions,
         ]));
     }
-    let resting = reactions::resting_states(doc)
+    let resting = path_resting_states(doc, &path)
         .into_iter()
         .map(|atoms| {
             let baseline = reshiki::science::baseline(doc, &atoms);

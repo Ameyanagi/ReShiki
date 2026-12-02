@@ -117,12 +117,49 @@ fn resting_state_beside_an_arrow_is_not_an_inferred_participant() {
     assert_eq!(preview(&doc, arrow).unwrap().reactants.len(), 2);
     set_resting_state(&mut doc, &[reference], true);
     set_resting_state(&mut doc, &[product], true);
-    let reaction = preview(&doc, arrow).unwrap();
+    let ordinary = preview(&doc, arrow).unwrap();
+    assert_eq!(ordinary.reactants.len(), 2);
+    let reaction = calculation_preview(&doc, arrow).unwrap();
     assert_eq!(reaction.reactants[0].atoms, [reactant]);
     assert_eq!(reaction.reactants.len(), 1);
     assert_eq!(reaction.products[0].atoms, [product]);
     assert_eq!(reaction.products.len(), 1);
-    assert!(reaction.agents.is_empty());
+    assert_eq!(reaction.agents[0].atoms, [reference]);
     let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
     assert_eq!(resting_states(&reopened), [vec![product], vec![reference]]);
+}
+
+#[test]
+fn resting_role_sets_a_native_version_floor() {
+    let mut doc = Document::default();
+    let atom = doc.add_atom("Pd", Point::default());
+    set_resting_state(&mut doc, &[atom], true);
+    assert_eq!(doc.file_version(), crate::document::PROFILE_REFERENCES);
+}
+
+#[test]
+fn resting_caption_variants_require_a_molecule_link() {
+    use crate::document::Annotation;
+    let mut doc = Document::default();
+    let atom = doc.add_atom("Cl", Point::default());
+    let id = doc.next_id();
+    doc.annotations.push(Annotation {
+        id,
+        text: "Resting-state.".into(),
+        position: Point::default(),
+        angle: 0.,
+        format: Default::default(),
+    });
+    assert!(resting_states(&doc).is_empty());
+    doc.molecule_names
+        .push(crate::molecule_names::MoleculeName {
+            annotation: id,
+            atoms: vec![atom],
+            smiles: "Cl".into(),
+            text: "Resting-state.".into(),
+        });
+    for text in ["Resting-state", "resting state.", "Resting\u{a0}state"] {
+        doc.annotations[0].text = text.into();
+        assert_eq!(resting_states(&doc), [vec![atom]]);
+    }
 }

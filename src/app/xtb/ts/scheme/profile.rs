@@ -28,11 +28,27 @@ pub(super) fn build(
     unit: EnergyUnit,
 ) -> Option<EnergyProfile> {
     let drawing = plan.source_document(doc).ok()?;
-    let doc = &drawing;
+    build_from_drawing(&drawing, plan, report, gibbs, unit)
+}
+
+fn build_from_drawing(
+    doc: &Document,
+    plan: &Plan,
+    report: &Report,
+    gibbs: bool,
+    unit: EnergyUnit,
+) -> Option<EnergyProfile> {
+    let reaction_at = |index: usize| {
+        if plan.cycle.is_some() {
+            doc.reactions.get(index).cloned()
+        } else {
+            preview(doc, plan.steps.get(index)?.arrow).ok()
+        }
+    };
     let levels = profile_levels(plan, report, gibbs)?;
     let ends = single_ends(plan, report);
     let first = plan.steps.first()?;
-    let reaction = preview(doc, first.arrow).ok()?;
+    let reaction = reaction_at(0)?;
     let (initial, _) = levels.first()?;
     let mut reactant = profile::state(Kind::Reactant, initial.label(), 0.);
     reactant.geometry = match ends {
@@ -69,7 +85,7 @@ pub(super) fn build(
                     })? - level / KCAL_PER_HARTREE
                 }
             };
-            let reaction = preview(doc, step.arrow).ok()?;
+            let reaction = reaction_at(index)?;
             let source_key = profile::source_key(doc, &reaction);
             let mut product = Some(state);
             for (leg, pair) in path.order.array_windows::<2>().enumerate() {
@@ -216,7 +232,7 @@ pub(super) fn build(
             }
         }
         states.push(state);
-        let current = preview(doc, step.arrow).ok()?;
+        let current = reaction_at(index)?;
         steps.push(EnergyProfileStep {
             unresolved,
             from,
@@ -239,6 +255,7 @@ pub(super) fn build(
         steps,
     );
     figure.cycle_steps = cycle_steps;
+    figure.resting_source_key = plan.resting_source_key();
     figure.energy_kind = if gibbs {
         EnergyProfileKind::Gibbs
     } else {
@@ -248,21 +265,25 @@ pub(super) fn build(
     if let Some(rotation) = rotation {
         figure.rotation = rotation;
     }
-    let offset = match plan.reference {
-        Some(RestingState::Level(index)) => levels.get(index).map(|(_, energy)| *energy),
-        Some(RestingState::Detached(index)) => {
+    let offset = match &plan.reference {
+        Some(RestingState::Level(index)) => levels.get(*index).map(|(_, energy)| *energy),
+        Some(RestingState::Detached {
+            species,
+            complement,
+        }) => {
+            let energy = |index| super::run::species_energy(report.species(index)?, gibbs);
             let initial_energy = match ends {
                 Some([start, _]) => start.energy(gibbs),
-                None => sum_energy(initial.terms(), |index| {
-                    super::run::species_energy(report.species(index)?, gibbs)
-                }),
+                None => sum_energy(initial.terms(), energy),
             };
             initial_energy
-                .zip(
-                    report
-                        .species(index)
-                        .and_then(|value| super::run::species_energy(value, gibbs)),
-                )
+                .zip(sum_energy(
+                    complement.iter().copied().chain([Term {
+                        species: *species,
+                        coefficient: 1,
+                    }]),
+                    energy,
+                ))
                 .map(|(initial, resting)| (resting - initial) * KCAL_PER_HARTREE)
         }
         None => None,
@@ -460,33 +481,47 @@ impl App {
         if !self.xtb_path_current(source) {
             return None;
         }
-        let mut profile = build(
-            &self.tab.doc,
+        let cycle = match state.plan.cycle {
+            Some(id) => Some(self.xtb_cycle_drawing(id)?),
+            None => None,
+        };
+        let mut profile = build_from_drawing(
+            cycle.as_deref().unwrap_or(&self.tab.doc),
             &state.plan,
             &state.work.report,
             gibbs,
             self.appearance.energy_unit,
         )?;
-        if let Some(index) = state.work.reference_state {
+        if let Some(index) = state
+            .work
+            .reference_state
+            .as_ref()
+            .and_then(|choice| choice.resolve(&profile))
+        {
             profile.set_zero(index);
         }
         Some(profile)
     }
 
     pub(super) fn xtb_set_path_zero(&mut self, source: PathSource, index: usize) {
-        if source.state(&self.tab.xtb).is_none_or(super::State::busy)
-            || self
-                .xtb_path_profile(source)
-                .is_none_or(|mut profile| !profile.set_zero(index))
-        {
+        if source.state(&self.tab.xtb).is_none_or(super::State::busy) {
             return;
         }
+        let Some(choice) = self.xtb_path_profile(source).and_then(|mut profile| {
+            profile
+                .set_zero(index)
+                .then(|| super::run::ZeroChoice::new(&profile, index))
+                .flatten()
+        }) else {
+            return;
+        };
         let state = match source {
             PathSource::Single => &mut self.tab.xtb.single_path,
             PathSource::Scheme => &mut self.tab.xtb.scheme,
         };
         if let Some(state) = state {
-            state.work.reference_state = Some(index);
+            state.work.reference_state = Some(choice);
+            state.work.reference_summary.get_mut().take();
         }
     }
 

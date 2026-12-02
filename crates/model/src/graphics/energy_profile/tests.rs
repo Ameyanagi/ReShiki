@@ -1056,3 +1056,44 @@ fn changing_the_zero_shifts_every_irc_sample() {
     );
     assert!(figure.validate(&placed(figure.clone())).is_ok());
 }
+
+#[test]
+fn replacing_a_profile_keeps_a_renamed_zero_at_the_same_position() {
+    let mut placed = profile(&[0., 10., 4., 12., -2.]);
+    assert!(placed.set_zero(2));
+    let mut fresh = profile(&[0., 11., 6., 14., -3.]);
+    fresh.states[2].label = "Renamed intermediate".into();
+    placed.relink(fresh);
+    assert_eq!(placed.states[2].energy_kcal, 0.);
+    assert_eq!(placed.reference.unwrap().label, "Renamed intermediate");
+}
+
+#[test]
+fn pasting_a_cycle_together_with_its_profile_remaps_the_link() {
+    let mut source = Document::default();
+    let left = source.add_atom("C", Point::new(-100., 0.));
+    let right = source.add_atom("C", Point::new(100., 0.));
+    let (cycle, _) = crate::cycles::make(&mut source, &[left, right]).unwrap();
+    let mut figure = profile(&[0., 10., 4., 12., -2.]);
+    figure.source = Some(cycle);
+    figure.cycle_steps = vec![0, 1];
+    figure.steps[1].source_key = Some("b".repeat(64));
+    let id = source.next_id();
+    let mut graphic = placed(figure);
+    graphic.id = id;
+    source.graphics.push(graphic);
+
+    let mut dest = Document::default();
+    dest.add_atom("O", Point::default());
+    let ids = crate::editing::append(&mut dest, &source, Point::new(100., 100.));
+    assert!(!ids.is_empty());
+    let cycle = dest.graphics.iter().find(|g| g.cycle.is_some()).unwrap().id;
+    let figure = dest
+        .graphics
+        .iter()
+        .find_map(|g| g.energy_profile.as_ref())
+        .unwrap();
+    assert!(figure.linked);
+    assert_eq!(figure.source, Some(cycle));
+    assert_eq!(figure.cycle_steps, [0, 1]);
+}

@@ -2957,12 +2957,12 @@ impl App {
             text(if !figure.linked {
                 "Unlinked"
             } else if !figure.cycle_steps.is_empty() {
-                if profile::source_current(doc, figure) {
+                if self.xtb_placed_profile_reactions(id, figure).is_some() {
                     "Linked to the catalytic cycle"
                 } else {
                     "Source cycle changed or was removed"
                 }
-            } else if profile::source_current(doc, figure) {
+            } else if self.xtb_placed_profile_reactions(id, figure).is_some() {
                 "Linked to the reaction"
             } else {
                 "Source reaction changed or was removed"

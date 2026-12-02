@@ -388,7 +388,7 @@ pub const SCHEME_PROFILE_LINKS: u32 = 44;
 /// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
-/// Placed profile references and catalytic-cycle links.
+/// Resting-state roles, placed profile references and catalytic-cycle links.
 pub const PROFILE_REFERENCES: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
@@ -454,7 +454,7 @@ pub const PROFILE_REFERENCES: u32 = 47;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Explicit zero-energy references and catalytic-cycle profile links. |
+/// | 47 | Resting-state roles, explicit zero-energy references and catalytic-cycle profile links. |
 pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -675,6 +675,13 @@ impl Document {
         crate::pictures::check_stored(bytes)?;
         let mut doc: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         doc.validate()?;
+        for profile in doc
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.energy_profile.as_deref_mut())
+        {
+            profile.sync_reference_label();
+        }
         doc.migrate();
         crate::purpose::repair(&mut doc);
         crate::models3d::retain_whole(&mut doc);
@@ -830,12 +837,16 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self
-            .graphics
-            .iter()
-            .filter_map(|g| g.energy_profile.as_ref())
-            .any(|profile| profile.reference.is_some() || !profile.cycle_steps.is_empty())
-        {
+        let drawing_floor = if self.atoms.iter().any(|atom| atom.resting_state)
+            || self
+                .graphics
+                .iter()
+                .filter_map(|g| g.energy_profile.as_ref())
+                .any(|profile| {
+                    profile.reference.is_some()
+                        || profile.resting_source_key.is_some()
+                        || !profile.cycle_steps.is_empty()
+                }) {
             PROFILE_REFERENCES
         } else if self
             .graphics
