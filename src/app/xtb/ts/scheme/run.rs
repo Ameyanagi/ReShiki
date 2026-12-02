@@ -271,21 +271,24 @@ enum EventKind {
 
 impl Event {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn orbital_paths(&self) -> Vec<Arc<CalcResult>> {
+    pub(super) fn orbital_paths(&self) -> Option<(u64, Vec<Arc<CalcResult>>)> {
         let EventKind::Step { value, .. } = &self.kind else {
-            return vec![];
+            return None;
         };
-        value
-            .ts
-            .iter()
-            .cloned()
-            .chain(
-                value
-                    .discovered
-                    .iter()
-                    .flat_map(|d| d.segments.iter().map(|s| s.ts.clone())),
-            )
-            .collect()
+        Some((
+            value.arrow,
+            value
+                .ts
+                .iter()
+                .cloned()
+                .chain(
+                    value
+                        .discovered
+                        .iter()
+                        .flat_map(|d| d.segments.iter().map(|s| s.ts.clone())),
+                )
+                .collect(),
+        ))
     }
 
     /// Exactly one final event is emitted, including failed launches and cancel.

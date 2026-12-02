@@ -24,9 +24,19 @@ fn send(action: Action) -> Message {
     Message::Xtb(super::super::Action::Ts(super::Action::Walsh(action)))
 }
 
+struct Owner {
+    cache: OrbitalCache,
+    arrow: Option<u64>,
+    /// Once attached, removal from the document wins over retained inspector copies.
+    attached: bool,
+}
+struct Queued {
+    owner: Owner,
+    result: Arc<CalcResult>,
+}
 struct Active {
     serial: u64,
-    cache: OrbitalCache,
+    owner: Owner,
     cancel: Cancel,
     progress: (usize, usize),
 }
@@ -39,15 +49,30 @@ impl Drop for Active {
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct Jobs {
-    queue: VecDeque<Arc<CalcResult>>,
+    queue: VecDeque<Queued>,
     active: Option<Active>,
     error: Option<(OrbitalCache, String)>,
 }
 
+fn owns(result: &CalcResult, cache: &OrbitalCache) -> bool {
+    super::irc::saved(result).is_some_and(|path| path.orbitals.shares(cache))
+}
+
 impl Jobs {
-    pub(super) fn enqueue(
+    pub(super) fn rerun(&mut self, arrow: u64) {
+        self.queue.retain(|q| q.owner.arrow != Some(arrow));
+        if let Some(a) = &self.active
+            && a.owner.arrow == Some(arrow)
+        {
+            a.cancel.cancel();
+        }
+    }
+
+    fn enqueue(
         &mut self,
         results: impl IntoIterator<Item = Arc<CalcResult>>,
+        arrow: Option<u64>,
+        science: &reshiki::science::Science,
     ) -> Task<Message> {
         for result in results {
             let Some(path) = super::irc::saved(&result) else {
@@ -57,14 +82,23 @@ impl Jobs {
                 || self
                     .active
                     .as_ref()
-                    .is_some_and(|a| a.cache.shares(&path.orbitals))
-                || self.queue.iter().any(|r| {
-                    super::irc::saved(r).is_some_and(|p| p.orbitals.shares(&path.orbitals))
-                })
+                    .is_some_and(|a| a.owner.cache.shares(&path.orbitals))
+                || self
+                    .queue
+                    .iter()
+                    .any(|q| q.owner.cache.shares(&path.orbitals))
             {
                 continue;
             }
-            self.queue.push_back(result);
+            let owner = Owner {
+                attached: science
+                    .results
+                    .iter()
+                    .any(|r| owns(&r.result, &path.orbitals)),
+                arrow: arrow.or_else(|| super::saved_search(&result)?.arrow),
+                cache: path.orbitals.clone(),
+            };
+            self.queue.push_back(Queued { owner, result });
         }
         self.next()
     }
@@ -73,7 +107,7 @@ impl Jobs {
         if self.active.is_some() {
             return Task::none();
         }
-        let Some(result) = self.queue.pop_front() else {
+        let Some(Queued { result, owner }) = self.queue.pop_front() else {
             return Task::none();
         };
         let Some(path) = super::irc::saved(&result) else {
@@ -85,7 +119,7 @@ impl Jobs {
         self.active = Some(Active {
             serial,
             cancel: cancel.clone(),
-            cache: path.orbitals.clone(),
+            owner,
             progress: (0, path.orbital_sample_indices().len()),
         });
         self.error
@@ -139,15 +173,74 @@ impl Jobs {
 }
 
 impl App {
+    pub(super) fn xtb_queue_orbitals(
+        &mut self,
+        results: impl IntoIterator<Item = Arc<CalcResult>>,
+        arrow: Option<u64>,
+    ) -> Task<Message> {
+        self.tab
+            .xtb
+            .walsh
+            .enqueue(results, arrow, &self.tab.doc.science)
+    }
+
+    pub(in crate::app) fn xtb_reconcile_walsh(&mut self) {
+        let xtb = &mut self.tab.xtb;
+        if xtb.walsh.active.is_none() && xtb.walsh.queue.is_empty() {
+            return;
+        }
+        let live = |owner: &mut Owner| {
+            if self
+                .tab
+                .doc
+                .science
+                .results
+                .iter()
+                .any(|r| owns(&r.result, &owner.cache))
+            {
+                owner.attached = true;
+                return true;
+            }
+            if owner.attached {
+                return false;
+            }
+            if let Some(super::super::Outcome::Review(review)) = &xtb.outcome
+                && (owns(&review.pending.result, &owner.cache)
+                    || review
+                        .ts
+                        .iter()
+                        .flat_map(|s| &s.extras.discovered_path)
+                        .flat_map(|p| &p.segments)
+                        .any(|s| owns(&s.ts, &owner.cache)))
+            {
+                return true;
+            }
+            xtb.scheme
+                .iter()
+                .chain(&xtb.single_path)
+                .any(|s| s.owns_orbitals(&owner.cache))
+        };
+        xtb.walsh.queue.retain_mut(|q| live(&mut q.owner));
+        if let Some(active) = &mut xtb.walsh.active
+            && !live(&mut active.owner)
+        {
+            active.cancel.cancel();
+        }
+    }
+
     pub(super) fn xtb_walsh_action(&mut self, action: Action) -> Task<Message> {
+        self.xtb_reconcile_walsh();
         let jobs = &mut self.tab.xtb.walsh;
         match action {
-            Action::Compute(result) => return jobs.enqueue([result]),
+            Action::Compute(result) => {
+                let task = self.xtb_queue_orbitals([result], None);
+                self.xtb_reconcile_walsh();
+                return task;
+            }
             Action::Cancel(cache) => {
-                jobs.queue
-                    .retain(|r| !super::irc::saved(r).is_some_and(|p| p.orbitals.shares(&cache)));
+                jobs.queue.retain(|q| !q.owner.cache.shares(&cache));
                 if let Some(active) = &jobs.active
-                    && active.cache.shares(&cache)
+                    && active.owner.cache.shares(&cache)
                 {
                     active.cancel.cancel();
                 }
@@ -171,11 +264,13 @@ impl App {
                             .iter()
                             .filter(|r| {
                                 super::irc::saved(&r.result)
-                                    .is_some_and(|p| active.cache.shares(&p.orbitals))
+                                    .is_some_and(|p| active.owner.cache.shares(&p.orbitals))
                             })
                             .count();
+                        let previous = active.owner.cache.get().map_or(0, |d| d.heap_bytes());
                         if science
                             .heap_bytes()
+                            .saturating_sub(previous.saturating_mul(copies))
                             .saturating_add(diagram.heap_bytes().saturating_mul(copies))
                             > reshiki::science::MAX_SCIENCE_BYTES
                         {
@@ -184,14 +279,22 @@ impl App {
                                     .into(),
                             );
                         }
-                        active.cache.publish(diagram);
+                        active.owner.cache.publish(diagram);
+                        if copies > 0 {
+                            self.tab.doc.science.mark_orbitals_changed();
+                            // An orbital publication changes the saved calculation, while
+                            // in-flight chemistry and scheme reviews keep their revision.
+                            self.tab.autosaved_revision = None;
+                            self.tab.autosave.edited_draft();
+                            self.tab.forget_unsaved();
+                        }
                         Ok(())
                     });
                     if let Err(error) = result {
-                        jobs.error = Some((active.cache.clone(), error));
+                        self.tab.xtb.walsh.error = Some((active.owner.cache.clone(), error));
                     }
                 }
-                return jobs.next();
+                return self.tab.xtb.walsh.next();
             }
         }
         Task::none()
@@ -205,7 +308,7 @@ impl App {
         let path = super::irc::saved(result)?;
         let jobs = &self.tab.xtb.walsh;
         if let Some(active) = &jobs.active
-            && path.orbitals.shares(&active.cache)
+            && path.orbitals.shares(&active.owner.cache)
         {
             let (done, total) = active.progress;
             return Some(
@@ -221,7 +324,7 @@ impl App {
         if jobs
             .queue
             .iter()
-            .any(|r| super::irc::saved(r).is_some_and(|p| p.orbitals.shares(&path.orbitals)))
+            .any(|q| q.owner.cache.shares(&path.orbitals))
         {
             return Some(
                 accessible_command(
@@ -233,12 +336,16 @@ impl App {
                 .into(),
             );
         }
-        if path.orbitals.get().is_some_and(|d| d.has_coefficients())
-            || (!path.has_frames() && path.orbital_geometries.is_empty())
-        {
+        if path.orbitals.get().is_some_and(|d| d.has_coefficients()) {
             return None;
         }
+        if !path.has_frames() && path.orbital_geometries.is_empty() {
+            return path.orbitals.warning().map(|w| text(w).size(12).into());
+        }
         let mut controls = column![].spacing(4);
+        if let Some(warning) = path.orbitals.warning() {
+            controls = controls.push(text(warning).size(12));
+        }
         if let Some((cache, error)) = &jobs.error
             && path.orbitals.shares(cache)
         {
@@ -260,13 +367,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn publication_after_save_marks_the_drawing_dirty_until_saved_again() {
+        let (mut app, _) = super::super::tests::irc_profile::finished();
+        app.tab.mark_saved(app.tab.doc.clone());
+        let serial = app.tab.xtb.walsh.active.as_ref().unwrap().serial;
+        let save_in_flight = app.tab.doc.clone();
+        let chemistry_revision = app.tab.revision;
+        app.tab.autosaved_revision = Some(chemistry_revision);
+        let _ = app.xtb_walsh_action(Action::Done(
+            serial,
+            Ok(Arc::new(WalshDiagram::new(vec![]))),
+        ));
+        assert_eq!(app.tab.revision, chemistry_revision);
+        assert!(app.tab.autosaved_revision.is_none());
+        app.tab.mark_saved(save_in_flight);
+        assert!(app.dirty());
+        app.tab.mark_saved(app.tab.doc.clone());
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn deleting_the_result_cancels_its_worker_and_rejects_a_late_message() {
+        let (mut app, _) = super::super::tests::irc_profile::finished();
+        let active = app.tab.xtb.walsh.active.as_ref().unwrap();
+        let (id, cancel, cache) = (
+            active.serial,
+            active.cancel.clone(),
+            active.owner.cache.clone(),
+        );
+        app.tab.doc.science.results.clear();
+        app.drawing_revised(false);
+        assert!(cancel.is_cancelled());
+        let _ = app.xtb_walsh_action(Action::Done(id, Ok(Arc::new(WalshDiagram::new(vec![])))));
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn removing_a_queued_result_releases_its_payload_and_rerunning_cancels_the_active_job() {
+        let (mut app, arrow) = super::super::tests::irc_profile::finished();
+        let mut stored = app.tab.doc.science.results[0].clone();
+        let r = Arc::make_mut(&mut stored.result);
+        r.run
+            .as_mut()
+            .unwrap()
+            .transition_state
+            .as_mut()
+            .unwrap()
+            .irc
+            .as_mut()
+            .unwrap()
+            .orbitals = OrbitalCache::default();
+        let queued = Arc::downgrade(&stored.result);
+        let result = stored.result.clone();
+        app.tab.doc.science.results.push(stored);
+        let _ = app.xtb_queue_orbitals([result], Some(arrow));
+        assert_eq!(app.tab.xtb.walsh.queue.len(), 1);
+        app.tab.doc.science.results.pop();
+        app.drawing_revised(false);
+        assert!(app.tab.xtb.walsh.queue.is_empty());
+        assert!(queued.upgrade().is_none());
+        let cancel = app.tab.xtb.walsh.active.as_ref().unwrap().cancel.clone();
+        app.tab.xtb.walsh.rerun(arrow + 1);
+        assert!(!cancel.is_cancelled());
+        app.tab.xtb.walsh.rerun(arrow);
+        assert!(cancel.is_cancelled());
+    }
+
+    #[test]
     fn completed_barrier_is_visible_during_orbital_work_and_late_jobs_cannot_overwrite_it() {
         let (mut app, _) = super::super::tests::irc_profile::finished();
         let result = app.tab.doc.science.results[0].result.clone();
         let active = app.tab.xtb.walsh.active.as_ref().unwrap();
         let serial = active.serial;
         let cache = super::super::irc::saved(&result).unwrap().orbitals.clone();
-        assert!(active.cache.shares(&cache));
+        assert!(active.owner.cache.shares(&cache));
         assert!(!app.xtb_running());
         let _ = app.xtb_walsh_action(Action::Progress(serial, 2, 3));
         assert_eq!(app.tab.xtb.walsh.active.as_ref().unwrap().progress, (2, 3));

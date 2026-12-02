@@ -923,6 +923,7 @@ impl App {
             return Task::none();
         };
         let request = live.request.clone();
+        self.tab.xtb.walsh.rerun(request.arrow);
         let plan = &request.plan;
         // Hydrogen interactions (order 0) are not covalent bonds.
         let drawn_bonds: Vec<_> = self
@@ -1071,7 +1072,7 @@ impl App {
                 }
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                return self.tab.xtb.walsh.enqueue(paths);
+                return self.xtb_queue_orbitals(paths, Some(request.arrow));
             }
             Event::Done(Err(failure)) => {
                 let current = run.revision == (self.tab.file_epoch, self.tab.revision);

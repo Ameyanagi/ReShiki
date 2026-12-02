@@ -112,6 +112,20 @@ pub(in crate::app::xtb) struct State {
 }
 
 impl State {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn owns_orbitals(&self, cache: &reshiki::qcdata::walsh::OrbitalCache) -> bool {
+        self.work.report.steps.iter().flatten().any(|step| {
+            step.ts
+                .iter()
+                .chain(
+                    step.discovered
+                        .iter()
+                        .flat_map(|p| p.segments.iter().map(|s| &s.ts)),
+                )
+                .any(|r| super::irc::saved(r).is_some_and(|p| p.orbitals.shares(cache)))
+        })
+    }
+
     fn follows(
         &self,
         doc: &reshiki::document::Document,
@@ -699,7 +713,10 @@ impl App {
                     }
                     self.xtb_store_scheme(true);
                 }
-                return self.tab.xtb.walsh.enqueue(paths);
+                if let Some((arrow, paths)) = paths {
+                    return self.xtb_queue_orbitals(paths, Some(arrow));
+                }
+                return Task::none();
             }
             _ => {}
         }
@@ -793,6 +810,9 @@ impl App {
                     if let Some(note) = reviews.skipped.get(&index) {
                         step.notes.push(note.clone());
                         *options = options.without_barrier();
+                    }
+                    if options.transition_state() {
+                        self.tab.xtb.walsh.rerun(step.arrow);
                     }
                 }
             }
