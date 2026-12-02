@@ -518,6 +518,21 @@ fn write_impl(
     w.ring_fills()?;
     w.property_captions()?;
     w.purposes()?;
+    for (&node, atom) in w.atom_nodes.iter().zip(&document.atoms) {
+        use crate::document::MapOrigin;
+        if atom.map_num == 0 {
+            continue;
+        }
+        let origin = match atom.map_origin {
+            MapOrigin::User => "user",
+            MapOrigin::Imported => "imported",
+            // Unmarked CDXML maps import as pins, so preserve automatic maps
+            // explicitly to keep them eligible for remapping after export.
+            MapOrigin::Automatic => "automatic",
+            MapOrigin::Unspecified => continue,
+        };
+        w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
+    }
     if !document.ring_fills.is_empty() {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.

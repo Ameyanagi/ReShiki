@@ -1,17 +1,21 @@
 //! Pointer releases: finish the active gesture as one edit.
 
-use crate::canvas::hit::{BondTarget, hit_object, region_selection, selected_bond_at};
+use crate::canvas::hit::{
+    BondTarget, SelectionTarget, hit_object, region_selection, selected_bond_at,
+};
 use crate::canvas::pick::{CLICK_SLOP_PX, DRAG_SLOP_PX, HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::snapping::arrow_endpoint;
 use crate::canvas::{
-    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World,
-    delocalized_ring_size, tilt,
+    DOUBLE_CLICK_INTERVAL, Edit, Gesture, HandleClick, MoleculeCanvas, ShiftClick, State, Tool,
+    TransformDrag, World, delocalized_ring_size, tilt,
 };
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
 use reshiki::arrows::ArrowHandle;
 use reshiki::graphics::GraphicKind;
 use std::ops::ControlFlow;
+
+const DOUBLE_CLICK_SLOP_PX: f32 = 4.;
 
 impl MoleculeCanvas<'_> {
     pub(super) fn button_released(
@@ -22,6 +26,10 @@ impl MoleculeCanvas<'_> {
         inside: bool,
     ) -> Option<Action<Edit>> {
         let gesture = state.end_gesture()?;
+        if !matches!(gesture, Gesture::Move { .. }) || point.is_none() {
+            state.selection_press = None;
+            state.shift_click = None;
+        }
         if matches!(gesture, Gesture::Erase { .. }) {
             return Some(Action::publish(Edit::EraseEnd).and_capture());
         }
@@ -357,8 +365,8 @@ impl MoleculeCanvas<'_> {
             let repeated = state.last_transform_click.take().is_some_and(|last| {
                 last.handle == drag.handle
                     && last.ids == drag.ids
-                    && last.position.distance(position) < 4.
-                    && now.duration_since(last.at).as_millis() < 450
+                    && last.position.distance(position) < DOUBLE_CLICK_SLOP_PX
+                    && now.duration_since(last.at) < DOUBLE_CLICK_INTERVAL
             });
             // The numeric Scale field scales the drawing, never a model frame.
             if repeated && !drag.resizes_models() {
@@ -538,9 +546,19 @@ impl MoleculeCanvas<'_> {
         p: World,
         bounds: Rectangle,
     ) -> ControlFlow<Action<Edit>, Edit> {
+        let press = state.selection_press.take();
         let selected = self.drawing_selected();
-        let click_slop = self.camera.world_len(CLICK_SLOP_PX);
-        ControlFlow::Continue(if start.distance(p) < click_slop {
+        let click = start.distance(p) < self.camera.world_len(CLICK_SLOP_PX);
+        if click
+            && self.tool.selects()
+            && state.modifiers.shift()
+            && let Some((target, position)) = press
+        {
+            state.last_click = None;
+            return self.release_shift_click(state, target, position, &clicked);
+        }
+        state.shift_click = None;
+        ControlFlow::Continue(if click {
             if !state.modifiers.shift()
                 && let [id] = selected
                 && clicked.as_slice() == [*id]
@@ -564,7 +582,7 @@ impl MoleculeCanvas<'_> {
             {
                 let now = iced::time::Instant::now();
                 if state.last_click.is_some_and(|(time, id)| {
-                    id == label && now.duration_since(time).as_millis() < 450
+                    id == label && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
                 }) {
                     state.last_click = None;
                     return ControlFlow::Break(
@@ -583,14 +601,13 @@ impl MoleculeCanvas<'_> {
                 })
             {
                 let now = iced::time::Instant::now();
-                if state.last_click.is_some_and(|(time, id)| {
-                    id == atom && now.duration_since(time).as_millis() < 450
-                }) {
+                if !state.modifiers.shift()
+                    && state.last_click.is_some_and(|(time, id)| {
+                        id == atom && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
+                    })
+                {
                     state.last_click = None;
-                    let connected = reshiki::editing::groups(self.doc, &self.doc.all_ids())
-                        .into_iter()
-                        .find(|g| g.contains(&atom))
-                        .unwrap_or(ids);
+                    let connected = self.connected_group(atom).unwrap_or(ids);
                     return ControlFlow::Break(
                         Action::publish(self.pointer_selection(connected, p)).and_capture(),
                     );
@@ -624,5 +641,65 @@ impl MoleculeCanvas<'_> {
                 Edit::Move(ids, delta.x, delta.y)
             }
         })
+    }
+
+    fn release_shift_click(
+        &self,
+        state: &mut State,
+        target: SelectionTarget,
+        position: Point,
+        clicked: &[u64],
+    ) -> ControlFlow<Action<Edit>, Edit> {
+        use reshiki::selection_region::combine;
+
+        let now = iced::time::Instant::now();
+        let selected = self.drawing_selected();
+        if let Some(mut first) = state.shift_click.take()
+            && now.duration_since(first.at) < DOUBLE_CLICK_INTERVAL
+            && first.position.distance(position) < DOUBLE_CLICK_SLOP_PX
+            && self.selected_model_view.is_none()
+            && first.after == selected
+            && first.target.matches_shift_click(target)
+        {
+            let Some(before) = first.before.take() else {
+                state.shift_click = Some(first);
+                return ControlFlow::Break(Action::request_redraw().and_capture());
+            };
+            let expanded = if let Some(atom) = target.fragment_atom(self.doc) {
+                self.connected_group(atom)
+            } else if let SelectionTarget::Item(id) = target {
+                Some(
+                    self.doc
+                        .expand_groups(&reshiki::shape_text::with_holders(self.doc, &[id])),
+                )
+            } else {
+                None
+            };
+            let after = combine(&before, expanded.as_deref().unwrap_or(clicked), true, false);
+            first.at = now;
+            first.target = target;
+            first.position = position;
+            first.after = after.clone();
+            state.shift_click = Some(first);
+            return ControlFlow::Continue(Edit::Select(after));
+        }
+
+        let remove = clicked.iter().all(|id| selected.contains(id));
+        let after = combine(selected, clicked, true, remove);
+        state.shift_click = Some(ShiftClick {
+            at: now,
+            target,
+            position,
+            before: Some(selected.to_vec()),
+            after: after.clone(),
+        });
+        ControlFlow::Continue(Edit::Select(after))
+    }
+
+    fn connected_group(&self, atom: u64) -> Option<Vec<u64>> {
+        reshiki::editing::groups(self.doc, &self.doc.all_ids())
+            .into_iter()
+            .find(|g| g.contains(&atom))
+            .map(|group| self.doc.expand_groups(&group))
     }
 }

@@ -1,6 +1,6 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{SceneGeometryCache, ScenePart};
+use super::paper::{FigurePlan, SceneGeometryCache, ScenePart};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -37,6 +37,7 @@ pub(super) struct SceneCache {
     remainder: Option<(Vec<u64>, Option<Rc<ScenePart>>)>,
     /// The base scene of the objects that move together.
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
+    figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
     /// Orbital meshes registered when the scene was made: a new mesh
@@ -328,7 +329,13 @@ impl SceneCache {
         self.copy = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn retains_figure(&self) -> bool {
+        matches!(self.figure, Some((_, Some(_))))
+    }
+
     pub(super) fn release_move(&mut self) {
+        self.figure = None;
         self.moved_part = None;
         self.moved_geometry = None;
         self.preview = None;
@@ -406,6 +413,27 @@ impl SceneCache {
             self.remainder = Some((excluded.to_vec(), part));
         }
         self.remainder.as_ref().and_then(|(_, part)| part.clone())
+    }
+
+    pub fn figure_plan(
+        &mut self,
+        doc: &Document,
+        target: &scene::FigureTarget<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<Rc<FigurePlan>> {
+        self.document(doc);
+        if let Some((key, plan)) = &self.figure
+            && key == target
+        {
+            return plan.clone();
+        }
+        let plan = FigurePlan::new(doc, target, camera, bounds).map(Rc::new);
+        self.moved_geometry = plan
+            .as_ref()
+            .map(|plan| SceneGeometryCache::for_figure(plan.selection));
+        self.figure = Some((target.clone().into_owned(), plan.clone()));
+        plan
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {

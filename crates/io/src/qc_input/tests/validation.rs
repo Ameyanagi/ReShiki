@@ -98,11 +98,159 @@ fn validation_messages() {
     }
     let mut settings = super::settings(Program::Gamess, Job::SinglePoint);
     settings.basis = "def2-SVP".into();
-    invalid(
-        &settings,
-        &geometry,
-        "GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G.",
-    );
+    invalid(&settings, &geometry, "GAMESS: choose a built-in basis.");
+}
+
+#[test]
+fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    settings.method = "HF".into();
+    settings.basis.clear();
+    for extra in [
+        "",
+        "TightSCF # def2-SVP",
+        "def2-SVP/C def2/J cc-pVTZ-F12-MP2Fit",
+        "def2-ECP not-def2-SVP def2-SVP-unknown",
+        "%basis Basis \"def2-SVP\" end",
+        "%moinp \"file named def2-SVP old.gbw\"",
+    ] {
+        settings.extra = extra.into();
+        assert_eq!(
+            write(&settings, &geometry, "water", GENERATOR)
+                .unwrap()
+                .warnings,
+            ["Basis is empty: ORCA uses def2-SVP unless Extra keywords set one."],
+            "{extra}"
+        );
+    }
+    for extra in [
+        "def2-SVP",
+        "dEf2-TzVpP",
+        "ma-def2-SV(P)",
+        "CC-pVQZ",
+        "aug-cc-pVTZ",
+        "cc-pVDZ-PP",
+        "6-31+G(d,p)",
+        "6-311++G(3df,3pd)",
+        "STO-3G",
+        "pcseg-2",
+        "TightSCF def2-QZVPD # def2/J",
+    ] {
+        settings.extra = extra.into();
+        let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
+        assert!(
+            output
+                .main
+                .text
+                .lines()
+                .any(|line| line == format!("! HF SP {extra}"))
+        );
+        assert!(output.warnings.is_empty(), "{extra}: {:?}", output.warnings);
+    }
+}
+
+#[test]
+fn orca_validates_the_dlpno_job() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    settings.method = "DLPNO-CCSD(T)".into();
+    settings.basis = "def2-TZVP".into();
+    for job in Program::Orca
+        .jobs()
+        .iter()
+        .copied()
+        .filter(|&job| job != Job::SinglePoint)
+    {
+        settings.job = job;
+        invalid(&settings, &geometry, "DLPNO: single point only");
+    }
+}
+
+#[test]
+fn gaussian_solvent_conflicts_use_top_level_route_items() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    let mut settings = settings(Program::Gaussian, Job::SinglePoint);
+    settings.solvation = Solvation::Smd(Solvent::Water);
+    for extra in [
+        "Opt SCRF=(SMD,Solvent=Water)",
+        "opt,scrf=(smd,solvent=water)",
+        "B3LYP/6-31G(d,p)/sCrF=(SMD,Solvent=Water)",
+        "Opt=(CalcFC,MaxCycles=8)\tSCRF(SMD,Solvent=Water)",
+    ] {
+        settings.extra = extra.into();
+        invalid(
+            &settings,
+            &geometry,
+            "Solvation in Extra keywords. Choose Gas phase.",
+        );
+    }
+    for extra in [
+        "Opt=(CalcFC,MaxCycles=8)/IOp(1/2=3)",
+        "ExtraOption=(Detail=(x,SCRF=Water),y)",
+        "External=\"tools/scrf example\"",
+        "Opt ! SCRF=(SMD,Solvent=Water)",
+    ] {
+        settings.extra = extra.into();
+        write(&settings, &geometry, "water", GENERATOR).unwrap();
+    }
+}
+
+#[test]
+fn explicitly_typed_orca_omega_d3_is_not_reinterpreted() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    for program in [Program::Gaussian, Program::Gamess] {
+        let mut settings = settings(program, Job::SinglePoint);
+        settings.method = "ωB97X-D3".into();
+        invalid(&settings, &geometry, "wB97X-D3 is for ORCA only.");
+    }
+}
+
+#[test]
+fn solvation_detects_keywords_and_skips_comments_and_other_tokens() {
+    let frame = water();
+    let geometry = geometry(&frame);
+    for (program, extra) in [
+        (Program::Orca, "ALPB(Water)"),
+        (Program::Orca, "TightSCF cpcmc(Water)"),
+        (Program::Orca, "COSMORS(Water)"),
+        (Program::Orca, "%cpcm epsilon 80 end"),
+        (Program::Orca, "MORead %moinp \"name#1.gbw\" CPCM(Water)"),
+        (Program::Gamess, "$COSGMS EPSI=80 $END"),
+    ] {
+        let mut settings = settings(program, Job::SinglePoint);
+        settings.solvation = Solvation::Cpcm(Solvent::Water);
+        settings.extra = extra.into();
+        invalid(
+            &settings,
+            &geometry,
+            "Solvation in Extra keywords. Choose Gas phase.",
+        );
+    }
+
+    for (program, extra) in [
+        (Program::Gaussian, "SCRFCheckpoint"),
+        (Program::Orca, "TightSCF # CPCMC(Water)"),
+        (
+            Program::Orca,
+            "MORead %moinp \"old CPCM(Water) settings.gbw\"",
+        ),
+        (Program::Orca, "MORead %moinp file-COSMORS-old.gbw"),
+        (
+            Program::Gamess,
+            "$SCF DIRSCF=.TRUE. $END ! $COSGMS EPSI=80 $END",
+        ),
+        (Program::Gamess, "! old $PCM settings"),
+    ] {
+        let mut settings = settings(program, Job::SinglePoint);
+        settings.solvation = Solvation::Cpcm(Solvent::Water);
+        settings.extra = extra.into();
+        write(&settings, &geometry, "water", GENERATOR).unwrap();
+    }
 }
 
 #[test]
@@ -555,11 +703,9 @@ fn public_catalogs_and_template_defaults() {
     }
     let template: Template = serde_json::from_str(r#"{"name":"minimal","method":"HF","basis":"","job":"single-point","cores":1,"memory_gb":1}"#).unwrap();
     assert_eq!(template.extra, "");
+    assert_eq!(template.solvation, Solvation::GasPhase);
     assert_eq!(template.only, None);
-    assert!(
-        serde_json::to_value(template)
-            .unwrap()
-            .get("only")
-            .is_none()
-    );
+    let serialized = serde_json::to_value(template).unwrap();
+    assert!(serialized.get("only").is_none());
+    assert!(serialized.get("solvation").is_none());
 }

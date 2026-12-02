@@ -17,6 +17,8 @@ Apache-2.0 terms:
 - Expose `PositionedGlyph::variation_weight` only when the selected font has a
   `wght` axis, so PDF consumers can preserve distinct instances of one face.
 - Use the selected weight for raster-glyph bounds and COLR outlines as well.
+- Share `Font::from_svg_family` with the SVG writer so it measures baseline
+  offsets using the same CSS family parsing as the SVG renderer.
 - Add opt-in conversion-work limits for repeated marker instances, normalized
   path verbs and active conversion depth. Exceeding a caller's limits stops
   conversion and returns an error, never a partial tree. Default options keep

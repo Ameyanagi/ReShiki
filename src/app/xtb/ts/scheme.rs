@@ -6,6 +6,7 @@
     allow(dead_code)
 )]
 use super::Action as TsAction;
+use super::review::species::{CATALYST_NOTE, ELEMENTARY_STEPS_NOTE};
 use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
@@ -680,9 +681,12 @@ impl App {
                         })
                     })
                 });
-                let note = if added_hydrogen {
+                let note = if added_hydrogen
+                    && !matches!(reason.as_str(), CATALYST_NOTE | ELEMENTARY_STEPS_NOTE)
+                {
                     "Barrier skipped: the map could not include the added H₂".into()
                 } else {
+                    let reason = reason.strip_prefix("Barrier ").unwrap_or(&reason);
                     format!("{BARRIER_SKIPPED} {reason}")
                 };
                 self.xtb_scheme_skip_barrier_with_note(index, Some(note))

@@ -151,6 +151,7 @@ pub(crate) use files::Picked;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
 pub(crate) use workspace::text_width;
+pub(crate) use xtb::ts::profile::source_current as energy_profile_source_current;
 
 /// The status bar's idle message.
 const READY: &str = "";
@@ -1915,6 +1916,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         stereo,
         stereo_group,
         map_num,
+        map_origin,
         label_h: _,
         text_style,
         purpose,
@@ -1938,6 +1940,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         && *stereo == b.stereo
         && *stereo_group == b.stereo_group
         && *map_num == b.map_num
+        && *map_origin == b.map_origin
         && *text_style == b.text_style
         && *purpose == b.purpose
 }

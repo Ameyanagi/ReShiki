@@ -4,7 +4,7 @@
 use super::hit::{above_models, hit_selection, selected_model_at};
 use super::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
 use super::selection::{FRAME_PADDING_PX, SelectionBox};
-use super::{Edit, MoleculeCanvas, State, World, command_held};
+use super::{DOUBLE_CLICK_INTERVAL, Edit, MoleculeCanvas, State, World, command_held};
 use iced::time::Instant;
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -22,7 +22,6 @@ pub(super) use tiles::{PreparedRun, begin, draw, end, is_model};
 pub(super) const EDGE_PX: f32 = 8.;
 /// The prototype's morph length.
 pub(crate) const MORPH: Duration = Duration::from_millis(750);
-const DOUBLE_CLICK_MS: u128 = 450;
 
 /// A drag turning a selected model. Each step turns about the screen axes as
 /// they are then, as the prototype does, so the preview and the commit share
@@ -261,7 +260,7 @@ impl MoleculeCanvas<'_> {
         }
         let now = Instant::now();
         if state.last_click.is_some_and(|(time, id)| {
-            turn.atoms.contains(&id) && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+            turn.atoms.contains(&id) && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
         }) && let Some(model) = turn
             .atoms
             .first()

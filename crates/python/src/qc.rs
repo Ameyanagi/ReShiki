@@ -405,6 +405,7 @@ fn input_data(options_json: &str) -> Result<String, String> {
         job,
         method: options.method,
         basis: options.basis,
+        solvation: qc_input::Solvation::GasPhase,
         charge: frame.charge,
         multiplicity: frame.multiplicity,
         cores: options.cores,

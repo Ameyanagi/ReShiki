@@ -105,6 +105,7 @@ fn merge_atoms_with_position(
         .retain(|a| !selected_set.contains(&a.id) || a.id == survivor);
     for atom in &mut result.atoms {
         if atom.id == survivor {
+            atom.map_origin = atoms.iter().map(|a| a.map_origin).max().unwrap_or_default();
             atom.position = center;
             atom.depth = depth;
             atom.label_h = 0;

@@ -1,10 +1,14 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{Action, Mapping, Mode, Tone, line, send, species};
+use super::{Action, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species};
 use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
 use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
+
+fn pin(atom: u64) -> Message {
+    send(Action::Pin(atom))
+}
 
 impl App {
     pub(in crate::app) fn with_ts_review<'a>(
@@ -24,31 +28,66 @@ impl App {
                 None => dialog.heading().to_owned(),
             })
             .size(21),
-            line(dialog.subtitle(), Tone::Muted),
         ]
         .spacing(12);
+        if let Some(subtitle) = dialog.subtitle() {
+            content = content.push(line(subtitle, Tone::Muted));
+        }
         let changes = dialog.changes.as_ref().ok();
         if let Some(pictures) = &dialog.pictures {
+            let pinnable = dialog.pinnable();
+            let on_pick = pinnable.then_some(pin as fn(u64) -> Message);
             let mut sides = row![].spacing(8);
             for picture in pictures {
-                if let Some(thumbnail) = picture.preview.marked_thumbnail(&picture.marks, 160) {
+                if let Some(drawing) = picture.preview.pin_picker(
+                    &picture.marks,
+                    &picture.chips,
+                    &dialog.pins.rings,
+                    on_pick,
+                    230,
+                ) {
                     sides = sides.push(
-                        column![text(picture.label).size(13), thumbnail]
+                        column![text(picture.label).size(13), drawing]
                             .spacing(4)
                             .width(Length::FillPortion(1)),
                     );
                 }
             }
-            let label = match dialog.mapping {
-                Mapping::Proposed(_) => "Proposed changes",
-                Mapping::Finding => "Matching atoms…",
-                _ => "Drawn atom map",
+            let label = if dialog.pins.busy {
+                "Matching atoms…"
+            } else {
+                match dialog.mapping {
+                    Mapping::Proposed(_) => "Proposed changes",
+                    Mapping::Finding => "Matching atoms…",
+                    _ => "Drawn atom map",
+                }
             };
             let mut picture = column![sides, text(label).size(13)].spacing(6);
             if let Some(changes) = changes
                 && !changes.bonds.is_empty()
             {
                 picture = picture.push(line(&changes.bonds, Tone::Muted));
+            }
+            match dialog.pin_notice() {
+                Some(Notice::Confirm(question)) => {
+                    picture = picture.push(
+                        row![
+                            container(line(question, Tone::Error)).width(Length::Fill),
+                            accessible_command("ts.review.replace-imported", "Replace", "Replace")
+                                .on_press(send(Action::ReplaceImported)),
+                            accessible_command("ts.review.keep-imported", "Cancel pin", "Cancel")
+                                .on_press(send(Action::KeepImported)),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                Some(Notice::Refused(reason)) => picture = picture.push(line(reason, Tone::Error)),
+                Some(Notice::Hint(hint)) => picture = picture.push(line(hint, Tone::Muted)),
+                None => {}
+            }
+            if dialog.legacy {
+                picture = picture.push(line("Old map numbers may change.", Tone::Muted));
             }
             content = content.push(container(picture).padding(10).width(Length::Fill).style(
                 |theme: &iced::Theme| container::Style {
@@ -60,6 +99,9 @@ impl App {
                     ..Default::default()
                 },
             ));
+        }
+        if dialog.energy_only() {
+            content = content.push(line(NO_CHANGE_NOTE, Tone::Muted));
         }
         if let Mapping::Proposed(proposal) = &dialog.mapping {
             if !proposal.complete {
@@ -191,17 +233,8 @@ impl App {
                 );
             }
         }
-        if dialog.free_energy {
-            content = content.push(line(
-                if dialog.scheme.is_some() {
-                    "Calculate the barrier free energy at 298.15 K"
-                } else if dialog.mode == Mode::TransitionState {
-                    "Report ΔG and ΔG‡ at 298.15 K"
-                } else {
-                    "Report ΔG at 298.15 K"
-                },
-                Tone::Muted,
-            ));
+        if let Some(free_energy) = dialog.free_energy_line() {
+            content = content.push(line(free_energy, Tone::Muted));
         }
         if dialog.mode == Mode::Energy {
             if let Some(reason) = barrier_refusal {
@@ -226,10 +259,12 @@ impl App {
         } else {
             Err("The reaction drawing changed. Close this review and try again.".into())
         };
-        if let Err(error) = &valid {
+        if let Err(error) = &valid
+            && dialog.pins.confirm.is_none()
+        {
             content = content.push(line(
                 error,
-                if matches!(dialog.mapping, Mapping::Finding) {
+                if matches!(dialog.mapping, Mapping::Finding) || dialog.pins.busy {
                     Tone::Muted
                 } else {
                     Tone::Error
@@ -249,11 +284,12 @@ impl App {
                 "ts.review.edit",
                 "Edit map",
                 if dialog.scheme.is_some() {
-                    "Edit map in drawing"
+                    "Edit map in drawing…"
                 } else {
-                    "Edit map"
+                    "Edit map…"
                 },
             )
+            .style(iced::widget::button::text)
             .on_press_maybe(
                 (current && !matches!(dialog.mapping, Mapping::Finding))
                     .then(|| send(Action::EditMap)),

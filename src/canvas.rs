@@ -66,9 +66,13 @@ pub(crate) mod label_click_tests;
 #[cfg(test)]
 mod performance;
 #[cfg(test)]
+pub(crate) use performance::placed_figure_releases;
+#[cfg(test)]
 mod render_parity_tests;
 #[cfg(test)]
 pub(crate) mod rotation_gesture_tests;
+#[cfg(test)]
+mod shift_click_tests;
 #[cfg(test)]
 mod template_style_tests;
 
@@ -86,13 +90,13 @@ use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 pub(crate) use paper::HINT_STRIP_HEIGHT_PX;
 pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
-pub(crate) use previews::BondChangeThumbnail;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
     ArrowPreview, DrawingThumbnail, OwnedDrawingPreview, PalettePreview, ScientificPreview,
     TemplateAnchorPreview, TemplateThumbnail,
 };
+pub(crate) use previews::{MapChip, PinPicker};
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},
@@ -468,6 +472,9 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    /// The raw hit and pointer position that started the current selection move.
+    selection_press: Option<(hit::SelectionTarget, Point)>,
+    shift_click: Option<ShiftClick>,
     last_transform_click: Option<HandleClick>,
     modifiers: iced::keyboard::Modifiers,
     /// The drag moves a piece picked out of its object, as Option/Alt does:
@@ -488,6 +495,8 @@ pub(crate) fn reset_menu_pointer(tree: &mut iced::advanced::widget::Tree) {
         state.tube_bend_capture = None;
         state.cursor = None;
         state.last_click = None;
+        state.selection_press = None;
+        state.shift_click = None;
         state.last_transform_click = None;
         state.relaxation = None;
     }
@@ -514,6 +523,18 @@ impl State {
     }
 }
 
+const DOUBLE_CLICK_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(450);
+
+struct ShiftClick {
+    at: iced::time::Instant,
+    target: hit::SelectionTarget,
+    position: Point,
+    /// The baseline for a pending pair. Cleared once the pair has added its target.
+    before: Option<Vec<u64>>,
+    /// The selection published by the most recent edit, to detect intervening edits.
+    after: Vec<u64>,
+}
+
 struct HandleClick {
     at: iced::time::Instant,
     handle: Handle,
@@ -526,7 +547,10 @@ impl State {
         let scene = self.scene.get_mut();
         scene.release_copy();
         let gesture = self.gesture.take();
-        if matches!(gesture, Some(Gesture::Move { .. })) {
+        if matches!(
+            gesture,
+            Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+        ) {
             scene.release_move();
         }
         self.bond_text_hover = None;

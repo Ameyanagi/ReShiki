@@ -32,10 +32,9 @@ pub(super) fn write(
         }
     }
     text.push_str(base);
-    let basis = single_line(settings.basis.trim());
-    let basis = basis_name(&basis);
-    if !basis.is_empty() {
-        let _ = write!(text, "/{basis}");
+    let basis = settings.basis.trim();
+    if !method.builtin_basis && !basis.is_empty() {
+        let _ = write!(text, "/{}", basis_name(&single_line(basis)));
     }
     text.push_str(match method.dispersion {
         Some(Dispersion::D3Bj) => " EmpiricalDispersion=GD3BJ",
@@ -53,6 +52,10 @@ pub(super) fn write(
             let _ = write!(text, " IRC=(CalcFC,MaxPoints={})", settings.irc_points);
         }
         Job::NebTs => {} // Rejected by write before dispatch.
+    }
+    if let Some(solvent) = settings.solvation.solvent() {
+        let model = settings.solvation;
+        let _ = write!(text, " SCRF=({model},Solvent={})", solvent.gaussian());
     }
     let extra = single_line(settings.extra.trim());
     if !extra.is_empty() {

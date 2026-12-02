@@ -12,6 +12,59 @@ fn app() -> App {
     app
 }
 
+#[test]
+fn selecting_a_linked_mo_diagram_preserves_the_document_and_orbital_thumbnails() {
+    use crate::{app::Message, canvas::label_click_tests::click_edits};
+    use reshiki::scene::{Primitive, primitives};
+
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let mut app = app();
+    app.show_opened(doc, None);
+    app.tool = Tool::Select;
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let undo_depth = app.tab.history.undo_frames().len();
+    assert!(!app.tab.dirty());
+
+    let rendered_thumbnails = |doc: &Document| {
+        primitives(doc)
+            .iter()
+            .filter(|p| {
+                matches!(p, Primitive::Surface { groups }
+                if groups.iter().any(|g| g.fills.iter().any(|f| !f.region.is_empty())))
+            })
+            .count()
+    };
+    assert_eq!(rendered_thumbnails(&before), 4);
+
+    let diagram = before
+        .graphics
+        .iter()
+        .find(|g| g.mo.as_deref().is_some_and(|mo| mo.linked))
+        .unwrap();
+    let center = diagram.origin.offset(
+        (diagram.axis_x.x + diagram.axis_y.x) / 2.,
+        (diagram.axis_x.y + diagram.axis_y.y) / 2.,
+    );
+    for edit in click_edits(&before, &app.tab.selected, app.tab.camera, center, false) {
+        let _ = app.update(Message::Canvas(edit));
+    }
+
+    assert_eq!(app.tab.selected, [diagram.id]);
+    assert_eq!(
+        rendered_thumbnails(&app.tab.doc),
+        4,
+        "both MO diagrams still paint their orbital surfaces"
+    );
+    assert!(app.tab.doc == before, "Selection changed the document");
+    assert_eq!(app.tab.revision, revision);
+    assert_eq!(app.tab.history.undo_frames().len(), undo_depth);
+    assert!(!app.tab.dirty());
+}
+
 fn caption(doc: &mut Document, text: &str, position: Point) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
@@ -587,4 +640,56 @@ fn symbol_placements_repeat_until_escape_and_undo_individually() {
     assert_eq!(app.tab.doc.atom(oxygen).unwrap().marks.len(), 1);
     let _ = app.update(crate::app::Message::Escape);
     assert_eq!(app.tool, Tool::Select);
+}
+
+#[test]
+fn placed_figures_release_one_constrained_move_and_undo() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let profile = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.energy_profile.as_deref())
+        .find(|p| p.linked)
+        .unwrap();
+    let steps = crate::app::xtb::ts::profile::source_reactions(&doc, profile)
+        .expect("current scheme links");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(profile.source, Some(steps[0].arrow));
+    assert_eq!(profile.steps[1].source, Some(steps[1].arrow));
+    let mo = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.mo.as_deref())
+        .find(|m| m.linked)
+        .unwrap();
+    assert!(reshiki::models3d::model_of(&doc, mo.molecule.unwrap()).is_some());
+    for edit in crate::canvas::placed_figure_releases(&doc) {
+        let mut expected = doc.clone();
+        match &edit {
+            Edit::Move(ids, dx, dy) => {
+                assert_eq!((*dx, *dy), (24., 0.));
+                expected.translate(ids, *dx, *dy);
+            }
+            Edit::MoveModelView(id, delta) => {
+                assert_eq!(*delta, Point::new(24., 0.));
+                reshiki::models3d::translate(&mut expected, &[*id], *delta);
+            }
+            _ => panic!("expected a figure move"),
+        }
+        // The first commit of a legacy conformer also records its generated geometry.
+        let _ = reshiki::transaction::reconcile(&mut expected, doc.clone()).unwrap();
+        let mut app = app();
+        app.tab.doc = doc.clone();
+        app.tool = Tool::Select;
+        app.edit(edit);
+        assert!(!app.error, "{}", app.status);
+        assert!(app.tab.doc == expected);
+        assert_eq!(app.tab.history.undo_frames().len(), 1);
+        app.step_history(false);
+        assert!(app.tab.doc == doc);
+        assert!(!app.tab.history.can_undo());
+    }
 }

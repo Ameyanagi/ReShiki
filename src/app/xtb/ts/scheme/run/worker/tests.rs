@@ -47,6 +47,7 @@ fn input() -> TsInput {
             start_atoms: vec![1],
             mapped: vec![],
             mapped_hydrogens: vec![],
+            dihydrogen: None,
             form: vec![],
             break_: vec![],
             hydrogen_moves: vec![],

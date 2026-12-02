@@ -94,12 +94,14 @@ for name, smiles, width in [
             size = float(label.attrib["font-size"])
             # Inspect each letter's interior area, where the adjacent bonds
             # have already stopped. A bonds-only PNG must fail this check.
+            # y is the alphabetic baseline; the glyph spans roughly
+            # y - size * 0.9 .. y + size * 0.1.
             crop = aspirin.crop(
                 (
                     math.floor((x + size * 0.05 - left) * scale),
-                    math.floor((y + size * 0.2 - top) * scale),
+                    math.floor((y - size * 0.8 - top) * scale),
                     math.ceil((x + size * 0.72 - left) * scale),
-                    math.ceil((y + size * 0.9 - top) * scale),
+                    math.ceil((y - size * 0.1 - top) * scale),
                 )
             )
             assert dark_pixels(crop) > 0, f"Missing aspirin O label at ({x}, {y})"

@@ -892,7 +892,7 @@ async fn export_input_uses_program_file_names_and_the_gamess_basis_default() {
         assert_eq!(rejected.value["error"]["code"], "failed");
         assert_eq!(
             rejected.value["error"]["message"],
-            "GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G."
+            "GAMESS: choose a built-in basis."
         );
     }
 }

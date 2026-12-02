@@ -148,6 +148,26 @@ fn merge_fixture() -> (Document, Vec<u64>, [u64; 5]) {
 }
 
 #[test]
+fn merge_preserves_the_strongest_pin_on_the_surviving_atom() {
+    use crate::document::MapOrigin;
+    let (mut doc, selected, _) = merge_fixture();
+    for (&id, origin) in
+        selected
+            .iter()
+            .zip([MapOrigin::Automatic, MapOrigin::User, MapOrigin::Imported])
+    {
+        let a = doc.atom_mut(id).unwrap();
+        (a.map_num, a.map_origin) = (17, origin);
+    }
+    let (after, ids) = merge_atoms(&doc, &selected).unwrap();
+    let survivor = after.atom(ids[0]).unwrap();
+    assert_eq!(
+        (survivor.map_num, survivor.map_origin),
+        (17, MapOrigin::User)
+    );
+}
+
+#[test]
 fn merge_remaps_surviving_targets_reverses_fraction_and_detaches_collapsed_bond() {
     let (before, selected, [atom, bond, collapsed, pair, untouched]) = merge_fixture();
     let (after, ids) = merge_atoms_at(&before, &selected, Point::new(15., 20.)).unwrap();

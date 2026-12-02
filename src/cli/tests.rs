@@ -4405,10 +4405,7 @@ async fn export_input_uses_a_gamess_basis_when_omitted() {
         let invalid_basis = [args.as_slice(), &["--method", "HF", "--basis", basis]].concat();
         let (code, out, err) = call(&invalid_basis).await;
         assert_eq!((code, out.as_str()), (FAILURE, ""), "{basis:?}");
-        assert_eq!(
-            err,
-            "reshiki: error: GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G.\n"
-        );
+        assert_eq!(err, "reshiki: error: GAMESS: choose a built-in basis.\n");
     }
 }
 
