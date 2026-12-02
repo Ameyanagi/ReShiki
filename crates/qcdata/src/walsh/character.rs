@@ -1,4 +1,4 @@
-//! Qualitative orbital labels and reaction-center participation at the saddle.
+//! Qualitative endpoint and saddle orbital labels and saddle reaction-center participation.
 use super::{CharacterTrack, WalshDiagram, overlap};
 use crate::{BasisSet, Error};
 use serde::{Deserialize, Serialize};
@@ -18,15 +18,43 @@ pub struct PairPopulation {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OrbitalCharacter {
+pub struct OrbitalLabel {
+    #[serde(default)]
+    pub kind: OrbitalKind,
     pub name: String,
     /// The largest gross populations, in descending order (up to three atoms).
     pub atoms: Vec<AtomPopulation>,
     pub pair: Option<PairPopulation>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbitalKind {
+    #[default]
+    Unknown, // A previously saved label without structured character.
+    Atom,
+    LonePair,
+    Sigma,
+    SigmaStar,
+    Pi,
+    PiStar,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrbitalCharacter {
+    #[serde(flatten)]
+    pub label: OrbitalLabel,
     /// Fraction of the positive gross population on atoms in forming/breaking bonds.
     pub reacting_weight: f64,
     pub energy_span_hartree: f64,
     pub score_hartree: f64,
+}
+
+impl std::ops::Deref for OrbitalCharacter {
+    type Target = OrbitalLabel;
+    fn deref(&self) -> &Self::Target {
+        &self.label
+    }
 }
 
 pub struct TrackPoint<'a> {
@@ -56,64 +84,85 @@ impl WalshDiagram {
         })
     }
 
-    /// Name at a single, reproducible geometry (the saddle). Rank by the full
-    /// track's energy span times its participation on the reaction center there.
+    /// Label the start, saddle and end at their own geometries. Rank by the
+    /// full energy span times the reacting-atom participation at the saddle.
     pub fn characterize(
         &mut self,
         ts_index: usize,
-        xyz: &[[f64; 3]],
+        geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
         symbols: &[&str],
         changes: &[[usize; 2]],
         canceled: impl Fn() -> bool,
     ) -> Result<(), Error> {
         let invalid = || Error::Invalid("Incomplete spectrum for path orbital populations".into());
-        if symbols.len() != xyz.len() || changes.iter().flatten().any(|&i| i >= xyz.len()) {
-            return Err(invalid());
-        }
-        let sample = self
+        let saddle = self
             .frames
             .iter()
             .position(|f| f.path_index == ts_index)
             .ok_or_else(invalid)?;
-        let basis = self.frames[sample].basis.as_ref().ok_or_else(invalid)?;
-        let metric = overlap::matrix(basis, xyz, basis, xyz, &canceled)?;
-        let ao_atom: Vec<_> = basis
-            .shells
-            .iter()
-            .flat_map(|s| std::iter::repeat_n(s.atom as usize, s.n_functions()))
-            .collect();
-        let mut reacting = vec![false; xyz.len()];
+        let last = self.frames.len() - 1;
+        let mut reacting = vec![false; symbols.len()];
         for &atom in changes.iter().flatten() {
-            reacting[atom] = true;
+            *reacting.get_mut(atom).ok_or_else(invalid)? = true;
         }
-        let analysis = PopulationAnalysis {
-            xyz,
-            symbols,
-            basis,
-            metric: &metric,
-            ao_atom: &ao_atom,
-            reacting: &reacting,
-        };
-        for i in 0..self.tracks.len() {
-            if canceled() {
-                return Err(Error::Invalid("Path orbital analysis canceled".into()));
-            }
-            let track = &self.tracks[i];
-            let point = self.point(track, sample).ok_or_else(invalid)?;
-            let row = point
-                .coefficients
-                .filter(|r| r.len() == ao_atom.len())
+        let mut samples = vec![0, saddle, last];
+        samples.dedup();
+        for sample in samples {
+            let xyz = geometry(self.frames[sample].path_index)
+                .filter(|p| p.len() == symbols.len())
                 .ok_or_else(invalid)?;
-            let mut min = f64::INFINITY;
-            let mut max = f64::NEG_INFINITY;
-            for k in 0..self.frames.len() {
-                let (s, j) = self.spectrum(track, k).ok_or_else(invalid)?;
-                let e = s.energies_hartree[j];
-                min = min.min(e);
-                max = max.max(e);
+            let basis = self.frames[sample].basis.as_ref().ok_or_else(invalid)?;
+            let metric = overlap::matrix(basis, &xyz, basis, &xyz, &canceled)?;
+            let ao_atom: Vec<_> = basis
+                .shells
+                .iter()
+                .flat_map(|s| std::iter::repeat_n(s.atom as usize, s.n_functions()))
+                .collect();
+            let analysis = PopulationAnalysis {
+                xyz: &xyz,
+                symbols,
+                basis,
+                metric: &metric,
+                ao_atom: &ao_atom,
+                reacting: &reacting,
+            };
+            for i in 0..self.tracks.len() {
+                if canceled() {
+                    return Err(Error::Invalid("Path orbital analysis canceled".into()));
+                }
+                let track = &self.tracks[i];
+                let (set, level) = self.spectrum(track, sample).ok_or_else(invalid)?;
+                let width = ao_atom.len();
+                let row = set
+                    .coefficients
+                    .get(level * width..(level + 1) * width)
+                    .ok_or_else(invalid)?;
+                let occupation = *set.occupations.get(level).ok_or_else(invalid)?
+                    + set.shared_beta.get(level).copied().unwrap_or(0.);
+                let (label, reacting_weight) = analysis.label(row, occupation)?;
+                if sample == 0 {
+                    self.tracks[i].start_character = Some(label.clone());
+                }
+                if sample == last {
+                    self.tracks[i].end_character = Some(label.clone());
+                }
+                if sample == saddle {
+                    let mut min = f64::INFINITY;
+                    let mut max = f64::NEG_INFINITY;
+                    for k in 0..self.frames.len() {
+                        let (s, j) = self.spectrum(&self.tracks[i], k).ok_or_else(invalid)?;
+                        min = min.min(s.energies_hartree[j]);
+                        max = max.max(s.energies_hartree[j]);
+                    }
+                    let span = max - min;
+                    self.tracks[i].character = Some(OrbitalCharacter {
+                        label,
+                        reacting_weight,
+                        energy_span_hartree: span,
+                        score_hartree: span * reacting_weight,
+                    });
+                }
             }
-            self.tracks[i].character =
-                Some(analysis.character(row, point.occupation, max - min)?);
         }
         Ok(())
     }
@@ -129,12 +178,7 @@ struct PopulationAnalysis<'a> {
 }
 
 impl PopulationAnalysis<'_> {
-    fn character(
-        &self,
-        row: &[f32],
-        occupation: f64,
-        span: f64,
-    ) -> Result<OrbitalCharacter, Error> {
+    fn label(&self, row: &[f32], occupation: f64) -> Result<(OrbitalLabel, f64), Error> {
         let n = row.len();
         let atoms = self.xyz.len();
         let mut gross = vec![0.; atoms];
@@ -190,14 +234,23 @@ impl PopulationAnalysis<'_> {
         // Require two populated centers and a visible overlap population before
         // assigning a bond. This avoids calling a polarized lone pair a bond
         // on the strength of a small tail on its neighbor.
-        let name = if let Some(pair) =
+        let (kind, name) = if let Some(pair) =
             pair.filter(|p| p.population.abs() >= 0.06 && p.atoms.iter().all(|&a| gross[a] >= 0.10))
         {
             let [a, b] = pair.atoms;
             let pi = self.transverse_p(row, a, b) && self.transverse_p(row, b, a);
-            let kind = if pi { "π" } else { "σ" };
+            let kind = match (pi, pair.population < 0.) {
+                (true, true) => OrbitalKind::PiStar,
+                (true, false) => OrbitalKind::Pi,
+                (false, true) => OrbitalKind::SigmaStar,
+                (false, false) => OrbitalKind::Sigma,
+            };
+            let symbol = if pi { "π" } else { "σ" };
             let star = if pair.population < 0. { "*" } else { "" };
-            format!("{kind}{star} {}–{}", atom_label(a), atom_label(b))
+            (
+                kind,
+                format!("{symbol}{star} {}–{}", atom_label(a), atom_label(b)),
+            )
         } else {
             let a = largest[0].atom;
             if occupation > 0.5
@@ -206,19 +259,20 @@ impl PopulationAnalysis<'_> {
                     "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "I"
                 )
             {
-                format!("n {}", atom_label(a))
+                (OrbitalKind::LonePair, format!("n {}", atom_label(a)))
             } else {
-                atom_label(a)
+                (OrbitalKind::Atom, atom_label(a))
             }
         };
-        Ok(OrbitalCharacter {
-            name,
-            atoms: largest,
-            pair,
+        Ok((
+            OrbitalLabel {
+                kind,
+                name,
+                atoms: largest,
+                pair,
+            },
             reacting_weight,
-            energy_span_hartree: span,
-            score_hartree: span * reacting_weight,
-        })
+        ))
     }
 
     /// On each center, the transverse p component must dominate *all* local

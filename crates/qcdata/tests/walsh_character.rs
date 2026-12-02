@@ -39,10 +39,15 @@ fn hydrogen_bond_and_antibond_have_opposite_pair_population_and_track_scores() {
     let xyz = vec![[0.; 3], [0.74, 0., 0.]];
     let mut d = WalshDiagram::new(vec![first, last]);
     d.follow(|_| Some(xyz.clone()), || false).unwrap();
-    d.characterize(0, &xyz, &["H", "H"], &[[0, 1]], || false)
+    d.characterize(0, |_| Some(xyz.clone()), &["H", "H"], &[[0, 1]], || false)
         .unwrap();
     let bond = d.tracks[0].character.as_ref().unwrap();
     let anti = d.tracks[1].character.as_ref().unwrap();
+    let data = serde_json::to_value(&d.tracks[0]).unwrap();
+    for key in ["start_character", "character", "end_character"] {
+        assert_eq!(data[key]["kind"], "sigma");
+        assert_eq!(data[key]["pair"]["atoms"], serde_json::json!([0, 1]));
+    }
     assert_eq!(bond.name, "σ H1–H2");
     assert_eq!(anti.name, "σ* H1–H2");
     assert!(bond.pair.unwrap().population > 0.);
@@ -88,9 +93,13 @@ fn ethylene_transverse_p_orbitals_are_pi_and_pi_star_after_rotation() {
         [0., 1.2, -0.9],
     ];
     d.follow(|_| Some(xyz.clone()), || false).unwrap();
-    d.characterize(0, &xyz, &["C", "C", "H", "H", "H", "H"], &[[0, 2]], || {
-        false
-    })
+    d.characterize(
+        0,
+        |_| Some(xyz.clone()),
+        &["C", "C", "H", "H", "H", "H"],
+        &[[0, 2]],
+        || false,
+    )
     .unwrap();
     let pi = d.tracks[0].character.as_ref().unwrap();
     assert_eq!(pi.name, "π C1–C2");
@@ -107,9 +116,34 @@ fn one_center_occupied_oxygen_orbital_is_nonbonding() {
     )]);
     let xyz = vec![[0.; 3], [1., 0., 0.]];
     d.follow(|_| Some(xyz.clone()), || false).unwrap();
-    d.characterize(0, &xyz, &["O", "H"], &[], || false).unwrap();
+    d.characterize(0, |_| Some(xyz.clone()), &["O", "H"], &[], || false)
+        .unwrap();
     let lone = d.tracks[0].character.as_ref().unwrap();
     assert_eq!(lone.name, "n O1");
     assert!(lone.pair.is_none());
     assert_eq!(lone.reacting_weight, 0.);
+}
+
+#[test]
+fn a_track_changes_from_bond_to_an_oxygen_lone_pair_between_endpoints() {
+    let a = frame(
+        vec![shell(0, 0), shell(1, 0)],
+        vec![0.7, 0.7, 1., -1.],
+        vec![2., 0.],
+    );
+    let mut b = a.clone();
+    b.path_index = 1;
+    b.channels[0].coefficients = vec![0.95, 0.10, -0.10, 0.95];
+    let geometry = |i| Some(vec![[0.; 3], [if i == 0 { 1. } else { 3. }, 0., 0.]]);
+    let mut d = WalshDiagram::new(vec![a, b]);
+    d.follow(geometry, || false).unwrap();
+    d.characterize(0, geometry, &["O", "C"], &[[0, 1]], || false)
+        .unwrap();
+    let t = &d.tracks[0];
+    assert_eq!(t.start_character.as_ref().unwrap().kind, OrbitalKind::Sigma);
+    assert_eq!(
+        t.end_character.as_ref().unwrap().kind,
+        OrbitalKind::LonePair
+    );
+    assert_eq!(t.end_character.as_ref().unwrap().atoms[0].atom, 0);
 }

@@ -308,7 +308,7 @@ impl IrcPath {
         {
             return Err(Error::Invalid("invalid ordered IRC path".into()));
         }
-        if self.orbital_geometries.len() > crate::walsh::MAX_SAMPLES
+        if self.orbital_geometries.len() > steps
             || self
                 .orbital_geometries
                 .windows(2)
@@ -321,9 +321,7 @@ impl IrcPath {
         {
             return Err(Error::Invalid("Invalid orbital sample geometry".into()));
         }
-        if let Some(diagram) = self.orbitals.get() {
-            diagram.validate(self)?;
-        }
+        self.orbitals.validate_for(self);
         Ok(())
     }
 

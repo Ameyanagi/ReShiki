@@ -109,6 +109,10 @@ impl<'de> Deserialize<'de> for CalcResult {
                 .filter(|_| search.refined_from.is_none());
             irc.restore(band, search.climbing_image)
                 .map_err(serde::de::Error::custom)?;
+            irc.orbitals.validate_for(irc);
+            if let Some(warning) = irc.orbitals.warning() {
+                search.diagnostics.push(("Path orbitals".into(), warning));
+            }
         }
         Ok(result)
     }

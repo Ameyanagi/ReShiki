@@ -1698,7 +1698,8 @@ mod protocol_v2 {
             &responses.iter().map(Vec::as_slice).collect::<Vec<_>>(),
             "exit 0",
         );
-        let settings = serde_json::from_value(serde_json::json!({"method":"gfn2_xtb"})).unwrap();
+        let settings =
+            serde_json::from_value(serde_json::json!({"method":"gfn2_xtb","threads":8})).unwrap();
         let mut events = vec![];
         let diagram = reshiki_xtb_jobs::walsh::calculate(
             &script,

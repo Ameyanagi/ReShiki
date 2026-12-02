@@ -45,6 +45,15 @@ fn neighboring_overlap_follows_swapped_character_and_aligns_sign() {
     assert_eq!(crossing.frame_index, 6);
     assert_eq!(crossing.kind, CrossingKind::AvoidedCandidate);
     assert!((crossing.gap_hartree - 0.02).abs() < 1e-10);
+    let mut legacy = serde_json::to_value(&diagram).unwrap();
+    for e in legacy["crossings"].as_array_mut().unwrap() {
+        e.as_object_mut().unwrap().remove("sample");
+        e.as_object_mut().unwrap().remove("tracks");
+    }
+    let cache: OrbitalCache = serde_json::from_value(legacy).unwrap();
+    let restored = cache.get().unwrap();
+    assert_eq!(restored.crossings[0].sample, 1);
+    assert_eq!(restored.crossings[0].tracks, [0, 1]);
 }
 
 #[test]
@@ -131,4 +140,83 @@ fn report_the_smallest_sampled_gap_in_a_numerically_degenerate_interval() {
     assert_eq!(d.crossings.len(), 1);
     assert_eq!(d.crossings[0].frame_index, 2);
     assert_eq!(d.crossings[0].gap_hartree, 2e-8);
+}
+
+#[test]
+fn rank_jump_retains_both_inverted_track_pairs_at_the_sample() {
+    let mut a = two_levels(3, [-1., 0.], [1., 0., 0., 1.]);
+    // The three Cartesian p functions constitute an orthonormal AO basis.
+    let basis = a.basis.as_mut().unwrap();
+    basis.shells.truncate(1);
+    basis.shells[0].l = 1;
+    let s = &mut a.channels[0];
+    s.energies_hartree.push(0.5);
+    s.occupations.push(0.);
+    s.coefficients = vec![1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    let mut b = a.clone();
+    b.path_index = 9;
+    b.channels[0].energies_hartree = vec![-0.02, 0., 0.04];
+    b.channels[0].coefficients = vec![0., 1., 0., 0., 0., 1., 1., 0., 0.];
+    let mut d = WalshDiagram::new(vec![a, b]);
+    d.follow(|_| Some(vec![[0.; 3]]), || false).unwrap();
+    assert_eq!(d.crossings.len(), 2);
+    let wire = serde_json::to_value(&d.crossings).unwrap();
+    for (partner, gap) in [(1, 0.06), (2, 0.04)] {
+        let event = wire
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["tracks"] == serde_json::json!([0, partner]))
+            .unwrap();
+        assert_eq!(event["sample"], 1);
+        assert_eq!(event["frame_index"], 9);
+        assert_eq!(event["kind"], "UnresolvedExchange");
+        assert!((event["gap_hartree"].as_f64().unwrap() - gap).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn rotating_near_degenerate_pair_keeps_its_basis_and_has_no_encounters() {
+    let frames = [0_f32, 0.71, 1.48, -1.77]
+        .into_iter()
+        .enumerate()
+        .map(|(i, angle)| {
+            let (s, c) = angle.sin_cos();
+            let mut f = two_levels(i, [-0.2, -0.2 + 9e-6], [c, s, -s, c]);
+            f.channels[0].occupations.fill(2.);
+            f
+        })
+        .collect();
+    let mut d = WalshDiagram::new(frames);
+    d.follow(|_| Some(vec![[0.; 3], [8., 0., 0.]]), || false)
+        .unwrap();
+    assert!(d.crossings.is_empty());
+    for (id, track) in d.tracks.iter().enumerate() {
+        for k in 0..d.frames.len() {
+            assert_eq!(track.levels[k] as usize, id);
+            let c = d.coefficients(track, k).unwrap();
+            assert!((c[id] - 1.).abs() < 1e-6 && c[1 - id].abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn retained_doublet_is_aligned_when_a_third_partner_splits_off() {
+    let mut a = two_levels(0, [0., 0.], [1., 0., 0., 1.]);
+    let shells = &mut a.basis.as_mut().unwrap().shells;
+    shells.truncate(1);
+    shells[0].l = 1;
+    let s = &mut a.channels[0];
+    s.energies_hartree.push(1e-6);
+    s.occupations = vec![2.; 3];
+    s.coefficients = vec![1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    let mut b = a.clone();
+    b.path_index = 1;
+    let t = std::f32::consts::FRAC_1_SQRT_2;
+    b.channels[0].energies_hartree[2] = 0.1;
+    b.channels[0].coefficients = vec![t, t, 0., -t, t, 0., 0., 0., 1.];
+    let mut d = WalshDiagram::new(vec![a, b]);
+    d.follow(|_| Some(vec![[0.; 3]]), || false).unwrap();
+    let c = d.coefficients(&d.tracks[0], 1).unwrap();
+    assert!((c[0] - 1.).abs() < 1e-5 && c[1].abs() < 1e-5);
 }

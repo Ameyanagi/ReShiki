@@ -64,6 +64,7 @@ fn prepare(basis: &BasisSet, xyz: &[[f64; 3]]) -> Result<(Vec<GaussianShell>, us
                 "Path orbitals require pure d and f shells".into(),
             ));
         }
+        let norm = crate::contraction_overlap(s).sqrt();
         shells.push(GaussianShell {
             center: xyz[s.atom as usize].map(|v| v / ANGSTROM_PER_BOHR),
             l: usize::from(s.l),
@@ -73,7 +74,7 @@ fn prepare(basis: &BasisSet, xyz: &[[f64; 3]]) -> Result<(Vec<GaussianShell>, us
                 .exponents_per_bohr2
                 .iter()
                 .zip(&s.coefficients)
-                .map(|(&e, &d)| (e, d * primitive_norm(e, s.l)))
+                .map(|(&e, &d)| (e, d / norm * primitive_norm(e, s.l)))
                 .collect(),
         });
         offset += s.n_functions();
@@ -180,8 +181,8 @@ mod tests {
                     atom: 0,
                     l,
                     pure: l >= 2,
-                    exponents_per_bohr2: vec![0.7],
-                    coefficients: vec![1.],
+                    exponents_per_bohr2: vec![0.7, 1.9],
+                    coefficients: vec![1.3, -0.2],
                 }],
             };
             let xyz = [[0.; 3]];
