@@ -2246,3 +2246,26 @@ fn the_no_change_sheet_promises_reaction_free_energy_only() {
     assert!(dialog.energy_only());
     assert_eq!(dialog.free_energy_line(), Some("Report ΔG at 298.15 K"));
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn a_direct_run_of_a_fully_pinned_map_is_not_remembered_as_reviewed() {
+    use reshiki::document::MapOrigin;
+    let (mut doc, arrow) = claisen();
+    for atom in &mut doc.atoms {
+        if atom.map_num != 0 {
+            atom.map_origin = MapOrigin::User;
+        }
+    }
+    let mut app = app(doc, arrow);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    assert!(
+        !app.ts_review_visible(),
+        "a map pinned in full starts directly"
+    );
+    let doc = app.tab.doc.clone();
+    assert!(
+        !app.xtb_map_reviewed(&doc, arrow, false),
+        "the sheet was never shown, so the map was never reviewed"
+    );
+}

@@ -358,6 +358,8 @@ pub(in crate::app::xtb) struct Dialog {
     pins: Pins,
     /// The user already ran a barrier with this map, or pinned all of it.
     accepted: bool,
+    /// The user already ran a barrier with this map from the sheet.
+    reviewed: bool,
     /// The user already ran this map with Run energy only.
     energy_accepted: bool,
     /// Older files carry map numbers of unknown origin, which pins may re-solve.
@@ -1175,7 +1177,8 @@ impl App {
         let [left, right] = sides(&source, arrow);
         // A map the user pinned in full needs no review.
         let energy_accepted = self.xtb_map_reviewed(&source, arrow, true);
-        let accepted = self.xtb_map_reviewed(&source, arrow, false)
+        let reviewed = self.xtb_map_reviewed(&source, arrow, false);
+        let accepted = reviewed
             || left.iter().chain(&right).all(|id| {
                 source
                     .atom(*id)
@@ -1209,6 +1212,7 @@ impl App {
             pictures: None,
             pins: Pins::default(),
             accepted,
+            reviewed,
             energy_accepted,
             legacy: left.iter().chain(&right).any(|id| {
                 source
@@ -1237,7 +1241,7 @@ impl App {
             return self.xtb_scheme_reviewed(index, Err(reason));
         }
         if !dialog.needs_review() {
-            return self.xtb_review_run(dialog);
+            return self.xtb_review_run(dialog, false);
         }
         if finding && !dialog.visible() {
             self.status = "Matching reaction atoms…".into();
@@ -1318,7 +1322,7 @@ impl App {
                     && let Some(dialog) = self.tab.xtb.ts_review.take()
                 {
                     return if dialog.scheme.is_some() || self.xtb_can_start() {
-                        self.xtb_review_run(dialog)
+                        self.xtb_review_run(dialog, false)
                     } else {
                         Task::none()
                     };
@@ -1380,14 +1384,15 @@ impl App {
                     return Task::none();
                 }
                 if let Some(dialog) = self.tab.xtb.ts_review.take() {
-                    return crate::app::focus_drawing().chain(self.xtb_review_run(dialog));
+                    return crate::app::focus_drawing().chain(self.xtb_review_run(dialog, true));
                 }
             }
         }
         Task::none()
     }
 
-    fn xtb_review_run(&mut self, dialog: Dialog) -> Task<Message> {
+    /// `shown`: the user ran it from the sheet, rather than it starting directly.
+    fn xtb_review_run(&mut self, dialog: Dialog, shown: bool) -> Task<Message> {
         let species = match dialog.validate() {
             Ok(species) => species,
             Err(error) => return self.review_error(error),
@@ -1465,7 +1470,11 @@ impl App {
         }
         // Only a barrier run reviews the bonds a search would change; an
         // energy-only run is remembered apart.
-        if let Some(key) = key {
+        // A direct run of a fully pinned map was never reviewed, so it is
+        // remembered only when the sheet was shown or the map already was.
+        if let Some(key) =
+            key.filter(|_| shown || dialog.reviewed || (energy_alone && dialog.energy_accepted))
+        {
             self.tab
                 .xtb
                 .ts_card
