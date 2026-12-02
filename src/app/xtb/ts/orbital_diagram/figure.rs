@@ -52,6 +52,55 @@ fn clip(a: (f32, f64), b: (f32, f64), (lo, hi): (f64, f64)) -> Option<[(f32, f64
     (t0 <= t1).then(|| [at(t0), at(t1)])
 }
 
+/// The HOMO–LUMO band inside the energy window, as closed (x, energy) outlines.
+/// `edges` holds (x, HOMO, LUMO) per sample. New vertices go where either edge
+/// meets the window, so the outline follows the band exactly between samples.
+fn gap_band(edges: &[(f32, f64, f64)], (lo, hi): (f64, f64)) -> Vec<Vec<(f32, f64)>> {
+    let mut points = vec![];
+    for (i, &a) in edges.iter().enumerate() {
+        points.push(a);
+        let Some(&b) = edges.get(i + 1) else {
+            continue;
+        };
+        let mut cuts: Vec<f64> = [(a.1, b.1), (a.2, b.2)]
+            .into_iter()
+            .flat_map(|(from, to)| {
+                [lo, hi].into_iter().filter_map(move |edge| {
+                    ((from - edge) * (to - edge) < 0.).then(|| (edge - from) / (to - from))
+                })
+            })
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        points.extend(cuts.into_iter().map(|t| {
+            (
+                a.0 + (b.0 - a.0) * t as f32,
+                a.1 + (b.1 - a.1) * t,
+                a.2 + (b.2 - a.2) * t,
+            )
+        }));
+    }
+    let mut polygons = vec![];
+    let mut run: Vec<(f32, f64, f64)> = vec![];
+    for (x, homo, lumo) in points {
+        let (lower, upper) = (homo.max(lo), lumo.min(hi));
+        if upper >= lower {
+            run.push((x, lower, upper));
+        } else {
+            polygons.push(std::mem::take(&mut run));
+        }
+    }
+    polygons.push(run);
+    polygons
+        .into_iter()
+        .filter(|run| run.len() > 1)
+        .map(|run| {
+            let lower = run.iter().map(|&(x, lower, _)| (x, lower));
+            let upper = run.iter().rev().map(|&(x, _, upper)| (x, upper));
+            lower.chain(upper).collect()
+        })
+        .collect()
+}
+
 pub(crate) fn build(
     doc: &Document,
     plot: &Plot,
@@ -78,7 +127,11 @@ pub(crate) fn build(
         .filter(|t| (range.0..=range.1).contains(t))
         .map(|t| (t, format!("{t:.1}").replace('-', "−")))
         .collect();
-    let y_title = "E (eV)";
+    let y_title = if plot.unrestricted() {
+        "E (eV), α"
+    } else {
+        "E (eV)"
+    };
     let title_height = layout(y_title, &label_format).height;
     let tick_height = layout("0", &tick_format).height;
     let widest = ticks
@@ -160,28 +213,40 @@ pub(crate) fn build(
     graphics.push(frame);
 
     if let Some(homo) = plot.homo(0).filter(|&h| h + 1 < plot.levels()) {
-        let clamp = |e: f64| y(e.clamp(range.0, range.1));
-        let rank = |k| plot.homo(k).unwrap_or(homo);
-        let mut band: Vec<_> = (0..samples)
-            .map(|k| PathCommand::Line(p(xs[k], clamp(plot.energy(k, rank(k))))))
+        let edges: Vec<_> = (0..samples)
+            .map(|k| {
+                let rank = plot.homo(k).unwrap_or(homo);
+                let lumo = (rank + 1).min(plot.levels() - 1);
+                (
+                    x(plot.coordinate(k)),
+                    plot.energy(k, rank),
+                    plot.energy(k, lumo),
+                )
+            })
             .collect();
-        band.extend((0..samples).rev().map(|k| {
-            let lumo = (rank(k) + 1).min(plot.levels() - 1);
-            PathCommand::Line(p(xs[k], clamp(plot.energy(k, lumo))))
-        }));
-        if let Some(&PathCommand::Line(first)) = band.first() {
-            band[0] = PathCommand::Move(first);
+        let mut band = vec![];
+        for polygon in gap_band(&edges, range) {
+            for (i, &(px, e)) in polygon.iter().enumerate() {
+                let point = p(px, y(e));
+                band.push(if i == 0 {
+                    PathCommand::Move(point)
+                } else {
+                    PathCommand::Line(point)
+                });
+            }
+            band.push(PathCommand::Close);
         }
-        band.push(PathCommand::Close);
-        graphics.push(pen(
-            id(),
-            band,
-            GraphicStyle {
-                fill: Some(Color::Palette(Hue::Blue, Row::Tint)),
-                width_pt: 0.,
-                ..Default::default()
-            },
-        ));
+        if !band.is_empty() {
+            graphics.push(pen(
+                id(),
+                band,
+                GraphicStyle {
+                    fill: Some(Color::Palette(Hue::Blue, Row::Tint)),
+                    width_pt: 0.,
+                    ..Default::default()
+                },
+            ));
+        }
     }
     // Energy order, split where a level changes occupancy.
     for (occupied, color, width) in [
@@ -252,9 +317,18 @@ pub(crate) fn build(
         }
     }
     let r = pt(3.);
-    for (pattern, kind) in [
-        (LinePattern::Solid, CrossingKind::AvoidedCandidate),
-        (LinePattern::Dotted, CrossingKind::UnresolvedExchange),
+    // ChemDraw has no dotted lines: an unresolved swap gets a thin dashed ring.
+    for (pattern, width, kind) in [
+        (
+            LinePattern::Solid,
+            line_width,
+            CrossingKind::AvoidedCandidate,
+        ),
+        (
+            LinePattern::Dashed,
+            line_width * 0.7,
+            CrossingKind::UnresolvedExchange,
+        ),
     ] {
         let mut commands = vec![];
         for i in plot
@@ -281,7 +355,7 @@ pub(crate) fn build(
             graphics.push(pen(
                 id(),
                 commands,
-                style(Color::Palette(Hue::Amber, Row::Strong), line_width, pattern),
+                style(Color::Palette(Hue::Amber, Row::Strong), width, pattern),
             ));
         }
     }
@@ -375,7 +449,27 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::clip;
+    use super::{clip, gap_band};
+
+    #[test]
+    fn the_gap_band_is_cut_where_its_edges_meet_the_window() {
+        // The LUMO leaves the window halfway; the HOMO is above it at the end.
+        let band = gap_band(&[(0., -1., 1.), (1., -1., 3.), (2., 2.5, 4.)], (-2., 2.));
+        assert_eq!(
+            band,
+            [vec![
+                (0., -1.),
+                (0.5, -1.),
+                (1., -1.),
+                (1.8571429, 2.),
+                (1.8571429, 2.),
+                (1., 2.),
+                (0.5, 2.),
+                (0., 1.),
+            ]]
+        );
+        assert!(gap_band(&[(0., 3., 4.), (1., 3., 4.)], (-2., 2.)).is_empty());
+    }
 
     #[test]
     fn clipping_keeps_the_part_of_a_segment_inside_the_window() {
