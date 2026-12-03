@@ -81,6 +81,23 @@ impl SceneGeometryCache {
         }
     }
 
+    pub(super) fn draw_markers(
+        &mut self,
+        frame: &mut layered::Frame<'_>,
+        markers: Rc<Markers>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) {
+        self.pan_margin = true;
+        let scene = self
+            .entry
+            .as_ref()
+            .filter(|entry| entry.scene.is_empty())
+            .map(|entry| entry.scene.clone())
+            .unwrap_or_default();
+        self.draw(frame, (markers, scene), (camera, bounds), None, &[], false);
+    }
+
     pub(in crate::canvas) fn draw(
         &mut self,
         frame: &mut layered::Frame<'_>,
