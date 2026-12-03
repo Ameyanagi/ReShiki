@@ -119,10 +119,12 @@ fn two_ethylenes_cross_while_the_promoted_configuration_is_preserved() {
         matches!(thermal,Verdict::Forbidden{occupied_track:11,virtual_track:12,distance_angstrom,..} if (distance_angstrom-2.271).abs()<0.005),
         "{thermal:?}"
     );
-    assert!(matches!(
-        d.scan_verdict(Configuration::Photoexcited),
-        Verdict::Allowed { .. }
-    ));
+    let promoted = d.scan_verdict(Configuration::Photoexcited);
+    assert!(matches!(promoted, Verdict::Allowed { .. }));
+    assert_eq!(
+        promoted.text(Configuration::Photoexcited),
+        "Symmetry-allowed (qualitative promotion) · no reacting orbital changes occupation order"
+    );
     for k in 0..30 {
         for track in [11, 12] {
             assert_eq!(
@@ -270,6 +272,75 @@ fn oblique_mirror_exchanges_atoms_and_transforms_p_and_pure_d() {
     assert_eq!(parity(&[(5, 1.)]), Parity::Symmetric); // xy stays xy
     assert_eq!(parity(&[(9, 1.)]), Parity::Antisymmetric); // x²−y² changes sign
     assert!(matches!(parity(&[(2,1.)]),Parity::Mixed(x) if x.abs()<1e-6));
+}
+
+#[test]
+fn spectators_can_move_a_thermal_exchange_above_the_homo_lumo_gap() {
+    let frames = [3.6, 3.0, 2.0, 1.5]
+        .into_iter()
+        .enumerate()
+        .map(|(path_index, coordinate)| OrbitalFrame {
+            path_index,
+            coordinate,
+            basis: None,
+            channels: vec![Spectrum {
+                energies_hartree: vec![-0.4, -0.2, -0.1, 0.],
+                occupations: vec![2., 0., 0., 0.],
+                shared_beta: vec![],
+                coefficients: vec![],
+            }],
+        })
+        .collect();
+    let mut diagram = WalshDiagram::new(frames);
+    // Between 3 and 2 Å the spectator at rank 0 holds the HOMO, and the
+    // spectator at rank 2 sits between the two reacting tracks on both sides.
+    let levels = [
+        [0, 1, 3, 3], // reacting, initially occupied
+        [1, 0, 0, 1], // spectator
+        [2, 2, 2, 2], // spectator
+        [3, 3, 1, 0], // reacting, initially empty
+    ];
+    diagram.tracks = levels
+        .into_iter()
+        .map(|levels| CharacterTrack {
+            channel: 0,
+            levels: levels.to_vec(),
+            character: None,
+            start_character: None,
+            end_character: None,
+        })
+        .collect();
+    diagram.symmetry = Some(ScanSymmetry {
+        mirrors: vec![Mirror {
+            normal: [1., 0., 0.],
+            permutation: vec![0],
+        }],
+        expectations: [[1.; 4], [1.; 4], [1.; 4], [-1.; 4]].concat(),
+        forming_weights: vec![1., 0., 0., 1.],
+        samples: 4,
+        unavailable: None,
+    });
+    assert_eq!(
+        diagram.scan_verdict(Configuration::Thermal),
+        Verdict::Forbidden {
+            occupied_track: 0,
+            virtual_track: 3,
+            occupations: [2, 0],
+            distance_angstrom: 2.5,
+            occupied_label: "S".into(),
+            virtual_label: "A".into(),
+            product_character: None,
+        }
+    );
+
+    // The same intermediate exchange can recross before the product.
+    for t in &mut diagram.tracks {
+        t.levels[3] = t.levels[0];
+    }
+    assert!(matches!(
+        diagram.scan_verdict(Configuration::Thermal),
+        Verdict::Allowed { .. }
+    ));
 }
 
 #[test]

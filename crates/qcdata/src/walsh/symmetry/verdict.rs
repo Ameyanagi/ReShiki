@@ -72,7 +72,7 @@ impl Verdict {
                 format!("Symmetry-allowed · {correlation} (smallest gap {smallest_gap_ev:.2} eV)")
             }
             Self::Allowed { .. } => {
-                "Symmetry-allowed · one electron on each promoted frontier track (qualitative)"
+                "Symmetry-allowed (qualitative promotion) · no reacting orbital changes occupation order"
                     .into()
             }
         }
@@ -136,10 +136,9 @@ impl WalshDiagram {
         Some(f64::from(config.occupation(level, filled)))
     }
 
-    /// Thermal tracks exchange across the closed-shell HOMO/LUMO boundary.
-    /// For a qualitative promotion, compare the *product* ordering of the active
-    /// reactant configuration (2…2, 1, 1, 0…0). An inversion of two different
-    /// occupations correlates with a higher excited product configuration.
+    /// Compare the product order of reacting tracks with different reactant occupations.
+    /// Spectators can shift their exchange above or below the HOMO/LUMO gap.
+    /// Locate the first symmetry-distinct crossing for a pair that ends inverted.
     /// When electron and hole both invert, report the exchange with the empty
     /// track first. Crossings between equally occupied tracks preserve the state.
     pub fn scan_verdict(&self, config: Configuration) -> Verdict {
@@ -191,10 +190,7 @@ impl WalshDiagram {
                     continue;
                 }
                 for &(ui, u) in &active {
-                    if q(u) == lower
-                        && (config == Configuration::Thermal
-                            || t.levels[product] > u.levels[product])
-                    {
+                    if q(u) == lower && t.levels[product] > u.levels[product] {
                         inversions.push((ti, t, ui, u));
                     }
                 }
@@ -202,14 +198,6 @@ impl WalshDiagram {
             for k in 1..self.frames.len() {
                 for &(ti, t, ui, u) in &inversions {
                     if t.levels[k - 1] >= u.levels[k - 1] || t.levels[k] <= u.levels[k] {
-                        continue;
-                    }
-                    if config == Configuration::Thermal
-                        && !(t.levels[k - 1] < h as u32
-                            && u.levels[k - 1] >= h as u32
-                            && t.levels[k] >= h as u32
-                            && u.levels[k] < h as u32)
-                    {
                         continue;
                     }
                     if let Some(v) = self.labeled_exchange(sym, k, [ti, ui], [q(t), lower]) {
@@ -220,7 +208,7 @@ impl WalshDiagram {
             }
         }
         if unresolved {
-            return unknown("A frontier exchange has no resolved opposite mirror labels");
+            return unknown("The exchanging orbitals have no resolved opposite mirror labels");
         }
         let (smallest_gap_ev, distance_angstrom) = self
             .frames
