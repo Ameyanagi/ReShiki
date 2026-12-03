@@ -211,7 +211,7 @@ fn cage(source: &str) -> Document {
 }
 fn rim(doc: &Document) -> Vec<u64> {
     let mut points: Vec<_> = doc.atoms.iter().map(|a| (a.position, a.id)).collect();
-    super::rims::convex_hull(&mut points)
+    crate::polygon::convex_hull(&mut points)
         .into_iter()
         .map(|(_, id)| id)
         .collect()

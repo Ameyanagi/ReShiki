@@ -875,6 +875,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
 - `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
+- `crates/model/src/crossings/cage.rs`: Crossing and rim rules for closed, spatial, trivalent components.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.
 - `crates/model/src/cycles.rs`: Catalytic cycles.

@@ -15,6 +15,7 @@ struct Ink {
     faded: bool,
     shape: Shape,
 }
+#[derive(Debug)]
 enum Shape {
     Band(Point, Point, f32),
     Area(Vec<Point>),
@@ -291,6 +292,7 @@ fn assert_whiteout(doc: &Document, label: &str) -> usize {
     // Rear opacity hides or fades whole cage surfaces, including bonds that
     // lie in front of another rear bond; only opaque front ink must be whole.
     let paint = crate::rear_opacity::Paint::new(doc);
+    let (gaps, cages) = super::gaps_with_opacity(doc, &paint);
     let opaque = |bond: usize, t: f32| paint.bond(&doc.bonds[bond], t) >= 1.;
     let of = |bond: usize| -> Vec<&Ink> { inks.iter().filter(|i| i.owner == Some(bond)).collect() };
     let mut failures = vec![];
@@ -305,13 +307,20 @@ fn assert_whiteout(doc: &Document, label: &str) -> usize {
             if !(0.2..0.8).contains(&t) || !(0.2..0.8).contains(&u) {
                 continue;
             }
-            checked += 1;
             let at = a.offset((b.x - a.x) * t, (b.y - a.y) * t);
             let (front, rear, fa, fb, ft, rear_ends) = if za + (zb - za) * t > zc + (zd - zc) * u {
                 (i, j, a, b, t, [c, d])
             } else {
                 (j, i, c, d, u, [a, b])
             };
+            // An overlap that cannot hold a cage gap stays shaded and whole.
+            if cages.together(i, j)
+                && !paint.has_visibility()
+                && !gaps[rear].iter().any(|gap| gap.front == Some(front))
+            {
+                continue;
+            }
+            checked += 1;
             let (front_ink, rear_ink) = (of(front), of(rear));
             if let Some(p) = rear_touches(&front_ink, &rear_ink, at, 15., &rear_ends) {
                 failures.push(format!(
@@ -423,31 +432,7 @@ fn depth_near(doc: &Document, bond: usize, p: Point) -> f32 {
 /// painted beneath the front ink is allowed. Returns the close pairs checked.
 fn assert_occluded(doc: &Document, label: &str) -> usize {
     let mut inks = inks(&crate::scene::primitives(doc));
-    // A multi-colored atom paints its underlay junction in one incident
-    // bond's color; give each filled piece to the incident bond whose
-    // centerline it hugs.
-    for ink in &mut inks {
-        if let (Some(owner), Shape::Area(points)) = (ink.owner, &ink.shape) {
-            let atoms = [doc.bonds[owner].a, doc.bonds[owner].b];
-            let distance = |bond: usize| {
-                let (a, b, ..) = ends(doc, bond);
-                points
-                    .iter()
-                    .map(|p| crate::graphics::segment_distance(*p, a, b))
-                    .fold(0., f32::max)
-            };
-            // Nearly collinear neighbors hug each other's centerlines too;
-            // only a clearly closer bond takes the piece.
-            ink.owner = (0..doc.bonds.len())
-                .filter(|i| {
-                    let bond = &doc.bonds[*i];
-                    atoms.contains(&bond.a) || atoms.contains(&bond.b)
-                })
-                .map(|i| (i, distance(i) + if i == owner { 0. } else { 0.5 }))
-                .min_by(|x, y| x.1.total_cmp(&y.1))
-                .map(|(i, _)| i);
-        }
-    }
+    assign_junction_owners(doc, &mut inks);
     let clearance = crate::style::DEFAULT.world(0.5);
     let style = &doc.drawing_style;
     let reach = 2. * style.bond_length_world * style.bond_spacing_ratio
@@ -502,6 +487,34 @@ fn assert_occluded(doc: &Document, label: &str) -> usize {
         failures.join("\n")
     );
     checked
+}
+
+fn assign_junction_owners(doc: &Document, inks: &mut [Ink]) {
+    // A multi-colored atom paints its underlay junction in one incident
+    // bond's color; give each filled piece to the incident bond whose
+    // centerline it hugs.
+    for ink in inks {
+        if let (Some(owner), Shape::Area(points)) = (ink.owner, &ink.shape) {
+            let atoms = [doc.bonds[owner].a, doc.bonds[owner].b];
+            let distance = |bond: usize| {
+                let (a, b, ..) = ends(doc, bond);
+                points
+                    .iter()
+                    .map(|p| crate::graphics::segment_distance(*p, a, b))
+                    .fold(0., f32::max)
+            };
+            // Nearly collinear neighbors hug each other's centerlines too;
+            // only a clearly closer bond takes the piece.
+            ink.owner = (0..doc.bonds.len())
+                .filter(|i| {
+                    let bond = &doc.bonds[*i];
+                    atoms.contains(&bond.a) || atoms.contains(&bond.b)
+                })
+                .map(|i| (i, distance(i) + if i == owner { 0. } else { 0.5 }))
+                .min_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(i, _)| i);
+        }
+    }
 }
 
 /// Every stroke piece a bond keeps is at least one stroke width long: no
@@ -560,13 +573,47 @@ fn c60_rear_ink_is_occluded_by_front_ink_in_every_view() {
         let checked: usize = views(edit)
             .map(|(doc, label)| {
                 let label = format!("{name} {label}");
-                let checked = assert_occluded(&doc, &label);
+                let checked = assert_cage_crossing_clearance(&doc, &label);
                 assert_no_fragments(&doc, &label);
                 checked
             })
             .sum();
-        assert!(checked > 100, "{name}: only {checked} close pairs");
+        assert!(checked > 10, "{name}: only {checked} retained crossings");
     }
+}
+
+/// A retained cage cut clears opaque front ink by half a point in canvas
+/// and vector output, including both rails of a front double bond.
+fn assert_cage_crossing_clearance(doc: &Document, label: &str) -> usize {
+    let gaps = super::gaps(doc);
+    let pairs: std::collections::BTreeSet<_> = gaps
+        .iter()
+        .enumerate()
+        .flat_map(|(rear, gaps)| gaps.iter().filter_map(move |gap| Some((rear, gap.front?))))
+        .collect();
+    let minimum = doc.drawing_style.world(0.5);
+    for render in [crate::scene::primitives, crate::scene::vector_primitives] {
+        let mut painted = inks(&render(doc));
+        assign_junction_owners(doc, &mut painted);
+        let of = |index| -> Vec<_> {
+            painted
+                .iter()
+                .filter(|ink| ink.owner == Some(index))
+                .collect()
+        };
+        for &(rear, front) in &pairs {
+            let rear_ink = of(rear);
+            let front_ink = of(front);
+            let gap = ink_gap(&rear_ink, &front_ink);
+            assert!(
+                gap >= minimum - 0.001,
+                "{label}: bond {rear} clears bond {front} by {gap} world units, expected {minimum}; rear {:?}; front {:?}",
+                rear_ink.iter().map(|ink| &ink.shape).collect::<Vec<_>>(),
+                front_ink.iter().map(|ink| &ink.shape).collect::<Vec<_>>()
+            );
+        }
+    }
+    pairs.len()
 }
 
 #[test]
@@ -718,7 +765,7 @@ fn c60_double_bonds_stay_continuous_over_cut_rear_bonds_in_every_view() {
             assert_whiteout(&doc, &label)
         })
         .sum();
-    assert!(checked > 40, "only {checked} crossings");
+    assert!(checked >= 24, "only {checked} retained crossings");
 }
 
 #[test]
@@ -736,7 +783,7 @@ fn c60_aromatic_circles_and_inner_lines_keep_front_ink_whole() {
     .map(|(doc, label)| assert_whiteout(&doc, &format!("inner lines {label}")))
     .sum();
     assert!(
-        circles > 40 && lines > 40,
+        circles > 40 && lines >= 24,
         "{circles} and {lines} crossings"
     );
 }
@@ -1642,6 +1689,44 @@ fn projection_defects_count_a_single_bond_hidden_by_atom_labels() {
 }
 
 #[test]
+fn saved_c60_silhouette_keeps_every_rail_continuous() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    // The twenty consecutive atom IDs on the hull of the owner's saved view.
+    let rim = [
+        35, 34, 33, 14, 13, 30, 29, 28, 27, 26, 25, 24, 23, 42, 41, 40, 39, 38, 37, 36,
+    ];
+    let gaps = super::gaps(&doc);
+    let broken: Vec<_> = rim
+        .iter()
+        .zip(rim.iter().cycle().skip(1))
+        .filter_map(|(&a, &b)| {
+            let (index, _) = doc
+                .bonds
+                .iter()
+                .enumerate()
+                .find(|(_, bond)| (bond.a, bond.b) == (a, b) || (bond.a, bond.b) == (b, a))
+                .unwrap();
+            (!gaps[index].is_empty()).then_some((a, b))
+        })
+        .collect();
+    println!(
+        "C60 rim continuity: {} of {} bonds, broken {broken:?}",
+        rim.len() - broken.len(),
+        rim.len()
+    );
+    assert!(broken.is_empty());
+    let mut tagged = doc;
+    tagged.depth_appearance.clear();
+    tag(&mut tagged);
+    let checked = assert_cage_crossing_clearance(&tagged, "owner's C60 view");
+    println!("C60 retained crossings checked: {checked}");
+    assert!(checked > 0);
+}
+
+#[test]
 fn c60_crossing_clearance_keeps_the_same_bonds_on_canvas_and_in_export() {
     let mut doc = Document::from_json(include_bytes!(
         "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
@@ -1668,8 +1753,8 @@ fn c60_crossing_clearance_keeps_the_same_bonds_on_canvas_and_in_export() {
             "C60 visible bonds: {} of 90; hidden {missing:?}",
             owners.len()
         );
-        assert_eq!(owners.len(), 88);
-        assert_eq!(missing, [(27, 28), (53, 36)]);
+        assert_eq!(owners.len(), 90);
+        assert!(missing.is_empty());
         if let Some(expected) = visible.replace(owners.clone()) {
             assert_eq!(owners, expected);
         }

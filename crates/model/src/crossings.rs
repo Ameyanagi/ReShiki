@@ -3,6 +3,7 @@ use crate::{
     document::{Document, Point},
     scene::Primitive,
 };
+mod cage;
 mod depth;
 pub use depth::bond_over;
 mod ring_strokes;
@@ -19,6 +20,8 @@ pub struct Gap {
     /// Pieces the gap leaves shorter than this (a stroke width) are dropped,
     /// so no dots or stubs remain.
     min: f32,
+    #[cfg(test)]
+    front: Option<usize>,
 }
 fn cross(a: Point, b: Point) -> f32 {
     a.x * b.y - a.y * b.x
@@ -256,6 +259,20 @@ impl<'d> Sides<'d> {
             crossed: false,
         })
     }
+
+    fn painted_span(
+        &self,
+        bond: &crate::document::Bond,
+        opacity: &crate::rear_opacity::Paint,
+        rail: Rail,
+    ) -> Option<(f32, f32)> {
+        if bond.order == 1 {
+            let points = crate::scene::bond_segment_with_faces(self.faces(), bond, Some(opacity))?;
+            Some(self.rail_from_points(bond, points, rail.width)?.span)
+        } else {
+            Some(rail.span)
+        }
+    }
 }
 /// Ink of a straight stroke: the segment `from`→`to`, padded by `ends` along
 /// it, covering offsets `band` across its normal (-uy, ux).
@@ -414,18 +431,16 @@ thread_local! {
 
 /// Sorted sweep avoids checking every pair of well-separated molecules.
 pub fn gaps(doc: &Document) -> Vec<Vec<Gap>> {
-    gaps_with_opacity(doc, &crate::rear_opacity::Paint::new(doc))
+    gaps_with_opacity(doc, &crate::rear_opacity::Paint::new(doc)).0
 }
 
-/// Occlusion: every opaque rear rail loses the part inside a front stroke's
-/// envelope (each drawn front rail, padded by both half-widths and the
-/// style's crossing clearance). Front and rear follow XYZ depth along the overlap, so one rule
-/// covers crossings at any angle, near-parallel overlaps and overlaps beside
-/// atoms. Bonds sharing an atom meet there and never cut each other.
+/// Opaque rear ink clears the front stroke at crossings. An internal cage
+/// crossing uses a bounded transverse cut, and the cage rim stays continuous.
+/// Other overlaps follow the depth along each stroke's existing ink envelope.
 pub(crate) fn gaps_with_opacity(
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
-) -> Vec<Vec<Gap>> {
+) -> (Vec<Vec<Gap>>, cage::Cages) {
     let mut gaps = vec![vec![]; doc.bonds.len()];
     let sides = Sides::new(doc);
     let style = &doc.drawing_style;
@@ -481,10 +496,16 @@ pub(crate) fn gaps_with_opacity(
     let level = |index: usize| levels.get(index).copied().flatten();
     let first_depth = level(0);
     let spatial = first_depth.is_none() || levels.iter().any(|&z| z != first_depth);
+    let cages = if spatial {
+        cage::Cages::new(doc, graph)
+    } else {
+        cage::Cages::default()
+    };
     let envelopes: Vec<FrontEnvelopes> = (0..doc.bonds.len()).map(|_| Default::default()).collect();
     let front_ink = |front: Segment| Some((front, rail(front.0)?, envelopes.get(front.0)?));
     let can_narrow = spatial && style.crossing_clearance_pt > MIN_CROSSING_CLEARANCE_PT;
     let mut fronts = std::collections::HashMap::<usize, Vec<Segment>>::new();
+    let mut cage_crossings = Vec::new();
     let mut budget = 200_000_usize;
     'sweep: for (rank, &(i, a, b)) in segments.iter().enumerate() {
         let (left, low, high) = (a.x.min(b.x), a.y.min(b.y), a.y.max(b.y));
@@ -523,12 +544,36 @@ pub(crate) fn gaps_with_opacity(
             {
                 continue;
             }
+            if cages.together(i, j) {
+                let (first_segment, second_segment) = ((i, a, b), (j, c, d));
+                let Some((t, u, separation)) =
+                    cage::intersection(doc, graph, first_segment, second_segment)
+                else {
+                    continue;
+                };
+                let (rear, rear_bond, front, front_bond, front_t) =
+                    if depth::bond_over_with(doc, graph, i, t, j, u) {
+                        (second_segment, second, first_segment, first, t)
+                    } else {
+                        (first_segment, first, second_segment, second, u)
+                    };
+                if !cages.on_rim(rear.0)
+                    && !opacity.manages_bond(rear_bond)
+                    && opacity.bond(front_bond, front_t) >= 1.
+                {
+                    cage_crossings.push((rear, front, separation));
+                }
+                continue;
+            }
             if level(i).is_some_and(|depth| level(j) == Some(depth))
                 && !centerlines_cross(a, b, c, d)
             {
                 continue;
             }
             for (rear, front) in [((i, a, b), (j, c, d)), ((j, c, d), (i, a, b))] {
+                if cages.on_rim(rear.0) {
+                    continue;
+                }
                 let (Some(under), Some(over)) = (rail(rear.0), front_ink(front)) else {
                     continue;
                 };
@@ -600,7 +645,23 @@ pub(crate) fn gaps_with_opacity(
         gaps.retain(|gap| !needs_exact(gap));
         gaps.extend(exact.into_iter().filter(needs_exact));
     }
-    gaps
+    // If a rail can only fit some gaps, the clearest depth separation wins.
+    // Using bond indices for ties keeps that choice independent of sweep order.
+    cage_crossings.sort_unstable_by(
+        |(rear, front, separation), (other_rear, other_front, other)| {
+            other
+                .total_cmp(separation)
+                .then_with(|| (rear.0, front.0).cmp(&(other_rear.0, other_front.0)))
+        },
+    );
+    for (rear, front, _) in cage_crossings {
+        if let (Some(under), Some(over), Some(rear_gaps)) =
+            (rail(rear.0), rail(front.0), gaps.get_mut(rear.0))
+        {
+            cage::cut_at_crossing(&sides, opacity, (rear, under), (front, over), rear_gaps);
+        }
+    }
+    (gaps, cages)
 }
 
 type Segment = (usize, Point, Point);
@@ -659,7 +720,7 @@ fn longest_run(
 /// one projection of a molecule. Smaller pairs are more legible.
 pub fn projection_defects(doc: &Document) -> (usize, usize) {
     let opacity = crate::rear_opacity::Paint::new(doc);
-    let gaps = gaps_with_opacity(doc, &opacity);
+    let (gaps, _) = gaps_with_opacity(doc, &opacity);
     let sides = Sides::new(doc);
     let mut intervals = Vec::new();
     let mut defects = (0, 0);
@@ -671,18 +732,9 @@ pub fn projection_defects(doc: &Document) -> (usize, usize) {
         let visible = |rail: Rail, intervals: &mut Vec<_>| {
             // The single rail keeps its original identity for matching gaps.
             // Only the portion outside the atom labels contributes to its score.
-            let span = if bond.order == 1 {
-                let Some(stroke) =
-                    crate::scene::bond_segment_with_faces(sides.faces(), bond, Some(&opacity))
-                        .and_then(|points| sides.rail_from_points(bond, points, rail.width))
-                else {
-                    return false;
-                };
-                stroke.span
-            } else {
-                rail.span
-            };
-            longest_run(rail, span, &gaps, intervals) >= 2. * rail.width
+            sides
+                .painted_span(bond, &opacity, rail)
+                .is_some_and(|span| longest_run(rail, span, &gaps, intervals) >= 2. * rail.width)
         };
         let readable = rails.strokes.iter().any(|&r| visible(r, &mut intervals));
         defects.0 += usize::from(!readable);
@@ -866,6 +918,8 @@ fn occlusion(
             high,
             rail,
             min,
+            #[cfg(test)]
+            front: None,
         })
         .collect()
 }

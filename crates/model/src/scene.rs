@@ -3185,7 +3185,7 @@ fn push_ring_strokes(
     // A partial curve replaces the ring's circle, not its aromatic membership.
     // Retain every ring here so its other edges do not gain fallback dashes.
     let circles = crate::aromatic::circles(doc);
-    let mut crossing_gaps = crate::crossings::gaps_with_opacity(doc, opacity);
+    let (mut crossing_gaps, cages) = crate::crossings::gaps_with_opacity(doc, opacity);
     let sides = crate::crossings::Sides::new(doc);
     for circle in circles.iter().filter(|c| !arcs.intersects(c)) {
         for part in circle.graphic().parts() {
@@ -3198,7 +3198,9 @@ fn push_ring_strokes(
                 crate::crossings::ring_stroke_with(doc, circle, stroke, ring_opacity(), &sides);
             out.extend(opacity.owned_parts(doc, &circle.atoms, vec![stroke]));
             for (index, gap) in gaps {
-                if let Some(gaps) = crossing_gaps.get_mut(index) {
+                if !cages.on_rim(index)
+                    && let Some(gaps) = crossing_gaps.get_mut(index)
+                {
                     gaps.push(gap);
                 }
             }

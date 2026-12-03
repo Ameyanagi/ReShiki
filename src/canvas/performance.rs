@@ -1917,6 +1917,59 @@ async fn manual_grouped_outline_review() {
 }
 
 #[tokio::test]
+#[ignore = "Write the saved C60 view through the headless canvas and figure exporters"]
+async fn manual_c60_rim_evidence() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _};
+
+    let output = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_C60_EVIDENCE_DIR").expect("C60 evidence directory"),
+    );
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("wgpu"),
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    let (lo, hi) = doc.bounds();
+    let size = iced::Size::new(1166, 1251);
+    let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
+    canvas.camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: ((bounds.width - 120.) / (hi.x - lo.x)).min((bounds.height - 120.) / (hi.y - lo.y)),
+    };
+    renderer.reset(bounds);
+    for layer in canvas.draw(
+        &State::default(),
+        &renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ) {
+        renderer.draw_geometry(layer);
+    }
+    let pixels = Headless::screenshot(&mut renderer, size, 1., Color::WHITE);
+    image::save_buffer(
+        output.join("canvas.png"),
+        &pixels,
+        size.width,
+        size.height,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    for format in ["png", "svg"] {
+        let figure = reshiki::export::figure(&doc, format).unwrap();
+        std::fs::write(output.join(format!("export.{format}")), figure.bytes).unwrap();
+    }
+}
+
+#[tokio::test]
 #[ignore = "Projected C60 drag timing on a headless renderer"]
 async fn manual_c60_drag() {
     let renderer = <Renderer as Headless>::new(
