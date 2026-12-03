@@ -9,5 +9,6 @@
   "margin_width_pt": 0.9070866141732284,
   "hash_spacing_pt": 1.75748031496063,
   "bond_spacing_ratio": 0.18,
+  "crossing_clearance_pt": 0.8,
   "png_dpi": 1200
 }

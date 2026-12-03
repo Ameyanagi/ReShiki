@@ -229,7 +229,7 @@ async fn equivalent_units_keep_cdx_cdxml_and_stationery_dimensions_and_graph() {
             for dimension in Dimension::ALL {
                 // Binary CDX has no crossing-clearance property.
                 let expected = if format == "cdx" && dimension == Dimension::Crossing {
-                    reshiki::style::CROSSING_CLEARANCE_PT
+                    reshiki::style::LEGACY_CROSSING_CLEARANCE_PT
                 } else {
                     dimension.get(&style)
                 };
@@ -264,7 +264,7 @@ async fn equivalent_units_keep_cdx_cdxml_and_stationery_dimensions_and_graph() {
         for dimension in Dimension::ALL {
             // CDS stationery has no crossing-clearance property.
             let expected = if dimension == Dimension::Crossing {
-                reshiki::style::CROSSING_CLEARANCE_PT
+                reshiki::style::LEGACY_CROSSING_CLEARANCE_PT
             } else {
                 dimension.get(&style)
             };

@@ -212,6 +212,7 @@ fn drafts_use_the_required_file_version_after_custom_arrow_gap_returns_to_auto()
     let dir = tempfile::tempdir().unwrap();
     let store = Recovery::in_directory(dir.path()).unwrap();
     let mut doc = Document::default();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     doc.add_atom("O", Point::new(-100., 0.));
     saved(&store, &doc, DISTANCE_BONDS);
     let arrow = doc.next_id();

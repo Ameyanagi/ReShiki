@@ -553,6 +553,12 @@ fn preview_cancel_apply_and_history_preserve_the_document() {
     assert!(app.tab.doc.drawing_style.is_default());
     assert_eq!(app.tab.caption_format.style.size_pt, 10.);
     assert_eq!(app.tab.drawing_length_input, "14.4");
+    send(&mut app, Action::Open);
+    let editor = app.tab.styles.editor.as_ref().unwrap();
+    assert_eq!(
+        input(editor, Field::Crossing).text,
+        units::format(0.8, app.appearance.drawing_style_unit)
+    );
 }
 
 fn send(app: &mut App, action: Action) {
@@ -571,6 +577,7 @@ fn legacy_style_app() -> App {
     };
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    app.tab.doc.drawing_style.crossing_clearance_pt = reshiki::style::LEGACY_CROSSING_CLEARANCE_PT;
     let id = app.tab.doc.add_atom("N", Point::new(17.125, 31.75));
     app.tab.doc.atom_mut(id).unwrap().text_style = Some(TextStyle {
         size_pt: 10.0005,

@@ -45,7 +45,7 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 fn crossing_clearance() -> f64 {
-    crate::style::CROSSING_CLEARANCE_PT.into()
+    crate::style::LEGACY_CROSSING_CLEARANCE_PT.into()
 }
 fn is_crossing_clearance(value: &f64) -> bool {
     *value == crossing_clearance()
@@ -136,7 +136,10 @@ impl NativeDrawingStyle {
 pub fn drawing_style(root: Node<'_, '_>) -> Result<NativeDrawingStyle> {
     bounded(root.document())?;
     let fonts = Fonts::from_root(root);
-    let defaults = NativeDrawingStyle::defaults()?;
+    let defaults = NativeDrawingStyle {
+        crossing_clearance_pt: crossing_clearance(),
+        ..NativeDrawingStyle::defaults()?
+    };
     let mut style = defaults.clone();
     for (attribute, value) in [
         ("BondLength", &mut style.bond_length_pt),

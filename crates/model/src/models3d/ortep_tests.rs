@@ -47,6 +47,7 @@ fn crystal() -> Document {
 #[test]
 fn ortep_settings_round_trip_and_defaults_keep_old_drawings_unchanged() {
     let mut doc = crystal();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let default = serde_json::to_value(&doc).unwrap();
     for name in ["probability", "molecule_only", "include_solvent"] {
         assert!(default["models"][0].get(name).is_none());
@@ -67,6 +68,7 @@ fn ortep_settings_round_trip_and_defaults_keep_old_drawings_unchanged() {
     assert!(validate(&doc).unwrap_err().contains("version 32"));
     for update in [0, 1, 2, 3] {
         let mut doc = crystal();
+        doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
         let model = &mut doc.models[0];
         match update {
             0 => model.style = Style::Ellipsoids,

@@ -53,7 +53,7 @@ fn arrow_gap_control_applies_ruler_units_and_undo_redo_as_one_edit() {
     assert_eq!(app.tab.doc.arrow_labels[0].gap, None);
     let native: serde_json::Value =
         serde_json::from_slice(&app.tab.doc.file_json().unwrap()).unwrap();
-    assert_eq!(native["version"], 30);
+    assert_eq!(native["version"], reshiki::document::MULTI_NODE_ARROWS);
     assert!(native["arrow_labels"][0].get("gap").is_none());
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, after);

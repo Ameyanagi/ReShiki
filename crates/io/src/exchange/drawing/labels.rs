@@ -556,7 +556,8 @@ impl Writer<'_> {
             if distances.len() != points.len() {
                 continue;
             }
-            let style_real = if doc.drawing_style.is_default() {
+            let style = &doc.drawing_style;
+            let style_real = if style.is_default() || style.is_legacy_default() {
                 default_real
             } else {
                 real

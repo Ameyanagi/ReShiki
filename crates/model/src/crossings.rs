@@ -377,13 +377,13 @@ impl Envelope {
 }
 /// The style's crossing clearance around a stroke whose painted ink reaches
 /// `ink` past the rail model (round caps, hash bar ends, wave crests). A
-/// smaller clearance still clears that ink, up to the 1.1 pt default, so rear
-/// ink never paints over front ink and the default keeps its exact cuts.
+/// smaller clearance still accounts for ink overshoot. Keep the historical
+/// 1.1 pt cap so previously saved clearances retain their exact cuts.
 pub(super) fn crossing_gap(style: &crate::style::DrawingStyle, ink: f32) -> f32 {
-    let default = style.world(crate::style::CROSSING_CLEARANCE_PT);
+    let overshoot_cap = style.world(crate::style::LEGACY_CROSSING_CLEARANCE_PT);
     style
         .world(style.crossing_clearance_pt)
-        .max(ink.min(default))
+        .max(ink.min(overshoot_cap))
 }
 
 /// How far a front bond's ink reaches past its rails: hash bars end in round

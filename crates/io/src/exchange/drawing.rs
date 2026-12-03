@@ -598,9 +598,9 @@ impl<'a> Writer<'a> {
         palette: crate::palette::Palette,
     ) -> Result<Self> {
         let style = &doc.drawing_style;
-        // Default drawing settings are omitted from the native document. The
-        // reference then loads their decimal values from the shared style file.
-        let style_real = if style.is_default() {
+        // Both JACS / ACS defaults use the decimal dimensions in the shared
+        // style file. Preserve stored precision for custom styles.
+        let style_real = if style.is_default() || style.is_legacy_default() {
             default_real
         } else {
             real
@@ -724,7 +724,7 @@ impl<'a> Writer<'a> {
                 tree.set(0, attribute, if value { "yes" } else { "no" })?;
             }
         }
-        if style.crossing_clearance_pt != crate::style::CROSSING_CLEARANCE_PT {
+        if style.crossing_clearance_pt != crate::style::LEGACY_CROSSING_CLEARANCE_PT {
             tree.set(
                 0,
                 "ReShikiCrossingClearance",
