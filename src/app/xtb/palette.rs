@@ -429,6 +429,12 @@ impl App {
         }
     }
 
+    /// Whether a stored result still describes the drawing, as the Path tab judges it:
+    /// its molecule and, for a reaction path, its arrow and participants.
+    pub(in crate::app::xtb) fn xtb_stored_current(&self, entry: (usize, &Stored)) -> bool {
+        self.xtb_result(entry).is_some_and(|shown| !shown.stale)
+    }
+
     fn xtb_result<'a>(&'a self, (index, stored): (usize, &'a Stored)) -> Option<Shown<'a>> {
         let doc = &self.tab.doc;
         let science = &doc.science;

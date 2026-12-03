@@ -213,6 +213,38 @@ pub fn register(key: u64, meshes: Arc<[Mesh; 2]>) {
     entries.push((key, meshes));
 }
 
+/// Prefix of [`super::OrbitalRef::result`] for an orbital along a reaction path.
+/// Such a figure lives only in a playback or thumbnail document: its meshes come
+/// from [`register_path`], keyed by the whole reference, not from a stored result.
+pub const PATH_ORBITAL: &str = "path:";
+static PATH_REGISTERED: Mutex<Vec<(String, Meshes)>> = Mutex::new(Vec::new());
+/// Every sample of one path (at most `walsh::MAX_SAMPLES`), twice over, so
+/// scrubbing and a second selected orbital never evict each other.
+const PATH_LIMIT: usize = 64;
+
+/// Registers drawing and turning meshes of a path orbital, in that order.
+pub fn register_path(key: String, meshes: Meshes) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Ok(mut entries) = PATH_REGISTERED.lock() else {
+        return;
+    };
+    entries.retain(|(k, _)| *k != key);
+    if entries.len() == PATH_LIMIT {
+        entries.remove(0);
+    }
+    entries.push((key, meshes));
+}
+
+/// A registered path orbital, promoted as recently used.
+pub fn path_registered(key: &str) -> Option<Meshes> {
+    let mut entries = PATH_REGISTERED.lock().ok()?;
+    let at = entries.iter().position(|(k, _)| k == key)?;
+    let entry = entries.remove(at);
+    let meshes = Arc::clone(&entry.1);
+    entries.push(entry);
+    Some(meshes)
+}
+
 /// Finds and promotes a recently registered pair of meshes.
 pub fn registered(key: u64) -> Option<Arc<[Mesh; 2]>> {
     let mut entries = REGISTERED.lock().ok()?;
@@ -386,7 +418,10 @@ pub(crate) fn ready_result<'a>(
 pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
     if let Some(build) = volume_build(doc, model) {
         registered(volume_key(&build))
-    } else if model.surface.is_some() {
+    } else if let Some(figure) = &model.surface {
+        if figure.orbital.result.starts_with(PATH_ORBITAL) {
+            return path_registered(&figure.orbital.result).filter(|_| supported(model));
+        }
         registered(key(doc, model)?).filter(|_| figure_ready(doc, model))
     } else if supported(model) {
         demo_meshes(doc, model)

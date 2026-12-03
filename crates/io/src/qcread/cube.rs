@@ -138,7 +138,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     } else {
         kind(name, &comments)
     };
-    let (lattice, [sx, sy, sz]) = original.for_import(MAX_VALUES / fields).ok_or_else(|| {
+    let lattice = original.for_import(MAX_VALUES / fields).ok_or_else(|| {
         Error::Unsupported(
             "The cube voxel grid is degenerate or outside the supported coordinates".into(),
         )
@@ -153,14 +153,15 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     });
     let kept = lattice.size.into_iter().product();
     let mut data = vec![vec![0.; kept]; fields];
-    let [width, height, _] = lattice.size;
+    let [width, height, depth] = lattice.size;
     // File order is axis 3 fastest. Transpose the retained samples while reading.
     for offset in 0..voxels {
-        let x = offset / yz;
-        let y = offset / nz % ny;
-        let z = offset % nz;
-        let keep = x % sx == 0 && y % sy == 0 && z % sz == 0;
-        let target = x / sx + width * (y / sy + height * (z / sz));
+        let target = (|| {
+            let x = reduced_index(offset / yz, nx, width)?;
+            let y = reduced_index(offset / nz % ny, ny, height)?;
+            let z = reduced_index(offset % nz, nz, depth)?;
+            Some(x + width * (y + height * z))
+        })();
         for values in &mut data {
             let (at, token) = sample_token(&mut samples)?;
             let value = real(Some(token), at, "voxel sample")? as f32;
@@ -170,7 +171,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
                     "Cube voxel sample is outside the supported range",
                 ));
             }
-            if keep {
+            if let Some(target) = target {
                 values[target] = value;
             }
         }
@@ -222,6 +223,21 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
         fields,
         warning,
     })
+}
+
+/// Keep the source sample nearest each reduced grid point, including both endpoints.
+fn reduced_index(index: usize, input_size: usize, output_size: usize) -> Option<usize> {
+    if input_size == output_size {
+        return Some(index);
+    }
+    // Use integer rounding in both directions. Products of cube axis counts can
+    // exceed usize on wasm.
+    let input = (input_size - 1) as u64;
+    let output = (output_size - 1) as u64;
+    let index = index as u64;
+    let target = (index * output + input / 2) / input;
+    let source = (target * input + output / 2) / output;
+    (index == source).then_some(target as usize)
 }
 
 fn sample_token<'a>(

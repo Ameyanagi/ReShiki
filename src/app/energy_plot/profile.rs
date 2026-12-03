@@ -95,8 +95,8 @@ pub(crate) struct ProfileLayout<'a> {
     energy_range: (f64, f64),
 }
 
-const LEFT: f32 = 52.;
-const RIGHT: f32 = 16.;
+pub(crate) const LEFT: f32 = 52.;
+pub(crate) const RIGHT: f32 = 16.;
 const FONT: f32 = 11.;
 const LINE: f32 = 15.;
 const MODEL_SIZE: f32 = 72.;

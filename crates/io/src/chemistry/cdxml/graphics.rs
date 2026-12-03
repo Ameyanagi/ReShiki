@@ -205,6 +205,7 @@ impl NativeGraphic {
             uv: None,
             mo: None,
             energy_profile: None,
+            orbital_path: None,
         };
         graphic.validate().map_err(Error::Document)?;
         Ok(graphic)

@@ -143,6 +143,8 @@ pub(crate) struct Window {
     conformer_inversion_target: Option<(u64, u64, Vec<u64>)>,
     /// Where the results palette sits, for every document of the window.
     pub(super) dock: palette::Dock,
+    /// The tab whose path orbital surface is being built: one at a time.
+    path_build: Option<crate::app::document_tab::TabId>,
 }
 
 /// One document's run and the last outcome the card shows.
@@ -160,6 +162,10 @@ pub(crate) struct State {
     single_path: Option<ts::scheme::State>,
     profile_sources: std::cell::RefCell<ts::profile::SourceCache>,
     ts_sessions: ts::Sessions,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    walsh: ts::walsh::Jobs,
+    orbital_diagram: ts::orbital_diagram::View,
+    path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
@@ -170,6 +176,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn stop_path_orbitals(&mut self) {
+        self.walsh = Default::default();
+    }
+
     /// The run information of a result the document holds.
     fn info(&self, result: &Arc<CalcResult>) -> Option<&RunInfo> {
         self.infos
@@ -408,7 +419,11 @@ pub(super) fn is_progress(message: &Message) -> bool {
     if matches!(
         message,
         Message::Xtb(
-            Action::TsEvent(..) | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
+            Action::TsEvent(..)
+                | Action::Ts(ts::Action::Walsh(
+                    ts::walsh::Action::Progress(..) | ts::walsh::Action::Done(..)
+                ))
+                | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
         ) | Message::Models3d(super::models3d::Action::Refined(..))
     ) {
         return true;
@@ -421,6 +436,11 @@ pub(super) fn is_progress(message: &Message) -> bool {
                 | Action::Search(..)
                 | Action::Vibrations(vibrations::Action::Tick)
                 | Action::Ts(ts::Action::Tick)
+                | Action::Ts(ts::Action::OrbitalDiagram(
+                    ts::orbital_diagram::Action::Settle
+                        | ts::orbital_diagram::Action::Surface(..)
+                        | ts::orbital_diagram::Action::Pictures(..)
+                ))
         )
     );
     #[cfg(target_arch = "wasm32")]

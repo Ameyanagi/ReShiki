@@ -113,14 +113,15 @@ fn mixed_voxel_counts_take_units_from_the_first_axis() {
 }
 
 #[test]
-fn large_cubes_keep_every_second_sample_on_each_axis() {
+fn large_cubes_resample_to_the_original_endpoints() {
     let n = 160;
     let mut source =
         format!("Title\nDensity\n1 0 0 0\n-{n} .2 0 0\n-{n} 0 .2 0\n-{n} 0 0 .2\n6 6 0 0 0\n");
+    let samples = ["0 ", "1 ", "2 ", "3 ", "4 ", "5 ", "6 ", "7 "];
     for x in 0..n {
         for y in 0..n {
             for z in 0..n {
-                source.push_str(if (x | y | z) & 1 == 0 { "2 " } else { "0 " });
+                source.push_str(samples[4 * (x % 2) + 2 * (y % 2) + z % 2]);
             }
         }
         source.push('\n');
@@ -132,8 +133,15 @@ fn large_cubes_keep_every_second_sample_on_each_axis() {
         cube.warning.as_deref(),
         Some("Reduced the cube grid from 160 × 160 × 160 to 80 × 80 × 80 samples")
     );
-    assert_eq!(field.lattice.axes[0], [0.4, 0., 0.]);
-    assert!(field.values.iter().all(|&value| value == 2.));
+    let span = field.lattice.axes[0][0] * 79.;
+    assert!((span - 31.8).abs() < 1e-12);
+    let sample = |x: usize, y: usize, z: usize| field.values[x + 80 * (y + 80 * z)];
+    assert_eq!(sample(0, 0, 0), 0.);
+    assert_eq!(sample(39, 39, 39), 0.);
+    assert_eq!(sample(40, 39, 39), 4.);
+    assert_eq!(sample(39, 40, 39), 2.);
+    assert_eq!(sample(39, 39, 40), 1.);
+    assert_eq!(sample(79, 79, 79), 7.);
 }
 
 #[test]

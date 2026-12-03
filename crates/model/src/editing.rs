@@ -868,6 +868,7 @@ pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
     if doc.arrow_labels.iter().any(|label| label.gap.is_some()) {
         doc.require_version(crate::document::ARROW_LABEL_GAPS);
     }
+    let inserted_graphics = doc.graphics.len();
     doc.graphics.extend(part.graphics);
     doc.seats.extend(part.seats);
     doc.groups.extend(part.groups);
@@ -879,9 +880,21 @@ pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
     // An insertion that would pass the calculation budget comes without
     // its calculation data.
     let mut science = doc.science.clone();
-    science.extend(part.science);
-    if science.check_budget().is_ok() {
+    let attachments = science.extend(part.science);
+    let kept = science.check_budget().is_ok();
+    if kept {
         doc.science = science;
+    }
+    // A placed orbital diagram names its result's attachment. Without the
+    // calculation data it names none (0), so it reads as Outdated.
+    for graphic in doc.graphics.iter_mut().skip(inserted_graphics) {
+        if let Some(link) = graphic.orbital_path.as_deref_mut() {
+            link.attachment = attachments
+                .get(&link.attachment)
+                .copied()
+                .filter(|_| kept)
+                .unwrap_or(0);
+        }
     }
     if !part.models.is_empty() {
         doc.models.extend(part.models);

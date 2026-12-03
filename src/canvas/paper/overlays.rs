@@ -223,7 +223,11 @@ impl MoleculeCanvas<'_> {
         preview: &Document,
         bounds: Rectangle,
     ) {
-        for (lo, hi) in self.outdated_frames(preview) {
+        let figures = self
+            .outdated_figures
+            .iter()
+            .filter_map(|id| Some(preview.graphics.iter().find(|g| g.id == *id)?.bounds()));
+        for (lo, hi) in self.outdated_frames(preview).chain(figures) {
             let lo = self.camera.screen(lo, bounds);
             let hi = self.camera.screen(hi, bounds);
             let size = iced::Size::new(hi.x - lo.x, hi.y - lo.y);

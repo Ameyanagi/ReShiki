@@ -815,6 +815,8 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) bond_changes: Vec<BondChangeMark>,
     /// Linked atoms of outdated models, for editing aids absent from exports.
     pub(crate) outdated_models: Vec<&'a [u64]>,
+    /// Frames of placed orbital diagrams whose path result no longer matches.
+    pub(crate) outdated_figures: Vec<u64>,
     pub joining: Option<(&'a reshiki::joining::Prepared, reshiki::templates::Anchor)>,
     pub hidden_annotation: Option<u64>,
     pub bond_drawing: BondDrawing,
@@ -883,6 +885,7 @@ impl<'a> MoleculeCanvas<'a> {
             result_label: None,
             bond_changes: vec![],
             outdated_models: vec![],
+            outdated_figures: vec![],
             joining: None,
             hidden_annotation: None,
             bond_drawing: styles.bond_drawing,

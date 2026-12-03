@@ -330,6 +330,7 @@ impl App {
             result_label: self.xtb_label(),
             bond_changes: self.xtb_reaction_bond_marks(),
             outdated_models: self.outdated_models(),
+            outdated_figures: self.outdated_orbital_diagrams(),
             selected_model_view: self.selected_model_view(),
             element: self.atom_tool_element(),
             atom_label: (self.element == super::palettes::R_GROUP)

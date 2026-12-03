@@ -240,10 +240,20 @@ impl App {
         let path = saved(result).filter(|path| path.has_frames())?;
         let reference = optimized_reactant_energy(result)?;
         let source = self.xtb_ts_export_source(result, shown.arrow)?;
-        let doc = self
+        let mut doc = self
             .xtb_irc_preview()
             .cloned()
             .or_else(|| self.xtb_new_irc_playback().map(|p| p.doc))?;
+        // A path orbital belongs to one sample; the GIF moves through every frame.
+        for model in &mut doc.models {
+            if model.surface.as_ref().is_some_and(|f| {
+                f.orbital
+                    .result
+                    .starts_with(reshiki::models3d::surface::draw::PATH_ORBITAL)
+            }) {
+                model.surface = None;
+            }
+        }
         let atom = shown.atoms.iter().flatten().next()?;
         let model = doc
             .models
@@ -305,6 +315,20 @@ impl App {
             ))),
             None => Task::none(),
         }
+    }
+}
+
+impl App {
+    /// The playback model while the IRC preview is shown, for a path orbital on it.
+    pub(super) fn xtb_irc_model_mut(&mut self) -> Option<&mut reshiki::models3d::Model3d> {
+        self.xtb_irc_preview()?;
+        let playback = self.tab.xtb.palette.irc_playback.as_mut()?;
+        let atom = playback.atoms.iter().flatten().next()?;
+        playback
+            .doc
+            .models
+            .iter_mut()
+            .find(|model| model.linked_atoms.contains(atom))
     }
 }
 

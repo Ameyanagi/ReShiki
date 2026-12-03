@@ -935,7 +935,19 @@ impl App {
                 .clamp(146., 212.)
         } + if narrow_models { 76. } else { 0. };
         let frame = self.xtb_irc_frame().unwrap_or(0);
-        let chart = chart.widget_height(height);
+        let mut chart = chart.widget_height(height);
+        // The orbital diagram shares the x axis and the frame scrubber.
+        if is_irc
+            && let Some(orbitals) = self.xtb_orbital_diagram(
+                result,
+                self.xtb_irc_frame(),
+                if inspector { 200. } else { 220. },
+                interactive && !shown.stale,
+                shown.stale,
+            )
+        {
+            chart = column![chart, orbitals].spacing(8).into();
+        }
         if is_irc
             && let Some(path) = irc::saved(result).filter(|path| path.has_frames())
             && let Some(reference) = super::optimized_reactant_energy(result)
@@ -997,6 +1009,10 @@ impl App {
             profile = profile.push(images);
         } else if deltas.is_empty() {
             profile = profile.push(line("No path energy profile was saved.", Tone::Muted));
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(controls) = self.xtb_walsh_controls(result, "xtb-irc-orbitals".into()) {
+            profile = profile.push(controls);
         }
         let reached = self.xtb_reached_endpoint_selected();
         if has_reached_endpoint(result) {
