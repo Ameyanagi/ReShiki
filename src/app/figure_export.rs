@@ -219,9 +219,7 @@ impl Prepared {
                 ),
             )),
             Kind::Uv => Message::Xtb(super::xtb::Action::Palette(
-                super::xtb::palette::Action::UvExported(
-                    result.map(|saved| saved.map(|saved| saved.path)),
-                ),
+                super::xtb::palette::Action::UvExported(result),
             )),
         }
     }

@@ -115,20 +115,69 @@ impl Spectrum {
 /// A stick is included for each positive energy with a finite, positive f.
 /// Its wavelength is computed from the energy, independently of the printing
 /// precision of the wavelength in the original output.
+///
+/// Each point sums only the bands within [`reach_ev`] of it: a Gaussian band
+/// farther away is below e⁻²⁵ of its height, and a Lorentzian below 1/2501.
+/// The bands are sorted once, so a point costs the bands near it, not all.
 pub fn broaden(
     states: &[ExcitedState],
     wavelengths_nm: &[f64],
     options: Broadening,
 ) -> Result<Spectrum, Error> {
-    let width = options.width_ev * WAVENUMBERS_PER_EV;
-    let scale = GAUSSIAN_SCALE / width;
-    if width <= 0.0 || !width.is_finite() || !scale.is_finite() {
-        return Err(Error::Invalid(
-            "Spectrum width must be finite and positive".into(),
-        ));
-    }
-    let lines: Vec<_> =
-        states
+    let lines = Lines::new(states, options)?;
+    let curve = lines.curve(wavelengths_nm)?;
+    let sticks = lines
+        .input
+        .iter()
+        .map(|&(state, energy, wavelength, oscillator_strength)| {
+            Ok(SpectrumStick {
+                state,
+                point: lines.point(wavelength, energy)?,
+                oscillator_strength,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    Ok(Spectrum { curve, sticks })
+}
+
+/// The curve of [`broaden`] alone, without the absorptivity at each stick.
+pub fn broaden_curve(
+    states: &[ExcitedState],
+    wavelengths_nm: &[f64],
+    options: Broadening,
+) -> Result<Vec<SpectrumPoint>, Error> {
+    Lines::new(states, options)?.curve(wavelengths_nm)
+}
+
+/// How far from a band, in eV, [`broaden`] still adds it: 5 widths for
+/// Gaussian bands, 50 for Lorentzian bands.
+pub fn reach_ev(options: Broadening) -> f64 {
+    options.width_ev
+        * match options.shape {
+            LineShape::Gaussian => 5.,
+            LineShape::Lorentzian => 50.,
+        }
+}
+
+struct Lines {
+    options: Broadening,
+    scale: f64,
+    /// Input state, energy, wavelength and f, in input order.
+    input: Vec<(usize, f64, f64, f64)>,
+    /// Energy and f, by energy.
+    sorted: Vec<(f64, f64)>,
+}
+
+impl Lines {
+    fn new(states: &[ExcitedState], options: Broadening) -> Result<Self, Error> {
+        let width = options.width_ev * WAVENUMBERS_PER_EV;
+        let scale = GAUSSIAN_SCALE / width;
+        if width <= 0.0 || !width.is_finite() || !scale.is_finite() {
+            return Err(Error::Invalid(
+                "Spectrum width must be finite and positive".into(),
+            ));
+        }
+        let input: Vec<_> = states
             .iter()
             .enumerate()
             .filter_map(|(i, state)| {
@@ -140,19 +189,37 @@ pub fn broaden(
                     .then_some((i, state.energy_ev, wavelength, f))
             })
             .collect();
-    let point = |wavelength_nm, energy_ev: f64| {
-        let shape = |delta: f64| {
-            let x2 = (delta / options.width_ev).powi(2);
-            match options.shape {
-                LineShape::Gaussian => (-x2).exp(),
-                LineShape::Lorentzian => 1.0 / (PI.sqrt() * (1.0 + x2)),
-            }
-        };
-        let molar_absorptivity = scale
-            * lines
-                .iter()
-                .map(|&(_, center, _, f)| f * shape(energy_ev - center))
-                .sum::<f64>();
+        let mut sorted: Vec<_> = input.iter().map(|&(_, e, _, f)| (e, f)).collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(Self {
+            options,
+            scale,
+            input,
+            sorted,
+        })
+    }
+
+    fn point(&self, wavelength_nm: f64, energy_ev: f64) -> Result<SpectrumPoint, Error> {
+        let width = self.options.width_ev;
+        let reach = reach_ev(self.options);
+        let first = self.sorted.partition_point(|&(e, _)| e < energy_ev - reach);
+        let last = self
+            .sorted
+            .partition_point(|&(e, _)| e <= energy_ev + reach);
+        let sum: f64 = self
+            .sorted
+            .get(first..last)
+            .unwrap_or_default()
+            .iter()
+            .map(|&(center, f)| {
+                let x2 = ((energy_ev - center) / width).powi(2);
+                f * match self.options.shape {
+                    LineShape::Gaussian => (-x2).exp(),
+                    LineShape::Lorentzian => 1.0 / (PI.sqrt() * (1.0 + x2)),
+                }
+            })
+            .sum();
+        let molar_absorptivity = self.scale * sum;
         if !molar_absorptivity.is_finite() {
             return Err(Error::Invalid(
                 "Spectrum absorptivity is out of range".into(),
@@ -163,28 +230,20 @@ pub fn broaden(
             energy_ev,
             molar_absorptivity,
         })
-    };
-    let curve = wavelengths_nm
-        .iter()
-        .map(|&wavelength| {
-            let energy = HC_EV_NM / wavelength;
-            if !wavelength.is_finite() || !energy.is_finite() || energy <= 0.0 {
-                return Err(Error::Invalid(
-                    "Spectrum wavelengths must be finite and positive".into(),
-                ));
-            }
-            point(wavelength, energy)
-        })
-        .collect::<Result<_, _>>()?;
-    let sticks = lines
-        .iter()
-        .map(|&(state, energy, wavelength, oscillator_strength)| {
-            Ok(SpectrumStick {
-                state,
-                point: point(wavelength, energy)?,
-                oscillator_strength,
+    }
+
+    fn curve(&self, wavelengths_nm: &[f64]) -> Result<Vec<SpectrumPoint>, Error> {
+        wavelengths_nm
+            .iter()
+            .map(|&wavelength| {
+                let energy = HC_EV_NM / wavelength;
+                if !wavelength.is_finite() || !energy.is_finite() || energy <= 0.0 {
+                    return Err(Error::Invalid(
+                        "Spectrum wavelengths must be finite and positive".into(),
+                    ));
+                }
+                self.point(wavelength, energy)
             })
-        })
-        .collect::<Result<_, Error>>()?;
-    Ok(Spectrum { curve, sticks })
+            .collect()
+    }
 }

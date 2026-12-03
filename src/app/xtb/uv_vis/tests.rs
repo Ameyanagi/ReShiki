@@ -694,7 +694,7 @@ fn tiny_strengths_get_distinct_tick_labels_everywhere() {
         to_nm: 400.,
         ..UvFigure::default()
     };
-    let plot = Plot::new(&figure, 100);
+    let plot = Plot::new(&figure);
     let labels: Vec<_> = plot
         .f
         .ticks
@@ -904,7 +904,7 @@ fn tick_labels_are_distinct_at_every_magnitude() {
                 to_nm: 400.,
                 ..UvFigure::default()
             };
-            let plot = Plot::new(&figure, 50);
+            let plot = Plot::new(&figure);
             let labels: Vec<_> = plot
                 .f
                 .ticks
@@ -1748,26 +1748,9 @@ fn a_narrow_band_peaks_at_the_same_exact_height_in_the_tab_and_the_figure() {
         auto_range: false,
         ..UvFigure::default()
     };
-    let exact = Plot::new(&figure, 2).spectrum(&figure).unwrap().sticks[0]
-        .point
-        .molar_absorptivity;
-    let top = |samples| {
-        Plot::new(&figure, samples)
-            .curve
-            .iter()
-            .map(|p| p[1])
-            .fold(0., f64::max)
-    };
-    assert!(
-        (top(CHART_SAMPLES) - exact).abs() < 1e-6 * exact,
-        "{} vs {exact}",
-        top(CHART_SAMPLES)
-    );
-    assert!(
-        (top(FIGURE_SAMPLES) - exact).abs() < 1e-6 * exact,
-        "{} vs {exact}",
-        top(FIGURE_SAMPLES)
-    );
+    let (top, dense, _) = tops(&figure);
+    // An eighth of a width apart, the grid comes within 0.4% of the peak.
+    assert!((dense - top).abs() <= 0.004 * dense, "{top} vs {dense}");
 }
 
 #[test]
@@ -1800,10 +1783,126 @@ fn every_transition_is_plotted_and_copied_and_a_placed_figure_keeps_the_stronges
     );
     assert_eq!(
         app.status,
-        "Placed the strongest 1000 of 1200 transitions · ⌘Z undoes"
+        "Shows the strongest 1000 of 1200 transitions in this range"
     );
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
         Link::Current(None)
     ));
+}
+
+/// The tallest ε the plot draws, the true peak from a dense evaluation,
+/// and the plot's x range as its curve ends.
+fn tops(figure: &UvFigure) -> (f64, f64, [f64; 2]) {
+    let plot = Plot::new(figure);
+    let top = plot.curve.iter().map(|p| p[1]).fold(0., f64::max);
+    let wavelengths: Vec<_> = (0..200_000)
+        .map(|i| figure.from_nm + (figure.to_nm - figure.from_nm) * f64::from(i) / 199_999.)
+        .collect();
+    let states: Vec<_> = figure
+        .bands
+        .iter()
+        .enumerate()
+        .map(|(i, &[e, f])| state(i as u32 + 1, 1, e, Some(f), &[]))
+        .collect();
+    let dense = reshiki::qcdata::uv_vis::broaden_curve(
+        &states,
+        &wavelengths,
+        Broadening {
+            shape: figure.shape,
+            width_ev: figure.width_ev,
+        },
+    )
+    .unwrap()
+    .iter()
+    .map(|p| p.molar_absorptivity)
+    .fold(0., f64::max);
+    let ends = [plot.curve[0][0], plot.curve.last().unwrap()[0]];
+    (top, dense, ends)
+}
+
+#[test]
+fn an_energy_axis_samples_its_right_end_and_agrees_between_tab_and_image() {
+    let figure = UvFigure {
+        bands: vec![[24.311, 0.5]],
+        width_ev: 0.4,
+        from_nm: 51.,
+        to_nm: 1000.,
+        energy_axis: true,
+        auto_range: false,
+        ..UvFigure::default()
+    };
+    let (top, dense, ends) = tops(&figure);
+    // The tab and every picture draw this one plot.
+    assert_eq!(
+        ends,
+        [HC_EV_NM / 1000., HC_EV_NM / 51.],
+        "both ends are sampled"
+    );
+    assert!((dense - top).abs() <= 0.004 * dense, "{top} vs {dense}");
+}
+
+#[test]
+fn overlapping_bands_peak_at_the_same_height_in_tab_and_image() {
+    let figure = UvFigure {
+        bands: vec![[7.0, 0.3], [7.4, 0.3]],
+        width_ev: 0.4,
+        from_nm: 50.,
+        to_nm: 2000.,
+        auto_range: false,
+        ..UvFigure::default()
+    };
+    let (top, dense, ends) = tops(&figure);
+    assert_eq!(ends, [50., 2000.]);
+    assert!((dense - top).abs() <= 0.004 * dense, "{top} vs {dense}");
+}
+
+#[test]
+fn a_picture_keeps_the_transitions_in_range_before_stronger_ones_outside_it() {
+    let mut app = opened();
+    let mut many = states();
+    // A thousand stronger transitions near 413 nm, outside 120–220 nm.
+    many.extend((0..1000u32).map(|i| state(10 + i, 1, 3. + f64::from(i) * 1e-4, Some(1.), &[])));
+    with_states(&mut app, many, "CAM-B3LYP");
+    uv(&mut app, Action::From("120".into()));
+    uv(&mut app, Action::To("220".into()));
+    let (_, figure, note) = app.xtb_uv_figure().unwrap();
+    assert_eq!(note, None, "only two transitions reach the range");
+    for visible in [[7.0, 0.05], [8.5, 0.2]] {
+        assert!(figure.bands.contains(&visible), "{visible:?} is drawn");
+    }
+}
+
+#[test]
+fn the_tab_and_a_picture_draw_the_same_plot() {
+    let app = opened();
+    let chart = chart_of(&app);
+    let (_, figure, _) = app.xtb_uv_figure().unwrap();
+    assert_eq!(chart.plot, Plot::new(&figure));
+}
+
+/// Broadening cost for 10,000 transitions; run in release with --nocapture.
+#[test]
+#[ignore = "Timing; run in release with --nocapture"]
+fn manual_broadening_cost() {
+    let bands: Vec<_> = (0..10_000u32)
+        .map(|i| [2. + f64::from(i) * 0.001, 0.001 + f64::from(i % 13) * 1e-3])
+        .collect();
+    for (width, label) in [(0.4, "0.40 eV"), (0.1, "0.10 eV")] {
+        let figure = UvFigure {
+            bands: bands.clone(),
+            width_ev: width,
+            from_nm: 100.,
+            to_nm: 700.,
+            auto_range: false,
+            ..UvFigure::default()
+        };
+        let started = std::time::Instant::now();
+        let plot = Plot::new(&figure);
+        println!(
+            "BROADEN 10000 transitions, width {label}: {:?} for {} samples",
+            started.elapsed(),
+            plot.curve.len()
+        );
+    }
 }

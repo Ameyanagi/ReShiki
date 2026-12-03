@@ -25,9 +25,6 @@ mod tests;
 
 pub(crate) use plot::Plot;
 
-/// Curve samples in the tab's chart and in a placed or exported figure.
-const CHART_SAMPLES: usize = 400;
-pub(crate) const FIGURE_SAMPLES: usize = 600;
 /// Pairs below this weight are left out of the transitions list.
 const PAIR_THRESHOLD: f64 = 0.05;
 const MAX_PAIRS: usize = 6;
@@ -49,7 +46,12 @@ pub(crate) enum Action {
     /// Open an orbital of the chosen state's pair in the Orbitals tab.
     ShowOrbital(OrbitalRef),
     Copy,
-    Copied(u64, Result<reshiki::clipboard::CopyOutcome, String>),
+    /// A finished copy, with the picture's capped-transitions note, if any.
+    Copied(
+        u64,
+        Option<String>,
+        Result<reshiki::clipboard::CopyOutcome, String>,
+    ),
     Place,
     /// "svg", "png", "pdf" or "csv".
     Export(&'static str),
@@ -204,7 +206,7 @@ impl State {
             .map(|&i| summary(&result.excited_states, i, columns))
             .collect();
         let chart = Arc::new(Chart {
-            plot: Plot::new(&figure, CHART_SAMPLES),
+            plot: Plot::new(&figure),
             off_plot: off_plot(&figure).count(),
             figure,
             states,
@@ -238,31 +240,49 @@ fn bands(result: &CalcResult) -> (UvFigure, Vec<usize>) {
     (figure, states)
 }
 
-/// The bands a stored figure keeps: all of them, or the strongest
-/// [`UvFigure::MAX_BANDS`] in their original order, and how many there were.
-fn kept(bands: Vec<[f64; 2]>) -> (Vec<[f64; 2]>, usize) {
-    let total = bands.len();
-    if total <= UvFigure::MAX_BANDS {
-        return (bands, total);
+/// The bands a picture keeps: all of them up to [`UvFigure::MAX_BANDS`];
+/// beyond that, the strongest of those that reach the figure's range, in
+/// their original order, with how many reach it when even those are too many.
+fn kept(bands: Vec<[f64; 2]>, figure: &UvFigure) -> (Vec<[f64; 2]>, Option<usize>) {
+    if bands.len() <= UvFigure::MAX_BANDS {
+        return (bands, None);
     }
-    let mut ranked: Vec<_> = bands.into_iter().enumerate().collect();
+    let reach = reshiki::qcdata::uv_vis::reach_ev(Broadening {
+        shape: figure.shape,
+        width_ev: figure.width_ev,
+    });
+    let shown = HC_EV_NM / figure.to_nm - reach..=HC_EV_NM / figure.from_nm + reach;
+    let mut ranked: Vec<_> = bands
+        .into_iter()
+        .enumerate()
+        .filter(|(_, band)| shown.contains(&band[0]))
+        .collect();
+    let reaching = ranked.len();
+    if reaching <= UvFigure::MAX_BANDS {
+        return (ranked.into_iter().map(|(_, band)| band).collect(), None);
+    }
     ranked.sort_by(|(_, a), (_, b)| b[1].total_cmp(&a[1]));
     ranked.truncate(UvFigure::MAX_BANDS);
     ranked.sort_unstable_by_key(|&(i, _)| i);
-    (ranked.into_iter().map(|(_, band)| band).collect(), total)
+    (
+        ranked.into_iter().map(|(_, band)| band).collect(),
+        Some(reaching),
+    )
 }
 
-/// "Shows the strongest 1000 of 1200 transitions" for a figure whose result
-/// has more than a stored figure keeps.
+/// What Place, Copy, Export and Properties say when a picture keeps only
+/// the strongest transitions.
+fn kept_text(reaching: usize) -> String {
+    format!(
+        "Shows the strongest {} of {reaching} transitions in this range",
+        UvFigure::MAX_BANDS
+    )
+}
+
+/// The capped-picture note for a placed figure, from its calculation.
 pub(crate) fn kept_note(doc: &Document, figure: &UvFigure) -> Option<String> {
     let (_, stored) = own(doc, figure)?;
-    let total = bands(&stored.result).0.bands.len();
-    (figure.bands.len() < total).then(|| {
-        format!(
-            "Shows the strongest {} of {total} transitions",
-            figure.bands.len()
-        )
-    })
+    kept(bands(&stored.result).0.bands, figure).1.map(kept_text)
 }
 
 /// The visible bands and three widths around them, to the nearest 10 nm
@@ -574,7 +594,7 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure, keys: &Keys) -> Link {
             None,
         );
     }
-    if kept(bands(&stored.result).0.bands).0 != figure.bands {
+    if kept(bands(&stored.result).0.bands, figure).0 != figure.bands {
         return Link::Outdated("Outdated · the calculation changed", Some(update(stored)));
     }
     Link::Current(range_warning(figure))
@@ -760,14 +780,15 @@ impl App {
     /// The tab's figure with the drawing's name and the result's method.
     /// The figure to place, export or copy as a picture, with at most
     /// [`UvFigure::MAX_BANDS`] of the transitions; the table keeps them all.
-    fn xtb_uv_figure(&self) -> Option<(Shown<'_>, UvFigure)> {
+    fn xtb_uv_figure(&self) -> Option<(Shown<'_>, UvFigure, Option<String>)> {
         let shown = self.xtb_shown()?;
         let chart = self.xtb_uv_chart(&shown.stored.result);
         if chart.figure.bands.is_empty() || chart.range_error.is_some() {
             return None;
         }
         let mut figure = chart.figure.clone();
-        figure.bands = kept(figure.bands).0;
+        let (bands, reaching) = kept(std::mem::take(&mut figure.bands), &figure);
+        figure.bands = bands;
         figure.name = self.export_stem().unwrap_or_else(|| {
             let name = self.document_name();
             std::path::Path::new(&name)
@@ -784,7 +805,7 @@ impl App {
             .of(&self.tab.doc, shown.stored)
             .unwrap_or_default();
         figure.trim_text();
-        Some((shown, figure))
+        Some((shown, figure, reaching.map(kept_text)))
     }
 
     pub(super) fn xtb_uv_action(&mut self, action: Action) -> Task<Message> {
@@ -807,13 +828,14 @@ impl App {
             Action::Copy => {
                 return self.xtb_uv_copy();
             }
-            Action::Copied(epoch, result) => {
+            Action::Copied(epoch, note, result) => {
                 self.copy_as_busy = false;
                 if self.tab.file_epoch == epoch {
                     let error = result.is_err();
+                    let done = "Copied the UV-Vis spectrum and its table";
                     let text = result.map_or_else(
                         |error| format!("Could not copy the UV-Vis spectrum\n{error}"),
-                        |_| "Copied the UV-Vis spectrum and its table".into(),
+                        |_| note.map_or_else(|| done.into(), |note| format!("{done} · {note}")),
                     );
                     self.xtb_set_palette_status(StatusKind::Palette, text, error);
                 }
@@ -895,7 +917,7 @@ impl App {
     }
 
     fn xtb_uv_copy(&mut self) -> Task<Message> {
-        let Some((shown, figure)) = self.xtb_uv_figure() else {
+        let Some((shown, figure, note)) = self.xtb_uv_figure() else {
             return Task::none();
         };
         let result = Arc::clone(&shown.stored.result);
@@ -916,12 +938,12 @@ impl App {
                 self.copy_pictures(None),
                 text,
             ),
-            move |result| send(Action::Copied(epoch, result)),
+            move |result| send(Action::Copied(epoch, note.clone(), result)),
         )
     }
 
     fn xtb_uv_export(&self, format: &'static str) -> Task<Result<Prepared, String>> {
-        let Some((shown, figure)) = self.xtb_uv_figure() else {
+        let Some((shown, figure, note)) = self.xtb_uv_figure() else {
             return Task::none();
         };
         let stem = Some(format!("{} UV-Vis spectrum", figure.name));
@@ -968,11 +990,13 @@ impl App {
                     reshiki::export::FILE_PIXELS,
                 )
                 .await?;
+                // A capped picture says so with the export's own notes.
+                let details = exported.details.into_iter().chain(note).collect();
                 Ok(Prepared::new(
                     exported.bytes,
                     format,
                     stem,
-                    exported.details,
+                    details,
                     Kind::Uv,
                 ))
             },
@@ -982,10 +1006,9 @@ impl App {
 
     /// Place the figure to the right of the molecule, selected, as one Undo step.
     fn xtb_uv_place(&mut self) {
-        let Some((shown, figure)) = self.xtb_uv_figure() else {
+        let Some((shown, figure, note)) = self.xtb_uv_figure() else {
             return;
         };
-        let total = self.xtb_uv_chart(&shown.stored.result).figure.bands.len();
         let doc = &self.tab.doc;
         let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
         let at = reshiki::scene::selection_bounds(doc, &atoms).map_or_else(
@@ -1009,15 +1032,8 @@ impl App {
             self.reveal_if_clipped(lo, hi);
         }
         self.tool = crate::canvas::Tool::Select;
-        // A placed figure keeps the strongest transitions; say so plainly.
-        let text = if figure.bands.len() < total {
-            format!(
-                "Placed the strongest {} of {total} transitions · ⌘Z undoes",
-                figure.bands.len()
-            )
-        } else {
-            "Placed the UV-Vis spectrum · ⌘Z undoes".into()
-        };
+        // A figure that keeps only the strongest transitions says so plainly.
+        let text = note.unwrap_or_else(|| "Placed the UV-Vis spectrum · ⌘Z undoes".into());
         self.xtb_set_palette_status(StatusKind::Palette, text, false);
     }
 
@@ -1115,13 +1131,14 @@ impl App {
                     return;
                 };
                 let (fresh, _) = bands(&newer.result);
-                (figure.result, figure.bands) = (fresh.result, kept(fresh.bands).0);
+                (figure.result, figure.bands) = (fresh.result, fresh.bands);
                 figure.attachment = Some(newer.attachment);
                 figure.method = method(&newer.result);
                 figure.trim_text();
                 if figure.auto_range {
                     (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
                 }
+                figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
                 from = Some(describe(&newer.result));
             }
         }
@@ -1218,13 +1235,14 @@ impl App {
             let before = doc.clone();
             let mut figure = stored.clone();
             let (fresh, _) = bands(&result);
-            (figure.result, figure.bands) = (fresh.result, kept(fresh.bands).0);
+            (figure.result, figure.bands) = (fresh.result, fresh.bands);
             figure.attachment = None;
             figure.method = method(&result);
             figure.trim_text();
             if figure.auto_range {
                 (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
             }
+            figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
             self.rebuild_uv_figure_from(before, &members, &figure);
             if !self.error {
                 self.status = format!(
@@ -1261,13 +1279,14 @@ impl App {
         self.tab.xtb.uv_vis.remember_companions(&newer, &warnings);
         let mut figure = stored.clone();
         let (fresh, _) = bands(&newer);
-        (figure.result, figure.bands) = (fresh.result, kept(fresh.bands).0);
+        (figure.result, figure.bands) = (fresh.result, fresh.bands);
         figure.attachment = Some(attached.attachment);
         figure.method = method(&newer);
         figure.trim_text();
         if figure.auto_range {
             (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
         }
+        figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
         self.rebuild_uv_figure_from(before, &members, &figure);
         if !self.error {
             self.status = format!(

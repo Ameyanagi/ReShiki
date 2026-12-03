@@ -36,7 +36,7 @@ fn styled(parts: &[(&str, bool)], format: &TextFormat) -> (String, TextFormat) {
 }
 
 pub(crate) fn spectrum(doc: &Document, figure: &UvFigure, at: Point) -> Figure {
-    let plot = Plot::new(figure, super::FIGURE_SAMPLES);
+    let plot = Plot::new(figure);
     let drawing = &doc.drawing_style;
     let pt = |points| drawing.world(points);
     let (family, label_size, tick_size, line_width) = Journal::for_style(drawing).metrics();

@@ -80,7 +80,7 @@ pub(crate) struct Plot {
 }
 
 impl Plot {
-    pub(crate) fn new(figure: &UvFigure, samples: usize) -> Self {
+    pub(crate) fn new(figure: &UvFigure) -> Self {
         let (lo, hi) = if figure.energy_axis {
             (HC_EV_NM / figure.to_nm, HC_EV_NM / figure.from_nm)
         } else {
@@ -102,29 +102,31 @@ impl Plot {
             eps_power: 0,
             f: Axis::up_to(0.),
         };
-        // An even grid can step over a band narrower than its spacing. Each
-        // band's centre and half-width points are sampled too, so peak heights
-        // are exact and the same at every grid density.
-        let mut xs: Vec<_> = (0..samples.max(2))
-            .map(|i| lo + (hi - lo) * i as f64 / (samples.max(2) - 1) as f64)
-            .chain(figure.bands.iter().flat_map(|&[energy, _]| {
-                [-1., 0., 1.]
-                    .map(|side| energy + side * figure.width_ev)
-                    .into_iter()
-                    .filter(|&e| e > 0.)
-                    .map(|e| plot.x_of_energy(e))
-            }))
-            .filter(|x| (lo..=hi).contains(x))
-            .collect();
-        xs.sort_by(f64::total_cmp);
-        xs.dedup();
-        let wavelengths: Vec<_> = xs.iter().map(|&x| plot.nm(x)).collect();
-        if let Ok(spectrum) = broaden(figure, &wavelengths) {
-            plot.curve = xs
+        // One grid even in energy, its ends exactly the range's, serves the
+        // tab and every figure, so they draw the same ε.
+        let energies = grid(figure);
+        let wavelengths: Vec<_> = energies.iter().map(|&e| HC_EV_NM / e).collect();
+        if let Ok(curve) = uv_vis::broaden_curve(&states(figure), &wavelengths, broadening(figure))
+        {
+            let last = curve.len().saturating_sub(1);
+            plot.curve = curve
                 .iter()
-                .zip(&spectrum.curve)
-                .map(|(&x, point)| [x, point.molar_absorptivity])
+                .zip(&energies)
+                .enumerate()
+                .map(|(i, (point, &energy))| {
+                    let x = match (i, figure.energy_axis) {
+                        (0, true) => lo,
+                        (i, true) if i == last => hi,
+                        (0, false) => hi,
+                        (i, false) if i == last => lo,
+                        _ => plot.x_of_energy(energy),
+                    };
+                    [x, point.molar_absorptivity]
+                })
                 .collect();
+            if !figure.energy_axis {
+                plot.curve.reverse();
+            }
         }
         plot.sticks = figure
             .bands
@@ -203,8 +205,35 @@ impl Plot {
     }
 }
 
-fn broaden(figure: &UvFigure, wavelengths: &[f64]) -> Result<Spectrum, Error> {
-    let states: Vec<_> = figure
+/// Samples at most an eighth of a width apart in energy, at least 200 and
+/// at most [`MAX_SAMPLES`], from the range's low to its high energy exactly.
+fn grid(figure: &UvFigure) -> Vec<f64> {
+    let (low, high) = (HC_EV_NM / figure.to_nm, HC_EV_NM / figure.from_nm);
+    let count =
+        (((high - low) / (figure.width_ev / 8.)).ceil() as usize + 1).clamp(200, MAX_SAMPLES);
+    (0..count)
+        .map(|i| {
+            if i + 1 == count {
+                high
+            } else {
+                low + (high - low) * i as f64 / (count - 1) as f64
+            }
+        })
+        .collect()
+}
+
+/// The most curve samples a plot takes; wider spacing beyond it is fine.
+pub(crate) const MAX_SAMPLES: usize = 20_000;
+
+fn broadening(figure: &UvFigure) -> Broadening {
+    Broadening {
+        shape: figure.shape,
+        width_ev: figure.width_ev,
+    }
+}
+
+fn states(figure: &UvFigure) -> Vec<ExcitedState> {
+    figure
         .bands
         .iter()
         .enumerate()
@@ -221,15 +250,11 @@ fn broaden(figure: &UvFigure, wavelengths: &[f64]) -> Result<Spectrum, Error> {
             configurations: Vec::new(),
             has_nto: false,
         })
-        .collect();
-    uv_vis::broaden(
-        &states,
-        wavelengths,
-        Broadening {
-            shape: figure.shape,
-            width_ev: figure.width_ev,
-        },
-    )
+        .collect()
+}
+
+fn broaden(figure: &UvFigure, wavelengths: &[f64]) -> Result<Spectrum, Error> {
+    uv_vis::broaden(&states(figure), wavelengths, broadening(figure))
 }
 
 fn superscript(n: i32) -> String {
