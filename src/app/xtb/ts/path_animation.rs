@@ -183,6 +183,17 @@ impl App {
             .map(|s| s.result.clone())
     }
 
+    pub(in crate::app) fn path_animation_unavailable(
+        &self,
+        animation: &PathAnimation,
+    ) -> Option<&'static str> {
+        if animation.still_only || animation.path.is_empty() {
+            Some(NOT_LINKED)
+        } else {
+            (!self.path_animation_current(animation)).then_some(OUTDATED)
+        }
+    }
+
     /// The object's path result is in this file, still matches the drawing,
     /// and still has the frames the object keeps. A light save keeps the
     /// result without its frames, so it stays current.

@@ -369,7 +369,14 @@ impl App {
             }
             let source = match action {
                 Action::OpenIrc => self.xtb_irc_gif_source(),
-                Action::OpenPath(id) => self.placed_export_source(id),
+                Action::OpenPath(id) => match self.placed_export_source(id) {
+                    Ok(source) => Some(source),
+                    Err(reason) => {
+                        self.status = reason.into();
+                        self.error = true;
+                        return Task::none();
+                    }
+                },
                 Action::OpenProfile => self.profile_export_source(),
                 _ => self.xtb_vibration_gif_source(),
             };
@@ -416,9 +423,7 @@ impl App {
                 }
                 return focus;
             }
-            self.status = if matches!(action, Action::OpenPath(_)) {
-                "This animation has no saved path frames."
-            } else if matches!(action, Action::OpenProfile) {
+            self.status = if matches!(action, Action::OpenProfile) {
                 "Select an energy profile to export."
             } else {
                 "GIF export requires saved frames and a matching 3D model."

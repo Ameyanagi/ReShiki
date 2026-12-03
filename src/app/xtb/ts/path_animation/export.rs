@@ -12,10 +12,12 @@ pub(in crate::app) struct PathSource {
 }
 
 impl App {
-    pub(in crate::app) fn placed_export_source(&self, id: u64) -> Option<Source> {
-        let (_, animation) = self.path_animation_of(id)?;
-        if animation.path.is_empty() || !self.path_animation_current(&animation.link) {
-            return None;
+    pub(in crate::app) fn placed_export_source(&self, id: u64) -> Result<Source, &'static str> {
+        let (_, animation) = self
+            .path_animation_of(id)
+            .ok_or("Select a reaction path to export.")?;
+        if let Some(reason) = self.path_animation_unavailable(animation) {
+            return Err(reason);
         }
         let orbital = animation.orbital.and_then(|_| {
             if !matches!(
@@ -29,7 +31,7 @@ impl App {
             plot.diagram.has_coefficients().then_some((result, plot))
         });
         let doc = &self.tab.doc;
-        Some(Source {
+        Ok(Source {
             name: "Reaction path".into(),
             // Frame drawing uses only these document preferences.
             doc: Document {

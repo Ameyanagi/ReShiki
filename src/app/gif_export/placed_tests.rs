@@ -692,11 +692,13 @@ fn table_cell_exports_the_saved_path_while_keeping_its_still() {
     let _ = app.gif_export_action(Action::Cancel);
     let (graphic, animation) = app.selected_path_animation().unwrap();
     let (id, still) = (graphic.id, animation.still_geometry.clone());
+    let (lo, hi) = graphic.frame_box();
+    let center = Point::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5);
     let mut table = Graphic::dragged(
         app.tab.doc.next_id(),
         GraphicKind::Table,
-        Point::new(-200., -200.),
-        Point::new(0., 0.),
+        Point::new(lo.x - 10., lo.y - 10.),
+        Point::new(hi.x + 10., hi.y + 10.),
         Default::default(),
         Default::default(),
         false,
@@ -710,7 +712,10 @@ fn table_cell_exports_the_saved_path_while_keeping_its_still() {
             borders: vec![],
         }],
     }));
-    app.tab.doc.graphics.push(table);
+    app.tab.doc.graphics.insert(0, table);
+    let hit = crate::canvas::hit_object(&app.tab.doc, center, 1.).expect("cell member");
+    assert_eq!(hit, id);
+    app.tab.selected = vec![hit];
     let (_, open, enabled) = app
         .path_animation_menu()
         .unwrap()
@@ -747,4 +752,61 @@ fn table_cell_exports_the_saved_path_while_keeping_its_still() {
         still
     );
     assert!(app.path_animation.is_none());
+}
+
+#[tokio::test]
+async fn reopened_stills_explain_why_animation_export_is_disabled() {
+    use reshiki::graphics::path_animation::PathFrames;
+
+    let mut app = dialog(false);
+    let (graphic, animation) = app.selected_path_animation().unwrap();
+    let (id, still) = (graphic.id, animation.still_geometry.frame.clone());
+    let _ = app.gif_export_action(Action::Cancel);
+    let _ = app.update(Message::Xtb(xtb::Action::Palette(
+        xtb::palette::Action::Close,
+    )));
+    let _ = app.update(Message::Inspector(crate::app::InspectorTab::Properties));
+    let intact = app.tab.doc.file_json().unwrap();
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(iced::Size::new(1120., 760.), false).await;
+    for oversized in [false, true] {
+        let mut json: serde_json::Value = serde_json::from_slice(&intact).unwrap();
+        let saved = &mut json["graphics"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|g| g["id"] == id)
+            .unwrap()["path_animation"];
+        if oversized {
+            saved["path"]["positions"] =
+                "A".repeat((PathFrames::MAX_VALUES + 4) * 4 / 3 * 4).into();
+        } else {
+            saved["source"] = "0".repeat(32).into();
+        }
+        app.tab.doc = Document::from_native_file(&serde_json::to_vec(&json).unwrap()).unwrap();
+        let (_, a) = app.selected_path_animation().unwrap();
+        assert!(a.still_only && a.repaired);
+        assert_eq!(a.frames(), 0);
+        assert_eq!(a.still_geometry.frame, still);
+        let nodes = ui.semantics(&app);
+        let export = nodes
+            .nodes
+            .iter()
+            .find(|n| n.id == "path-animation-export")
+            .unwrap();
+        assert!(!export.enabled);
+        assert_eq!(
+            export.name,
+            format!("Export the path animation. {}", animation::NOT_LINKED)
+        );
+        let (_, open, enabled) = app
+            .path_animation_menu()
+            .unwrap()
+            .into_iter()
+            .find(|(label, _, _)| *label == "Export animation…")
+            .unwrap();
+        assert!(!enabled);
+        let _ = app.update(open);
+        assert!(app.gif_export.is_none());
+        assert_eq!(app.status, animation::NOT_LINKED);
+    }
 }

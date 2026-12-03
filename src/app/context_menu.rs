@@ -472,6 +472,11 @@ impl App {
                     items
                         .into_iter()
                         .map(|(label, message, enabled)| command(label, message, enabled))
+                        .chain(
+                            self.selected_path_animation().and_then(|(_, a)| {
+                                self.path_animation_unavailable(a).map(Entry::Hint)
+                            }),
+                        )
                         .collect()
                 })
                 .unwrap_or_default(),
