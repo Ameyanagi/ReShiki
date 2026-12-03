@@ -178,6 +178,10 @@ fn diels_alder_keeps_the_occupied_space_and_reports_the_smallest_gap() {
         .is_err()
     );
     assert_eq!(d.symmetry, saved);
+    d.symmetry.as_mut().unwrap().expectations.fill(0.);
+    assert!(
+        matches!(d.scan_verdict(Configuration::Thermal), Verdict::Unknown{reason} if reason.contains("resolved mirror label"))
+    );
     // One asymmetric intermediate is enough to remove the endpoint plane.
     let i = 3 * p.trajectory.numbers.len() * 5;
     p.trajectory.positions_angstrom[i] += 0.01;

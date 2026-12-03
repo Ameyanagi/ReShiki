@@ -122,6 +122,13 @@ impl WalshDiagram {
         if let Some(reason) = &sym.unavailable {
             return unknown(reason);
         }
+        if sym
+            .expectations
+            .iter()
+            .all(|&x| matches!(Parity::from_expectation(x), Parity::Mixed(_)))
+        {
+            return unknown("No orbital has a resolved mirror label");
+        }
         let Some(h) = self.filled_levels() else {
             return unknown("A closed-shell reactant with occupied and empty levels is required");
         };
