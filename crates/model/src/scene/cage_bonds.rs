@@ -1,6 +1,7 @@
 //! Projected closed-cage bonds use the visibility of their incident faces.
 use super::{FaceIndex, Primitive, bond_segment_with_faces, projected_bonds};
 use crate::{
+    bonds::DoublePosition,
     document::{Bond, Document, Point},
     graphics::{GraphicStyle, PathCommand},
     palette::Color,
@@ -122,39 +123,65 @@ impl CageBonds {
                 cage: cage_edge.cage,
             };
             let incident = cage_edge.faces.iter().flatten();
-            let visible = incident
-                .clone()
-                .filter(|face| face.sees_bond(bond.a, bond.b));
-            if visible.clone().next().is_some() {
+            if incident.clone().any(|face| face.sees_bond(bond.a, bond.b)) {
+                if bond.order == 2 && bond.double_position == DoublePosition::Center {
+                    let half = style.bond_length_world * style.bond_spacing_ratio * 0.5;
+                    let scale = half / a.distance(b);
+                    let (dx, dy) = ((a.y - b.y) * scale, (b.x - a.x) * scale);
+                    seen.extend([-1., 1.].map(|side| Line {
+                        a: a.offset(side * dx, side * dy),
+                        b: b.offset(side * dx, side * dy),
+                        ..line
+                    }));
+                    continue;
+                }
                 seen.push(line);
                 if bond.order == 2 {
-                    let fit = |face: &CageFace| {
-                        line.inner(
-                            face.center,
-                            &face.points,
-                            style.bond_length_world,
-                            width,
-                            clearance,
-                        )
+                    // Left is the negative normal to the stored bond direction,
+                    // as in the ordinary bond renderer.
+                    let side = match bond.double_position {
+                        DoublePosition::Left => -1.,
+                        DoublePosition::Right => 1.,
+                        DoublePosition::Auto | DoublePosition::Center => 0.,
                     };
-                    let best = |candidate: (Line, f32), other: (Line, f32)| {
-                        candidate.1.total_cmp(&other.1)
+                    let best_face = |require_seen| {
+                        incident
+                            .clone()
+                            .filter_map(|face| {
+                                let seen = face.sees_bond(bond.a, bond.b);
+                                if require_seen && !seen {
+                                    return None;
+                                }
+                                let (inner, room) = line.inner(
+                                    face.center,
+                                    &face.points,
+                                    style.bond_length_world,
+                                    width,
+                                    clearance,
+                                )?;
+                                let across = (b.x - a.x) * (inner.a.y - a.y)
+                                    - (b.y - a.y) * (inner.a.x - a.x);
+                                let preferred = (side * across > 0., seen);
+                                Some((preferred, room, inner))
+                            })
+                            .max_by(|(a, room_a, _), (b, room_b, _)| {
+                                a.cmp(b).then(room_a.total_cmp(room_b))
+                            })
+                            .map(|(_, _, inner)| inner)
                     };
-                    let inset = visible
-                        .filter_map(|face| fit(face))
-                        .max_by(|a, b| best(*a, *b))
-                        .or_else(|| {
-                            incident
-                                .filter_map(|face| fit(face))
-                                .max_by(|a, b| best(*a, *b))
-                        })
-                        .or_else(|| {
-                            // When the incident faces project too thin, keep the
-                            // double stroke inside the cage's projected outline.
-                            let (center, outline) = self.outlines.get(cage_edge.cage)?;
-                            line.inner(*center, outline, style.bond_length_world, width, clearance)
-                        });
-                    if let Some((inner, _)) = inset {
+                    let inset = if side == 0. {
+                        best_face(true).or_else(|| best_face(false))
+                    } else {
+                        best_face(false)
+                    };
+                    let inset = inset.or_else(|| {
+                        // When the incident faces project too thin, keep the
+                        // double stroke inside the cage's projected outline.
+                        let (center, outline) = self.outlines.get(cage_edge.cage)?;
+                        line.inner(*center, outline, style.bond_length_world, width, clearance)
+                            .map(|(inner, _)| inner)
+                    });
+                    if let Some(inner) = inset {
                         seen.push(inner);
                     }
                 }
@@ -381,6 +408,80 @@ fn stroke(lines: impl Iterator<Item = Line>, stroke: Color, width: f32) -> Optio
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn cage_double_position_changes_canvas_and_svg_strokes() {
+        let mut doc = Document::from_json(include_bytes!(
+            "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+        ))
+        .unwrap();
+        let find = |a, b| {
+            doc.bonds
+                .iter()
+                .position(|bond| bond.order == 2 && (bond.a, bond.b) == (a, b))
+                .unwrap()
+        };
+        let interior = find(4, 5);
+        let rim = find(26, 27);
+        let opacity = Paint::new(&doc);
+        let cage = CageBonds::new(&doc, &opacity);
+        let a = doc.atoms.iter().find(|atom| atom.id == 4).unwrap().position;
+        let b = doc.atoms.iter().find(|atom| atom.id == 5).unwrap().position;
+        let side = |a: Point, b: Point, point: Point| {
+            ((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)) / a.distance(b)
+        };
+        let export =
+            |doc: &Document| crate::scene::svg_of(doc, crate::scene::vector_primitives(doc), None);
+        let mut previous_svg = None;
+        for position in [
+            DoublePosition::Left,
+            DoublePosition::Right,
+            DoublePosition::Center,
+        ] {
+            doc.bonds[interior].double_position = position;
+            let facing = Paint::new(&doc);
+            let ink = cage.ink(&FaceIndex::new(&doc), &facing);
+            let [first, second] = CageInk::lines_for(&ink.seen, interior)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_else(|_| panic!("{position:?} must draw two black strokes"));
+            let drawing = crate::scene::primitives(&doc);
+            let svg = export(&doc);
+            for line in [first, second] {
+                let commands = [PathCommand::Move(line.a), PathCommand::Line(line.b)];
+                assert!(drawing.iter().any(|part| matches!(part,
+                    Primitive::Path { commands: path, style, filled: false }
+                    if style.stroke == Color::Ink && path.as_chunks::<2>().0.contains(&commands)
+                )));
+                assert!(svg.contains(&format!(
+                    "M{} {} L{} {}",
+                    line.a.x, line.a.y, line.b.x, line.b.y
+                )));
+            }
+            if let Some(previous) = previous_svg {
+                assert!(previous != svg, "{position:?} must change the SVG export");
+            }
+            previous_svg = Some(svg);
+            let first = side(a, b, first.a);
+            let second = side(a, b, second.a);
+            match position {
+                DoublePosition::Left => assert!(first.abs() < 0.001 && second < -1.),
+                DoublePosition::Right => assert!(first.abs() < 0.001 && second > 1.),
+                DoublePosition::Center => {
+                    assert!(first * second < 0. && (first + second).abs() < 0.001);
+                }
+                DoublePosition::Auto => unreachable!(),
+            }
+        }
+
+        // Both incident faces of this rim bond project to its left.
+        doc.bonds[rim].double_position = DoublePosition::Right;
+        let opacity = Paint::new(&doc);
+        let ink = cage.ink(&FaceIndex::new(&doc), &opacity);
+        let rims: Vec<_> = CageInk::lines_for(&ink.seen, rim).collect();
+        assert_eq!(rims.len(), 2);
+        assert!(side(rims[0].a, rims[0].b, rims[1].a) < -1.);
+    }
 
     pub(crate) fn assert_seen_cage_double_rails(doc: &Document, seen: &BTreeSet<Edge>, pose: u64) {
         let mut view = doc.clone();
