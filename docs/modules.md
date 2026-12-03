@@ -292,7 +292,9 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/walsh.rs`: Independent, cancelable orbital jobs.
 - `src/app/xtb/uv_vis.rs`: The UV-Vis tab
 - `src/app/xtb/uv_vis/figure.rs`: A UV-Vis spectrum built from editable drawing objects
+- `src/app/xtb/uv_vis/pictures.rs`: Small orbital pictures for the chosen excited state, and one of them shown large on the molecule's 3D model while the UV-Vis tab stays open.
 - `src/app/xtb/uv_vis/plot.rs`: Axes, curve and sticks of a UV-Vis plot, shared by the tab's chart and the placed or exported figure.
+- `src/app/xtb/uv_vis/transitions.rs`: The chosen state's panel
 - `src/app/xtb/uv_vis/view.rs`: The UV-Vis tab's widgets
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.

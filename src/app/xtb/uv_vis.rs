@@ -1,6 +1,7 @@
 //! The UV-Vis tab: the broadened ε curve with oscillator-strength sticks,
-//! its line shape, width and range, Copy, Export, Place in drawing, and the
-//! orbital pairs of a chosen excited state.
+//! its line shape, width and range, Copy, Export, Place in drawing, every
+//! state in a list, and the chosen state's orbital pairs and NTOs with
+//! pictures, one of which can be shown large on the model.
 use super::palette::{Shown, StatusKind};
 use super::results::View;
 use crate::app::figure_export::{Kind, Prepared};
@@ -17,17 +18,22 @@ use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
 pub(crate) mod figure;
+mod pictures;
 pub(crate) mod plot;
+mod transitions;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use pictures::End;
 pub(crate) use plot::Plot;
 
 /// Pairs below this weight are left out of the transitions list.
 const PAIR_THRESHOLD: f64 = 0.05;
 const MAX_PAIRS: usize = 6;
+/// NTO pairs shown for a state.
+const MAX_NTOS: usize = 3;
 
 fn send(action: Action) -> Message {
     Message::Xtb(super::Action::UvVis(action))
@@ -43,8 +49,16 @@ pub(crate) enum Action {
     To(String),
     /// An excited state, by its position in the result's list.
     Select(usize),
+    /// A state clicked on the plot: chosen and brought into view in the list.
+    Pick(usize),
     /// Open an orbital of the chosen state's pair in the Orbitals tab.
     ShowOrbital(OrbitalRef),
+    /// Show a pictured orbital large on the model, or hide it again.
+    Show(End),
+    /// A picture's mesh, built off the UI thread, by its key.
+    Surface(String, Result<super::orbitals::Meshes, String>),
+    /// Pictures drawn off the UI thread.
+    Drawn(Result<pictures::Drawn, String>),
     Copy,
     /// A finished copy, with the picture's capped-transitions note, if any.
     Copied(
@@ -93,6 +107,7 @@ pub(crate) struct State {
     /// What an opened output said about its orbital companions, this session.
     companions: Vec<(Weak<CalcResult>, Vec<String>)>,
     pub(crate) keys: Keys,
+    pictures: pictures::Pictures,
     chart: RefCell<Option<(Key, Arc<Chart>)>>,
 }
 
@@ -108,6 +123,7 @@ impl Default for State {
             card: (0, String::new(), String::new()),
             companions: Vec::new(),
             keys: Keys::default(),
+            pictures: pictures::Pictures::default(),
             chart: RefCell::new(None),
         }
     }
@@ -141,6 +157,10 @@ pub(crate) struct Chart {
     /// The excited state of each of `figure.bands`.
     pub states: Vec<usize>,
     pub summaries: Vec<String>,
+    /// Every state for the list, worked out with the chart, and the widths
+    /// of its fixed columns.
+    pub rows: Vec<transitions::Row>,
+    pub widths: [f32; 4],
     /// Why the typed range is not used, if it is not.
     pub range_error: Option<&'static str>,
     /// Bands of at least 1% of the strongest that the range leaves out.
@@ -205,7 +225,10 @@ impl State {
             .iter()
             .map(|&i| summary(&result.excited_states, i, columns))
             .collect();
+        let rows = transitions::rows(&result.excited_states, columns);
         let chart = Arc::new(Chart {
+            widths: transitions::widths(&rows),
+            rows,
             plot: Plot::new(&figure),
             off_plot: off_plot(&figure).count(),
             figure,
@@ -378,6 +401,21 @@ pub(crate) fn pairs(state: &ExcitedState) -> Vec<(&ExcitationConfiguration, f64)
     pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
     pairs.truncate(MAX_PAIRS);
     pairs
+}
+
+/// The state's NTO pairs with at least [`reshiki::qcdata::NTO_SHOWN_SHARE`]
+/// of its printed NTO weight: position, pair and share, strongest first.
+pub(crate) fn ntos(state: &ExcitedState) -> Vec<(usize, &reshiki::qcdata::NtoPair, f64)> {
+    let mut ntos: Vec<_> = state
+        .ntos
+        .iter()
+        .enumerate()
+        .map(|(i, nto)| (i, nto, state.nto_share(nto)))
+        .filter(|(.., share)| *share >= reshiki::qcdata::NTO_SHOWN_SHARE)
+        .collect();
+    ntos.sort_by(|a, b| b.2.total_cmp(&a.2));
+    ntos.truncate(MAX_NTOS);
+    ntos
 }
 
 pub(crate) fn pair_text(
@@ -805,6 +843,9 @@ impl App {
             Action::From(value) => settings.from = value,
             Action::To(value) => settings.to = value,
             Action::Select(index) => {
+                if settings.selected != Some(index) {
+                    settings.pictures.shown = None;
+                }
                 settings.selected = Some(index);
                 if let Some(shown) = self.xtb_shown() {
                     let result = &shown.stored.result;
@@ -812,7 +853,20 @@ impl App {
                     self.xtb_set_palette_status(StatusKind::Palette, text, false);
                 }
             }
+            Action::Pick(index) => {
+                let task = self.xtb_uv_action(Action::Select(index));
+                // Scrolls to the row's laid-out bounds, however the rows
+                // above it wrap, and the page too when the list is off it.
+                let reveal = iced::advanced::widget::operate(
+                    reshiki::accessibility::FocusControl::reveal(transitions::row_id(index)),
+                )
+                .discard();
+                return Task::batch([task, reveal]);
+            }
             Action::ShowOrbital(orbital) => return self.xtb_uv_show_orbital(orbital),
+            Action::Show(end) => return self.xtb_uv_show(end),
+            Action::Surface(key, built) => self.xtb_uv_surface_built(key, built),
+            Action::Drawn(drawn) => self.xtb_uv_drawn(drawn),
             Action::Copy => {
                 return self.xtb_uv_copy();
             }
@@ -864,6 +918,42 @@ impl App {
                     self.error = true;
                 }
             },
+        }
+        Task::none()
+    }
+
+    /// Show `end` large on the model without leaving the tab, or hide it when
+    /// it is shown. Without a model to show it on, an orbital opens in the
+    /// Orbitals tab, which says why; an NTO says why in the status.
+    fn xtb_uv_show(&mut self, end: End) -> Task<Message> {
+        let Some(shown) = self.xtb_shown() else {
+            return Task::none();
+        };
+        let result = Arc::clone(&shown.stored.result);
+        let settings = &self.tab.xtb.uv_vis;
+        let Some(state) = settings.selected else {
+            return Task::none();
+        };
+        let pictures = &settings.pictures;
+        if pictures.is_shown(&result, state, end) {
+            self.tab.xtb.uv_vis.pictures.shown = None;
+            return Task::none();
+        }
+        if pictures.key(&result, state, end).is_none() {
+            return Task::none();
+        }
+        match (self.xtb_uv_model(), end) {
+            (Ok(_), _) => self.tab.xtb.uv_vis.pictures.shown = Some(end),
+            (Err(_), End::Mo(spin, row)) => {
+                return self.xtb_uv_show_orbital(OrbitalRef {
+                    index: row,
+                    spin: Some(spin),
+                    row: None,
+                });
+            }
+            (Err(why), End::Nto(..)) => {
+                self.xtb_set_palette_status(StatusKind::Palette, why, false);
+            }
         }
         Task::none()
     }
