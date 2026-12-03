@@ -750,6 +750,14 @@ impl Prepared {
     pub fn radicals(&self) -> &[Radical] {
         &self.radicals
     }
+    /// Whether the prepared drawing retains spatial coordinates.
+    pub fn has_retained_depth(&self) -> bool {
+        self.drawing_positions.first().is_some_and(|first| {
+            self.drawing_positions
+                .iter()
+                .any(|p| (p.z - first.z).abs() > 1e-4)
+        })
+    }
     /// The same molecule without the drawing's retained depth, so ordinary
     /// generation embeds fresh conformers. Relaxed metal coordination can still
     /// use the drawing's planar positions as an approximate seed.
@@ -955,12 +963,7 @@ impl Prepared {
             c.validate(self.ids.len())?;
             c.positions.iter().map(|p| [p.x, p.y, p.z]).collect()
         } else if operation == reshiki_geometry::Operation::Generate
-            && (self.mode == Mode::Relaxed && self.has_metal
-                || self.drawing_positions.first().is_some_and(|first| {
-                    self.drawing_positions
-                        .iter()
-                        .any(|p| (p.z - first.z).abs() > 1e-4)
-                }))
+            && (self.mode == Mode::Relaxed && self.has_metal || self.has_retained_depth())
         {
             // Retained XYZ is only a candidate: ordinary generation checks
             // dimensionality, physical geometry and stereo before adding H.

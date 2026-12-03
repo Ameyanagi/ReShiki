@@ -10,7 +10,7 @@ const MAX_SEARCH_BONDS: usize = 144;
 
 pub(super) fn starting_view(prepared: &Prepared, conformer: &Conformer) -> Option<ViewFrame> {
     let ids = prepared.ids();
-    if ids.len() > MAX_SEARCH_ATOMS {
+    if prepared.has_retained_depth() || ids.len() > MAX_SEARCH_ATOMS {
         return None;
     }
     let fitted = prepared.view_frame(conformer).ok()?;
@@ -86,6 +86,36 @@ fn best_frame(drawing: &Document, ids: &[u64], displayed: &ViewFrame) -> Option<
 mod tests {
     use super::*;
     use reshiki::geometry::Point3;
+
+    #[test]
+    fn retained_c60_view_skips_the_search_for_a_clearer_angle() {
+        let drawing = Document::from_json(include_bytes!(
+            "../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+        ))
+        .unwrap();
+        let prepared = Prepared::new(&drawing, &drawing.all_ids()).unwrap();
+        let units = f64::from(drawing.drawing_style.molecular_units_per_angstrom());
+        let conformer = Conformer {
+            positions: prepared
+                .ids()
+                .iter()
+                .map(|&id| {
+                    let atom = drawing.atom(id).unwrap();
+                    Point3 {
+                        x: f64::from(atom.position.x) / units,
+                        y: -f64::from(atom.position.y) / units,
+                        z: f64::from(atom.depth) / units,
+                    }
+                })
+                .collect(),
+            original_atom_count: prepared.ids().len(),
+            hydrogen_parents: vec![],
+        };
+
+        let flat = prepared.clone().without_retained_depth();
+        assert!(starting_view(&flat, &conformer).is_some());
+        assert!(starting_view(&prepared, &conformer).is_none());
+    }
 
     #[test]
     fn c60_starting_view_improves_rail_visibility_with_a_rigid_rotation() {
