@@ -4,8 +4,10 @@ use crate::{Error, IrcPath};
 use serde::{Deserialize, Serialize};
 
 mod ao;
+mod path;
 mod planes;
 mod verdict;
+pub use path::{KEPT, PathSymmetry};
 pub use planes::Mirror;
 pub use verdict::{Configuration, Verdict};
 

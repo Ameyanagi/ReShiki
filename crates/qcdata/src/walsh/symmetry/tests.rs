@@ -399,3 +399,75 @@ fn forming_population_rotates_with_the_bond_and_counts_a_shared_atom_once() {
         assert!((approach.population(&c, &sc, norm) - expected).abs() < 1e-6);
     }
 }
+
+#[test]
+fn a_relaxed_path_keeps_the_scan_labels_and_fades_where_its_geometry_breaks_them() {
+    let (path, d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    let mirrors = d.path_mirrors(&path, &[[0, 1], [2, 3]], 0.05);
+    assert!(mirrors.len() >= 2, "{mirrors:?}");
+    let labels = d.label_path(&path, &mirrors, || false).unwrap();
+    let scan = d.symmetry.as_ref().unwrap();
+    for (m, mirror) in mirrors.iter().enumerate() {
+        let s = scan
+            .mirrors
+            .iter()
+            .position(|other| other.permutation == mirror.permutation)
+            .unwrap();
+        for k in 0..30 {
+            for track in [11, 12] {
+                let exact = scan.parities(track, k).unwrap().nth(s).unwrap().symbol();
+                assert_eq!(labels.symbol(track, k, m), Some(exact), "{track} {k}");
+            }
+        }
+    }
+    // In the middle of the path the frontier orbitals mix across symmetries, as on
+    // a path that leaves the mirror.
+    let mut mixed = d.clone();
+    mix_frontier(&mut mixed, 10..20);
+    let broken = mixed.label_path(&path, &mirrors, || false).unwrap();
+    let faded = |k: usize| {
+        (0..mirrors.len()).any(|m| {
+            [11, 12]
+                .iter()
+                .any(|&t| broken.symbol(t, k, m) == Some('?'))
+        })
+    };
+    assert!((10..20).all(faded), "the mixed frames lose their labels");
+    assert!(
+        !(0..10).chain(20..30).any(faded),
+        "the symmetric frames keep theirs"
+    );
+    // The fit follows the geometry: a moved atom tilts the refitted plane, which
+    // stays a unit normal.
+    let mut moved = path.orbital_frame(15).unwrap().positions_angstrom;
+    moved[0][0] += 0.5;
+    let refit = mirrors[0].refit(&moved);
+    assert!((glam::DVec3::from(refit.normal).length() - 1.).abs() < 1e-12);
+    assert_ne!(
+        refit.normal,
+        mirrors[0]
+            .refit(&path.orbital_frame(15).unwrap().positions_angstrom)
+            .normal
+    );
+    // A plane that fixes every forming atom is not a reacting mirror.
+    assert!(
+        mirrors
+            .iter()
+            .all(|m| [0, 1, 2, 3].iter().any(|&a| m.permutation[a] != a))
+    );
+}
+
+/// HOMO := (HOMO + LUMO)/√2 in `frames`: an orbital of no single symmetry.
+fn mix_frontier(d: &mut WalshDiagram, frames: std::ops::Range<usize>) {
+    for k in frames {
+        let s = &mut d.frames[k].channels[0];
+        let n = s.energies_hartree.len();
+        let homo = s.occupations.iter().filter(|&&q| q > 1.).count() - 1;
+        let (head, tail) = s.coefficients.split_at_mut((homo + 1) * n);
+        for (a, b) in head[homo * n..].iter_mut().zip(&tail[..n]) {
+            *a = (*a + *b) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+    }
+}
