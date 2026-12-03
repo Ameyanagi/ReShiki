@@ -274,7 +274,7 @@ pub fn call<M, T>(
                 let left = deadline.map_or(POLL, |at| at.saturating_duration_since(now));
                 thread::sleep(left.min(POLL));
             }
-            Err(TrySendError::Closed(_)) => return Err(unknown_document()),
+            Err(TrySendError::Closed(_)) => return give_up(shared, unknown_document()),
         }
     }
     Waiter::new(shared, deadline).wait(cancel)

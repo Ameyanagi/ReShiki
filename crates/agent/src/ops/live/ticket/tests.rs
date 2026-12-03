@@ -447,6 +447,22 @@ fn a_kept_clone_cannot_claim_after_an_early_timeout_or_cancel() {
 }
 
 #[test]
+fn a_kept_clone_cannot_claim_after_a_closed_queue() {
+    let (sender, receiver) = mpsc::channel::<Message>(1);
+    drop(receiver);
+    let kept = std::sync::Mutex::new(None);
+    let keep = |ticket: Ticket<u32>| {
+        *kept.lock().unwrap() = Some(ticket.clone());
+        ticket
+    };
+    assert_eq!(
+        kind(call(&sender, &CancelToken::default(), None, keep)),
+        ErrorKind::UnknownDocument
+    );
+    assert!(kept.lock().unwrap().take().unwrap().claim().is_none());
+}
+
+#[test]
 fn a_full_queue_that_drains_before_the_deadline_still_takes_the_request() {
     let (sender, mut receiver) = mpsc::channel::<Message>(1);
     sender
