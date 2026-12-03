@@ -20,12 +20,14 @@ use std::sync::Arc;
 pub(super) const PICTURE: f32 = 38.;
 /// The level diagram's size.
 pub(super) const LADDER: Size = Size::new(58., 104.);
-/// Rows the states list shows before it scrolls.
-const LIST_ROWS: usize = 8;
-const ROW_HEIGHT: f32 = 19.;
-/// The list's columns: state, nm, eV and f; the main pair takes the rest.
-pub(super) const LIST_COLUMNS: [f32; 4] = [26., 28., 30., 36.];
+/// An open shell's α or β level diagram.
+const SPIN_LADDER_WIDTH: f32 = 46.;
+/// The list's height before it scrolls: about eight single-line rows.
+const LIST_HEIGHT: f32 = 152.;
 const LIST_SPACING: f32 = 3.;
+const LIST_SIZE: f32 = 11.;
+const HEADER_SIZE: f32 = 10.;
+const HEADER: [&str; 5] = ["State", "nm", "eV", "f", "Main pair"];
 /// A state is weak below this fraction of the strongest oscillator strength.
 const WEAK: f64 = 0.01;
 /// Below this weight for the strongest orbital pair, NTOs come first.
@@ -45,6 +47,28 @@ pub(crate) struct Row {
     pub f: String,
     pub pair: String,
     pub weak: bool,
+}
+
+/// The widths of the list's state, nm, eV and f columns: their widest text
+/// as this platform's font draws it, so no value runs into the next.
+pub(super) fn widths(rows: &[Row]) -> [f32; 4] {
+    let width = crate::app::workspace::text_width;
+    let mut widths = [0_f32; 4];
+    for (k, column) in widths.iter_mut().enumerate() {
+        let header = HEADER.get(k).map_or(0., |h| width(h, HEADER_SIZE));
+        *column = rows
+            .iter()
+            .map(|row| {
+                let value = [&row.name, &row.nm, &row.ev, &row.f]
+                    .get(k)
+                    .map_or("", |v| v.as_str());
+                width(value, LIST_SIZE)
+            })
+            .fold(header, f32::max)
+            .ceil()
+            + 1.;
+    }
+    widths
 }
 
 /// Every state, in the result's order, with its main pair.
@@ -84,8 +108,10 @@ pub(super) fn nto_first(state: &ExcitedState) -> bool {
     !ntos(state).is_empty() && pairs(state).first().is_none_or(|(_, w)| *w < NTO_FIRST)
 }
 
-/// "H−1" for "HOMO−1", "L+2" for "LUMO+2": the level diagram's labels.
+/// "H−1" for "HOMO−1", "L+2" for "β LUMO+2": the level diagram's labels,
+/// whose α or β column is named above them.
 pub(super) fn short(name: &str) -> String {
+    let name = name.trim_start_matches("α ").trim_start_matches("β ");
     name.replace("HOMO", "H")
         .replace("LUMO", "L")
         .replace("MO ", "")
@@ -95,19 +121,26 @@ pub(super) fn short(name: &str) -> String {
 /// levels they use with the HOMO and LUMO, and an arrow per pair.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ladder {
+    /// "α" or "β" for an open shell's column, else empty.
+    pub label: String,
     /// Energy (eV), short name, occupied, used by a pair.
     pub levels: Vec<(f64, String, bool, bool)>,
     /// From and to level positions in `levels`, and the pair's weight.
     pub arrows: Vec<(usize, usize, f64)>,
 }
 
-pub(super) fn ladder(state: &ExcitedState, columns: &[orbital_levels::Column]) -> Option<Ladder> {
+/// One ladder per spin column the state's main pairs use: α then β.
+pub(super) fn ladders(state: &ExcitedState, columns: &[orbital_levels::Column]) -> Vec<Ladder> {
+    (0..columns.len())
+        .filter_map(|at| ladder(state, columns, at))
+        .collect()
+}
+
+fn ladder(state: &ExcitedState, columns: &[orbital_levels::Column], at: usize) -> Option<Ladder> {
     let pairs = pairs(state);
     let spin = |o: reshiki::qcdata::OrbitalRef| {
         usize::from(columns.len() > 1 && o.spin == Some(Spin::Beta))
     };
-    let (first, _) = pairs.first()?;
-    let at = spin(first.from);
     let column = columns.get(at)?;
     let fits = |row: u32| (row as usize) < column.energies_ev.len();
     let used: Vec<_> = pairs
@@ -144,7 +177,11 @@ pub(super) fn ladder(state: &ExcitedState, columns: &[orbital_levels::Column]) -
         .iter()
         .map(|&(from, to, weight)| (position(from), position(to), weight))
         .collect();
-    Some(Ladder { levels, arrows })
+    Some(Ladder {
+        label: column.label.clone(),
+        levels,
+        arrows,
+    })
 }
 
 impl canvas::Program<Message> for Ladder {
@@ -168,12 +205,24 @@ impl canvas::Program<Message> for Ladder {
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), l| {
                 (lo.min(l.0), hi.max(l.0))
             });
-        let (top, height) = (6., bounds.height - 12.);
+        let top = if self.label.is_empty() { 6. } else { 16. };
+        let height = bounds.height - top - 6.;
+        if !self.label.is_empty() {
+            frame.fill_text(canvas::Text {
+                content: self.label.clone(),
+                position: Point::new(4., 6.),
+                color: muted,
+                size: 10.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
         let y = |e: f64| {
             let t = if hi > lo { (hi - e) / (hi - lo) } else { 0.5 };
             top + height * t as f32
         };
-        let (left, right) = (4., 32.);
+        // Room on the right for labels such as "L+3".
+        let (left, right) = (4., bounds.width - 24.);
         let mut last_label = f32::INFINITY;
         // From the top, so close levels keep the higher one's label.
         for (energy, name, occupied, used) in self.levels.iter().rev() {
@@ -337,7 +386,7 @@ impl App {
     pub(super) fn xtb_uv_panel<'a>(
         &'a self,
         result: &'a Arc<CalcResult>,
-        rows: &[Row],
+        (rows, widths): (&[Row], [f32; 4]),
         selected: Option<usize>,
         hint: String,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
@@ -345,7 +394,7 @@ impl App {
             Some((index, state)) => self.xtb_uv_state(result, index, state, hint),
             None => line("Click a stick or a state to see its orbitals.", Tone::Muted),
         };
-        (chosen, list(rows, selected))
+        (chosen, list(rows, widths, selected))
     }
 
     fn xtb_uv_state<'a>(
@@ -394,23 +443,29 @@ impl App {
                 Tone::Muted,
             ));
         }
-        let orbitals: Element<'a, Message> = match ladder(state, &columns) {
-            Some(ladder) => row![
-                {
-                    // Room for each level, up to the full height.
-                    let height = (16. * ladder.levels.len() as f32 + 12.).clamp(48., LADDER.height);
-                    canvas(ladder).width(LADDER.width).height(height)
-                },
-                orbitals.width(Length::Fill)
-            ]
-            .spacing(6)
-            .align_y(Alignment::Start)
-            .into(),
-            None => orbitals.into(),
+        let ladders = ladders(state, &columns);
+        let orbitals: Element<'a, Message> = if ladders.is_empty() {
+            orbitals.into()
+        } else {
+            // α and β side by side, each a little narrower.
+            let width = if ladders.len() == 1 {
+                LADDER.width
+            } else {
+                SPIN_LADDER_WIDTH
+            };
+            let mut row = row![].spacing(4).align_y(Alignment::Start);
+            for ladder in ladders {
+                // Room for each level, up to the full height.
+                let extra = if ladder.label.is_empty() { 0. } else { 10. };
+                let height =
+                    (16. * ladder.levels.len() as f32 + 12. + extra).clamp(48., LADDER.height);
+                row = row.push(canvas(ladder).width(width).height(height));
+            }
+            row.push(orbitals.width(Length::Fill)).spacing(6).into()
         };
         let ntos = ntos(state);
         let mut nto_rows = Column::new().spacing(5);
-        for (k, (pair, nto)) in ntos.iter().enumerate() {
+        for (k, (pair, nto, share)) in ntos.iter().enumerate() {
             let label = if ntos.len() == 1 {
                 "Hole → electron".to_owned()
             } else {
@@ -419,8 +474,8 @@ impl App {
             nto_rows = nto_rows.push(pair_row(
                 picture(End::Nto(*pair, false), format!("{label} hole")),
                 picture(End::Nto(*pair, true), format!("{label} electron")),
-                format!("{label} · {:.0}%", nto.weight * 100.),
-                nto.weight,
+                format!("{label} · {:.0}%", share * 100.),
+                *share,
                 if nto.coefficients.is_empty() {
                     Pictures::None
                 } else {
@@ -478,7 +533,9 @@ impl App {
             .program
             .to_ascii_lowercase()
             .contains("orca");
-        if orca && state.ntos.is_empty() {
+        if orca && state.has_nto && state.ntos.is_empty() {
+            notes.push("No NTO pair above the print threshold.".into());
+        } else if orca && state.ntos.is_empty() {
             notes.push(
                 "No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft.".into(),
             );
@@ -486,7 +543,7 @@ impl App {
             && mode != Pictures::None
             && super::ntos(state)
                 .iter()
-                .any(|(_, n)| n.coefficients.is_empty())
+                .any(|(_, n, _)| n.coefficients.is_empty())
         {
             notes.push(format!(
                 "For NTO pictures, convert .s{0}.nto to .s{0}.molden with orca_2mkl and open again.",
@@ -572,13 +629,11 @@ fn pair_row<'a>(
 
 /// Every state, the chosen one highlighted; weak ones muted. A click
 /// chooses the state, as a click on its stick does.
-fn list<'a>(rows: &[Row], selected: Option<usize>) -> Element<'a, Message> {
+fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<'a, Message> {
     let cells = |values: [&str; 5], muted: bool, size: f32| {
         let mut cells = row![].spacing(LIST_SPACING).align_y(Alignment::Center);
         for (k, value) in values.into_iter().enumerate() {
-            let width = LIST_COLUMNS
-                .get(k)
-                .map_or(Length::Fill, |&w| Length::Fixed(w));
+            let width = widths.get(k).map_or(Length::Fill, |&w| Length::Fixed(w));
             let cell = text(value.to_owned()).size(size).width(width);
             cells = cells.push(if muted { cell.style(muted_text) } else { cell });
         }
@@ -598,7 +653,7 @@ fn list<'a>(rows: &[Row], selected: Option<usize>) -> Element<'a, Message> {
                 cells(
                     [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
                     row.weak && !chosen,
-                    11.,
+                    LIST_SIZE,
                 ),
             )
             .padding([2, 4])
@@ -608,20 +663,20 @@ fn list<'a>(rows: &[Row], selected: Option<usize>) -> Element<'a, Message> {
             .on_press(send(Action::Select(row.state))),
         );
     }
-    let height = ROW_HEIGHT * rows.len().min(LIST_ROWS) as f32;
+    // As tall as its rows, which may wrap, up to the scrolling height.
     column![
-        container(cells(["State", "nm", "eV", "f", "Main pair"], true, 10.)).padding([0, 4]),
-        scrollable(list)
-            .id(LIST_ID)
-            .height(Length::Fixed(height.max(ROW_HEIGHT))),
+        container(cells(HEADER, true, HEADER_SIZE)).padding([0, 4]),
+        container(scrollable(list).id(LIST_ID)).max_height(LIST_HEIGHT),
     ]
     .spacing(2)
     .into()
 }
 
-/// The scroll position that brings the `state`th of `count` states into view.
+/// The scroll position that brings the `state`th of `count` states into
+/// view: the row's own place in the list, so it is on screen however tall
+/// the rows above it wrap.
 pub(super) fn reveal(state: usize, count: usize) -> f32 {
-    if count <= LIST_ROWS {
+    if count <= 1 {
         0.
     } else {
         state as f32 / (count - 1) as f32

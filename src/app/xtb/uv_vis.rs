@@ -157,8 +157,10 @@ pub(crate) struct Chart {
     /// The excited state of each of `figure.bands`.
     pub states: Vec<usize>,
     pub summaries: Vec<String>,
-    /// Every state for the list, worked out with the chart.
+    /// Every state for the list, worked out with the chart, and the widths
+    /// of its fixed columns.
     pub rows: Vec<transitions::Row>,
+    pub widths: [f32; 4],
     /// Why the typed range is not used, if it is not.
     pub range_error: Option<&'static str>,
     /// Bands of at least 1% of the strongest that the range leaves out.
@@ -223,8 +225,10 @@ impl State {
             .iter()
             .map(|&i| summary(&result.excited_states, i, columns))
             .collect();
+        let rows = transitions::rows(&result.excited_states, columns);
         let chart = Arc::new(Chart {
-            rows: transitions::rows(&result.excited_states, columns),
+            widths: transitions::widths(&rows),
+            rows,
             plot: Plot::new(&figure),
             off_plot: off_plot(&figure).count(),
             figure,
@@ -399,16 +403,17 @@ pub(crate) fn pairs(state: &ExcitedState) -> Vec<(&ExcitationConfiguration, f64)
     pairs
 }
 
-/// The state's NTO pairs of at least [`PAIR_THRESHOLD`], by position,
-/// strongest first.
-pub(crate) fn ntos(state: &ExcitedState) -> Vec<(usize, &reshiki::qcdata::NtoPair)> {
+/// The state's NTO pairs with at least [`reshiki::qcdata::NTO_SHOWN_SHARE`]
+/// of its printed NTO weight: position, pair and share, strongest first.
+pub(crate) fn ntos(state: &ExcitedState) -> Vec<(usize, &reshiki::qcdata::NtoPair, f64)> {
     let mut ntos: Vec<_> = state
         .ntos
         .iter()
         .enumerate()
-        .filter(|(_, nto)| nto.weight >= PAIR_THRESHOLD)
+        .map(|(i, nto)| (i, nto, state.nto_share(nto)))
+        .filter(|(.., share)| *share >= reshiki::qcdata::NTO_SHOWN_SHARE)
         .collect();
-    ntos.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight));
+    ntos.sort_by(|a, b| b.2.total_cmp(&a.2));
     ntos.truncate(MAX_NTOS);
     ntos
 }
@@ -938,11 +943,11 @@ impl App {
             self.tab.xtb.uv_vis.pictures.shown = None;
             return Task::none();
         }
-        let Some(key) = pictures.key(&result, state, end).map(str::to_owned) else {
+        if pictures.key(&result, state, end).is_none() {
             return Task::none();
-        };
+        }
         match (self.xtb_uv_model(), end) {
-            (Ok(_), _) => self.tab.xtb.uv_vis.pictures.shown = Some(key),
+            (Ok(_), _) => self.tab.xtb.uv_vis.pictures.shown = Some(end),
             (Err(_), End::Mo(spin, row)) => {
                 return self.xtb_uv_show_orbital(OrbitalRef {
                     index: row,

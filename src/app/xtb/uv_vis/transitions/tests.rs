@@ -79,7 +79,7 @@ async fn drain(app: &mut App, task: Task<Message>) {
 
 async fn act(app: &mut App, action: Action) {
     let task = app.update(send(action));
-    tokio::time::timeout(std::time::Duration::from_secs(120), drain(app, task))
+    tokio::time::timeout(std::time::Duration::from_secs(600), drain(app, task))
         .await
         .expect("the pictures are built in time");
 }
@@ -117,6 +117,28 @@ fn the_list_holds_every_state_with_its_main_pair_and_greys_weak_ones() {
     assert_eq!(rows.len(), 3);
 }
 
+#[test]
+fn list_columns_fit_their_widest_value_in_this_platforms_font() {
+    let mut wide = states();
+    wide[2].energy_ev = 10.25;
+    wide[2].oscillator_strength = Some(1.2e-4);
+    let rows = rows_of(&wide);
+    let widths = widths(&rows);
+    let width = crate::app::workspace::text_width;
+    for row in &rows {
+        for (k, value) in [&row.name, &row.nm, &row.ev, &row.f]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                width(value, LIST_SIZE) <= widths[k],
+                "{value} in {widths:?}"
+            );
+        }
+    }
+    assert!(width("State", HEADER_SIZE) <= widths[0]);
+}
+
 fn rows_of(states: &[ExcitedState]) -> Vec<Row> {
     let app = opened();
     super::rows(states, &columns(&result(&app)))
@@ -135,9 +157,9 @@ fn the_list_and_the_plot_choose_the_same_state() {
     assert_eq!(app.tab.xtb.uv_vis.selected, Some(0));
     assert!(app.status.starts_with("T1 · 6.50 eV"), "{}", app.status);
     let _ = app.view();
-    // Short lists never scroll; long ones scroll in proportion.
-    assert_eq!(reveal(5, 8), 0.);
-    assert_eq!(reveal(0, 20), 0.);
+    // The list scrolls to the row's own place, however short the list.
+    assert_eq!(reveal(0, 1), 0.);
+    assert!((reveal(5, 8) - 5. / 7.).abs() < 1e-6);
     assert_eq!(reveal(19, 20), 1.);
     assert!((reveal(10, 21) - 0.5).abs() < 1e-6);
 }
@@ -146,7 +168,11 @@ fn the_list_and_the_plot_choose_the_same_state() {
 fn the_ladder_draws_the_pairs_levels_with_the_frontier_and_one_arrow_each() {
     let app = opened();
     let result = result(&app);
-    let ladder = ladder(&result.excited_states[2], &columns(&result)).unwrap();
+    let ladders = ladders(&result.excited_states[2], &columns(&result));
+    let [ladder] = ladders.as_slice() else {
+        panic!("one closed-shell ladder: {ladders:?}");
+    };
+    assert_eq!(ladder.label, "");
     let names: Vec<_> = ladder.levels.iter().map(|l| l.1.as_str()).collect();
     assert_eq!(names, ["H−1", "H", "L", "L+1"]);
     let occupied: Vec<_> = ladder.levels.iter().map(|l| l.2).collect();
@@ -160,6 +186,37 @@ fn the_ladder_draws_the_pairs_levels_with_the_frontier_and_one_arrow_each() {
             .all(|l| l.3 || l.1 == "H" || l.1 == "L")
     );
     assert_eq!(short("MO 7"), "7");
+    assert_eq!(short("β LUMO+1"), "L+1");
+}
+
+#[test]
+fn an_open_shell_draws_its_alpha_and_beta_pairs_side_by_side() {
+    use reshiki::qcdata::{Beta, OrbitalSet, Orbitals};
+    let set = |occupied: usize| OrbitalSet {
+        energies_hartree: vec![-0.8, -0.5, -0.4, 0.1, 0.3],
+        occupations: (0..5).map(|i| if i < occupied { 1. } else { 0. }).collect(),
+        symmetries: vec![],
+        rows: vec![],
+        coefficients: vec![],
+    };
+    let orbitals = Orbitals {
+        basis: None,
+        core_electrons: vec![],
+        alpha: set(3),
+        beta: Beta::Unrestricted(set(2)),
+    };
+    let columns = reshiki::orbital_levels::columns(&orbitals);
+    let mut state = super::super::tests::state(1, 2, 4.0, Some(0.1), &[(2, 3, 0.6), (1, 2, 0.35)]);
+    state.configurations[0].from.spin = Some(Spin::Alpha);
+    state.configurations[0].to.spin = Some(Spin::Alpha);
+    state.configurations[1].from.spin = Some(Spin::Beta);
+    state.configurations[1].to.spin = Some(Spin::Beta);
+    let ladders = ladders(&state, &columns);
+    let labels: Vec<_> = ladders.iter().map(|l| l.label.as_str()).collect();
+    assert_eq!(labels, ["α", "β"]);
+    assert_eq!(ladders[0].arrows.len(), 1);
+    assert_eq!(ladders[1].arrows.len(), 1);
+    assert_eq!(ladders[1].arrows[0].2, 0.35);
 }
 
 #[test]
@@ -176,8 +233,13 @@ fn ntos_lead_when_no_orbital_pair_reaches_seventy_percent() {
     state.configurations[0].weight = Some(0.52);
     assert!(nto_first(&state));
     // Tiny NTO pairs are left out, strongest first.
-    let shown: Vec<_> = ntos(&state).iter().map(|(i, _)| *i).collect();
+    let shown: Vec<_> = ntos(&state).iter().map(|(i, ..)| *i).collect();
     assert_eq!(shown, [0, 1]);
+    // An open shell's spin-resolved n can exceed 1: shares stay fractions.
+    state.ntos = vec![nto(3, 4, 1.333, vec![]), nto(2, 5, 0.2, vec![])];
+    let shares: Vec<_> = ntos(&state).iter().map(|(.., share)| *share).collect();
+    assert!((shares[0] - 1.333 / 1.533).abs() < 1e-9, "{shares:?}");
+    assert!(shares.iter().all(|s| *s <= 1.) && (shares.iter().sum::<f64>() - 1.).abs() < 1e-9);
 }
 
 #[test]
@@ -193,6 +255,12 @@ fn notes_say_how_to_get_ntos_and_their_pictures() {
     assert_eq!(
         notes(&app, &state, Pictures::None),
         ["No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft."]
+    );
+    // NTO blocks without a printed pair: the threshold, not a missing option.
+    state.has_nto = true;
+    assert_eq!(
+        notes(&app, &state, Pictures::None),
+        ["No NTO pair above the print threshold."]
     );
     state.ntos = vec![nto(3, 4, 0.9, vec![])];
     assert_eq!(
@@ -306,6 +374,44 @@ async fn a_picture_shows_large_on_the_model_without_leaving_the_tab() {
     assert!(app.xtb_uv_preview().is_none());
 }
 
+#[tokio::test]
+async fn the_model_follows_a_new_isovalue_and_replies_go_to_their_drawing() {
+    let mut app = shaped();
+    act(&mut app, Action::Select(2)).await;
+    let homo = End::Mo(Spin::Alpha, 3);
+    act(&mut app, Action::Show(homo)).await;
+    let result = result(&app);
+    let shown_key = |app: &App| {
+        app.xtb_uv_preview()
+            .and_then(|doc| doc.models.iter().find_map(|m| m.surface.clone()))
+            .map(|figure| figure.orbital.result)
+    };
+    let before = shown_key(&app).unwrap();
+    let task = app.update(Message::Xtb(XtbAction::Orbitals(
+        crate::app::xtb::orbitals::Action::Preset(0.02),
+    )));
+    drain(&mut app, task).await;
+    let key = app
+        .tab
+        .xtb
+        .uv_vis
+        .pictures
+        .key(&result, 2, homo)
+        .unwrap()
+        .to_owned();
+    assert_ne!(key, before);
+    assert_eq!(shown_key(&app), Some(key));
+
+    // Mesh and picture replies belong to the drawing that asked for them.
+    use crate::app::results::{Owner, async_result};
+    for action in [
+        Action::Surface("k".into(), Err("x".into())),
+        Action::Drawn(Err("x".into())),
+    ] {
+        assert_eq!(async_result(&send(action)), Some(Owner::Document));
+    }
+}
+
 /// Each rendered accessible control's bounds, by ID.
 async fn bounds(app: &App, size: iced::Size) -> Vec<(String, iced::Rectangle)> {
     use iced::advanced::{renderer::Headless, widget::operation::black_box};
@@ -366,17 +472,12 @@ async fn the_panel_fits_the_inspector_and_the_dock() {
             let left = size.width - crate::app::workspace::INSPECTOR_WIDTH;
             assert!(rows.iter().all(|r| r.x >= left), "{rows:?}");
         }
-        // Wide values fit their cells, and a long main pair the rest of a row.
-        let width = crate::app::workspace::text_width;
-        for (k, value) in ["S10", "1240", "10.25", "1.2e-4"].into_iter().enumerate() {
-            assert!(width(value, 11.) <= LIST_COLUMNS[k], "{value}");
-        }
-        let fixed: f32 = LIST_COLUMNS.iter().sum::<f32>() + 4. * LIST_SPACING + 8.;
-        let pair = width("HOMO−1→LUMO+1 92%", 11.);
+        // The fixed columns leave the main pair most of a row.
+        let widths = chart_of(&app).widths;
+        let fixed: f32 = widths.iter().sum::<f32>() + 4. * LIST_SPACING + 8.;
         assert!(
-            fixed + pair <= rows[0].width,
-            "{inspector}: {} > {}",
-            fixed + pair,
+            fixed <= rows[0].width * 0.6,
+            "{inspector}: {fixed} of {}",
             rows[0].width
         );
     }

@@ -840,8 +840,28 @@ impl CalcResult {
                 ts.validate(self, frame)?;
             }
         }
+        let n_ao = self
+            .orbitals
+            .as_ref()
+            .and_then(|o| o.basis.as_ref())
+            .map(|basis| {
+                basis
+                    .shells
+                    .iter()
+                    .map(|shell| shell.n_functions())
+                    .sum::<usize>()
+            });
         for state in &self.excited_states {
             state.validate()?;
+            // NTO coefficients are a hole and an electron row in the result's basis.
+            if state.ntos.iter().any(|nto| {
+                !nto.coefficients.is_empty() && Some(nto.coefficients.len()) != n_ao.map(|n| 2 * n)
+            }) {
+                return Err(Error::Invalid(format!(
+                    "Excited state {} has NTO coefficients outside the result's basis",
+                    state.index
+                )));
+            }
         }
         let n_atoms = frame.numbers.len();
         let axes = n_atoms * 3;
@@ -1101,7 +1121,18 @@ impl CalcResult {
                 .cloned()
                 .collect(),
             orbitals,
-            excited_states: self.excited_states.clone(),
+            // NTO shapes are full-result data: a light save keeps the pairs.
+            excited_states: self
+                .excited_states
+                .iter()
+                .map(|state| {
+                    let mut state = state.clone();
+                    for nto in &mut state.ntos {
+                        nto.coefficients = Vec::new();
+                    }
+                    state
+                })
+                .collect(),
             vibrations: self.vibrations.as_ref().map(|v| Vibrations {
                 frequencies_cm1: v.frequencies_cm1.clone(),
                 ir_intensities_km_mol: v.ir_intensities_km_mol.clone(),
@@ -1340,6 +1371,29 @@ mod tests {
 
         result.excited_states[0].oscillator_strength = Some(f64::NAN);
         assert!(result.validate(&frame).is_err());
+    }
+
+    #[test]
+    fn light_saves_keep_nto_pairs_without_their_shapes() {
+        let (frame, mut result) = result();
+        let mut state: crate::ExcitedState = serde_json::from_value(serde_json::json!({
+            "index": 1, "multiplicity": 1, "energy_ev": 4.0,
+            "ntos": [{"hole": {"index": 4}, "electron": {"index": 5}, "weight": 0.9}]
+        }))
+        .unwrap();
+        state.ntos[0].coefficients = vec![0.5, 0.25];
+        result.excited_states.push(state);
+        // Coefficients belong to the result's basis, which this result lacks.
+        assert!(result.validate(&frame).is_err());
+        let light = result.light(&[]);
+        let nto = &light.excited_states[0].ntos[0];
+        assert!(nto.coefficients.is_empty());
+        assert_eq!(
+            (nto.hole.index, nto.electron.index, nto.weight),
+            (4, 5, 0.9)
+        );
+        light.validate(&frame).unwrap();
+        assert!(result.heap_bytes() > light.heap_bytes());
     }
 
     fn result() -> (Frame, CalcResult) {

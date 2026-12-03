@@ -80,8 +80,9 @@ pub(crate) struct Pictures {
     building: Option<String>,
     picturing: bool,
     failed: Vec<String>,
-    /// The orbital shown large on the model, by mesh key.
-    pub(super) shown: Option<String>,
+    /// The end shown large on the model. Its mesh key comes from the
+    /// current pictures, so a new isovalue or result shows the new mesh.
+    pub(super) shown: Option<End>,
     preview: Option<(Stamp, Box<Document>)>,
 }
 
@@ -115,7 +116,7 @@ impl Pictures {
     }
 
     pub(super) fn is_shown(&self, result: &Arc<CalcResult>, state: usize, end: End) -> bool {
-        self.shown.is_some() && self.shown.as_deref() == self.key(result, state, end)
+        self.shown == Some(end) && self.key(result, state, end).is_some()
     }
 
     #[cfg(test)]
@@ -173,7 +174,7 @@ pub(super) fn ends(state: &ExcitedState) -> Vec<End> {
             ));
         }
     }
-    for (pair, _) in super::ntos(state) {
+    for (pair, ..) in super::ntos(state) {
         ends.extend([End::Nto(pair, false), End::Nto(pair, true)]);
     }
     let mut seen = Vec::new();
@@ -272,12 +273,12 @@ impl App {
     /// next missing mesh and draw the pictures whose meshes exist.
     pub(in crate::app) fn xtb_uv_sync(&mut self) -> Task<Message> {
         let visible = self.xtb_uv_visible();
-        self.xtb_uv_preview_sync(visible);
         // The browser draws no orbital surfaces.
-        if !visible || cfg!(target_arch = "wasm32") {
-            return Task::none();
-        }
-        let Some(wanted) = self.xtb_uv_wanted() else {
+        let wanted = (visible && !cfg!(target_arch = "wasm32"))
+            .then(|| self.xtb_uv_wanted())
+            .flatten();
+        self.xtb_uv_preview_sync(visible);
+        let Some(wanted) = wanted else {
             return Task::none();
         };
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -423,15 +424,13 @@ impl App {
     fn xtb_uv_preview_sync(&mut self, visible: bool) {
         let (iso, look) = self.tab.xtb.orbitals.appearance();
         let stamp = (|| {
-            let key = self
-                .tab
-                .xtb
-                .uv_vis
-                .pictures
-                .shown
-                .clone()
-                .filter(|_| visible)?;
+            let settings = &self.tab.xtb.uv_vis;
+            let end = settings.pictures.shown.filter(|_| visible)?;
             let (index, stored) = self.xtb_shown_entry()?;
+            let key = settings
+                .pictures
+                .key(&stored.result, settings.selected?, end)?
+                .to_owned();
             Some(Stamp {
                 revision: (self.tab.file_epoch, self.tab.revision),
                 result: (index, Arc::as_ptr(&stored.result) as usize),

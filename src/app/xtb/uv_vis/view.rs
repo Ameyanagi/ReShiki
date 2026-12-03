@@ -41,7 +41,7 @@ impl App {
         let controls = self.xtb_uv_controls(&chart);
         let (chosen, list) = self.xtb_uv_panel(
             result,
-            &chart.rows,
+            (&chart.rows, chart.widths),
             selected,
             self.xtb_uv_shape_hint(result),
         );

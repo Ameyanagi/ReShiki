@@ -113,7 +113,23 @@ pub struct ExcitationConfiguration {
     pub weight: Option<f64>,
 }
 
+/// NTO pairs with at least this share of their state are shown, and only
+/// they keep their coefficients.
+pub const NTO_SHOWN_SHARE: f64 = 0.05;
+
 impl ExcitedState {
+    /// `pair`'s share of the state's printed NTO weights. ORCA's `n` sums to
+    /// about 1 for a closed shell, but spin-resolved pairs of an open shell
+    /// can each exceed 1.
+    pub fn nto_share(&self, pair: &NtoPair) -> f64 {
+        let total: f64 = self.ntos.iter().map(|p| p.weight).sum();
+        if total > 0.0 {
+            pair.weight / total
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.index == 0
             || self.multiplicity == Some(0)

@@ -144,7 +144,7 @@ pub(super) fn pair_ntos(file: &mut super::QcFile, path: &std::path::Path) {
         }
         for extension in ["molden.input", "molden"] {
             let candidate = path.with_extension(format!("s{}.{extension}", state.index));
-            match nto_rows(&candidate, &frame, basis, &state.ntos) {
+            match nto_rows(&candidate, &frame, basis, state) {
                 Ok(Some(rows)) => {
                     for (nto, coefficients) in state.ntos.iter_mut().zip(rows) {
                         nto.coefficients = coefficients;
@@ -158,19 +158,25 @@ pub(super) fn pair_ntos(file: &mut super::QcFile, path: &std::path::Path) {
     }
 }
 
-/// Each pair's hole and electron coefficients from an NTO Molden file at
-/// the output's geometry and in its basis. ORCA numbers NTOs in file order.
+/// The hole and electron coefficients of each pair the panel shows (empty
+/// for the rest) from an NTO Molden file at the output's geometry and in
+/// its basis. ORCA numbers NTOs in file order, and a hole's occupation is
+/// its pair's printed `n`: the file must hold this state's NTOs, not another
+/// state's, and every spin channel the pairs use.
 fn nto_rows(
     path: &std::path::Path,
     frame: &Frame,
     basis: &reshiki_qcdata::BasisSet,
-    ntos: &[reshiki_qcdata::NtoPair],
+    state: &ExcitedState,
 ) -> Result<Option<Vec<Vec<f64>>>, Error> {
+    // Printed with six decimals in the file, eight in the output.
+    const OCCUPATION_TOLERANCE: f64 = 1e-5;
     let Some(bytes) = read_companion(path)? else {
         return Ok(None);
     };
+    let (occupations, text) = nto_occupations(&String::from_utf8_lossy(&bytes));
     let mut order = OrbitalOrder::default();
-    let file = super::read_with_order(&path.to_string_lossy(), &bytes, &mut order)?;
+    let file = super::read_with_order(&path.to_string_lossy(), text.as_bytes(), &mut order)?;
     let Some(job) = file.jobs.into_iter().next() else {
         return Ok(None);
     };
@@ -187,6 +193,29 @@ fn nto_rows(
         .and_then(|r| r.orbitals)
         .filter(|o| o.basis.as_ref() == Some(basis))
         .ok_or_else(|| Error::Invalid("Its basis differs from the output's orbitals".into()))?;
+    let beta = |o: OrbitalRef| o.spin == Some(Spin::Beta);
+    if state.ntos.iter().any(|n| beta(n.hole) || beta(n.electron))
+        && !matches!(orbitals.beta, Beta::Unrestricted(_))
+    {
+        return Err(Error::Invalid(
+            "It has no beta NTOs for the output's beta pairs".into(),
+        ));
+    }
+    if !state.ntos.iter().all(|nto| {
+        let channel = if beta(nto.hole) {
+            &occupations.1
+        } else {
+            &occupations.0
+        };
+        channel
+            .get(nto.hole.index as usize)
+            .is_some_and(|n| (n - nto.weight).abs() <= OCCUPATION_TOLERANCE)
+    }) {
+        return Err(Error::Invalid(format!(
+            "Its NTO weights differ from state {}'s in the output",
+            state.index
+        )));
+    }
     let n = basis
         .shells
         .iter()
@@ -201,14 +230,44 @@ fn nto_rows(
         let at = set.rows.binary_search(&row).ok()?;
         set.coefficients.get(at * n..(at + 1) * n)
     };
-    ntos.iter()
+    state
+        .ntos
+        .iter()
         .map(|nto| {
-            let (hole, electron) = (row(nto.hole)?, row(nto.electron)?);
-            Some([hole, electron].concat())
+            if state.nto_share(nto) < reshiki_qcdata::NTO_SHOWN_SHARE {
+                return Some(Vec::new());
+            }
+            Some([row(nto.hole)?, row(nto.electron)?].concat())
         })
         .collect::<Option<Vec<_>>>()
         .map(Some)
         .ok_or_else(|| Error::Invalid("It lacks an NTO the output names".into()))
+}
+
+/// The `Occup=` values of a Molden file in file order, alpha then beta, and
+/// its text with them zeroed. NTO occupations are the pairs' weights, which
+/// can exceed the one electron per spin the Molden reader allows an MO.
+fn nto_occupations(text: &str) -> ((Vec<f64>, Vec<f64>), String) {
+    let mut occupations = (Vec::new(), Vec::new());
+    let mut beta = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(spin) = trimmed.strip_prefix("Spin=") {
+            beta = spin.trim().eq_ignore_ascii_case("beta");
+        } else if let Some(value) = trimmed.strip_prefix("Occup=") {
+            let channel = if beta {
+                &mut occupations.1
+            } else {
+                &mut occupations.0
+            };
+            channel.push(finite(value.trim()).unwrap_or(f64::NAN));
+            lines.push(" Occup= 0.0");
+            continue;
+        }
+        lines.push(line);
+    }
+    (occupations, lines.join("\n"))
 }
 
 fn warn_companion(warnings: &mut Vec<String>, path: &std::path::Path, error: &Error) {

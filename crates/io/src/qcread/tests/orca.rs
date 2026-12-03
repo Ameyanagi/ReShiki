@@ -1632,32 +1632,53 @@ STATE  1: E= 0.340 au 9.266 eV  74738.4 cm**-1 <S**2> = 0.000000 Mult 1
     assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
 }
 
-/// The formaldehyde Molden with every orbital at zero energy and NTO-like
-/// occupations, as `orca_2mkl` writes a state's `.nto` file.
-fn nto_molden(molden: &[u8]) -> Vec<u8> {
+/// The formaldehyde Molden with every orbital at zero energy and these
+/// occupations by file index, as `orca_2mkl` writes a state's `.nto` file.
+/// With `beta` occupations, every orbital follows again as a beta orbital.
+fn nto_molden(molden: &[u8], alpha: &[(usize, f64)], beta: Option<&[(usize, f64)]>) -> Vec<u8> {
     let text = String::from_utf8_lossy(molden);
-    let mut index = 0;
-    text.lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("Ene=") {
-                " Ene= 0.0".to_owned()
-            } else if trimmed.starts_with("Occup=") {
-                index += 1;
-                let n = match index - 1 {
-                    6 | 9 => 0.3,
-                    7 | 8 => 0.7,
-                    _ => 0.,
-                };
-                format!(" Occup= {n}")
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into_bytes()
+    let (head, mos) = text.split_at(text.find("[MO]").unwrap() + "[MO]".len());
+    let channel = |spin: &str, occupied: &[(usize, f64)]| {
+        let mut index = 0;
+        mos.lines()
+            .map(|line| {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("Ene=") {
+                    " Ene= 0.0".to_owned()
+                } else if trimmed.starts_with("Spin=") {
+                    format!(" Spin= {spin}")
+                } else if trimmed.starts_with("Occup=") {
+                    index += 1;
+                    let n = occupied
+                        .iter()
+                        .find(|(i, _)| *i == index - 1)
+                        .map_or(0., |(_, n)| *n);
+                    format!(" Occup= {n:.6}")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut text = format!("{head}{}", channel("Alpha", alpha));
+    if let Some(beta) = beta {
+        text.push('\n');
+        text.push_str(&channel("Beta", beta));
+    }
+    text.into_bytes()
 }
+
+/// [`NTO_BLOCK`]'s holes and electrons, with ORCA's slightly different
+/// electron occupations.
+const NTO_OCCUPATIONS: [(usize, f64); 6] = [
+    (7, 0.699878),
+    (8, 0.699035),
+    (6, 0.304442),
+    (9, 0.303512),
+    (5, 0.013582),
+    (10, 0.013592),
+];
 
 #[test]
 fn an_nto_molden_beside_the_output_gives_each_pair_its_shapes() {
@@ -1673,7 +1694,14 @@ fn an_nto_molden_beside_the_output_gives_each_pair_its_shapes() {
     let path = dir.path().join("formaldehyde.out");
     let molden = fixture("orca/orca611_h2co_tddft.molden");
     std::fs::write(path.with_extension("molden"), &molden).unwrap();
-    std::fs::write(path.with_extension("s1.molden"), nto_molden(&molden)).unwrap();
+    let write = |alpha: &[(usize, f64)], beta: Option<&[(usize, f64)]>| {
+        std::fs::write(
+            path.with_extension("s1.molden"),
+            nto_molden(&molden, alpha, beta),
+        )
+        .unwrap();
+    };
+    write(&NTO_OCCUPATIONS, None);
     let text = formaldehyde_output(&molden, Some(18), 0., &pair);
     let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
     assert!(file.warnings.is_empty(), "{:?}", file.warnings);
@@ -1696,21 +1724,60 @@ fn an_nto_molden_beside_the_output_gives_each_pair_its_shapes() {
     // eighth orbital, which here holds canonical MO 7's coefficients.
     assert_eq!(state.ntos[0].coefficients, [mo(7), mo(8)].concat());
     assert_eq!(state.ntos[1].coefficients, [mo(6), mo(9)].concat());
-    assert_eq!(state.ntos[2].coefficients, [mo(5), mo(10)].concat());
+    // A pair the panel does not show (1% of the state) keeps no coefficients.
+    assert!(state.ntos[2].coefficients.is_empty());
 
+    let refused = |file: &crate::qcread::QcFile, why: &str| {
+        let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+        assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
+        assert!(
+            file.warnings
+                .iter()
+                .any(|w| w == &format!("Orbital companion formaldehyde.s1.molden: {why}")),
+            "{:?}",
+            file.warnings
+        );
+    };
     // An NTO file at another geometry is refused, saying so.
-    let shifted = shift_first_atom(&String::from_utf8_lossy(&nto_molden(&molden)));
+    let shifted = shift_first_atom(&String::from_utf8_lossy(&nto_molden(
+        &molden,
+        &NTO_OCCUPATIONS,
+        None,
+    )));
     std::fs::write(path.with_extension("s1.molden"), shifted).unwrap();
     let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
-    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
-    assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
-    assert!(
-        file.warnings
-            .iter()
-            .any(|w| w.starts_with("Orbital companion formaldehyde.s1.molden: ")),
-        "{:?}",
-        file.warnings
+    refused(&file, "Its geometry differs from the output");
+
+    // Another state's file renamed to this state's: its weights differ.
+    write(
+        &[(7, 1.002073), (8, 1.001), (6, 0.001353), (9, 0.0013)],
+        None,
     );
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    refused(&file, "Its NTO weights differ from state 1's in the output");
+
+    // Beta pairs need the file's beta NTOs; an open shell's hole may hold
+    // more than one electron's weight.
+    let open = format!(
+        " 7a -> 8a : 0.9824\n{}",
+        NTO_BLOCK.replace(
+            "     7a ->   8a  : n=  0.69987791",
+            "     7b ->   8b  : n=  1.70251179"
+        )
+    );
+    let text = formaldehyde_output(&molden, Some(18), 0., &open);
+    write(&NTO_OCCUPATIONS, None);
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    refused(&file, "It has no beta NTOs for the output's beta pairs");
+    write(&[(6, 0.304442), (5, 0.013582)], Some(&[(7, 1.702512)]));
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.ntos[0].hole.spin, Some(reshiki_qcdata::Spin::Beta));
+    assert_eq!(state.ntos[0].coefficients, [mo(7), mo(8)].concat());
+    // Shown as a share of the state, never above 100%.
+    let total = 1.70251179 + 0.30444173 + 0.01358173;
+    assert!((state.nto_share(&state.ntos[0]) - 1.70251179 / total).abs() < 1e-9);
 }
 
 /// The Molden text with its first [Atoms] x coordinate moved by 0.1.

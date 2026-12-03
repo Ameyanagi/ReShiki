@@ -1433,16 +1433,19 @@ impl App {
                 ]),
                 text(job_note).size(11).style(muted_text),
                 (dialog.program == Program::Orca && dialog.job == Job::ExcitedStates).then(|| {
-                    let on = !dialog.template.excited_states.nto_states.is_empty();
-                    reshiki::accessibility::button(
-                        "qc-export-ntos",
-                        "NTOs for every state",
-                        text("NTOs for every state").size(12),
-                    )
-                    .padding([2, 6])
-                    .checked(on)
-                    .style(control(on))
-                    .on_press(send(Action::Ntos(!on)))
+                    let options = &dialog.template.excited_states;
+                    let on = !options.nto_states.is_empty();
+                    // With triplets, ORCA writes NTOs for the singlets only.
+                    let label = if options.triplets {
+                        "NTOs for singlet states"
+                    } else {
+                        "NTOs for every state"
+                    };
+                    reshiki::accessibility::button("qc-export-ntos", label, text(label).size(12))
+                        .padding([2, 6])
+                        .checked(on)
+                        .style(control(on))
+                        .on_press(send(Action::Ntos(!on)))
                 }),
             ]
             .spacing(4),
