@@ -158,6 +158,7 @@ pub enum Action {
     Save,
     Picked(u64, Option<PathBuf>),
     Progress,
+    CloseTimeout(u64),
     Finished(u64, Result<Option<Arc<PreparedExport>>, String>),
     Cancel,
 }
@@ -175,6 +176,7 @@ pub(super) struct Dialog {
     format: Format,
     mp4_available: Option<bool>,
     stage: Stage,
+    waiting_for_close: bool,
 }
 
 /// The worker owns only a temporary file. The window publishes it after receiving Finished.
@@ -183,10 +185,11 @@ pub struct PreparedExport {
     path: PathBuf,
     destination: PathBuf,
     directory: tempfile::TempDir,
+    work: Arc<Work>,
 }
 
 impl PreparedExport {
-    fn new(path: PathBuf) -> Result<Self, String> {
+    fn new(path: PathBuf, work: Arc<Work>) -> Result<Self, String> {
         let destination = reshiki::storage::save_destination(&path)?;
         let parent = destination
             .parent()
@@ -200,6 +203,7 @@ impl PreparedExport {
             path,
             destination,
             directory,
+            work,
         })
     }
     fn staged(&self) -> PathBuf {
@@ -213,9 +217,27 @@ impl PreparedExport {
         }
         Ok(Arc::new(self))
     }
-    fn publish(&self) -> Result<PathBuf, String> {
+    fn publish(&self) -> Result<Option<PathBuf>, String> {
+        // Cancellation and this rename are ordered by the window's event loop.
+        if self.work.state.load(Relaxed) == CANCELED {
+            return Ok(None);
+        }
         std::fs::rename(self.staged(), &self.destination).map_err(|e| e.to_string())?;
-        Ok(self.path.clone())
+        Ok(Some(self.path.clone()))
+    }
+}
+
+impl Drop for PreparedExport {
+    fn drop(&mut self) {
+        if self.work.state.load(Relaxed) == CANCELED {
+            // Even removing the staged file can block on an unresponsive volume.
+            // At shutdown, leave it in place if best-effort cleanup cannot run.
+            self.directory.disable_cleanup(true);
+            let path = self.directory.path().to_owned();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = std::fs::remove_dir_all(path);
+            });
+        }
     }
 }
 
@@ -240,8 +262,9 @@ impl Drop for Dialog {
 const RENDERING: u8 = 0;
 const CANCELED: u8 = 1;
 const SAVING: u8 = 2;
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Work {
     state: AtomicU8,
     completed: AtomicUsize,
@@ -257,6 +280,23 @@ impl Work {
     }
 }
 
+/// Native encoders and destination I/O can block indefinitely. Dropping the
+/// async receiver at exit must never join a hardware or filesystem call.
+async fn export_thread<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("reshiki-animation-export".into())
+        .spawn(move || {
+            let _ = send.send(run());
+        })
+        .map_err(|e| format!("Could not start the animation export worker. {e}"))?;
+    receive
+        .await
+        .map_err(|_| "The animation export worker stopped.".into())
+}
+
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
     match key {
         Key::Named(Named::Escape) if modifiers.is_empty() => {
@@ -268,17 +308,26 @@ pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
 }
 
 impl App {
-    pub(super) fn cancel_export_for_close(&mut self) -> bool {
+    pub(super) fn cancel_export_for_close(&mut self) -> Option<Task<Message>> {
         if let Some(Dialog {
+            id,
             stage: Stage::Rendering(work, _),
+            waiting_for_close,
             ..
-        }) = &self.gif_export
+        }) = &mut self.gif_export
         {
             work.cancel();
-            return true;
+            if std::mem::replace(waiting_for_close, true) {
+                return Some(Task::none());
+            }
+            let id = *id;
+            return Some(Task::perform(
+                async { tokio::time::sleep(CLOSE_WAIT).await },
+                move |()| Message::GifExport(Action::CloseTimeout(id)),
+            ));
         }
         self.gif_export = None;
-        false
+        None
     }
 
     pub(super) fn gif_export_gate(&mut self, message: Message) -> Gate {
@@ -350,13 +399,14 @@ impl App {
                         Some(cfg!(target_os = "macos"))
                     },
                     stage: Stage::Options,
+                    waiting_for_close: false,
                 });
                 let focus = iced::widget::operation::focus(ACTION_ID);
                 #[cfg(windows)]
                 if probe {
                     let available = Task::perform(
                         async {
-                            tokio::task::spawn_blocking(reshiki_windows::mp4::available)
+                            export_thread(reshiki_windows::mp4::available)
                                 .await
                                 .unwrap_or(false)
                         },
@@ -469,8 +519,8 @@ impl App {
                     iced::widget::operation::focus(CANCEL_ID),
                     Task::perform(
                         async move {
-                            tokio::task::spawn_blocking(move || {
-                                let prepared = PreparedExport::new(path)?;
+                            export_thread(move || {
+                                let prepared = PreparedExport::new(path, work.clone())?;
                                 if render(
                                     &source,
                                     options,
@@ -484,17 +534,25 @@ impl App {
                                     Ok(None)
                                 }
                             })
-                            .await
-                            .map_err(|e| format!("The animation render stopped. {e}"))?
+                            .await?
                         },
                         move |result| Message::GifExport(Action::Finished(id, result)),
                     ),
                 ]);
             }
-            Action::Finished(id, result) if id == dialog.id => {
-                let canceled = matches!(&dialog.stage, Stage::Rendering(work, _) if work.state.load(Relaxed) == CANCELED);
+            Action::CloseTimeout(id) if id == dialog.id && dialog.waiting_for_close => {
                 self.gif_export = None;
-                if canceled || self.exit.closing() {
+                if self.exit.closing() {
+                    return self.start_autosave();
+                }
+            }
+            Action::Finished(id, result) if id == dialog.id => {
+                let Stage::Rendering(work, _) = &dialog.stage else {
+                    return Task::none();
+                };
+                if work.state.load(Relaxed) == CANCELED || self.exit.closing() {
+                    work.cancel();
+                    self.gif_export = None;
                     drop(result);
                     return if self.exit.closing() {
                         self.start_autosave()
@@ -502,7 +560,11 @@ impl App {
                         super::focus_drawing()
                     };
                 }
-                let result = result.and_then(|ready| ready.map(|file| file.publish()).transpose());
+                let result = result.and_then(|ready| match ready {
+                    Some(file) => file.publish(),
+                    None => Ok(None),
+                });
+                self.gif_export = None;
                 match result {
                     Ok(Some(path)) => {
                         self.status = format!("Saved {}", path.display());

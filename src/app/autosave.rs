@@ -184,8 +184,10 @@ impl App {
     /// Starts one draft write or removal for every tab that waits for one.
     pub(super) fn start_autosave(&mut self) -> Task<Message> {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.exit.closing() && self.cancel_export_for_close() {
-            return Task::none();
+        if self.exit.closing()
+            && let Some(wait) = self.cancel_export_for_close()
+        {
+            return wait;
         }
         // Explicit saves and library writes must finish before the process
         // exits. Their completion messages are handled before this gate.

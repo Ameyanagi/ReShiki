@@ -167,7 +167,11 @@ impl App {
             return Break(self.cube_action(action));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Message::GifExport(action @ super::gif_export::Action::Finished(..)) = message {
+        if let Message::GifExport(
+            action @ (super::gif_export::Action::Finished(..)
+            | super::gif_export::Action::CloseTimeout(..)),
+        ) = message
+        {
             return Break(self.gif_export_action(action));
         }
         if let Message::Stereo(action @ super::stereo::Action::Pulse) = message {

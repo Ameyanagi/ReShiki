@@ -781,7 +781,9 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 #[cfg(any(windows, all(test, target_os = "macos")))]
                 Action::Mp4Available(..) => Some(Completion::GifExport),
-                Action::Picked(..) | Action::Finished(..) => Some(Completion::GifExport),
+                Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
+                    Some(Completion::GifExport)
+                }
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile

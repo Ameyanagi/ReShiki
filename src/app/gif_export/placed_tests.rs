@@ -176,7 +176,9 @@ fn dark_and_transparent_gifs_have_distinct_corners_and_visible_geometry() {
             assert!(
                 frame
                     .buffer
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|p| p[3] == 255 && *p != corner)
                     .count()
                     > 50
@@ -320,8 +322,10 @@ fn raster_frames_keep_the_selected_orbital() {
         pixels.push(gif.read_next_frame().unwrap().unwrap().buffer.to_vec());
     }
     let changed = pixels[0]
-        .chunks_exact(4)
-        .zip(pixels[1].chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(pixels[1].as_chunks::<4>().0.iter())
         .filter(|(a, b)| a != b)
         .count();
     assert!(changed > 50, "orbital changed {changed} pixels");
@@ -520,9 +524,9 @@ fn confirmed_close_discards_a_completed_movie_awaiting_publication() {
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("movie.mp4");
     std::fs::write(&destination, b"previous").unwrap();
-    let movie = Arc::new(PreparedExport::new(destination.clone()).unwrap());
-    std::fs::write(movie.staged(), b"finished video").unwrap();
     let work = Arc::new(Work::default());
+    let movie = Arc::new(PreparedExport::new(destination.clone(), work.clone()).unwrap());
+    std::fs::write(movie.staged(), b"finished video").unwrap();
     work.state.store(SAVING, Relaxed);
     let dialog = app.gif_export.as_mut().unwrap();
     let job = dialog.id;
@@ -531,7 +535,14 @@ fn confirmed_close_discards_a_completed_movie_awaiting_publication() {
     let _ = app.update(Message::GifExport(Action::Finished(job, Ok(Some(movie)))));
     assert!(app.exit.committed());
     assert_eq!(std::fs::read(&destination).unwrap(), b"previous");
-    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::fs::read_dir(directory.path()).unwrap().count() != 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "staging cleanup did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -571,11 +582,12 @@ fn worker_completion_publishes_the_file_and_removes_its_staging_directory() {
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("movie.gif");
     std::fs::write(&target, b"previous").unwrap();
-    let staged = Arc::new(PreparedExport::new(target.clone()).unwrap());
+    let work = Arc::new(Work::default());
+    let staged = Arc::new(PreparedExport::new(target.clone(), work.clone()).unwrap());
     std::fs::write(staged.staged(), b"rendered").unwrap();
     let dialog = app.gif_export.as_mut().unwrap();
     let id = dialog.id;
-    dialog.stage = Stage::Rendering(Arc::new(Work::default()), 1);
+    dialog.stage = Stage::Rendering(work, 1);
     let _ = app.update(Message::GifExport(Action::Finished(id, Ok(Some(staged)))));
     assert!(app.gif_export.is_none());
     assert_eq!(std::fs::read(target).unwrap(), b"rendered");
@@ -594,4 +606,145 @@ fn an_available_orbital_is_opt_in_for_raster_exports() {
     assert!(!dialog.options.orbital);
     let _ = app.gif_export_action(Action::Orbital(true));
     assert!(app.gif_export.as_ref().unwrap().options.orbital);
+}
+
+#[tokio::test]
+async fn confirmed_close_times_out_a_blocked_encoder_without_publishing_its_late_file() {
+    use iced::futures::StreamExt;
+
+    let mut app = dialog(false);
+    app.tab.recovery = None;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("animation.mp4");
+    std::fs::write(&path, b"previous movie").unwrap();
+    let work = Arc::new(Work::default());
+    let file = PreparedExport::new(path.clone(), work.clone()).unwrap();
+    std::fs::write(file.staged(), b"late movie").unwrap();
+    let (unblock, blocked) = std::sync::mpsc::channel();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let late = tokio::spawn(export_thread(move || {
+        let _ = started.send(());
+        blocked.recv().expect("stub encoder was released");
+        file.ready().unwrap()
+    }));
+    running.await.unwrap();
+
+    let d = app.gif_export.as_mut().unwrap();
+    let id = d.id;
+    d.stage = Stage::Rendering(work, 120);
+    let closing = app.close_after_recovery(iced::window::Id::unique());
+    assert!(!app.exit.committed());
+    let mut actions = iced_runtime::task::into_stream(closing).expect("a bounded cleanup wait");
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while let Some(action) = actions.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+    })
+    .await
+    .expect("the blocked encoder held the window open");
+    assert!(app.exit.committed());
+    assert!(!late.is_finished());
+    assert_eq!(std::fs::read(&path).unwrap(), b"previous movie");
+
+    unblock.send(()).unwrap();
+    let file = late.await.unwrap().unwrap();
+    assert_eq!(file.publish().unwrap(), None);
+    let _ = app.update(Message::GifExport(Action::Finished(id, Ok(Some(file)))));
+    assert_eq!(std::fs::read(path).unwrap(), b"previous movie");
+}
+
+#[test]
+fn runtime_shutdown_detaches_a_blocked_native_export_thread() {
+    let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+    let (exited, shutdown) = std::sync::mpsc::channel();
+    let runtime_thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (started, running) = tokio::sync::oneshot::channel();
+            tokio::spawn(export_thread(move || {
+                let _ = started.send(());
+                let _ = blocked.recv();
+            }));
+            running.await.unwrap();
+        });
+        drop(runtime);
+        let _ = exited.send(());
+    });
+    let result = shutdown.recv_timeout(Duration::from_secs(3));
+    drop(unblock);
+    runtime_thread.join().unwrap();
+    result.expect("runtime shutdown joined the blocked encoder");
+}
+
+#[test]
+fn table_cell_exports_the_saved_path_while_keeping_its_still() {
+    use reshiki::{
+        document::Point,
+        graphics::{
+            Graphic, GraphicKind,
+            table::{Cell, Table},
+        },
+    };
+
+    let mut app = dialog(false);
+    let _ = app.gif_export_action(Action::Cancel);
+    let (graphic, animation) = app.selected_path_animation().unwrap();
+    let (id, still) = (graphic.id, animation.still_geometry.clone());
+    let mut table = Graphic::dragged(
+        app.tab.doc.next_id(),
+        GraphicKind::Table,
+        Point::new(-200., -200.),
+        Point::new(0., 0.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    table.table = Some(Box::new(Table {
+        cells: vec![Cell {
+            id: 0,
+            lo: Point::new(0., 0.),
+            hi: Point::new(1., 1.),
+            members: vec![id],
+            borders: vec![],
+        }],
+    }));
+    app.tab.doc.graphics.push(table);
+    let (_, open, enabled) = app
+        .path_animation_menu()
+        .unwrap()
+        .into_iter()
+        .find(|(label, _, _)| *label == "Export animation…")
+        .unwrap();
+    assert!(enabled);
+    let _ = app.update(open);
+    let dialog = app.gif_export.as_ref().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("cell.glb");
+    assert!(
+        render(
+            &dialog.source,
+            dialog.options,
+            Format::Glb,
+            &[0, 1, 2],
+            &Work::default(),
+            &file
+        )
+        .unwrap()
+    );
+    let bytes = std::fs::read(file).unwrap();
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let glb: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    assert!(
+        !glb["animations"][0]["channels"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        app.selected_path_animation().unwrap().1.still_geometry,
+        still
+    );
+    assert!(app.path_animation.is_none());
 }
