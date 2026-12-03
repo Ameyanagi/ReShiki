@@ -243,6 +243,26 @@ fn ntos_lead_when_no_orbital_pair_reaches_seventy_percent() {
 }
 
 #[test]
+fn a_companion_matched_only_by_name_says_so() {
+    // CO₂ S1 and S6 print the same NTO weights: their files cannot be told
+    // apart, so pictures from a companion carry a note.
+    let mut states = states();
+    let pair = |w| nto(7, 8, w, vec![0.5, 0.5]);
+    states[1].ntos = vec![pair(0.99843734)];
+    states[2].ntos = vec![pair(0.998431)];
+    assert_eq!(
+        nto_twin_note(&states, 1).as_deref(),
+        Some("Matched by file name only · S1 and S2 have the same NTO weights")
+    );
+    // Different weights, or no pictures from a file, need no note.
+    states[2].ntos = vec![pair(0.9)];
+    assert_eq!(nto_twin_note(&states, 1), None);
+    states[2].ntos = vec![pair(0.99843734)];
+    states[1].ntos[0].coefficients.clear();
+    assert_eq!(nto_twin_note(&states, 1), None);
+}
+
+#[test]
 fn notes_say_how_to_get_ntos_and_their_pictures() {
     let mut app = opened();
     edit_result(&mut app, |r| r.provenance.program = "ORCA".into());

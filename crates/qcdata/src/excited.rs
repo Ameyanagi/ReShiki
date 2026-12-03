@@ -117,17 +117,21 @@ pub struct ExcitationConfiguration {
 /// they keep their coefficients.
 pub const NTO_SHOWN_SHARE: f64 = 0.05;
 
+/// Two NTO weights agree within this: ORCA prints `n` with eight decimals
+/// and the NTO file's occupations with six.
+pub const NTO_WEIGHT_TOLERANCE: f64 = 1e-5;
+
 impl ExcitedState {
-    /// `pair`'s share of the state's printed NTO weights. ORCA's `n` sums to
-    /// about 1 for a closed shell, but spin-resolved pairs of an open shell
-    /// can each exceed 1.
+    /// `pair`'s share of the state's excitation. ORCA normalizes `n` to 1
+    /// per state, summed over both spins: with `NTOThresh 0`, TDA states sum
+    /// to exactly 1 (OH doublet, α and β together) and full TD-DFT states to
+    /// slightly more (1.001–1.03 for formaldehyde, up to 1.09 for OH), as
+    /// the amplitudes include the de-excitation part. So the share is `n`
+    /// itself, whatever the print threshold left out, scaled down only when
+    /// the printed pairs pass 1, so it never reads over 100%.
     pub fn nto_share(&self, pair: &NtoPair) -> f64 {
-        let total: f64 = self.ntos.iter().map(|p| p.weight).sum();
-        if total > 0.0 {
-            pair.weight / total
-        } else {
-            0.0
-        }
+        let printed: f64 = self.ntos.iter().map(|p| p.weight).sum();
+        pair.weight / printed.max(1.0)
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
@@ -175,5 +179,47 @@ impl ExcitedState {
                 .iter()
                 .map(|nto| size_of_val(nto) + size_of_val(nto.coefficients.as_slice()))
                 .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(weights: &[f64]) -> ExcitedState {
+        let mut state: ExcitedState =
+            serde_json::from_value(serde_json::json!({"index": 1, "energy_ev": 9.0})).unwrap();
+        state.ntos = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &weight)| {
+                let orbital = |index| OrbitalRef {
+                    index,
+                    spin: Some(Spin::Alpha),
+                    row: None,
+                };
+                NtoPair {
+                    hole: orbital(10 - i as u32),
+                    electron: orbital(11 + i as u32),
+                    weight,
+                    coefficients: Vec::new(),
+                }
+            })
+            .collect();
+        state
+    }
+
+    #[test]
+    fn an_nto_share_does_not_depend_on_the_print_threshold() {
+        // CO₂ S9: NTOThresh 0.001 prints more pairs than 0.1; n stays the same.
+        let all = state(&[0.80411357, 0.15, 0.03]);
+        let few = state(&[0.80411357]);
+        assert_eq!(all.nto_share(&all.ntos[0]), 0.80411357);
+        assert_eq!(few.nto_share(&few.ntos[0]), 0.80411357);
+        // Full TD-DFT can print a little over 1 in all (OH D1: 1.0887 with
+        // NTOThresh 0): shares are scaled so they never read over 100%.
+        let rpa = state(&[1.088341, 0.000371]);
+        let share = rpa.nto_share(&rpa.ntos[0]);
+        assert!((share - 1.088341 / 1.088712).abs() < 1e-12 && share <= 1.);
     }
 }

@@ -25,8 +25,8 @@ pub use capabilities::{
     Capabilities, OrbitalRequest, SolventSupport, XtbMethod, check_calculation,
 };
 pub use excited::{
-    ExcitationConfiguration, ExcitationDirection, ExcitedState, NTO_SHOWN_SHARE, NtoPair,
-    OrbitalRef,
+    ExcitationConfiguration, ExcitationDirection, ExcitedState, NTO_SHOWN_SHARE,
+    NTO_WEIGHT_TOLERANCE, NtoPair, OrbitalRef,
 };
 pub use frame::{Frame, FrameHash, Trajectory};
 pub use irc::{IrcEndpoint, IrcPath, IrcRelaxedEnd};

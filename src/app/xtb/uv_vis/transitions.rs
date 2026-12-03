@@ -108,6 +108,29 @@ pub(super) fn nto_first(state: &ExcitedState) -> bool {
     !ntos(state).is_empty() && pairs(state).first().is_none_or(|(_, w)| *w < NTO_FIRST)
 }
 
+/// When the state's NTO pictures came from a file and another state printed
+/// the same NTO weights, the note that the file was matched by its name
+/// alone: an ORCA NTO file holds no state label or energy to tell them apart.
+pub(super) fn nto_twin_note(states: &[ExcitedState], index: usize) -> Option<String> {
+    let state = states.get(index)?;
+    if state.ntos.iter().all(|n| n.coefficients.is_empty()) {
+        return None;
+    }
+    let same = |other: &ExcitedState| {
+        other.ntos.len() == state.ntos.len()
+            && other.ntos.iter().zip(&state.ntos).all(|(a, b)| {
+                (a.hole.index, a.hole.spin) == (b.hole.index, b.hole.spin)
+                    && (a.weight - b.weight).abs() <= reshiki::qcdata::NTO_WEIGHT_TOLERANCE
+            })
+    };
+    let twin = (0..states.len()).find(|&i| i != index && states.get(i).is_some_and(same))?;
+    Some(format!(
+        "Matched by file name only · {} and {} have the same NTO weights",
+        state_name(states, index),
+        state_name(states, twin)
+    ))
+}
+
 /// "H−1" for "HOMO−1", "L+2" for "β LUMO+2": the level diagram's labels,
 /// whose α or β column is named above them.
 pub(super) fn short(name: &str) -> String {
@@ -485,11 +508,15 @@ impl App {
         }
         let mut body = column![text(heading).size(12)].spacing(6);
         let nto_section = (!ntos.is_empty()).then(|| {
-            column![
+            let mut section = column![
                 text("NTOs · hole → electron").size(10).style(muted_text),
                 nto_rows
             ]
-            .spacing(3)
+            .spacing(3);
+            if let Some(note) = nto_twin_note(states, index) {
+                section = section.push(line(note, Tone::Warning));
+            }
+            section
         });
         let titled =
             |content| column![text("Orbital pairs").size(10).style(muted_text), content].spacing(3);

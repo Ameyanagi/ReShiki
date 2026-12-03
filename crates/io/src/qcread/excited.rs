@@ -169,8 +169,6 @@ fn nto_rows(
     basis: &reshiki_qcdata::BasisSet,
     state: &ExcitedState,
 ) -> Result<Option<Vec<Vec<f64>>>, Error> {
-    // Printed with six decimals in the file, eight in the output.
-    const OCCUPATION_TOLERANCE: f64 = 1e-5;
     let Some(bytes) = read_companion(path)? else {
         return Ok(None);
     };
@@ -209,7 +207,7 @@ fn nto_rows(
         };
         channel
             .get(nto.hole.index as usize)
-            .is_some_and(|n| (n - nto.weight).abs() <= OCCUPATION_TOLERANCE)
+            .is_some_and(|n| (n - nto.weight).abs() <= reshiki_qcdata::NTO_WEIGHT_TOLERANCE)
     }) {
         return Err(Error::Invalid(format!(
             "Its NTO weights differ from state {}'s in the output",
