@@ -11,7 +11,8 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(in crate::canvas) struct SceneGeometryCache {
     entry: Option<Entry>,
-    pan_margin: bool,
+    /// Extra viewports to prepare on each edge before the first shift.
+    margin_fraction: f32,
     selection: Option<crate::canvas::SelectionBox>,
 }
 
@@ -60,15 +61,16 @@ impl Entry {
 impl SceneGeometryCache {
     pub(super) fn with_pan_margin() -> Self {
         Self {
-            pan_margin: true,
+            margin_fraction: 0.5,
             ..Self::default()
         }
     }
 
-    pub(in crate::canvas) fn for_figure(selection: crate::canvas::SelectionBox) -> Self {
+    pub(in crate::canvas) fn for_figure(selection: Option<crate::canvas::SelectionBox>) -> Self {
         Self {
-            selection: Some(selection),
-            ..Self::with_pan_margin()
+            margin_fraction: 1.,
+            selection,
+            ..Self::default()
         }
     }
 
@@ -115,15 +117,14 @@ impl SceneGeometryCache {
             shift.x.abs() <= entry.margin.x && shift.y.abs() <= entry.margin.y
         });
         if !reuse {
-            // A pointer can cross the entire viewport in one figure drag.
-            // Prepare all ink it could bring into view during that gesture.
-            let margin = if self.selection.is_some() {
-                Vector::new(bounds.width, bounds.height)
-            } else if self.pan_margin || shift.is_some() {
-                Vector::new(bounds.width / 2., bounds.height / 2.)
+            // A drag can cross the entire viewport, including a single atom
+            // with no selection outline. A resting canvas expands on first pan.
+            let fraction = if shift.is_some() {
+                self.margin_fraction.max(0.5)
             } else {
-                Vector::ZERO
+                self.margin_fraction
             };
+            let margin = Vector::new(bounds.width * fraction, bounds.height * fraction);
             let wide = Rectangle {
                 width: bounds.width + 2. * margin.x,
                 height: bounds.height + 2. * margin.y,
@@ -148,7 +149,7 @@ impl SceneGeometryCache {
             let mut raster_index = 0;
             let mut vector = frame.layer(margin);
             if !reviewing_pair {
-                markers.draw_with_nmr(&mut vector, camera, wide, true, nmr_ids);
+                markers.draw_selection(&mut vector, camera, wide, nmr_ids);
             }
             let mut start = 0;
             for run in scene.chunk_by(|a, b| models3d::is_model(a) == models3d::is_model(b)) {

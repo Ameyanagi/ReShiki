@@ -3,9 +3,9 @@
 mod bond_text;
 mod draft;
 mod fragment;
-#[cfg(test)]
-pub(super) use fragment::SPLIT;
 pub(super) use fragment::{FigurePlan, ScenePart};
+#[cfg(test)]
+pub(super) use fragment::{LAYOUT_BUILDS, SPLIT};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -271,6 +271,8 @@ impl MoleculeCanvas<'_> {
                 ..self.camera
             }
         });
+        #[cfg(test)]
+        let cached_camera = cached_camera.filter(|_| fragment::SPLIT.get());
         let preview = preview.as_ref();
         models3d::begin(preview);
         let mut rotation_ink = Vec::new();
@@ -316,6 +318,19 @@ impl MoleculeCanvas<'_> {
                 })
                 .as_ref()
         };
+        #[cfg(test)]
+        super::performance::DRAG_ROUTES.with(|routes| {
+            let mut counts = routes.get();
+            let route = match fragment {
+                Some(f) if f.figure.is_some() => 1,
+                Some(f) if f.shift.is_some() => 2,
+                Some(_) => 3,
+                None if cached_camera.is_some() => 0,
+                None => 4,
+            };
+            counts[route] += 1;
+            routes.set(counts);
+        });
         let shifted_camera = fragment
             .and_then(|fragment| fragment.shift)
             .map(|delta| Camera {
@@ -332,7 +347,8 @@ impl MoleculeCanvas<'_> {
                     live_markers = markers::Markers::new(preview, selected);
                     &live_markers
                 };
-                markers.draw_with_nmr(frame, self.camera, bounds, true, &nmr_ids);
+                frame.split();
+                markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
             let remainder_geometry = fragment
@@ -423,12 +439,12 @@ impl MoleculeCanvas<'_> {
         } else if let Some(record) = &memo
             && reuse
         {
-            // Render a complete/overlapping preview into the enclosing frame.
-            // Rendering it in a separate layer changes coverage at clip edges.
+            // Match the retained scene’s transparent layer above the page.
+            frame.split();
             if !self.reviewing_pair {
                 record
                     .markers(selected)
-                    .draw_with_nmr(frame, self.camera, bounds, true, &nmr_ids);
+                    .draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             let scene = record
                 .whole
@@ -436,12 +452,12 @@ impl MoleculeCanvas<'_> {
             self.reserve_result_label_ink(frame, scene, self.camera, bounds);
             draw_primitives(frame, scene, self.camera, bounds, 0.);
         } else {
+            frame.split();
             if !self.reviewing_pair {
-                markers::Markers::new(preview, selected).draw_with_nmr(
+                markers::Markers::new(preview, selected).draw_selection(
                     frame,
                     self.camera,
                     bounds,
-                    true,
                     &nmr_ids,
                 );
             }

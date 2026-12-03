@@ -716,6 +716,12 @@ struct Layout {
     top: f32,
     bottom: f32,
 }
+#[cfg(any(test, feature = "canvas-metrics"))]
+thread_local! {
+    #[doc(hidden)]
+    pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Layout {
     fn new(profile: &EnergyProfile, style: &DrawingStyle) -> Self {
         Self::with_frame(profile, style, None, None)
@@ -726,6 +732,8 @@ impl Layout {
         g: Option<&Graphic>,
         source: Option<&Document>,
     ) -> Self {
+        #[cfg(any(test, feature = "canvas-metrics"))]
+        LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
         let em = font.size();
         let tick_size = em * 0.82;

@@ -345,6 +345,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/placement.rs`: Previews that place new structure onto the draft, stroking the conflict when a placement fails.
 - `src/canvas/pen.rs`: One shared plan for pen previews and completed segments.
 - `src/canvas/performance.rs`: Opt-in release-mode measurements of the actual canvas Program path.
+- `src/canvas/performance/drag_audit.rs`: Release-mode measurement of changing pointer positions through Select and Draw.
 - `src/canvas/pick.rs`: Zoom-independent pointer tolerances in screen pixels, converted to world units with `Camera::world_len`.
 - `src/canvas/previews.rs`: Thumbnail, inspector, palette and proposal canvas programs; they render through the same scene path as the paper.
 - `src/canvas/purpose.rs`: Editing marks for object purpose and the reaction preview.

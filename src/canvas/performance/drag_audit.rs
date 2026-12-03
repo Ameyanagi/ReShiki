@@ -1,0 +1,997 @@
+//! Release-mode measurement of changing pointer positions through Select and Draw.
+use super::*;
+use image::ImageEncoder as _;
+use reshiki::{
+    arrows::{ArrowStyle, Preset},
+    document::{Annotation, Arrow as DocumentArrow},
+    graphics::{
+        Graphic, GraphicKind,
+        table::{Border, Cell, Side, Table},
+    },
+};
+use std::cell::Cell as Counter;
+
+thread_local! {
+    // Resting-scene translation, figure plan, rigid model fragment,
+    // rebuilt molecular fragment, complete live preview.
+    pub(in crate::canvas) static DRAG_ROUTES: Counter<[usize; 5]> = const { Counter::new([0; 5]) };
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AuditKind {
+    Small,
+    Large,
+    Arrow,
+    Curly,
+    PairArrow,
+    Text,
+    Shape,
+    PenPath,
+    Panel,
+    Leader,
+    Icon,
+    Group,
+    Table,
+    Tlc,
+    Glassware,
+    Image,
+    Ir,
+    Uv,
+    Mo,
+    LinkedMo,
+    Profile,
+    LinkedProfile,
+    Correlation,
+    BallStick,
+    Cube,
+    MoleculeAndMo,
+    AtomByIr,
+    AtomAgainstIr,
+    IrWithTable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Whole,
+    Atom,
+    AtomSubset,
+    ArrowEnd,
+    PathNode,
+    AnchorAtom,
+    SourceAtom,
+    Member,
+    ModelView,
+    ModelMolecule,
+}
+
+struct Probe {
+    ids: Vec<u64>,
+    point: World,
+    mode: Mode,
+    x_direction: f32,
+    free_atoms: bool,
+}
+
+impl Probe {
+    fn new(ids: Vec<u64>, point: World, mode: Mode) -> Self {
+        Self {
+            ids,
+            point,
+            mode,
+            x_direction: 1.,
+            free_atoms: false,
+        }
+    }
+}
+
+fn molecule(doc: &mut Document, at: World, large: bool) -> Vec<u64> {
+    let n = if large { 200 } else { 8 };
+    let columns = if large { 20 } else { 8 };
+    let mut ids = Vec::new();
+    for i in 0..n {
+        let row = i / columns;
+        let col = if row % 2 == 0 {
+            i % columns
+        } else {
+            columns - 1 - i % columns
+        };
+        let position = at.offset(28. * col as f32, 34. * row as f32 + 7. * (col % 2) as f32);
+        let element = if i % 7 == 0 {
+            "O"
+        } else if i % 11 == 0 {
+            "N"
+        } else {
+            "C"
+        };
+        let id = doc.add_atom(element, position);
+        if let Some(&previous) = ids.last() {
+            doc.add_bond(previous, id, 1, "plain");
+        }
+        ids.push(id);
+    }
+    ids
+}
+
+fn caption(doc: &mut Document, position: World, text: &str) -> u64 {
+    let id = doc.next_id();
+    doc.annotations.push(Annotation {
+        id,
+        position,
+        text: text.into(),
+        angle: 0.,
+        format: Default::default(),
+    });
+    id
+}
+
+fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
+    Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Rectangle,
+        at,
+        at.offset(width, height),
+        Default::default(),
+        Default::default(),
+        false,
+    )
+}
+
+fn audit_table(doc: &mut Document, at: World) -> (u64, u64, World) {
+    let mut g = rectangle(doc, at, 240., 140.);
+    let id = g.id;
+    // Reserve the graphic's ID before adding the caption.
+    doc.graphics.push(g.clone());
+    let text_at = at.offset(54., 46.);
+    let text = caption(doc, text_at, "Cell caption");
+    let borders = [Side::Top, Side::Right, Side::Bottom, Side::Left]
+        .map(|side| Border {
+            side,
+            width_pt: 0.8,
+            color: reshiki::palette::Color::Ink,
+            pattern: Default::default(),
+        })
+        .to_vec();
+    g.kind = GraphicKind::Table;
+    g.table = Some(Box::new(Table {
+        cells: vec![
+            Cell {
+                id: 1,
+                lo: World::default(),
+                hi: World::new(0.5, 1.),
+                members: vec![text],
+                borders: borders.clone(),
+            },
+            Cell {
+                id: 2,
+                lo: World::new(0.5, 0.),
+                hi: World::new(1., 1.),
+                members: vec![],
+                borders,
+            },
+        ],
+    }));
+    *doc.graphics.last_mut().unwrap() = g;
+    (id, text, text_at)
+}
+
+fn figure_probe(doc: &Document, target: FigureTarget, mode: Mode) -> Probe {
+    let at = target.start(doc);
+    let ids = match target {
+        FigureTarget::Ir => &doc.groups[0].members,
+        FigureTarget::Uv | FigureTarget::Orbital => &doc.groups.last().unwrap().members,
+        _ => {
+            return Probe::new(
+                vec![doc.graphics.iter().find(|g| target.is_plot(g)).unwrap().id],
+                at,
+                mode,
+            );
+        }
+    };
+    let ids = if mode == Mode::Member {
+        let id = if target == FigureTarget::Orbital {
+            doc.graphics
+                .iter()
+                .find(|g| g.orbital_path.is_some())
+                .unwrap()
+                .id
+        } else {
+            doc.annotations
+                .iter()
+                .find(|a| {
+                    ids.contains(&a.id)
+                        && (target == FigureTarget::Ir || a.text == "Wavelength (nm)")
+                })
+                .unwrap()
+                .id
+        };
+        vec![id]
+    } else {
+        ids.clone()
+    };
+    Probe::new(ids, at, mode)
+}
+
+fn keep_figure(doc: &mut Document, target: FigureTarget, probe: &Probe) {
+    let ids = match target {
+        FigureTarget::Ir => &doc.groups[0].members,
+        FigureTarget::Uv | FigureTarget::Orbital => &doc.groups.last().unwrap().members,
+        _ => &probe.ids,
+    }
+    .clone();
+    doc.groups.retain(|group| group.members == ids);
+    doc.annotations.retain(|a| ids.contains(&a.id));
+    doc.graphics.retain(|g| ids.contains(&g.id));
+    if matches!(target, FigureTarget::Mo | FigureTarget::LinkedMo) {
+        // Even a detached MO figure uses its source model as thumbnail geometry.
+        doc.models[0].display = reshiki::models3d::Display::TwoD;
+        doc.atoms.retain(|a| a.id < 100);
+        doc.bonds.retain(|b| b.a < 100 && b.b < 100);
+    } else if target == FigureTarget::LinkedProfile {
+        doc.models.clear();
+        doc.atoms.retain(|a| a.id >= 110);
+        doc.bonds.retain(|b| b.a >= 110 && b.b >= 110);
+    } else {
+        doc.models.clear();
+        doc.atoms.clear();
+        doc.bonds.clear();
+    }
+    if target != FigureTarget::LinkedProfile {
+        doc.reactions.clear();
+        doc.arrows.clear();
+    }
+}
+
+fn setup(
+    kind: AuditKind,
+    mode: Mode,
+    fixture: &Document,
+    orbital: &Document,
+    cube: &Document,
+    busy: bool,
+    without_stationary_model: bool,
+) -> (Document, Probe) {
+    use AuditKind::*;
+    let figure = match kind {
+        Ir | AtomByIr | AtomAgainstIr | IrWithTable => Some(FigureTarget::Ir),
+        Uv => Some(FigureTarget::Uv),
+        Mo | MoleculeAndMo => Some(FigureTarget::Mo),
+        LinkedMo => Some(FigureTarget::LinkedMo),
+        Profile => Some(FigureTarget::Profile),
+        LinkedProfile => Some(FigureTarget::LinkedProfile),
+        Correlation => Some(FigureTarget::Orbital),
+        _ => None,
+    };
+    let mut doc = if matches!(kind, Correlation) {
+        orbital.clone()
+    } else if busy || figure.is_some() {
+        fixture.clone()
+    } else {
+        Document::default()
+    };
+    if without_stationary_model {
+        if matches!(kind, Cube) {
+            // Hide the fixture's independent frame but keep its MO thumbnails.
+            doc.models[0].display = reshiki::models3d::Display::TwoD;
+        } else {
+            doc.models.clear();
+        }
+    }
+    if !busy && let Some(target) = figure {
+        let probe = figure_probe(&doc, target, Mode::Whole);
+        keep_figure(&mut doc, target, &probe);
+    }
+    let large = if busy || matches!(kind, Large) {
+        molecule(&mut doc, World::new(-860., 160.), true)
+    } else {
+        vec![]
+    };
+    let at = World::new(1260., -470.);
+    let probe = match kind {
+        Small | Large | AtomByIr | AtomAgainstIr => {
+            let ids = match kind {
+                Large => large,
+                AtomByIr => molecule(&mut doc, World::new(-305., 585.), false),
+                AtomAgainstIr => molecule(&mut doc, World::new(-285., 555.), false),
+                _ => molecule(&mut doc, at, false),
+            };
+            let atom = if matches!(kind, AtomAgainstIr) {
+                *ids.last().unwrap()
+            } else {
+                ids[0]
+            };
+            let point = doc.atom(atom).unwrap().position;
+            let ids = match mode {
+                Mode::Atom => vec![atom],
+                Mode::AtomSubset => ids[..3].to_vec(),
+                _ => ids,
+            };
+            let mut probe = Probe::new(ids, point, mode);
+            if matches!(kind, AtomByIr) {
+                probe.x_direction = -1.;
+            }
+            probe.free_atoms = matches!(kind, AtomByIr | AtomAgainstIr);
+            probe
+        }
+        Arrow | Curly | PairArrow => {
+            let (id, anchor) = if matches!(kind, PairArrow) {
+                use reshiki::arrow_anchors::{self, Pick};
+                let source = doc.add_atom("O", at);
+                let a = doc.add_atom("N", at.offset(125., 10.));
+                let b = doc.add_atom("O", at.offset(166., 65.));
+                let id = arrow_anchors::create(
+                    &mut doc,
+                    &Pick::Atom(source),
+                    &Pick::Pair { a, b },
+                    Preset::Curved,
+                    ArrowStyle::preset(Preset::Curved),
+                )
+                .unwrap();
+                (id, Some(a))
+            } else {
+                let preset = if matches!(kind, Curly) {
+                    Preset::Curved
+                } else {
+                    Preset::Forward
+                };
+                let id = doc.next_id();
+                doc.arrows.push(DocumentArrow::new(
+                    id,
+                    at,
+                    at.offset(170., 10.),
+                    preset,
+                    ArrowStyle::preset(preset),
+                ));
+                (id, None)
+            };
+            let arrow = doc.arrows.iter().find(|a| a.id == id).unwrap();
+            match mode {
+                Mode::AnchorAtom => {
+                    let atom = anchor.unwrap();
+                    Probe::new(vec![atom], doc.atom(atom).unwrap().position, mode)
+                }
+                Mode::ArrowEnd => Probe::new(vec![id], arrow.end, mode),
+                _ => Probe::new(vec![id], arrow.point(0.28), mode),
+            }
+        }
+        Text => {
+            let id = caption(&mut doc, at, "A reaction caption with a formula");
+            let corners = doc.annotations.last().unwrap().corners();
+            Probe::new(vec![id], corners[0].lerp(corners[2], 0.4), mode)
+        }
+        Shape | Tlc | Glassware | Image => {
+            let (g, point) = match kind {
+                Shape => (rectangle(&doc, at, 150., 95.), at.offset(60., 0.)),
+                Tlc => (
+                    tlc::dragged(
+                        doc.next_id(),
+                        GraphicKind::TlcPlate,
+                        at,
+                        at.offset(150., 210.),
+                        Default::default(),
+                        Default::default(),
+                        false,
+                    ),
+                    at.offset(50., 0.),
+                ),
+                Glassware => {
+                    use reshiki::equipment::{builtin, placed};
+                    let definition = builtin::find("reshiki/schlenk-flask-100-15").unwrap();
+                    let scale = placed::world_per_mm(&doc, placed::DEFAULT_PT_PER_MM);
+                    let g = placed::graphic(doc.next_id(), definition, at, scale);
+                    let (lo, hi) = g.bounds();
+                    let hit = (0..=20)
+                        .flat_map(|i| (0..=20).map(move |j| (i, j)))
+                        .map(|(i, j)| {
+                            World::new(
+                                lo.x + (hi.x - lo.x) * i as f32 / 20.,
+                                lo.y + (hi.y - lo.y) * j as f32 / 20.,
+                            )
+                        })
+                        .filter(|p| g.hit(*p, 2.))
+                        .min_by(|p, q| p.distance(at).total_cmp(&q.distance(at)))
+                        .unwrap();
+                    (g, hit)
+                }
+                Image => {
+                    let mut png = Vec::new();
+                    let pixels: Vec<_> =
+                        (0..4096).map(|n| ((n / 64) ^ (n % 64)) as u8 * 4).collect();
+                    image::codecs::png::PngEncoder::new(&mut png)
+                        .write_image(&pixels, 64, 64, image::ExtendedColorType::L8)
+                        .unwrap();
+                    let picture = reshiki::pictures::Picture::import(&png).unwrap();
+                    (picture.graphic(doc.next_id(), at), at)
+                }
+                _ => unreachable!(),
+            };
+            let id = g.id;
+            doc.graphics.push(g);
+            Probe::new(vec![id], point, mode)
+        }
+        PenPath => {
+            use reshiki::graphics::PathCommand::{Line, Move};
+            let mut g = rectangle(&doc, at, 130., 100.);
+            g.kind = GraphicKind::Path;
+            g.path = vec![
+                Move(World::default()),
+                Line(World::new(1., 0.4)),
+                Line(World::new(0.65, 1.)),
+            ];
+            let point = if mode == Mode::PathNode {
+                at
+            } else {
+                at.offset(42., 16.15)
+            };
+            let id = g.id;
+            doc.graphics.push(g);
+            Probe::new(vec![id], point, mode)
+        }
+        Panel => {
+            let mut g = rectangle(&doc, at, 220., 155.);
+            g.panel = Some(reshiki::graphics::Panel {
+                titles: vec!["Panel A".into()],
+                ..Default::default()
+            });
+            let id = g.id;
+            doc.graphics.push(g);
+            Probe::new(vec![id], at.offset(54., 0.), mode)
+        }
+        Leader => {
+            use reshiki::leaders::{self, Target};
+            let atom = doc.add_atom("O", at);
+            let text = caption(&mut doc, at.offset(160., 65.), "Callout");
+            leaders::attach(&mut doc, text, Target::Atom { atom }).unwrap();
+            let g = doc.graphics.last().unwrap();
+            let point = g.origin.offset(g.axis_x.x * 0.3, g.axis_x.y * 0.3);
+            Probe::new(vec![g.id], point, mode)
+        }
+        Icon => {
+            let icon =
+                reshiki::line_icons::Icon::parse("audit", "M 6 6 L 18 18 M 18 6 L 6 18").unwrap();
+            let g = Graphic::line_icon(doc.next_id(), icon, at, 75., Default::default());
+            let id = g.id;
+            doc.graphics.push(g);
+            Probe::new(vec![id], at, mode)
+        }
+        Group => {
+            let g = rectangle(&doc, at, 150., 95.);
+            let id = g.id;
+            doc.graphics.push(g);
+            let text = caption(&mut doc, at.offset(8., 130.), "Group member");
+            let ids = doc.group_selection(&[id, text]).unwrap();
+            let point = at.offset(55., 0.);
+            Probe::new(
+                if mode == Mode::Member { vec![id] } else { ids },
+                point,
+                mode,
+            )
+        }
+        Table => {
+            let (id, text, text_at) = audit_table(&mut doc, at);
+            if mode == Mode::Member {
+                Probe::new(vec![text], text_at, mode)
+            } else {
+                Probe::new(vec![id, text], at.offset(180., 57.), mode)
+            }
+        }
+        Ir | Uv | Mo | LinkedMo | Profile | LinkedProfile | Correlation => {
+            if mode == Mode::SourceAtom {
+                let id = if matches!(kind, LinkedMo) { 1 } else { 110 };
+                Probe::new(vec![id], doc.atom(id).unwrap().position, mode)
+            } else {
+                figure_probe(&doc, figure.unwrap(), mode)
+            }
+        }
+        BallStick | Cube => {
+            let cube_model = matches!(kind, Cube);
+            let index = doc.models.len();
+            if busy && !cube_model {
+                // The fixture itself already contains the aspirin ball-and-stick.
+            } else {
+                let mut model = cube.clone();
+                if !cube_model {
+                    model.models[0].volume = None;
+                }
+                if busy {
+                    let ids = reshiki::editing::append_preserving_layout(&mut doc, &model, at);
+                    assert!(!ids.is_empty());
+                } else {
+                    doc = model;
+                }
+            }
+            let index = if busy && !cube_model { 0 } else { index };
+            let model = &doc.models[index];
+            assert_eq!(model.volume.is_some(), cube_model);
+            let ids = model.linked_ids(&doc);
+            let point = if mode == Mode::ModelView {
+                reshiki::models3d::frame_origin(&doc, model).unwrap()
+            } else {
+                doc.atom(ids[0]).unwrap().position
+            };
+            Probe::new(
+                if mode == Mode::Atom {
+                    vec![ids[0]]
+                } else {
+                    ids
+                },
+                point,
+                mode,
+            )
+        }
+        MoleculeAndMo => {
+            let mut probe = figure_probe(&doc, FigureTarget::Mo, mode);
+            let atoms = if busy {
+                large
+            } else {
+                molecule(&mut doc, at, false)
+            };
+            probe.ids.extend(atoms);
+            // Even the small compound selection is a subset of the document.
+            caption(&mut doc, at.offset(35., 200.), "Stationary");
+            probe
+        }
+        IrWithTable => {
+            audit_table(&mut doc, at);
+            figure_probe(&doc, FigureTarget::Ir, mode)
+        }
+    };
+    (doc, probe)
+}
+
+fn take_work() -> [usize; 10] {
+    let [scenes, mo, tiles, vectors, legends, cube] = take_figure_work();
+    [
+        scenes,
+        paper::LAYOUT_BUILDS.replace(0),
+        super::super::selection::LAYOUT_BUILDS.replace(0),
+        mo,
+        reshiki::graphics::energy_profile::LAYOUTS.replace(0),
+        reshiki::scene::table::PAINT_LAYOUTS.replace(0),
+        tiles,
+        vectors,
+        legends,
+        cube,
+    ]
+}
+
+fn audit_moves(
+    renderer: &Renderer,
+    doc: &Document,
+    probe: &Probe,
+    name: &str,
+    context: &str,
+    guides: bool,
+) {
+    let (lo, hi) = doc.bounds();
+    let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
+    let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
+    canvas.tool = if probe.mode == Mode::PathNode {
+        Tool::EditPoints
+    } else {
+        Tool::Select
+    };
+    canvas.smart_guides = guides;
+    canvas.bond_drawing = canvas.bond_drawing.unconstrained(probe.free_atoms);
+    canvas.camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: 1.,
+    };
+    if probe.mode != Mode::ModelView {
+        canvas.selected = &probe.ids;
+    }
+
+    let mut state = State::default();
+    let origin = canvas.camera.screen(probe.point, bounds);
+    assert!(bounds.contains(origin), "{name}: press is outside canvas");
+    let alt =
+        probe.mode == Mode::Member && doc.groups.iter().any(|g| g.members.contains(&probe.ids[0]));
+    black_box(canvas.draw(
+        &state,
+        renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    let mut expected = probe.ids.clone();
+    expected.sort_unstable();
+    let mut actual = None;
+    let start = [
+        Vector::ZERO,
+        Vector::new(-4., 0.),
+        Vector::new(4., 0.),
+        Vector::new(0., -4.),
+        Vector::new(0., 4.),
+        Vector::new(-9., 0.),
+        Vector::new(9., 0.),
+        Vector::new(0., -9.),
+        Vector::new(0., 9.),
+    ]
+    .into_iter()
+    .find_map(|offset| {
+        state.end_gesture();
+        state.modifiers = if alt {
+            iced::keyboard::Modifiers::ALT
+        } else {
+            Default::default()
+        };
+        let at = origin + offset;
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            at,
+        );
+        actual = match &state.gesture {
+            Some(Gesture::MoveModelView { id, .. })
+                if probe.mode == Mode::ModelView && probe.ids.contains(id) =>
+            {
+                Some(probe.ids.clone())
+            }
+            Some(Gesture::PathPoint(drag)) if probe.mode == Mode::PathNode && drag.node => {
+                Some(vec![drag.id])
+            }
+            Some(Gesture::ArrowHandle { id, index, .. })
+                if probe.mode == Mode::ArrowEnd && *index == 1 =>
+            {
+                Some(vec![*id])
+            }
+            Some(Gesture::Move { ids, .. })
+                if !matches!(
+                    probe.mode,
+                    Mode::ModelView | Mode::ArrowEnd | Mode::PathNode
+                ) =>
+            {
+                Some(ids.clone())
+            }
+            _ => None,
+        };
+        actual
+            .as_mut()
+            .is_some_and(|ids| {
+                ids.sort_unstable();
+                *ids == expected
+            })
+            .then_some(at)
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "{name}/{context}: press at {:?} expected {expected:?}, found {actual:?}",
+            probe.point
+        )
+    });
+
+    let mut move_and_draw = |step: usize| {
+        let at = start
+            + Vector::new(
+                (12. + step as f32 * 0.74) * probe.x_direction,
+                9. + (step % 7) as f32 * 0.9,
+            );
+        let before = Instant::now();
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        black_box(canvas.draw(
+            &state,
+            renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+        (before.elapsed().as_secs_f64() * 1_000., at)
+    };
+
+    take_work();
+    DRAG_ROUTES.set([0; 5]);
+    let (first_ms, _) = move_and_draw(0);
+    let first = take_work();
+    let first_routes = DRAG_ROUTES.replace([0; 5]);
+    println!("DRAG_FIRST,{name},{context},{first_ms:.6},{first:?},{first_routes:?}");
+    for step in 1..=3 {
+        move_and_draw(step);
+    }
+
+    let mut last = start;
+    take_work();
+    DRAG_ROUTES.set([0; 5]);
+    let mut moves = Vec::with_capacity(60);
+    for step in 4..64 {
+        let (elapsed, at) = move_and_draw(step);
+        last = at;
+        moves.push((step, elapsed, take_work(), DRAG_ROUTES.replace([0; 5])));
+    }
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        last,
+    );
+    assert!(
+        matches!(
+            (probe.mode, edit),
+            (Mode::ModelView, Some(Edit::MoveModelView(..)))
+                | (Mode::ArrowEnd, Some(Edit::ArrowHandle(..)))
+                | (Mode::PathNode, Some(Edit::PathPoint { .. }))
+                | (_, Some(Edit::Move(..)))
+        ),
+        "{name}/{context}: release produced an unexpected edit"
+    );
+    for (step, elapsed, work, routes) in moves {
+        let work = work.map(|n| n.to_string()).join(",");
+        let routes = routes.map(|n| n.to_string()).join(",");
+        println!("DRAG_MOVE,{name},{context},{step},{elapsed:.6},{work},{routes}");
+    }
+}
+
+/// Check the same fixtures as the timings with actual pixel readback. Interleave
+/// a full draw with the retained draw so a cold cache cannot hide a missing tile.
+#[tokio::test]
+#[ignore = "Drag cache pixels and work counts require a headless renderer"]
+async fn drag_cache_pixels_and_work() {
+    use AuditKind::{LinkedMo, Profile, Small};
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let fixture = placed_figures();
+    let bounds = Rectangle::with_size(iced::Size::new(2200., 1450.));
+    let mut differing = Vec::new();
+    for (kind, mode, busy, no_model) in [
+        (Profile, Mode::Whole, false, false),
+        (LinkedMo, Mode::Whole, false, false),
+        (Small, Mode::Whole, true, false),
+        (Small, Mode::Atom, true, false),
+        (Small, Mode::Atom, true, true),
+    ] {
+        let (doc, probe) = setup(kind, mode, &fixture, &fixture, &fixture, busy, no_model);
+        models3d::begin(&Document::default());
+        models3d::end();
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.smart_guides = false;
+        canvas.camera = Camera {
+            center: if busy {
+                World::new(500., 50.)
+            } else {
+                probe.point
+            },
+            zoom: 1.,
+        };
+        canvas.selected = &probe.ids;
+        let mut retained = State::default();
+        let mut reference = State::default();
+        let mut cold = State::default();
+        for (index, dx) in [16., 24., 32.5, 48.].into_iter().enumerate() {
+            for state in [&mut retained, &mut reference, &mut cold] {
+                state.gesture = Some(Gesture::Move {
+                    start: probe.point,
+                    ids: probe.ids.clone(),
+                    clicked: probe.ids.clone(),
+                });
+                state.cursor = Some(canvas.camera.screen(probe.point.offset(dx, 8.), bounds));
+            }
+            take_work();
+            let actual = drag_pixels(&canvas, &retained, &mut renderer, bounds, true);
+            let work = take_work();
+            if index == 0 {
+                assert!(work[6] > 0, "{kind:?}: expected visible raster tiles");
+            } else if index >= 2 {
+                if mode == Mode::Atom {
+                    assert_eq!(&work[..7], &[1, 1, 0, 0, 0, 0, 0], "{kind:?} local edit");
+                } else {
+                    assert_eq!(&work[..8], &[0; 8], "{kind:?} rigid move");
+                }
+            }
+            if !busy && renderer.name() == "tiny-skia" {
+                // Software readback compares RGBA without GPU atlas sampling.
+                // This is the same translated plot with every tile rendered anew,
+                // as before a thumbnail-only drawing could keep its paper cache.
+                models3d::begin(&Document::default());
+                models3d::end();
+                models3d::TILE_RENDERS.set(0);
+                let fresh = drag_pixels(&canvas, &cold, &mut renderer, bounds, true);
+                assert!(models3d::TILE_RENDERS.get() > 0);
+                assert!(
+                    actual == fresh,
+                    "{kind:?} warm tiles differ from fresh tiles at {dx}"
+                );
+            }
+            let full = drag_pixels(&canvas, &reference, &mut renderer, bounds, false);
+            if busy {
+                let changed = actual
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(full.as_chunks::<4>().0)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                if changed != 0 {
+                    let name = format!("{kind:?}-{mode:?}-{no_model}-{dx}");
+                    if let Some(dir) = std::env::var_os("RESHIKI_PREVIEW_EVIDENCE") {
+                        for (label, rgba) in [("retained", actual), ("full", full)] {
+                            image::RgbaImage::from_raw(
+                                bounds.width as u32,
+                                bounds.height as u32,
+                                rgba,
+                            )
+                            .unwrap()
+                            .save(std::path::Path::new(&dir).join(format!("{name}-{label}.png")))
+                            .unwrap();
+                        }
+                    }
+                    differing.push((name, changed));
+                }
+            } else {
+                // Original figure drag geometry is tessellated at its resting position.
+                // Compare to a fresh full scene with the existing figure-drag tolerance.
+                let changed = actual
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(full.as_chunks::<4>().0)
+                    .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+                    .count();
+                let error: usize = actual
+                    .iter()
+                    .zip(&full)
+                    .map(|(a, b)| usize::from(a.abs_diff(*b)))
+                    .sum();
+                assert!(
+                    changed < 400 && error as f64 / (actual.len() as f64) < 0.1,
+                    "{kind:?} at {dx}: {changed} changed pixels, total error {error}"
+                );
+            }
+        }
+    }
+    // Drag the independent model frame onto the 2D fragment in the busy drawing.
+    // The frame offset changes and its ink crosses the chain. Use the full scene.
+    let (doc, probe) = setup(
+        Small,
+        Mode::Whole,
+        &fixture,
+        &fixture,
+        &fixture,
+        true,
+        false,
+    );
+    let model = &doc.models[0];
+    let start = reshiki::models3d::frame_origin(&doc, model).unwrap();
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.smart_guides = false;
+    canvas.camera = Camera {
+        center: probe.point,
+        zoom: 1.,
+    };
+    let state = || State {
+        gesture: Some(Gesture::MoveModelView {
+            id: model.linked_atoms[0],
+            start,
+        }),
+        cursor: Some(canvas.camera.screen(probe.point, bounds)),
+        ..Default::default()
+    };
+    DRAG_ROUTES.set([0; 5]);
+    let overlap = drag_pixels(&canvas, &state(), &mut renderer, bounds, true);
+    assert_eq!(
+        DRAG_ROUTES.get(),
+        [0, 0, 0, 0, 1],
+        "model crosses the fragment"
+    );
+    let full = drag_pixels(&canvas, &state(), &mut renderer, bounds, false);
+    assert!(overlap == full, "model frame crossing the fragment");
+    assert!(
+        differing.is_empty(),
+        "pixels differing from full preview: {differing:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Opt-in release measurement of real canvas pointer drags"]
+async fn manual_drag_audit() {
+    use AuditKind::*;
+    use Mode::*;
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        backend.as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    println!("DRAG_RENDERER,{}", renderer.name());
+    println!(
+        "DRAG_COLUMNS,workload,context,step,ms,scene,fragment_layout,selection_layout,mo_layout,profile_layout,table_layout,tile,vector,legend,cube,whole_document,figure_plan,rigid_model,fragment,live"
+    );
+    let fixture = placed_figures();
+    let orbital = placed_orbital_diagram();
+    let cube = placed_cube_figure();
+    let cases: &[(AuditKind, &[Mode])] = &[
+        (Small, &[Whole, Atom, AtomSubset]),
+        (Large, &[Whole, Atom, AtomSubset]),
+        (Arrow, &[Whole, ArrowEnd]),
+        (Curly, &[Whole, ArrowEnd]),
+        (PairArrow, &[Whole, ArrowEnd, AnchorAtom]),
+        (Text, &[Whole]),
+        (Shape, &[Whole]),
+        (PenPath, &[Whole, PathNode]),
+        (Panel, &[Whole]),
+        (Leader, &[Whole]),
+        (Icon, &[Whole]),
+        (Group, &[Whole, Member]),
+        (Table, &[Whole, Member]),
+        (Tlc, &[Whole]),
+        (Glassware, &[Whole]),
+        (Image, &[Whole]),
+        (Ir, &[Whole, Member]),
+        (Uv, &[Whole, Member]),
+        (Mo, &[Whole]),
+        (LinkedMo, &[Whole, SourceAtom]),
+        (Profile, &[Whole]),
+        (LinkedProfile, &[Whole, SourceAtom]),
+        (Correlation, &[Whole, Member]),
+        (BallStick, &[ModelView, ModelMolecule, Atom]),
+        (Cube, &[ModelView, ModelMolecule, Atom]),
+        (MoleculeAndMo, &[Whole]),
+        (AtomByIr, &[Atom]),
+        (AtomAgainstIr, &[Atom]),
+        (IrWithTable, &[Whole]),
+    ];
+    let filter = std::env::var("RESHIKI_DRAG_FILTER").unwrap_or_default();
+    let context_filter = std::env::var("RESHIKI_DRAG_CONTEXT").unwrap_or_default();
+    let mut failures = 0;
+    for &(kind, modes) in cases {
+        for &mode in modes {
+            let name = format!("{kind:?}/{mode:?}");
+            if !name.contains(&filter) {
+                continue;
+            }
+            for (busy, no_model, guides, context) in [
+                (false, false, true, "solo"),
+                (true, false, true, "busy"),
+                (true, true, true, "busy_no_stationary_model"),
+                (true, true, true, "busy_one_shown_model"),
+                (true, false, false, "busy_no_guides"),
+            ] {
+                let included = match context {
+                    "busy_no_stationary_model" => {
+                        matches!(kind, Small | Large | AtomByIr | AtomAgainstIr)
+                    }
+                    "busy_one_shown_model" => matches!(kind, Cube) && mode == ModelView,
+                    "busy_no_guides" => {
+                        matches!(kind, Large | LinkedMo | LinkedProfile | MoleculeAndMo)
+                    }
+                    _ => true,
+                };
+                if !included || !context.contains(&context_filter) {
+                    continue;
+                }
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (doc, probe) = setup(kind, mode, &fixture, &orbital, &cube, busy, no_model);
+                    audit_moves(&renderer, &doc, &probe, &name, context, guides);
+                }))
+                .is_err()
+                {
+                    println!("DRAG_FAILED,{name},{context}");
+                    failures += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(failures, 0, "one or more audit workloads failed");
+}

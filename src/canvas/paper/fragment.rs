@@ -3,7 +3,7 @@
 //! A ring, template or bond preview, or a partial move, changes a few atoms of
 //! a large drawing. A free equipment preview adds one piece. The changed part
 //! is drawn from the preview; the rest keeps its scene and tessellation.
-//! A rigid figure drag retains both parts in their original coordinates.
+//! A rigid figure or molecule drag retains both parts in their original coordinates.
 //! The split applies only while the two
 //! parts stay apart: no ink, atom, bond or automatic indicator's reach of one
 //! comes near the other's. Then no crossing gap, halo,
@@ -73,6 +73,7 @@ impl BoundsTree {
 
 #[cfg(test)]
 thread_local! {
+    pub(in crate::canvas) static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests turn the split off to render the whole-preview reference.
     pub(in crate::canvas) static SPLIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
@@ -126,12 +127,24 @@ impl ScenePart {
             (Cow::Borrowed(doc), scene())
         } else {
             let removed = |id: u64| excluded.binary_search(&id).is_ok();
-            if doc
-                .graphics
-                .iter()
-                .filter(|g| !removed(g.id))
-                .any(|g| plot_source_moves(doc, g, removed))
-            {
+            // Extraction keeps a model only if it has all its links. A cut
+            // through those links would silently lose its paint on both sides.
+            for model in &doc.models {
+                let linked = model.linked_ids(doc);
+                let (&first, others) = linked.split_first()?;
+                if others.iter().any(|&id| removed(id) != removed(first)) {
+                    return None;
+                }
+            }
+            if doc.graphics.iter().filter(|g| !removed(g.id)).any(|g| {
+                plot_source_moves(doc, g, removed)
+                    || g.table.as_ref().is_some_and(|table| {
+                        table
+                            .cells
+                            .iter()
+                            .any(|cell| cell.members.iter().copied().any(removed))
+                    })
+            }) {
                 return None;
             }
             let kept: Vec<_> = doc.object_ids().filter(|&id| !removed(id)).collect();
@@ -203,7 +216,7 @@ pub(in crate::canvas) struct FigurePlan {
     moving: Rc<[Primitive]>,
     pub(super) markers: Rc<Markers>,
     pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
-    pub selection: SelectionBox,
+    pub selection: Option<SelectionBox>,
     extent: Bounds,
     label_margin: f32,
 }
@@ -229,30 +242,57 @@ impl FigurePlan {
         {
             return None;
         }
-        let (selection, extent, markers) = match target {
-            FigureTarget::Artwork(ids) => {
-                if !free_artwork(base, ids) {
+        let (remainder, moving, moving_extent) = match target {
+            FigureTarget::Artwork(ids)
+                if !ids.is_empty() && ids.iter().all(|&id| base.atom(id).is_some()) =>
+            {
+                // Extraction rejects cuts through bonds and expands dependencies.
+                // Only complete, independent 2D components translate here.
+                let part = reshiki::editing::preserved_expansion_selection(base, ids).ok()?;
+                if !part.models.is_empty()
+                    || part.atoms.len() != ids.len()
+                    || part.object_ids().count() != ids.len()
+                {
                     return None;
                 }
+                let mut excluded = ids.to_vec();
+                excluded.sort_unstable();
+                let rest =
+                    ScenePart::remainder(base, &excluded, || scene::primitives(base).into())?;
+                let moving = scene::primitives(&part);
+                // Include the reach of automatic labels, even outside the ink.
+                let extent = enclosing(&layout(&part, &moving))?;
+                (rest, moving, extent)
+            }
+            FigureTarget::Artwork(ids) if !free_artwork(base, ids) => return None,
+            _ => {
+                let (rest, moving) = target.layers(base)?;
+                let extent = scene::bounds(&moving);
                 (
-                    SelectionBox::new(base, ids, camera, bounds)?,
-                    scene::drawing_selection_bounds(base, ids, None)?,
-                    Markers::new(base, ids),
+                    ScenePart::from_scene(base, rest.into()).indexed(),
+                    moving,
+                    extent,
                 )
             }
+        };
+        let (selection, extent, markers) = match target {
+            FigureTarget::Artwork(ids) => (
+                SelectionBox::new(base, ids, camera, bounds),
+                scene::drawing_selection_bounds(base, ids, None)?,
+                Markers::new(base, ids),
+            ),
             FigureTarget::ModelView(id) => {
                 let model = reshiki::models3d::model_of(base, *id)?;
                 (
-                    SelectionBox::model_view(base, *id, camera, bounds)?,
+                    Some(SelectionBox::model_view(base, *id, camera, bounds)?),
                     reshiki::models3d::frame_with_panels(base, model)?,
                     Markers::default(),
                 )
             }
         };
-        let (rest, moving) = target.layers(base)?;
-        let extent = enclosing(&[extent, scene::bounds(&moving)])?;
+        let extent = enclosing(&[extent, moving_extent])?;
         Some(Self {
-            remainder: Rc::new(ScenePart::from_scene(base, rest.into()).indexed()),
+            remainder: Rc::new(remainder),
             moving: moving.into(),
             markers: Rc::new(markers),
             geometry: Default::default(),
@@ -289,6 +329,9 @@ impl FigurePlan {
         let mut expected = base.clone();
         match target {
             FigureTarget::Artwork(ids) => {
+                for atom in expected.atoms.iter_mut().filter(|a| ids.contains(&a.id)) {
+                    atom.position = atom.position.offset(delta.x, delta.y);
+                }
                 for g in expected.graphics.iter_mut().filter(|g| ids.contains(&g.id)) {
                     g.origin = g.origin.offset(delta.x, delta.y);
                 }
@@ -383,7 +426,11 @@ impl Fragment {
         if !SPLIT.with(std::cell::Cell::get) {
             return None;
         }
-        if move_delta.is_none() && !base.models.is_empty() {
+        if base
+            .models
+            .iter()
+            .any(|m| move_delta.is_none() || m.turning || m.morph.is_some())
+        {
             return None;
         }
         let (part, excluded) = if let Some((piece, original)) = appended_piece(base, preview) {
@@ -415,8 +462,8 @@ impl Fragment {
             excluded.sort_unstable();
             (part, excluded)
         };
-        // Rebuilding a 2D part is cheap and exact; only a part showing a 3D
-        // model reuses its retained scene and tiles while it moves.
+        // The rigid translation plan was unavailable. A deforming 2D
+        // component needs fresh ink; a moving model must translate as a unit.
         let rigid = move_delta
             .filter(|_| {
                 part.models
@@ -424,18 +471,10 @@ impl Fragment {
                     .any(|m| m.display != reshiki::models3d::Display::TwoD)
             })
             .and_then(|delta| rigid_part(base, &part, &excluded, delta));
-        if !base.models.is_empty() {
-            // A model must be kept whole on one side of the split.
+        if !part.models.is_empty() {
+            // Only a model whose own links move needs a proven rigid shift.
+            // Wholly stationary model frames stay in the cached remainder.
             rigid.as_ref()?;
-            for model in &base.models {
-                let linked = model.linked_ids(base);
-                let in_fragment = |id: &u64| excluded.binary_search(id).is_ok();
-                if linked.is_empty()
-                    || (linked.iter().any(in_fragment) && !linked.iter().all(in_fragment))
-                {
-                    return None;
-                }
-            }
         }
         let remainder = cache.remainder(base, &excluded)?;
         let (scene, mut fragment, shift) = if let Some((original, delta)) = rigid {
@@ -633,6 +672,8 @@ fn label_font(doc: &Document) -> f32 {
 /// another molecule would avoid even without ink: atoms, bonds (both may be
 /// invisible) and where each automatic indicator searches.
 fn layout(doc: &Document, scene: &[Primitive]) -> Vec<(World, World)> {
+    #[cfg(test)]
+    LAYOUT_BUILDS.update(|n| n + 1);
     let mut boxes = Vec::new();
     for p in scene {
         push_ink(p, &mut boxes);

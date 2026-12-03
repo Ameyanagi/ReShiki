@@ -56,6 +56,11 @@ pub(super) struct SelectionBox {
     model_view: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SelectionBox {
     pub fn new(doc: &Document, ids: &[u64], camera: Camera, bounds: Rectangle) -> Option<Self> {
         if ids.is_empty() {
@@ -77,6 +82,8 @@ impl SelectionBox {
         if !models && matches!(ids, [id] if doc.atom(*id).is_some()) {
             return None;
         }
+        #[cfg(test)]
+        LAYOUT_BUILDS.update(|n| n + 1);
         let (lo, hi) = scene::drawing_selection_bounds(doc, framed, None)?;
         // Rotation turns what is drawn about its own centre, and rolls the
         // models of molecules shown only in 3D in place.
@@ -109,6 +116,8 @@ impl SelectionBox {
         if model.display != reshiki::models3d::Display::Both {
             return None;
         }
+        #[cfg(test)]
+        LAYOUT_BUILDS.update(|n| n + 1);
         let (lo, hi) = reshiki::models3d::frame_with_panels(doc, model)?;
         Some(Self {
             corners: [lo, World::new(hi.x, lo.y), hi, World::new(lo.x, hi.y)],

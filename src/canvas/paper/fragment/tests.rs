@@ -309,3 +309,76 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         assert_eq!(LAYOUTS.get(), 0, "the stationary plots stay cached");
     }
 }
+
+#[test]
+fn molecule_beside_a_model_keeps_its_frame_unless_the_links_or_ink_cross() {
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let a = doc.add_atom("O", World::new(1260., -470.));
+    let b = doc.add_atom("N", World::new(1288., -463.));
+    doc.add_bond(a, b, 1, "plain");
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    let delta = World::new(24., 8.);
+    let fragment = |doc: &Document| {
+        let mut preview = doc.clone();
+        preview.translate(&[a], delta.x, delta.y);
+        Fragment::new(
+            &mut SceneCache::default(),
+            doc,
+            &preview,
+            camera,
+            Some(delta),
+        )
+    };
+    let fragment_at_start = fragment(&doc).expect("independent atom edit");
+    assert!(
+        fragment_at_start
+            .remainder
+            .scene
+            .iter()
+            .any(crate::canvas::models3d::is_model)
+    );
+    assert!(
+        !fragment_at_start
+            .scene
+            .iter()
+            .any(crate::canvas::models3d::is_model)
+    );
+
+    let id = doc.models[0].linked_atoms[0];
+    let target = FigureTarget::ModelView(id);
+    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let origin = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+    let crossing = World::new(
+        doc.atom(a).unwrap().position.x - origin.x,
+        doc.atom(a).unwrap().position.y - origin.y,
+    );
+    let mut preview = doc.clone();
+    reshiki::models3d::translate(&mut preview, &[id], crossing);
+    assert!(plan.at(&target, &doc, &preview, camera, crossing).is_none());
+    assert!(
+        Fragment::new(
+            &mut SceneCache::default(),
+            &doc,
+            &preview,
+            camera,
+            Some(crossing)
+        )
+        .is_none()
+    );
+
+    doc.models[0].turning = true;
+    assert!(fragment(&doc).is_none());
+    doc.models[0].turning = false;
+    doc.models[0].morph = Some(0.5);
+    assert!(fragment(&doc).is_none());
+    doc.models[0].morph = None;
+    doc.models[0].linked_atoms.push(b);
+    assert!(
+        fragment(&doc).is_none(),
+        "a stationary model reaches into the edited component"
+    );
+}

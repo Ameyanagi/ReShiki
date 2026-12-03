@@ -1622,3 +1622,6 @@ async fn placed_figure_drag_matches_whole_preview() {
         assert!(state.gesture.is_none() && !state.scene.borrow().retains_figure());
     }
 }
+
+mod drag_audit;
+pub(super) use drag_audit::DRAG_ROUTES;

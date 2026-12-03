@@ -66,7 +66,7 @@ impl Cache {
 
 thread_local! {
     static TILES: RefCell<Cache> = RefCell::default();
-    // Paper frames release TILES when no model is present on the drawing.
+    static HAS_RASTER_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Result-panel thumbnails keep their small cache independently.
     static MODEL_IMAGES: RefCell<Cache> = RefCell::default();
     static SAMPLES: std::cell::Cell<f32> = const { std::cell::Cell::new(OVERSAMPLE) };
@@ -144,24 +144,21 @@ impl ModelImage {
     }
 }
 
-/// Set up the paper's next frame of `doc`: models render coarser while one
-/// turns or morphs, and with no tiled paint the tiles are let go.
+/// Models render coarser while one turns or morphs.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
-    use reshiki::models3d::Display;
+    HAS_RASTER_RUN.set(false);
     let turning = doc.models.iter().any(|m| m.turning);
     let moving = turning || doc.models.iter().any(|m| m.morph.is_some_and(|t| t < 1.));
     ROTATING.set(turning);
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });
-    if doc.models.iter().all(|m| m.display == Display::TwoD)
-        && !reshiki::graphics::tiled(doc)
-        && !doc.graphics.iter().any(|g| g.table.is_some())
-    {
-        TILES.take();
-    }
 }
 
-/// End the paper's frame: other drawings render sharp.
+/// Release the paper cache after a vector-only frame. Figure thumbnails and
+/// clipped content also draw raster runs, even with no visible model frame.
 pub(in crate::canvas) fn end() {
+    if !HAS_RASTER_RUN.get() {
+        TILES.take();
+    }
     SAMPLES.set(OVERSAMPLE);
     ROTATING.set(false);
 }
@@ -541,6 +538,7 @@ impl PreparedRun {
         opacity: f32,
         drag_origin: Option<Camera>,
     ) {
+        HAS_RASTER_RUN.set(true);
         let tiles = self.plan(camera, bounds, frame.canvas_theme());
         draw_tiles(frame, run, &tiles, camera, bounds, opacity, drag_origin);
     }
