@@ -342,13 +342,14 @@ pub fn annotation_layout(
 }
 
 pub(super) fn primitives_with_lines(doc: &Document, lines: bool) -> Vec<Primitive> {
-    primitives_with_profile_view(doc, lines, None)
+    primitives_with_options(doc, doc, lines, Default::default())
 }
 
-pub(super) fn primitives_with_profile_view(
+pub(super) fn primitives_with_options(
+    source: &Document,
     doc: &Document,
     lines: bool,
-    hidden_picture: Option<(u64, usize)>,
+    options: super::SceneGraphics<'_>,
 ) -> Vec<Primitive> {
     #[cfg(any(test, feature = "canvas-metrics"))]
     PAINT_LAYOUTS.update(|n| n + 1);
@@ -380,11 +381,11 @@ pub(super) fn primitives_with_profile_view(
                     wrap(frame, a);
                 }
                 super::primitives_in_cell(
-                    doc,
+                    source,
                     &part,
                     backdrops.before_graphic(index),
                     lines,
-                    hidden_picture,
+                    options.hidden_picture,
                 )
             } else {
                 vec![]
@@ -406,14 +407,13 @@ pub(super) fn primitives_with_profile_view(
     let flat = crate::models3d::drawn(&ordinary);
     let opacity = crate::rear_opacity::Paint::new(&flat);
     super::primitives_with_tables(
-        doc,
+        source,
         &ordinary,
         &flat,
         &opacity,
         super::SceneGraphics {
             tables: Some(&tables),
-            hidden_picture,
-            ..Default::default()
+            ..options
         },
         super::Resolve::Scene,
         lines,

@@ -30,6 +30,10 @@ impl CaptionOutline {
 }
 
 impl Markers {
+    pub fn has_atom_markers(&self) -> bool {
+        !self.atoms.is_empty()
+    }
+
     pub fn text_hover(
         doc: &Document,
         id: u64,

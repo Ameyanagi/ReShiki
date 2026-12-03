@@ -46,6 +46,8 @@ struct Draft<'d> {
     template_notice: Option<(String, bool)>,
     rejection: Option<reshiki::editing::RingRejection>,
     translation: Option<World>,
+    /// The resolved move offset, absent when fusion, seating or a drop
+    /// rewrote the candidate. Attachment reconciliation still follows.
     move_delta: Option<World>,
     smart: Vec<Guide>,
     /// Where a part would join a catalytic cycle if dropped now.
@@ -285,8 +287,11 @@ impl MoleculeCanvas<'_> {
         // Check the live overlay even when the cursor and draft memo are unchanged.
         let fragment = if cached_camera.is_some()
             || rotating
-            || (move_delta.is_some() && self.graphics.profile_animation.is_some())
-        {
+            || (self.graphics.profile_animation.is_some()
+                && matches!(
+                    state.gesture,
+                    Some(super::Gesture::Move { .. } | super::Gesture::MoveModelView { .. })
+                )) {
             None
         } else {
             fragment_cache
@@ -303,16 +308,10 @@ impl MoleculeCanvas<'_> {
                     };
                     if memo.is_some()
                         && let Some((target, delta)) = target.zip(*move_delta)
-                        && let Some(figure) = Fragment::figure(
-                            &mut cache,
-                            self.doc,
-                            preview,
-                            target,
-                            (self.camera, bounds),
-                            delta,
-                        )
+                        && let Some(plan) =
+                            cache.figure_plan(self.doc, &target, self.camera, bounds)
                     {
-                        return Some(figure);
+                        return plan.at(&target, self.doc, preview, self.camera, delta);
                     }
                     Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
                 })

@@ -24,6 +24,7 @@ enum AuditKind {
     Arrow,
     Curly,
     PairArrow,
+    Multi,
     Text,
     Shape,
     PenPath,
@@ -352,6 +353,21 @@ fn setup(
                 Mode::ArrowEnd => Probe::new(vec![id], arrow.end, mode),
                 _ => Probe::new(vec![id], arrow.point(0.28), mode),
             }
+        }
+        Multi => {
+            let shape = rectangle(&doc, at, 150., 95.);
+            let rectangle = shape.id;
+            doc.graphics.push(shape);
+            let arrow = doc.next_id();
+            doc.arrows.push(DocumentArrow::new(
+                arrow,
+                at.offset(5., 125.),
+                at.offset(100., 125.),
+                Preset::Forward,
+                ArrowStyle::preset(Preset::Forward),
+            ));
+            let text = caption(&mut doc, at.offset(0., 155.), "Caption");
+            Probe::new(vec![rectangle, arrow, text], at.offset(55., 0.), mode)
         }
         Text => {
             let id = caption(&mut doc, at, "A reaction caption with a formula");
@@ -735,12 +751,182 @@ fn audit_moves(
     }
 }
 
+/// Exercise distinct warm pointer positions, including the editor's selection
+/// and guide overlays, on the same crowded drawings as the release audit.
+#[tokio::test]
+async fn busy_rigid_drags_reuse_scene_and_layouts() {
+    use AuditKind::*;
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let fixture = placed_figures();
+    let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
+    let mut failures = vec![];
+    for kind in [Arrow, Text, Group, Multi, Large, MoleculeAndMo] {
+        let (doc, probe) = setup(kind, Mode::Whole, &fixture, &fixture, &fixture, true, false);
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.smart_guides = true;
+        canvas.selected = &probe.ids;
+        let (lo, hi) = doc.bounds();
+        canvas.camera = Camera {
+            center: lo.lerp(hi, 0.5),
+            zoom: 1.,
+        };
+        let mut state = State {
+            gesture: Some(Gesture::Move {
+                start: probe.point,
+                ids: probe.ids.clone(),
+                clicked: probe.ids.clone(),
+            }),
+            ..Default::default()
+        };
+        for dx in [12., 18., 24.] {
+            let at = canvas.camera.screen(probe.point.offset(dx, 9.), bounds);
+            state.cursor = Some(at);
+            take_work();
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+            let work = take_work();
+            if dx > 12. && work[..6] != [0; 6] {
+                failures.push((kind, dx, work));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "scene/layout builds on warm moves: {failures:?}"
+    );
+}
+
+/// Cross two translucent graphics that straddle the moving one in paint
+/// order. Check entry into contact, exit, and the first draw after release.
+#[tokio::test]
+async fn rigid_drag_preserves_paint_order_through_contact_and_release() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mut doc = Document::default();
+    for (x, layer, color) in [
+        (0., -1, [220, 32, 60]),
+        (-135., 0, [40, 90, 220]),
+        (25., 1, [20, 160, 45]),
+    ] {
+        let mut shape = rectangle(&doc, World::new(x, 0.), 65., 80.);
+        shape.layer = layer;
+        shape.style.fill = Some(reshiki::palette::Color::Custom(color));
+        shape.style.effects.opacity = Some(0.6);
+        doc.graphics.push(shape);
+    }
+    let ids = [doc.graphics[1].id];
+    let from = doc.graphics[1].origin.offset(25., 0.);
+    let bounds = Rectangle::with_size(iced::Size::new(720., 400.));
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    canvas.camera = Camera {
+        center: World::default(),
+        zoom: 1.,
+    };
+    canvas.selected = &ids;
+    canvas.tool = Tool::Select;
+    canvas.smart_guides = false;
+    let mut state = State {
+        gesture: Some(Gesture::Move {
+            start: from,
+            ids: ids.to_vec(),
+            clicked: ids.to_vec(),
+        }),
+        ..Default::default()
+    };
+    for (dx, overlap) in [(16., false), (140., true), (280., false)] {
+        let at = canvas.camera.screen(from.offset(dx, 0.), bounds);
+        state.cursor = Some(at);
+        let reference = State {
+            gesture: Some(Gesture::Move {
+                start: from,
+                ids: ids.to_vec(),
+                clicked: ids.to_vec(),
+            }),
+            cursor: Some(at),
+            ..Default::default()
+        };
+        DRAG_ROUTES.set([0; 5]);
+        let retained = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+        let routes = DRAG_ROUTES.get();
+        assert_eq!(
+            routes[if overlap { 4 } else { 1 }],
+            1,
+            "dx={dx}: {routes:?}"
+        );
+        let full = drag_pixels(&canvas, &reference, &mut renderer, bounds, false);
+        assert!(retained == full, "paint order at dx={dx}");
+    }
+    let at = state.cursor.unwrap();
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        at,
+    );
+    let Some(Edit::Move(moved, dx, dy)) = edit else {
+        panic!("expected translation")
+    };
+    assert!(!state.scene.borrow().retains_figure());
+    let mut committed = doc.clone();
+    committed.translate(&moved, dx, dy);
+    canvas.doc = &committed;
+    let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+    let fresh = State {
+        cursor: state.cursor,
+        ..Default::default()
+    };
+    let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, false);
+    assert!(
+        actual == full,
+        "committed paint after releasing the gesture"
+    );
+
+    // Starting under the foreground can already affect the cached paint.
+    // A move into clear space must rebuild this gesture as well.
+    let mut touching = doc.clone();
+    touching.translate(&ids, 140., 0.);
+    canvas.doc = &touching;
+    let start = from.offset(140., 0.);
+    let at = canvas.camera.screen(start.offset(140., 0.), bounds);
+    let overlap = State {
+        cursor: Some(at),
+        gesture: Some(Gesture::Move {
+            start,
+            ids: ids.to_vec(),
+            clicked: ids.to_vec(),
+        }),
+        ..Default::default()
+    };
+    DRAG_ROUTES.set([0; 5]);
+    let actual = drag_pixels(&canvas, &overlap, &mut renderer, bounds, true);
+    assert_eq!(DRAG_ROUTES.get()[4], 1);
+    assert!(actual == drag_pixels(&canvas, &overlap, &mut renderer, bounds, false));
+}
+
 /// Check the same fixtures as the timings with actual pixel readback. Interleave
 /// a full draw with the retained draw so a cold cache cannot hide a missing tile.
 #[tokio::test]
 #[ignore = "Drag cache pixels and work counts require a headless renderer"]
 async fn drag_cache_pixels_and_work() {
-    use AuditKind::{LinkedMo, Profile, Small};
+    use AuditKind::{LinkedMo, MoleculeAndMo, Profile, Small, Table};
     let mut renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
         iced::Pixels(16.),
@@ -754,6 +940,8 @@ async fn drag_cache_pixels_and_work() {
     for (kind, mode, busy, no_model) in [
         (Profile, Mode::Whole, false, false),
         (LinkedMo, Mode::Whole, false, false),
+        (MoleculeAndMo, Mode::Whole, true, false),
+        (Table, Mode::Whole, true, false),
         (Small, Mode::Whole, true, false),
         (Small, Mode::Atom, true, false),
         (Small, Mode::Atom, true, true),
@@ -812,7 +1000,7 @@ async fn drag_cache_pixels_and_work() {
                 );
             }
             let full = drag_pixels(&canvas, &reference, &mut renderer, bounds, false);
-            if busy {
+            if busy && !matches!(kind, MoleculeAndMo | Table) {
                 let changed = actual
                     .as_chunks::<4>()
                     .0
@@ -928,6 +1116,7 @@ async fn manual_drag_audit() {
         (Curly, &[Whole, ArrowEnd]),
         (PairArrow, &[Whole, ArrowEnd, AnchorAtom]),
         (Text, &[Whole]),
+        (Multi, &[Whole]),
         (Shape, &[Whole]),
         (PenPath, &[Whole, PathNode]),
         (Panel, &[Whole]),
