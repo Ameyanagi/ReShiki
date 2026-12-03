@@ -9,16 +9,18 @@ use super::{
     xtb::Source,
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
-use iced::widget::{Space, column, container, rich_text, row, scrollable, span, text};
+use iced::widget::{Space, checkbox, column, container, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Border, Color, Element, Font, Length, Task};
 use reshiki::models3d::Display;
 use reshiki::qc_input::{
-    self, Geometry, Job, Output, Program, SAME_AS_MAIN, Settings, Solvation, Solvent, Template,
+    self, Geometry, Job, Output, Program, Refinement, SAME_AS_MAIN, Settings, Solvation, Solvent,
+    Template,
 };
-use reshiki::qcdata::{Frame, FrameHash};
+use reshiki::qcdata::{CalcResult, Frame, FrameHash, Status, Task as CalcTask};
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::xtb::ts::export::Source as TsSource;
 
@@ -30,17 +32,36 @@ const BASIS: &str = "qc-export-basis";
 const METAL_BASIS: &str = "qc-export-metal-basis";
 const GAUSSIAN_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "SDD", "LANL2DZ", "def2-TZVP"];
 const ORCA_METAL_BASIS_PRESETS: [&str; 4] = [SAME_AS_MAIN, "LANL2DZ", "def2-TZVP", "LANL2TZ(f)"];
-const METHOD_PRESETS: [(&str, bool); 10] = [
-    ("B3LYP-D3(BJ)", false),
-    ("ωB97X-D", false),
-    ("PBE0-D3(BJ)", false),
-    ("M06-2X", false),
-    ("CAM-B3LYP", false),
-    ("r2SCAN-3c", true),
-    ("B97-3c", true),
-    ("HF", false),
-    ("MP2", false),
-    ("DLPNO-CCSD(T)", true),
+const METHOD_PRESETS: [&str; 15] = [
+    "B3LYP-D3(BJ)",
+    "B3LYP",
+    "ωB97X-D",
+    "ωB97X-D3",
+    "wB97M-V",
+    "PBE0-D3(BJ)",
+    "PBE0",
+    "M06-2X",
+    "CAM-B3LYP",
+    "r2SCAN-3c",
+    "B97-3c",
+    "HF",
+    "MP2",
+    "DLPNO-CCSD(T)",
+    "DLPNO-CCSD(T1)",
+];
+const GAMESS_BASIS_PRESETS: [&str; 12] = [
+    "cc-pVDZ",
+    "cc-pVTZ",
+    "aug-cc-pVDZ",
+    "aug-cc-pVTZ",
+    "6-31G",
+    "6-31G(d)",
+    "6-31G(d,p)",
+    "6-31+G(d)",
+    "6-31+G(d,p)",
+    "6-311G",
+    "6-311+G(d,p)",
+    "STO-3G",
 ];
 const BASIS_PRESETS: [&str; 10] = [
     "def2-SVP",
@@ -70,6 +91,9 @@ pub enum Field {
     Title,
     Extra,
     IrcPoints,
+    RefinementMethod,
+    RefinementBasis,
+    RefinementExtra,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +107,7 @@ pub enum Action {
     Field(Field, String),
     BasisPreset(&'static str),
     Solvation(Solvation),
+    NebGuess(bool),
     /// Show the name field for a new template.
     NameTemplate,
     TemplateName(String),
@@ -142,13 +167,15 @@ pub(super) struct Dialog {
     /// The template the fields started from.
     template: Template,
     method: String,
+    method_program: Program,
     basis: String,
     method_basis_edited: bool,
     metal_basis: String,
-    metal_basis_substitution: Option<&'static str>,
     solvation: Solvation,
     last_solvent: Solvent,
-    replaced_basis: Option<(String, &'static str)>,
+    refinement: Refinement,
+    refinement_program: Program,
+    neb_use_guess: bool,
     charge: String,
     multiplicity: String,
     electronic_state_edited: bool,
@@ -223,7 +250,7 @@ fn line_color(program: Program, line: &str) -> Option<Color> {
 
 impl Dialog {
     pub(super) fn new(atoms: Vec<u64>, name: String, charge: i32, multiplicity: u32) -> Self {
-        let [default, ..] = qc_input::builtin_templates();
+        let default = qc_input::recommended_templates(Program::Gaussian).remove(0);
         let mut dialog = Self {
             id: NEXT_DIALOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             atoms,
@@ -238,13 +265,15 @@ impl Dialog {
             job: Job::OptFreq,
             template: default.clone(),
             method: String::new(),
+            method_program: Program::Gaussian,
             basis: String::new(),
             method_basis_edited: false,
             metal_basis: String::new(),
-            metal_basis_substitution: None,
             solvation: Solvation::GasPhase,
             last_solvent: Solvent::Water,
-            replaced_basis: None,
+            refinement: Refinement::for_program(Program::Gaussian),
+            refinement_program: Program::Gaussian,
+            neb_use_guess: false,
             charge: charge.to_string(),
             multiplicity: multiplicity.to_string(),
             electronic_state_edited: false,
@@ -269,19 +298,21 @@ impl Dialog {
     fn apply(&mut self, template: Template) {
         let used_method_basis = self.uses_method_basis();
         self.method = template.method.clone();
+        self.method_program = self.program;
         self.basis = template.basis.clone();
         self.method_basis_edited = false;
         self.metal_basis = template.metal_basis.clone();
-        self.metal_basis_substitution = None;
-        self.substitute_metal_basis();
         self.set_solvation(template.solvation);
-        self.replaced_basis = None;
         self.job = template.job;
+        self.refinement = template
+            .refinement
+            .clone()
+            .unwrap_or_else(|| Refinement::for_program(self.program));
+        self.refinement_program = self.program;
         self.cores = template.cores.to_string();
         self.memory = template.memory_gb.to_string();
         self.extra = template.extra.clone();
         self.template = template;
-        self.substitute_gamess_basis();
         self.method_changed(used_method_basis);
     }
 
@@ -317,27 +348,8 @@ impl Dialog {
         self.program.jobs().contains(&job) && (!self.single_point_only() || job == Job::SinglePoint)
     }
 
-    fn substitute_gamess_basis(&mut self) {
-        if self.program == Program::Gamess
-            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
-        {
-            let old = std::mem::replace(&mut self.basis, substitute.into());
-            self.replaced_basis = Some((old, substitute));
-        }
-    }
-
     fn uses_method_basis(&self) -> bool {
         qc_input::method_has_builtin_basis(self.program, &self.method)
-    }
-
-    fn basis_note(&self) -> Option<String> {
-        let (old, substitute) = self.replaced_basis.as_ref()?;
-        let old = old.trim();
-        if old.is_empty() {
-            Some(format!("GAMESS: using {substitute}."))
-        } else {
-            Some(format!("GAMESS: no {old}; using {substitute}."))
-        }
     }
 
     fn metal_basis_note(&self) -> Option<&'static str> {
@@ -348,34 +360,18 @@ impl Dialog {
         }
     }
 
-    fn substitute_metal_basis(&mut self) {
-        let basis = self.metal_basis.trim();
-        let note = match self.program {
-            Program::Orca if basis.eq_ignore_ascii_case("SDD") => "ORCA: no SDD; using def2-TZVP.",
-            Program::Gaussian if basis.eq_ignore_ascii_case("LANL2TZ(f)") => {
-                "Gaussian: no LANL2TZ(f); using def2-TZVP."
-            }
-            _ => return,
-        };
-        self.metal_basis = "def2-TZVP".into();
-        self.metal_basis_substitution = Some(note);
-    }
-
     fn field(&mut self, field: Field) -> &mut String {
         match field {
             Field::Method => {
                 self.method_basis_edited = true;
+                self.method_program = self.program;
                 &mut self.method
             }
             Field::Basis => {
                 self.method_basis_edited = true;
-                self.replaced_basis = None;
                 &mut self.basis
             }
-            Field::MetalBasis => {
-                self.metal_basis_substitution = None;
-                &mut self.metal_basis
-            }
+            Field::MetalBasis => &mut self.metal_basis,
             Field::Charge => {
                 self.electronic_state_edited = true;
                 &mut self.charge
@@ -392,6 +388,12 @@ impl Dialog {
             }
             Field::Extra => &mut self.extra,
             Field::IrcPoints => &mut self.irc_points,
+            Field::RefinementMethod => {
+                self.refinement_program = self.program;
+                &mut self.refinement.method
+            }
+            Field::RefinementBasis => &mut self.refinement.basis,
+            Field::RefinementExtra => &mut self.refinement.extra,
         }
     }
 
@@ -464,17 +466,33 @@ impl Dialog {
             Err(_) if xyz => 0,
             Err(_) => return Err("Charge must be a whole number.".into()),
         };
+        let refinement = (self.job == Job::TwoLevel && !xyz)
+            .then(|| {
+                let method = qc_input::switch_method(
+                    self.refinement_program,
+                    self.program,
+                    &self.refinement.method,
+                )
+                .map_err(|error| format!("Refine energy: {error}"))?;
+                Ok::<_, String>(Refinement {
+                    method,
+                    ..self.refinement.clone()
+                })
+            })
+            .transpose()?;
         Ok(Settings {
             program: self.program,
             job: self.job,
             excited_states: self.template.excited_states.clone(),
-            method: self.method.clone(),
+            refinement,
+            method: qc_input::switch_method(self.method_program, self.program, &self.method)
+                .map_err(|error| error.to_string())?,
             basis: if self.uses_method_basis() {
                 String::new()
             } else {
                 self.basis.clone()
             },
-            metal_basis: if self.metal_basis_note().is_some() {
+            metal_basis: if self.uses_method_basis() {
                 String::new()
             } else if self.metal_basis.trim().is_empty() {
                 SAME_AS_MAIN.into()
@@ -495,6 +513,7 @@ impl Dialog {
                 30
             },
             neb_images: 12,
+            neb_use_guess: self.neb_use_guess,
         })
     }
 
@@ -528,7 +547,7 @@ pub(super) struct Input {
 }
 
 enum InputGeometry {
-    Molecule(Frame),
+    Molecule(Frame, Option<Arc<CalcResult>>),
     TransitionState(TsSource),
 }
 
@@ -539,13 +558,13 @@ impl Input {
             InputGeometry::TransitionState(source) => {
                 source.output(&self.settings, &self.stem, &generator, self.unit)
             }
-            InputGeometry::Molecule(frame) => qc_input::write(
+            InputGeometry::Molecule(frame, result) => qc_input::write(
                 &self.settings,
                 &Geometry {
                     frame,
                     reactant: None,
                     product: None,
-                    result: None,
+                    result: result.as_deref(),
                 },
                 &self.stem,
                 &generator,
@@ -590,8 +609,8 @@ impl Input {
 }
 
 impl App {
-    fn input_templates(&self) -> Vec<Template> {
-        qc_input::builtin_templates()
+    fn input_templates(&self, program: Program) -> Vec<Template> {
+        qc_input::recommended_templates(program)
             .into_iter()
             .chain(self.appearance.input_templates.iter().cloned())
             .collect()
@@ -700,7 +719,6 @@ impl App {
         } else {
             None
         };
-        let [default, ..] = qc_input::builtin_templates();
         let Some(dialog) = &mut self.qc_export else {
             return Task::none();
         };
@@ -713,38 +731,21 @@ impl App {
             Action::Program(program) => {
                 if dialog.program != program {
                     dialog.message.clear();
-                    dialog.metal_basis_substitution = None;
+                    if program != Program::Xyz {
+                        match qc_input::switch_method(
+                            dialog.method_program,
+                            program,
+                            &dialog.method,
+                        ) {
+                            Ok(method) => {
+                                dialog.method = method;
+                                dialog.method_program = program;
+                            }
+                            Err(error) => dialog.message = error.to_string(),
+                        }
+                    }
                 }
                 dialog.program = program;
-                if program != Program::Gamess
-                    && let Some((old, _)) = dialog.replaced_basis.take()
-                {
-                    dialog.basis = old;
-                }
-                if let Some(only) = dialog.template.only.filter(|&only| only != program) {
-                    dialog.message = format!(
-                        "{} is for {} only; switched to {}.",
-                        dialog.template.name,
-                        only.label(),
-                        default.name
-                    );
-                    dialog.apply(default);
-                }
-                let previous_job = dialog.job;
-                dialog.method_changed(false);
-                if program != Program::Xyz && !program.jobs().contains(&previous_job) {
-                    if dialog.job == previous_job {
-                        dialog.job = Job::TransitionState;
-                    }
-                    dialog.message = format!(
-                        "{} does not offer {}; switched to {}.",
-                        program.label(),
-                        previous_job.label(),
-                        dialog.job.label()
-                    );
-                }
-                dialog.substitute_gamess_basis();
-                dialog.substitute_metal_basis();
             }
             Action::Job(job) => {
                 if dialog.offers_job(job) {
@@ -753,12 +754,15 @@ impl App {
                         let defaults = qc_input::excited_states_template();
                         dialog.method = defaults.method;
                         dialog.basis = defaults.basis;
+                        dialog.method_program = dialog.program;
                     }
                 }
+                dialog.message.clear();
             }
             Action::Template(choice) => {
                 dialog.apply(choice.0);
                 dialog.method_basis_edited = true;
+                dialog.message.clear();
             }
             Action::Source(choice) => {
                 dialog.source.set(choice.index);
@@ -774,12 +778,13 @@ impl App {
                 if field == Field::Method {
                     dialog.method_changed(used_method_basis);
                 }
+                dialog.message.clear();
             }
             Action::BasisPreset(basis) => {
                 *dialog.field(Field::Basis) = basis.into();
-                dialog.substitute_gamess_basis();
             }
             Action::Solvation(solvation) => dialog.set_solvation(solvation),
+            Action::NebGuess(use_guess) => dialog.neb_use_guess = use_guess,
             Action::NameTemplate => {
                 dialog.template_name = Some(String::new());
                 return iced::widget::operation::focus("qc-export-template-name");
@@ -799,11 +804,12 @@ impl App {
                         metal_basis: dialog.metal_basis.clone(),
                         job: settings.job,
                         excited_states: settings.excited_states,
+                        refinement: settings.refinement,
                         cores: settings.cores,
                         memory_gb: settings.memory_gb,
                         extra: settings.extra,
                         solvation: settings.solvation,
-                        only: None,
+                        only: Some(settings.program),
                     },
                     Err(error) => {
                         dialog.message = error;
@@ -811,7 +817,9 @@ impl App {
                     }
                 };
                 let saved = &mut self.appearance.input_templates;
-                match saved.iter_mut().find(|t| t.name == template.name) {
+                match saved.iter_mut().find(|t| {
+                    t.name == template.name && (t.only == template.only || **t == dialog.template)
+                }) {
                     Some(existing) => *existing = template.clone(),
                     None => saved.push(template.clone()),
                 }
@@ -827,7 +835,12 @@ impl App {
                     return Task::none();
                 };
                 let removed = saved.remove(index);
-                dialog.template = default;
+                if let Some(default) = qc_input::recommended_templates(dialog.program)
+                    .into_iter()
+                    .next()
+                {
+                    dialog.template = default;
+                }
                 dialog.message = match self.appearance.save() {
                     Ok(()) => format!("Deleted the template \u{201c}{}\u{201d}", removed.name),
                     Err(error) => format!("Could not save the templates: {error}"),
@@ -978,7 +991,7 @@ impl App {
         let dialog = self.qc_export.as_ref().ok_or_else(String::new)?;
         let sources = self.qc_sources(dialog);
         let (_, source) = dialog.selected_source(&sources).ok_or(GEOMETRY_CHANGED)?;
-        Self::qc_input_for(
+        self.qc_input_for(
             dialog,
             source,
             self.qc_model(dialog, Some(source)),
@@ -987,12 +1000,13 @@ impl App {
     }
 
     fn qc_output_for(
+        &self,
         dialog: &Dialog,
         source: &Source,
         model: Model,
         unit: crate::appearance::EnergyUnit,
     ) -> Result<Output, String> {
-        Self::qc_input_for(dialog, source, model, unit)?.output()
+        self.qc_input_for(dialog, source, model, unit)?.output()
     }
 
     fn qc_metal_elements(&self, dialog: &Dialog, model: &Model) -> Vec<u8> {
@@ -1039,6 +1053,17 @@ impl App {
                 column![
                     text(label).size(11).style(muted_text),
                     text(note).size(11).style(muted_text),
+                    (dialog.program == Program::Gamess
+                        && !dialog.metal_basis.is_empty()
+                        && dialog.metal_basis != SAME_AS_MAIN)
+                        .then(|| {
+                            iced::widget::button(text("Use main basis").size(11)).on_press(
+                                Message::QcExport(Action::Field(
+                                    Field::MetalBasis,
+                                    SAME_AS_MAIN.into(),
+                                )),
+                            )
+                        }),
                 ]
                 .spacing(3)
                 .into(),
@@ -1063,19 +1088,11 @@ impl App {
             presets.to_vec(),
             select_metal_basis_preset,
         );
-        Some(
-            column![
-                field,
-                dialog.metal_basis_substitution.map(|note| text(note)
-                    .size(11)
-                    .style(crate::appearance::text_color(WARNING))),
-            ]
-            .spacing(3)
-            .into(),
-        )
+        Some(column![field,].spacing(3).into())
     }
 
     fn qc_input_for(
+        &self,
         dialog: &Dialog,
         source: &Source,
         model: Model,
@@ -1102,10 +1119,28 @@ impl App {
         };
         frame.charge = settings.charge;
         frame.multiplicity = settings.multiplicity;
+        let result = if settings.job == Job::Frequencies {
+            let hash = frame.hash();
+            self.tab
+                .doc
+                .science
+                .results
+                .iter()
+                .rev()
+                .map(|stored| &stored.result)
+                .find(|result| {
+                    result.frame == hash
+                        && result.task == CalcTask::Optimize
+                        && result.status == Status::Converged
+                })
+                .cloned()
+        } else {
+            None
+        };
         Ok(Input {
             settings,
             stem: dialog.file_stem(),
-            geometry: InputGeometry::Molecule(frame),
+            geometry: InputGeometry::Molecule(frame, result),
             unit,
         })
     }
@@ -1143,7 +1178,7 @@ impl App {
                 "Method",
                 Field::Method,
                 &dialog.method,
-                method_preset_label(dialog.program, &dialog.method),
+                &dialog.method,
                 method_presets(dialog.program),
                 select_method_preset,
             )
@@ -1162,11 +1197,12 @@ impl App {
                 "Basis",
                 Field::Basis,
                 &dialog.basis,
-                dialog
-                    .replaced_basis
-                    .as_ref()
-                    .map_or(&dialog.basis, |(old, _)| old),
-                BASIS_PRESETS.to_vec(),
+                &dialog.basis,
+                if dialog.program == Program::Gamess {
+                    GAMESS_BASIS_PRESETS.to_vec()
+                } else {
+                    BASIS_PRESETS.to_vec()
+                },
                 Action::BasisPreset,
             )
         });
@@ -1195,7 +1231,7 @@ impl App {
 
         // Template
         let choices: Vec<Choice> = self
-            .input_templates()
+            .input_templates(dialog.program)
             .into_iter()
             .filter(|t| t.only.is_none_or(|only| only == dialog.program))
             .map(Choice)
@@ -1273,6 +1309,9 @@ impl App {
         let job_row = |jobs: &[Job]| {
             let mut buttons = row![].spacing(4);
             for &job in jobs {
+                if !dialog.program.jobs().contains(&job) {
+                    continue;
+                }
                 let offered = dialog.offers_job(job);
                 // The pairs of structures come from a transition-state search.
                 let needs_path = matches!(job, Job::Qst2 | Job::Qst3 | Job::NebTs);
@@ -1395,17 +1434,15 @@ impl App {
             method,
             basis,
             self.metal_basis_field(dialog, &model),
-            (!xyz).then(|| solvent_fields(
-                dialog.solvation.for_program(dialog.program),
-                dialog.solvation_choices()
-            )),
+            (!xyz).then(|| solvent_fields(dialog.solvation, dialog.solvation_choices())),
             column![
                 text("Task").size(11).style(muted_text),
                 job_row(&[
                     Job::SinglePoint,
                     Job::Optimize,
                     Job::OptFreq,
-                    Job::ExcitedStates
+                    Job::Frequencies,
+                    Job::TwoLevel,
                 ]),
                 job_row(&[
                     Job::TransitionState,
@@ -1414,9 +1451,51 @@ impl App {
                     Job::Irc,
                     Job::NebTs
                 ]),
+                job_row(&[
+                    Job::ExcitedStates,
+                    Job::Nmr,
+                    Job::Stability,
+                    Job::Hirshfeld,
+                    Job::Nbo,
+                    Job::Nbo7,
+                ]),
                 text(job_note).size(11).style(muted_text),
             ]
             .spacing(4),
+            (dialog.job == Job::NebTs && endpoints && !xyz).then(|| {
+                checkbox(dialog.neb_use_guess)
+                    .label("Use TS guess")
+                    .on_toggle(|use_guess| Message::QcExport(Action::NebGuess(use_guess)))
+            }),
+            (dialog.job == Job::TwoLevel && dialog.program.jobs().contains(&Job::TwoLevel)).then(
+                || {
+                    column![
+                        text("Refine electronic energy").size(11).style(muted_text),
+                        input(
+                            "qc-export-refine-method",
+                            "Method",
+                            Field::RefinementMethod,
+                            &dialog.refinement.method,
+                            true
+                        ),
+                        input(
+                            "qc-export-refine-basis",
+                            "Basis",
+                            Field::RefinementBasis,
+                            &dialog.refinement.basis,
+                            true
+                        ),
+                        input(
+                            "qc-export-refine-extra",
+                            "Extra keywords",
+                            Field::RefinementExtra,
+                            &dialog.refinement.extra,
+                            true
+                        ),
+                    ]
+                    .spacing(4)
+                }
+            ),
             row![
                 input("qc-export-charge", "Charge", Field::Charge, &charge, !xyz),
                 input(
@@ -1482,7 +1561,7 @@ impl App {
 
         // Preview
         let output = if let Some(source) = source {
-            Self::qc_output_for(dialog, source, model, self.appearance.energy_unit)
+            self.qc_output_for(dialog, source, model, self.appearance.energy_unit)
         } else {
             Err(GEOMETRY_CHANGED.into())
         };
@@ -1530,10 +1609,7 @@ impl App {
             )
         });
         let mut notes = column![].spacing(3);
-        for note in [dialog.basis_note(), dialog.electronic_state_warning(source)]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(note) = dialog.electronic_state_warning(source) {
             notes = notes.push(
                 text(note)
                     .size(11)
@@ -1541,6 +1617,35 @@ impl App {
             );
         }
         if let Ok(output) = &output {
+            if !xyz {
+                notes = notes.push(
+                    text(qc_input::output_check(dialog.job, &dialog.method))
+                        .size(11)
+                        .style(muted_text),
+                );
+                if dialog.atoms.len() > 3 && dialog.ts_source.is_none() {
+                    notes = notes.push(text("For flexible molecules, compare conformers and plausible protonation states.").size(11).style(muted_text));
+                }
+                if dialog.program == Program::Orca
+                    && let Ok(settings) = dialog.settings(source)
+                {
+                    let maxcore = qc_input::orca_memory_per_core(&settings);
+                    notes = notes.push(
+                        text(format!("{maxcore} MB per ORCA core, with 25% headroom."))
+                            .size(11)
+                            .style(muted_text),
+                    );
+                }
+                if !dialog.solvation.is_gas_phase()
+                    && matches!(dialog.job, Job::OptFreq | Job::Frequencies | Job::TwoLevel)
+                {
+                    notes = notes.push(
+                        text("Check temperature, pressure and the solution standard state (1 M).")
+                            .size(11)
+                            .style(muted_text),
+                    );
+                }
+            }
             if !output.companions.is_empty() {
                 let also: Vec<_> = output.companions.iter().map(|f| f.name.as_str()).collect();
                 notes = notes.push(
@@ -1632,28 +1737,15 @@ impl App {
     }
 }
 
-fn method_preset_label(program: Program, method: &str) -> &str {
-    match (program, method) {
-        (Program::Orca, "ωB97X-D") => "ωB97X-D3",
-        _ => method,
-    }
-}
-
 fn method_presets(program: Program) -> Vec<&'static str> {
     METHOD_PRESETS
         .into_iter()
-        .filter(|&(_, orca_only)| !orca_only || program == Program::Orca)
-        .map(|(method, _)| method_preset_label(program, method))
+        .filter(|method| qc_input::validate_method_program(program, method).is_ok())
         .collect()
 }
 
 fn select_method_preset(label: &str) -> Action {
-    let method = if label == "ωB97X-D3" {
-        "ωB97X-D"
-    } else {
-        label
-    };
-    Action::Field(Field::Method, method.into())
+    Action::Field(Field::Method, label.into())
 }
 
 fn select_metal_basis_preset(basis: &str) -> Action {

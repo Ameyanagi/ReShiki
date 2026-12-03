@@ -11,11 +11,17 @@ use super::{
 };
 
 pub(super) fn maxcore(settings: &Settings) -> u64 {
-    u64::from(settings.memory_gb) * 768 / u64::from(settings.cores)
+    u64::from(settings.memory_gb) * 768 / u64::from(settings.cores.max(1))
 }
 
 pub(super) fn has_orbital_basis(extra: &str) -> bool {
-    input_keywords(extra).any(is_orbital_basis)
+    orbital_basis("", extra).is_some()
+        || extra_directives(extra).any(|start| {
+            extra[start..]
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("%basis"))
+        })
 }
 
 pub(super) fn input_keywords(input: &str) -> impl Iterator<Item = &str> {
@@ -40,7 +46,7 @@ pub(super) fn orbital_basis<'a>(basis: &'a str, extra: &'a str) -> Option<&'a st
         .find(|keyword| {
             is_orbital_basis(keyword)
                 || is_all_electron_basis(Program::Orca, keyword)
-                || basis_ecp(keyword).is_some()
+                || (!is_def2_basis(keyword) && basis_ecp(keyword).is_some())
         })
         // Keep a manually supplied basis even when it is outside the known catalog.
         .or_else(|| input_keywords(basis).find(not_auxiliary))
@@ -122,17 +128,21 @@ fn is_coupled_cluster(base: &str) -> bool {
 }
 
 fn has_auxiliary_basis(keywords: &str) -> bool {
-    keywords
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .split_ascii_whitespace()
-        .any(|word| {
-            word.eq_ignore_ascii_case("AutoAux")
-                || word
-                    .rsplit_once('/')
-                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
-        })
+    input_keywords(keywords).any(|word| {
+        word.eq_ignore_ascii_case("AutoAux")
+            || word
+                .rsplit_once('/')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
+    })
+}
+
+fn matching_auxiliary(basis: &str) -> Option<&str> {
+    let basis = basis.trim();
+    match basis.to_ascii_uppercase().as_str() {
+        "DEF2-SVP" | "DEF2-TZVP" | "DEF2-TZVPP" | "DEF2-QZVP" | "DEF2-QZVPP" | "CC-PVDZ"
+        | "CC-PVTZ" | "CC-PVQZ" | "AUG-CC-PVDZ" | "AUG-CC-PVTZ" | "AUG-CC-PVQZ" => Some(basis),
+        _ => None,
+    }
 }
 
 fn extra_directives(extra: &str) -> impl Iterator<Item = usize> {
@@ -182,28 +192,23 @@ pub(super) fn warn_about_method(
     }
 }
 
-pub(super) fn write(
-    settings: &Settings,
-    geometry: &Geometry,
-    endpoints: Option<(&Frame, &Frame)>,
-    method: &Method,
-    title: &str,
-    stem: &str,
-    header: Option<&str>,
-) -> Result<(String, Vec<File>), Error> {
-    let mut text = String::new();
-    if let Some(header) = header {
-        let _ = writeln!(text, "# {header}");
-    }
-    let _ = writeln!(text, "# {title}");
+fn numerical_frequencies(settings: &Settings, method: &Method) -> bool {
+    let base = method.base.to_ascii_uppercase();
+    // ORCA 6 dropped analytical MP2 Hessians. SMD has analytical gradients.
+    matches!(settings.solvation, Solvation::Smd(_))
+        || base.contains("MP2")
+        || base.contains("PLYP")
+        || base.contains("DSD-")
+        || is_coupled_cluster(&base)
+        || (method.builtin_basis && !method.composite)
+}
+
+fn write_keywords(text: &mut String, settings: &Settings, method: &Method) {
     text.push_str("! ");
     let base = method.base;
     let upper = base.to_ascii_uppercase();
     let mp2 = upper.contains("MP2");
     let coupled_cluster = is_coupled_cluster(&upper);
-    // ORCA 6 has no analytic Hessians for MP2, double hybrids or DLPNO methods.
-    let numerical_frequencies =
-        mp2 || upper.contains("PLYP") || upper.starts_with("DLPNO") || coupled_cluster;
     if settings.multiplicity > 1 {
         let wave_function = upper == "HF" || mp2 || coupled_cluster || upper.starts_with("DLPNO");
         text.push_str(if wave_function { "UHF " } else { "UKS " });
@@ -218,53 +223,168 @@ pub(super) fn write(
     if !method.builtin_basis && !basis.is_empty() {
         let _ = write!(text, " {basis}");
     }
-    let extra = settings.extra.trim();
-    let mut directives = extra_directives(extra).peekable();
-    let keywords = single_line(extra[..directives.peek().copied().unwrap_or(extra.len())].trim());
-    if method.requires_single_point()
-        && !has_auxiliary_basis(&basis)
-        && !has_auxiliary_basis(&keywords)
-    {
-        text.push_str(" AutoAux");
+    let native_input = settings.extra.trim();
+    let first_directive = extra_directives(native_input)
+        .next()
+        .unwrap_or(native_input.len());
+    let extra = single_line(native_input[..first_directive].trim());
+    let has_keyword = |choices: &[&str]| {
+        input_keywords(&basis)
+            .chain(input_keywords(&extra))
+            .any(|word| {
+                choices
+                    .iter()
+                    .any(|choice| word.eq_ignore_ascii_case(choice))
+            })
+    };
+    if method.requires_single_point() {
+        if !has_auxiliary_basis(&basis) && !has_auxiliary_basis(&extra) {
+            if let Some(aux) = orbital_basis(&basis, &extra)
+                .and_then(matching_auxiliary)
+                .filter(|_| !super::metal_basis::has_selection(&settings.metal_basis))
+            {
+                let _ = write!(text, " {aux}/C");
+            } else {
+                text.push_str(" AutoAux");
+            }
+        }
+        if !has_keyword(&["LoosePNO", "NormalPNO", "TightPNO"]) {
+            text.push_str(" TightPNO");
+        }
     }
     text.push_str(match settings.job {
         Job::SinglePoint => " SP",
-        Job::ExcitedStates => "",
-        Job::Optimize | Job::OptFreq => " Opt",
-        Job::TransitionState => " OptTS",
+        Job::ExcitedStates | Job::Nmr | Job::Frequencies => "",
+        Job::Optimize | Job::OptFreq | Job::TwoLevel => {
+            if has_keyword(&["Opt", "LooseOpt", "NormalOpt", "TightOpt", "VeryTightOpt"]) {
+                ""
+            } else {
+                " TightOpt"
+            }
+        }
+        Job::TransitionState
+            if has_keyword(&["LooseOpt", "NormalOpt", "TightOpt", "VeryTightOpt"]) =>
+        {
+            " OptTS"
+        }
+        Job::TransitionState => " OptTS TightOpt",
         Job::Irc => " IRC",
         Job::NebTs => " NEB-TS",
-        Job::Qst2 | Job::Qst3 => "", // Rejected by write before dispatch.
+        Job::Stability => " STABILITY",
+        Job::Hirshfeld => " Hirshfeld",
+        Job::Nbo => " NBO",
+        Job::Qst2 | Job::Qst3 | Job::Nbo7 => "", // Rejected by write before dispatch.
     });
     if matches!(
         settings.job,
-        Job::OptFreq | Job::TransitionState | Job::NebTs
-    ) {
-        text.push_str(if numerical_frequencies {
+        Job::OptFreq | Job::TransitionState | Job::NebTs | Job::Frequencies | Job::TwoLevel
+    ) && !has_keyword(&["Freq", "AnFreq", "NumFreq"])
+    {
+        text.push_str(if numerical_frequencies(settings, method) {
             " NumFreq"
         } else {
             " Freq"
         });
     }
+    if (!method.builtin_basis || method.composite)
+        && !has_keyword(&[
+            "SloppySCF",
+            "LooseSCF",
+            "NormalSCF",
+            "StrongSCF",
+            "TightSCF",
+            "VeryTightSCF",
+            "ExtremeSCF",
+        ])
+    {
+        text.push_str(" TightSCF");
+    }
     if let Solvation::Cpcm(solvent) = settings.solvation {
         let _ = write!(text, " CPCM({solvent})");
     }
-    if !keywords.is_empty() {
-        let _ = write!(text, " {keywords}");
+    if !extra.is_empty() {
+        let _ = write!(text, " {extra}");
     }
     text.push('\n');
+}
 
+fn write_resources(text: &mut String, settings: &Settings) {
     let cores = settings.cores;
     if cores > 1 {
         let _ = writeln!(text, "%pal nprocs {cores} end");
     }
     let _ = writeln!(text, "%maxcore {}", maxcore(settings));
+}
+
+fn write_extra_blocks(text: &mut String, extra: &str) {
+    let extra = extra.trim();
+    let mut directives = extra_directives(extra).peekable();
+    while let Some(start) = directives.next() {
+        let end = directives.peek().copied().unwrap_or(extra.len());
+        let _ = writeln!(text, "{}", extra[start..end].trim_end());
+    }
+}
+
+fn write_model_blocks(
+    text: &mut String,
+    settings: &Settings,
+    method: &Method,
+    frame: &Frame,
+) -> Result<(), Error> {
     if let Solvation::Smd(solvent) = settings.solvation {
         let _ = writeln!(text, "%cpcm\n  smd true\n  SMDsolvent \"{solvent}\"\nend");
     }
     if !method.builtin_basis {
-        write_metal_basis(&mut text, settings, geometry.frame)?;
+        write_metal_basis(text, settings, frame)?;
     }
+    Ok(())
+}
+
+fn write_geometry(text: &mut String, settings: &Settings, frame: &Frame) {
+    let _ = writeln!(
+        text,
+        "\n* xyz {} {}",
+        settings.charge, settings.multiplicity
+    );
+    write_atoms(text, frame, Program::Orca);
+    text.push_str("*\n");
+}
+
+pub(super) fn write(
+    settings: &Settings,
+    geometry: &Geometry,
+    endpoints: Option<(&Frame, &Frame)>,
+    method: &Method,
+    (title, header): (&str, Option<&str>),
+    stem: &str,
+    refinement: Option<(&Settings, &Method)>,
+) -> Result<(String, Vec<File>), Error> {
+    let mut text = String::new();
+    if let Some(header) = header {
+        let _ = writeln!(text, "# {header}");
+    }
+    let _ = writeln!(text, "# {title}");
+    if let Some(high) = refinement {
+        write_resources(&mut text, settings);
+        write_geometry(&mut text, settings, geometry.frame);
+        text.push_str("\n%compound\n");
+        for (stage, method) in [(settings, method), high] {
+            let mut step = String::new();
+            write_keywords(&mut step, stage, method);
+            write_model_blocks(&mut step, stage, method, geometry.frame)?;
+            write_extra_blocks(&mut step, &stage.extra);
+            text.push_str("  NewStep\n");
+            for line in step.lines() {
+                let _ = writeln!(text, "    {line}");
+            }
+            text.push_str("  StepEnd\n");
+        }
+        text.push_str("end\n");
+        return Ok((text, Vec::new()));
+    }
+    write_keywords(&mut text, settings, method);
+    write_resources(&mut text, settings);
+    write_model_blocks(&mut text, settings, method, geometry.frame)?;
 
     if settings.job == Job::ExcitedStates {
         // Print the complete spectrum so the importer can verify Molden companions.
@@ -290,9 +410,12 @@ pub(super) fn write(
         text.push_str("end\n");
     }
 
-    let has_companions = endpoints.is_some()
-        || (matches!(settings.job, Job::TransitionState | Job::Irc)
-            && geometry.hessian().is_some());
+    let initial_hessian = match settings.job {
+        Job::TransitionState => geometry.hessian(),
+        Job::Irc => geometry.supplied_orca_irc_hessian(),
+        _ => None,
+    };
+    let has_companions = endpoints.is_some() || initial_hessian.is_some();
     let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     if has_companions && !stem.chars().any(safe) {
         return Err(Error::Invalid(
@@ -307,9 +430,14 @@ pub(super) fn write(
     let mut files = Vec::new();
     let frame = geometry.frame;
     if matches!(settings.job, Job::TransitionState | Job::Irc) {
-        let hess_name = if let Some(hessian) = geometry.hessian() {
+        let hess_name = if let Some(hessian) = initial_hessian {
             // ORCA writes its own `{stem}.hess` after Freq; keep the xTB one apart.
-            let name = format!("{companion_stem}_xtb.hess");
+            let suffix = if settings.job == Job::Irc {
+                "irc"
+            } else {
+                "xtb"
+            };
+            let name = format!("{companion_stem}_{suffix}.hess");
             files.push(File {
                 name: name.clone(),
                 text: write_orca_hess(frame, hessian)?,
@@ -329,6 +457,10 @@ pub(super) fn write(
             let _ = writeln!(text, "%irc\n  MaxIter {}", settings.irc_points);
             if let Some(name) = hess_name {
                 let _ = writeln!(text, "  InitHess read\n  Hess_Filename \"{name}\"");
+            } else if numerical_frequencies(settings, method) {
+                text.push_str("  InitHess calc_numfreq\n");
+            } else {
+                text.push_str("  InitHess calc_anfreq\n");
             }
         }
         text.push_str("end\n");
@@ -336,35 +468,46 @@ pub(super) fn write(
 
     let inline = if let Some((reactant, product)) = endpoints {
         let product_name = format!("{companion_stem}_product.xyz");
-        let ts_name = format!("{companion_stem}_ts.xyz");
         let _ = writeln!(
             text,
-            "%neb\n  NEB_End_XYZFile \"{product_name}\"\n  NEB_TS_XYZFile \"{ts_name}\"\n  NImages {}\nend",
+            "%neb\n  NEB_End_XYZFile \"{product_name}\"\n  PreOpt true\n  NImages {}",
             settings.neb_images
         );
         files.push(File {
             name: product_name,
             text: xyz::frame(product, &format!("{title} product")),
         });
-        files.push(File {
-            name: ts_name,
-            text: xyz::frame(frame, &format!("{title} TS guess")),
-        });
+        if settings.neb_use_guess {
+            let ts_name = format!("{companion_stem}_ts.xyz");
+            let _ = writeln!(text, "  NEB_TS_XYZFile \"{ts_name}\"");
+            files.push(File {
+                name: ts_name,
+                text: xyz::frame(frame, &format!("{title} TS guess")),
+            });
+        }
+        text.push_str("end\n");
         reactant
     } else {
         frame
     };
-    while let Some(start) = directives.next() {
-        let end = directives.peek().copied().unwrap_or(extra.len());
-        let _ = writeln!(text, "{}", extra[start..end].trim_end());
+    write_extra_blocks(&mut text, &settings.extra);
+    write_geometry(&mut text, settings, inline);
+    if settings.job == Job::Nmr {
+        // The ORCA reader resolves nuclei against coordinates it has already read.
+        let present = [(6, "C"), (1, "H")]
+            .into_iter()
+            .filter(|&(number, _)| inline.numbers.contains(&number));
+        if present.clone().next().is_none() {
+            return Err(Error::Invalid(
+                "The ORCA NMR task needs carbon or hydrogen.".into(),
+            ));
+        }
+        text.push_str("\n%eprnmr\n  Ori = GIAO\n");
+        for (_, symbol) in present {
+            let _ = writeln!(text, "  Nuclei = all {symbol} {{ shift }}");
+        }
+        text.push_str("end\n");
     }
-    let _ = writeln!(
-        text,
-        "\n* xyz {} {}",
-        settings.charge, settings.multiplicity
-    );
-    write_atoms(&mut text, inline, Program::Orca);
-    text.push_str("*\n");
     Ok((text, files))
 }
 

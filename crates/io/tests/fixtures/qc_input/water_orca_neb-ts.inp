@@ -1,12 +1,13 @@
 # TS guess from GFN2-xTB (ReShiki 0.17.1), imaginary frequency -412 cm-1
 # water
-! B3LYP D3BJ def2-SVP NEB-TS Freq
+! B3LYP D3BJ def2-SVP NEB-TS Freq TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 %neb
   NEB_End_XYZFile "water_product.xyz"
-  NEB_TS_XYZFile "water_ts.xyz"
+  PreOpt true
   NImages 12
+  NEB_TS_XYZFile "water_ts.xyz"
 end
 
 * xyz 0 1

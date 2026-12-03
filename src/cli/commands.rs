@@ -351,15 +351,14 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--job",
             value: Some("JOB"),
-            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states.",
+            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level.",
             sets: Some("export_input.job"),
             ..QC_OPTION
         },
         OptionSpec {
             flag: "--template",
             value: Some("N"),
-            help: "Built-in template, 1 to 3.",
-            default: Some(|| json!(1)),
+            help: "Built-in template, 1 to 3. The default depends on the program.",
             sets: Some("export_input.method"),
             ..QC_OPTION
         },

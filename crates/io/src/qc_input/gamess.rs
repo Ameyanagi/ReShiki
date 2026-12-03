@@ -49,9 +49,10 @@ pub(super) fn write(
         "RHF"
     };
     let run = match settings.job {
-        Job::SinglePoint => "ENERGY",
+        Job::SinglePoint | Job::Nbo => "ENERGY",
         Job::Optimize | Job::OptFreq => "OPTIMIZE",
         Job::TransitionState => "SADPOINT",
+        Job::Frequencies => "HESSIAN",
         _ => "", // Rejected by write before dispatch.
     };
     let _ = write!(text, " $CONTRL SCFTYP={scf} RUNTYP={run}");
@@ -88,6 +89,7 @@ pub(super) fn write(
         Job::Optimize => " $STATPT NSTEP=100 $END\n",
         Job::OptFreq => " $STATPT NSTEP=100 HSSEND=.T. $END\n",
         Job::TransitionState => " $STATPT HESS=CALC NSTEP=100 HSSEND=.T. $END\n",
+        Job::Nbo => " $NBO $END\n",
         _ => "",
     });
     for line in settings

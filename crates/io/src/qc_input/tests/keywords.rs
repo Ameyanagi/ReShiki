@@ -17,7 +17,7 @@ fn orca_extra_keywords_keep_directives_off_the_simple_input_line() {
 
     settings.extra = "%basis\n  GTOName \"a %basis file\" # %scf\nend".into();
     let output = write(&settings, &geometry(&frame), "water", "tests").unwrap();
-    assert!(output.main.text.contains(" SP\n"));
+    assert!(output.main.text.contains(" SP TightSCF\n"));
     assert!(output.main.text.contains(&settings.extra));
 }
 
@@ -131,6 +131,7 @@ fn gaussian_maps_basis_names_and_preserves_existing_spin_prefixes() {
     for method in ["UB3LYP", "uB3LYP", "ROHF"] {
         let mut settings = settings(Program::Gaussian, Job::SinglePoint);
         settings.method = method.into();
+        settings.charge = 1;
         settings.multiplicity = 2;
         let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
         assert!(
@@ -156,17 +157,20 @@ fn orca_uses_the_right_open_shell_reference_and_memory_per_core() {
     ] {
         let mut settings = settings(Program::Orca, Job::SinglePoint);
         settings.method = method.into();
+        settings.charge = 1;
         settings.multiplicity = 2;
         settings.cores = 7;
         settings.memory_gb = 2;
         let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
         let text = &output.main.text;
         let auxiliary = if method == "DLPNO-CCSD(T)" {
-            " AutoAux"
+            " def2-SVP/C TightPNO"
         } else {
             ""
         };
-        assert!(text.contains(&format!("! {prefix} {method} def2-SVP{auxiliary} SP\n")));
+        assert!(text.contains(&format!(
+            "! {prefix} {method} def2-SVP{auxiliary} SP TightSCF\n"
+        )));
         assert!(text.contains("%pal nprocs 7 end\n%maxcore 219\n"));
         let warning = format!(
             "{method} needs an auxiliary basis: add e.g. def2-SVP/C or AutoAux under Extra keywords."
@@ -193,9 +197,9 @@ fn orca_gradient_and_frequency_jobs_use_method_specific_keywords_and_warnings() 
     let reactant = shifted_water(0.05);
     let product = shifted_water(-0.05);
     for (job, keyword, frequencies) in [
-        (Job::Optimize, "Opt", false),
-        (Job::OptFreq, "Opt", true),
-        (Job::TransitionState, "OptTS", true),
+        (Job::Optimize, "TightOpt", false),
+        (Job::OptFreq, "TightOpt", true),
+        (Job::TransitionState, "OptTS TightOpt", true),
         (Job::Irc, "IRC", false),
         (Job::NebTs, "NEB-TS", true),
     ] {
@@ -221,9 +225,9 @@ fn orca_gradient_and_frequency_jobs_use_method_specific_keywords_and_warnings() 
             };
             let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
             let route = if frequencies {
-                format!("! {method} def2-SVP {keyword} {frequency}\n")
+                format!("! {method} def2-SVP {keyword} {frequency} TightSCF\n")
             } else {
-                format!("! {method} def2-SVP {keyword}\n")
+                format!("! {method} def2-SVP {keyword} TightSCF\n")
             };
             assert!(output.main.text.contains(&route), "{route}");
             assert_eq!(
@@ -265,12 +269,9 @@ fn orca_dlpno_uses_explicit_auxiliary_basis_once() {
     for auxiliary in ["def2-SVP/C", "AutoAux"] {
         settings.extra = auxiliary.into();
         let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
-        assert!(
-            output
-                .main
-                .text
-                .contains(&format!("! DLPNO-CCSD(T) def2-SVP SP {auxiliary}\n"))
-        );
+        assert!(output.main.text.contains(&format!(
+            "! DLPNO-CCSD(T) def2-SVP TightPNO SP TightSCF {auxiliary}\n"
+        )));
         assert!(output.warnings.is_empty(), "{:?}", output.warnings);
     }
 }
@@ -496,7 +497,10 @@ fn gaussian_and_orca_write_method_basis_and_extra_on_one_line() {
             Program::Gaussian,
             "#p HF A B C/X Y Z W SP Grid Tight SCF Keep",
         ),
-        (Program::Orca, "! HF A B C X Y Z W SP Grid Tight SCF Keep"),
+        (
+            Program::Orca,
+            "! HF A B C X Y Z W SP TightSCF Grid Tight SCF Keep",
+        ),
     ] {
         let mut settings = settings(program, Job::SinglePoint);
         settings.method = " HF\r\nA\rB\nC ".into();

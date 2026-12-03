@@ -41,6 +41,7 @@ pub(crate) fn run(
         program: command.program,
         job: command.job,
         excited_states: Default::default(),
+        refinement: None,
         method: command.method,
         basis: command.basis,
         metal_basis: String::new(),
@@ -53,6 +54,7 @@ pub(crate) fn run(
         extra: command.extra,
         irc_points: 30,
         neb_images: 12,
+        neb_use_guess: true,
     };
     let file_stem = match &command.output {
         Output::File(path) => file_stem(path, command.program),

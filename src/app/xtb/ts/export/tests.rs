@@ -150,6 +150,7 @@ fn ts_export_titles_follow_the_current_app_energy_unit() {
     });
     let (mut app, _) = App::new();
     let _ = app.open_qc_export_source(source);
+    send(&mut app, ExportAction::BasisPreset("cc-pVTZ"));
     for (unit, barrier, reaction) in [
         (EnergyUnit::KjPerMol, "110.9 kJ/mol", "−34.3 kJ/mol"),
         (EnergyUnit::Ev, "1.15 eV", "−0.36 eV"),
@@ -286,6 +287,7 @@ fn dialog_defaults_to_transition_state_and_keeps_the_source_when_the_drawing_cha
 fn each_program_has_its_own_default_ts_file_name() {
     let (mut app, _) = App::new();
     let _ = app.open_qc_export_source(source());
+    send(&mut app, ExportAction::BasisPreset("cc-pVTZ"));
     for (program, name) in [
         (Program::Gaussian, "test-ts.gjf"),
         (Program::Orca, "test-ts-orca.inp"),
@@ -586,6 +588,7 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
         let _ = app.open_qc_export_source(source);
         send(&mut app, ExportAction::Program(Program::Orca));
         send(&mut app, ExportAction::Job(Job::NebTs));
+        send(&mut app, ExportAction::NebGuess(true));
         assert_eq!(app.qc_output().unwrap().main.name, "sample-a-neb-orca.inp");
         let path = directory.path().join(format!("{name}.inp"));
         app.qc_input().unwrap().write(&path).unwrap();
@@ -612,10 +615,8 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
 #[test]
 fn orca_hessian_companions_follow_chosen_names_and_keep_existing_files() {
     let directory = tempfile::tempdir().unwrap();
-    for (job, stem, keyword) in [
-        (Job::TransitionState, "refined_ts", "InHessName"),
-        (Job::Irc, "refined_irc", "Hess_Filename"),
-    ] {
+    {
+        let (job, stem, keyword) = (Job::TransitionState, "refined_ts", "InHessName");
         let (mut app, _) = App::new();
         let _ = app.open_qc_export_source(source());
         send(&mut app, ExportAction::Program(Program::Orca));

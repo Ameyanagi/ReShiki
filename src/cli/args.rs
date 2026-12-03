@@ -8,9 +8,7 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{
-    Job, Program, builtin_templates, excited_states_template, nearest_gamess_basis,
-};
+use reshiki_io::qc_input::{Job, Program, builtin_templates, recommended_templates};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -1317,18 +1315,22 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err("--method and --basis must be given together".into());
     }
     let templates = builtin_templates();
-    let template = integer("--template", options.template.as_deref(), 1_usize)?;
-    let template = template
-        .checked_sub(1)
-        .and_then(|index| templates.get(index))
-        .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?;
+    let recommended = recommended_templates(program);
+    let template = if options.template.is_some() {
+        integer("--template", options.template.as_deref(), 1_usize)?
+            .checked_sub(1)
+            .and_then(|index| templates.get(index))
+            .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?
+    } else {
+        recommended.first().unwrap_or(&templates[0])
+    };
     if template.only.is_some_and(|only| only != program) {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => Job::parse(text).ok_or(
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states",
-        )?,
+        Some(text) => {
+            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
+        }
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {
@@ -1377,21 +1379,19 @@ fn export_input(options: &Options) -> Result<Command, String> {
     {
         return Err("use --out PATH to write the main input and its companion files".into());
     }
-    let td_template;
-    let template = if job == Job::ExcitedStates && options.template.is_none() {
-        td_template = excited_states_template();
-        &td_template
+    let template = if matches!(job, Job::ExcitedStates | Job::Nmr | Job::TwoLevel)
+        && options.template.is_none()
+        && options.method.is_none()
+    {
+        recommended
+            .iter()
+            .find(|template| template.job == job)
+            .unwrap_or(template)
     } else {
         template
     };
     let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
-    let basis = match option_text("--basis", options.basis.as_deref())? {
-        Some(basis) => basis,
-        None if program == Program::Gamess => {
-            nearest_gamess_basis(&template.basis).unwrap_or(&template.basis)
-        }
-        None => &template.basis,
-    };
+    let basis = option_text("--basis", options.basis.as_deref())?.unwrap_or(&template.basis);
     Ok(Command::ExportInput(ExportInput {
         input: input.into(),
         program,

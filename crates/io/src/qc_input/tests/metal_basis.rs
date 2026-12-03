@@ -1,5 +1,11 @@
 use super::*;
 
+fn metal_settings(frame: &Frame, program: Program, job: Job) -> Settings {
+    let mut settings = settings(program, job);
+    settings.multiplicity = if frame.electrons() % 2 == 0 { 1 } else { 2 };
+    settings
+}
+
 fn tris_bipyridine_ruthenium() -> Frame {
     let numbers = [vec![44], vec![6; 30], vec![7; 6], vec![1; 24]].concat();
     Frame {
@@ -17,7 +23,7 @@ fn tris_bipyridine_ruthenium() -> Frame {
 #[test]
 fn gaussian_writes_ruthenium_basis_and_ecp_sections_with_exact_spacing() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::OptFreq);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::OptFreq);
     config.title = "[Ru(bpy)3]2+".into();
     config.method = "B3LYP".into();
     config.basis = "6-31G(d)".into();
@@ -31,7 +37,7 @@ fn gaussian_writes_ruthenium_basis_and_ecp_sections_with_exact_spacing() {
         // https://gaussian.com/pseudo/ for the center cards and terminators.
         assert!(text.starts_with(concat!(
             "%nprocshared=8\n%mem=16GB\n%chk=ru-bpy3.chk\n",
-            "#p B3LYP/GenECP Opt Freq SCRF=(SMD,Solvent=Water)\n\n",
+            "#p B3LYP/GenECP Opt=Tight Freq SCF=Tight SCRF=(SMD,Solvent=Water)\n\n",
             "[Ru(bpy)3]2+\n\n2 1\n",
         )));
         let (molecule, tail) = text.split_once("\n\nC H N 0\n").unwrap();
@@ -41,7 +47,11 @@ fn gaussian_writes_ruthenium_basis_and_ecp_sections_with_exact_spacing() {
             tail,
             format!("6-31G(d)\n****\nRu 0\n{metal}\n****\n\nRu 0\n{metal}\n\n")
         );
-        assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+        assert!(
+            output
+                .warnings
+                .contains(&"B3LYP has no dispersion correction.".into())
+        );
     }
 }
 
@@ -51,7 +61,7 @@ fn gaussian_keeps_the_main_ecp_only_on_elements_using_the_main_basis() {
         numbers: vec![26, 44, 17],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::TransitionState);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::TransitionState);
     config.method = "B3LYP".into();
     config.basis = "LANL2DZ".into();
     config.metal_basis = "def2-TZVP".into();
@@ -59,7 +69,9 @@ fn gaussian_keeps_the_main_ecp_only_on_elements_using_the_main_basis() {
     config.multiplicity = 2;
     let output = write(&config, &geometry(&frame), "metal-ts", GENERATOR).unwrap();
     let text = output.main.text;
-    assert!(text.contains("#p UB3LYP/GenECP Opt=(TS,CalcFC,NoEigenTest) Freq\n\nwater\n\n0 2\n"));
+    assert!(
+        text.contains("#p UB3LYP/GenECP Opt=(TS,CalcFC,Tight) Freq SCF=Tight\n\nwater\n\n0 2\n")
+    );
     assert!(text.ends_with(
         "\n\nCl 0\nLANL2DZ\n****\nFe Ru 0\nDef2TZVP\n****\n\nCl 0\nLANL2DZ\nRu 0\ndef2\n\n"
     ));
@@ -84,14 +96,14 @@ fn gaussian_all_electron_metal_override_uses_gen_and_omits_empty_main_group() {
         numbers: vec![26; 3],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::Optimize);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::Optimize);
     config.metal_basis = "def2-TZVP".into();
     let output = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
     assert!(
         output
             .main
             .text
-            .contains("#p B3LYP/Gen EmpiricalDispersion=GD3BJ Opt\n")
+            .contains("#p B3LYP/Gen EmpiricalDispersion=GD3BJ Opt=Tight SCF=Tight\n")
     );
     assert!(output.main.text.ends_with("\n\nFe 0\nDef2TZVP\n****\n\n"));
 }
@@ -99,7 +111,7 @@ fn gaussian_all_electron_metal_override_uses_gen_and_omits_empty_main_group() {
 #[test]
 fn gaussian_qst3_prints_one_basis_section_after_the_last_geometry() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::Qst3);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::Qst3);
     config.metal_basis = "SDD".into();
     let geometry = Geometry {
         reactant: Some(&frame),
@@ -121,7 +133,7 @@ fn orca_assigns_one_valence_basis_and_matching_potential_per_element() {
         numbers: vec![44, 46, 44],
         ..water()
     };
-    let mut config = settings(Program::Orca, Job::OptFreq);
+    let mut config = metal_settings(&frame, Program::Orca, Job::OptFreq);
     config.method = "B3LYP".into();
     config.basis = "def2-SVP".into();
     config.charge = 2;
@@ -129,7 +141,7 @@ fn orca_assigns_one_valence_basis_and_matching_potential_per_element() {
         config.metal_basis = basis.into();
         let output = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap();
         let text = output.main.text;
-        assert!(text.contains("! B3LYP def2-SVP Opt Freq\n"));
+        assert!(text.contains("! B3LYP def2-SVP TightOpt Freq TightSCF\n"));
         assert!(text.contains(&format!(
             concat!(
                 "%basis\n  NewGTO Pd \"{}\" end\n  NewECP Pd \"{}\" end\n",
@@ -147,7 +159,7 @@ fn orca_removes_a_global_ecp_for_an_all_electron_def2_override() {
         numbers: vec![26, 6, 1],
         ..water()
     };
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Orca, Job::SinglePoint);
     config.basis = "LANL2DZ".into();
     config.metal_basis = "def2-TZVP".into();
     let output = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
@@ -162,7 +174,7 @@ fn orca_removes_a_global_ecp_for_an_all_electron_def2_override() {
 #[test]
 fn orca_finds_the_main_orbital_basis_after_auxiliary_keywords() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Orca, Job::SinglePoint);
     config.metal_basis = "x2c-TZVPall / none".into();
     for basis in ["def2-SVP/C def2-SVP", "def2/J def2/JK def2-SVP"] {
         config.basis = basis.into();
@@ -182,7 +194,7 @@ fn orca_finds_the_main_orbital_basis_after_auxiliary_keywords() {
 #[test]
 fn typed_metal_basis_and_ecp_names_pass_through() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "  MyBasis / MyECP  ".into();
     let output = write(&config, &geometry(&frame), "custom", GENERATOR).unwrap();
     assert!(
@@ -210,7 +222,7 @@ fn same_as_main_and_metal_free_inputs_keep_their_original_text() {
         Program::Xyz,
     ] {
         let frame = water();
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         let original = write(&config, &geometry(&frame), "water", GENERATOR).unwrap();
         config.metal_basis = "LANL2DZ".into();
         let with_hidden_metal_basis =
@@ -219,7 +231,7 @@ fn same_as_main_and_metal_free_inputs_keep_their_original_text() {
         assert_eq!(with_hidden_metal_basis.warnings, original.warnings);
     }
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     let original = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap();
     config.metal_basis = "Same as main".into();
     assert_eq!(
@@ -233,7 +245,7 @@ fn same_as_main_and_metal_free_inputs_keep_their_original_text() {
 #[test]
 fn unsupported_metal_bases_report_an_alternative() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Orca, Job::SinglePoint);
     config.metal_basis = "SDD".into();
     assert_eq!(
         write(&config, &geometry(&frame), "metal", GENERATOR)
@@ -252,18 +264,19 @@ fn unsupported_metal_bases_report_an_alternative() {
 }
 
 #[test]
-fn gamess_warns_when_a_metal_basis_is_requested() {
-    let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gamess, Job::SinglePoint);
-    let original = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap();
+fn gamess_requires_a_choice_when_a_metal_basis_is_requested() {
+    let frame = Frame {
+        numbers: vec![26, 6, 2],
+        ..water()
+    };
+    let mut config = metal_settings(&frame, Program::Gamess, Job::SinglePoint);
+    write(&config, &geometry(&frame), "metal", GENERATOR).unwrap();
     config.metal_basis = "SDD".into();
-    let output = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap();
-    assert_eq!(output.main, original.main);
+    let error = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap_err();
     assert!(
-        output
-            .warnings
-            .iter()
-            .any(|warning| warning == GAMESS_METAL_BASIS_NOTE)
+        error
+            .to_string()
+            .contains("Choose Use main basis or another program.")
     );
 }
 
@@ -273,7 +286,7 @@ fn gaussian_typed_all_electron_basis_on_iron_uses_gen() {
         numbers: vec![26, 6, 1],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     for basis in ["DGDZVP", "6-311+G(d)"] {
         config.metal_basis = basis.into();
         let text = write(&config, &geometry(&frame), "iron", GENERATOR)
@@ -291,7 +304,7 @@ fn gaussian_typed_all_electron_basis_on_iron_uses_gen() {
 fn typed_def2_bases_infer_the_programs_def2_ecp() {
     let frame = tris_bipyridine_ruthenium();
     for (basis, gaussian) in [("def2-SVP", "Def2SVP"), ("def2-TZVPP", "Def2TZVPP")] {
-        let mut config = settings(Program::Gaussian, Job::SinglePoint);
+        let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
         config.metal_basis = basis.into();
         let text = write(&config, &geometry(&frame), "ruthenium", GENERATOR)
             .unwrap()
@@ -313,7 +326,7 @@ fn typed_def2_bases_infer_the_programs_def2_ecp() {
 #[test]
 fn typed_none_overrides_the_inferred_ecp_on_heavy_atoms() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "UGBS / NONE".into();
     let text = write(&config, &geometry(&frame), "ruthenium", GENERATOR)
         .unwrap()
@@ -352,7 +365,7 @@ fn typed_none_overrides_the_inferred_ecp_on_heavy_atoms() {
 #[test]
 fn known_all_electron_basis_names_need_no_slash() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "DGDZVP".into();
     let text = write(&config, &geometry(&frame), "ruthenium", GENERATOR)
         .unwrap()
@@ -375,7 +388,7 @@ fn known_all_electron_basis_names_need_no_slash() {
 fn unrecognized_heavy_atom_basis_requires_an_explicit_ecp_choice() {
     let frame = tris_bipyridine_ruthenium();
     for program in [Program::Gaussian, Program::Orca] {
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         for selection in ["MyBasis", "MyBasis / none"] {
             config.metal_basis = selection.into();
             assert_eq!(
@@ -402,7 +415,7 @@ fn an_unknown_basis_on_iron_accepts_both_implicit_and_explicit_none() {
         ..water()
     };
     for program in [Program::Gaussian, Program::Orca] {
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         config.metal_basis = "MyBasis".into();
         let implicit = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
         config.metal_basis = "MyBasis / none".into();
@@ -412,29 +425,21 @@ fn an_unknown_basis_on_iron_accepts_both_implicit_and_explicit_none() {
 }
 
 #[test]
-fn uncovered_main_basis_warns_when_left_on_heavy_atoms() {
+fn uncovered_main_basis_is_rejected_when_left_on_heavy_atoms() {
     let frame = tris_bipyridine_ruthenium();
     for program in [Program::Gaussian, Program::Orca, Program::Gamess] {
         for basis in ["6-31G(d)", "cc-pVTZ"] {
-            let mut config = settings(program, Job::SinglePoint);
+            let mut config = metal_settings(&frame, program, Job::SinglePoint);
             config.basis = basis.into();
             for (selection, ending) in [("", "."), ("Same as main", ". Pick a heavy-atom basis.")] {
                 config.metal_basis = selection.into();
                 let warning = format!("{basis} has no Ru{ending}");
-                let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
-                assert_eq!(
-                    output.warnings.contains(&warning),
-                    program != Program::Gamess
-                );
+                let error = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap_err();
+                assert_eq!(error.to_string(), warning);
             }
             config.metal_basis = "LANL2DZ".into();
-            let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
-            assert!(
-                output
-                    .warnings
-                    .iter()
-                    .all(|warning| !warning.contains("has no Ru"))
-            );
+            let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR);
+            assert_eq!(output.is_ok(), program != Program::Gamess);
         }
     }
 }
@@ -443,7 +448,7 @@ fn uncovered_main_basis_warns_when_left_on_heavy_atoms() {
 fn basis_free_methods_skip_the_heavy_atom_basis() {
     let frame = tris_bipyridine_ruthenium();
     for (program, method) in [(Program::Gaussian, "PM6"), (Program::Orca, "XTB2")] {
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         config.method = method.into();
         config.basis = "6-31G(d)".into();
         config.metal_basis = "MyBasis".into();
@@ -467,8 +472,9 @@ fn gaussian_applies_the_heavy_atom_basis_to_iodine() {
         positions_angstrom: vec![[0.0; 3]],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.charge = -1;
+    config.multiplicity = 1;
     config.metal_basis = "def2-TZVP".into();
     let text = write(&config, &geometry(&frame), "iodide", GENERATOR)
         .unwrap()
@@ -484,7 +490,7 @@ fn gaussian_reports_that_lanl2dz_lacks_cerium() {
         positions_angstrom: vec![[0.0; 3]],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "LANL2DZ".into();
     assert_eq!(
         write(&config, &geometry(&frame), "cerium", GENERATOR)
@@ -500,7 +506,7 @@ fn orca_lanl_bases_assign_haywadt_on_iron() {
         numbers: vec![26, 6, 1],
         ..water()
     };
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Orca, Job::SinglePoint);
     for basis in ["LANL2DZ", "LANL2TZ(f)"] {
         config.metal_basis = basis.into();
         let text = write(&config, &geometry(&frame), "iron", GENERATOR)
@@ -533,7 +539,7 @@ fn valence_only_bases_reject_an_explicit_none_on_affected_atoms() {
             numbers: vec![number, 6, 1],
             ..water()
         };
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         config.metal_basis = format!("{basis} / none");
         let error = write(&config, &geometry(&frame), "metal", GENERATOR).unwrap_err();
         assert_eq!(
@@ -546,7 +552,7 @@ fn valence_only_bases_reject_an_explicit_none_on_affected_atoms() {
         numbers: vec![26, 6, 1],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "def2-TZVP / none".into();
     let output = write(&config, &geometry(&frame), "iron", GENERATOR).unwrap();
     assert!(output.main.text.contains("/Gen "));
@@ -560,7 +566,7 @@ fn typed_ecp_families_reuse_the_automatic_potential() {
             numbers: vec![number, 6, 1],
             ..water()
         };
-        let mut config = settings(Program::Gaussian, Job::SinglePoint);
+        let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
         for (basis, ecp) in [
             ("LANL2MB", "LANL2MB"),
             ("SDDAll", "SDDALL"),
@@ -599,7 +605,7 @@ fn explicit_def2_ecps_only_apply_past_krypton() {
         numbers: vec![26, 44, 1],
         ..water()
     };
-    let mut config = settings(Program::Gaussian, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
     config.metal_basis = "def2-TZVP / def2-TZVP".into();
     let text = write(&config, &geometry(&frame), "mixed-metals", GENERATOR)
         .unwrap()
@@ -635,7 +641,7 @@ fn typed_ecp_aliases_use_each_programs_spelling() {
         ("LANL2DZ", "lAnL2", "LANL2DZ", "HayWadt"),
         ("LANL2DZ", "HayWadt", "LANL2DZ", "HayWadt"),
     ] {
-        let mut config = settings(Program::Gaussian, Job::SinglePoint);
+        let mut config = metal_settings(&frame, Program::Gaussian, Job::SinglePoint);
         config.metal_basis = format!("{basis} / {alias}");
         let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
         assert!(
@@ -672,7 +678,7 @@ fn common_heavy_atom_bases_check_element_coverage() {
             numbers: vec![number, 6, 1],
             ..water()
         };
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         config.metal_basis = basis.into();
         let output = write(&config, &geometry(&frame), "metal", GENERATOR);
         if supported {
@@ -702,7 +708,7 @@ fn relativistic_heavy_atom_bases_warn_if_their_hamiltonian_is_missing() {
             "Int=(DKH2,Grid=UltraFine)",
         ),
     ] {
-        let mut config = settings(program, Job::SinglePoint);
+        let mut config = metal_settings(&frame, program, Job::SinglePoint);
         config.metal_basis = basis.into();
         let name = basis.split_once(" / ").map_or(basis, |(name, _)| name);
         let message = format!("{name} needs a {hamiltonian} keyword.");
@@ -717,7 +723,7 @@ fn relativistic_heavy_atom_bases_warn_if_their_hamiltonian_is_missing() {
         numbers: vec![26, 6, 1],
         ..water()
     };
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&iron, Program::Orca, Job::SinglePoint);
     config.metal_basis = "ZORA-def2-TZVP".into();
     config.extra = "TightSCF # ZORA".into();
     let output = write(&config, &geometry(&iron), "iron", GENERATOR).unwrap();
@@ -738,7 +744,7 @@ fn relativistic_heavy_atom_bases_warn_if_their_hamiltonian_is_missing() {
 #[test]
 fn orca_recognizes_relativistic_all_electron_bases_and_coverage() {
     let frame = tris_bipyridine_ruthenium();
-    let mut config = settings(Program::Orca, Job::SinglePoint);
+    let mut config = metal_settings(&frame, Program::Orca, Job::SinglePoint);
     for basis in [
         "SARC-ZORA-TZVP",
         "SARC-DKH-TZVP",
@@ -767,6 +773,7 @@ fn orca_recognizes_relativistic_all_electron_bases_and_coverage() {
         numbers: vec![26, 6, 1],
         ..water()
     };
+    config.multiplicity = 2;
     let text = write(&config, &geometry(&iron), "iron", GENERATOR)
         .unwrap()
         .main

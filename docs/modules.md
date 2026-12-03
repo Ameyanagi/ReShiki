@@ -784,6 +784,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/orca.rs`: ORCA 6 input
 - `crates/io/src/qc_input/sdf.rs`: SDF records with V3000 3D connection tables.
 - `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
+- `crates/io/src/qc_input/templates.rs`: Program-specific starting points and output checks for calculation inputs.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
 - `crates/io/src/qcread/cube.rs`: Gaussian cube files store a geometry and one or more sampled scalar fields.

@@ -15,21 +15,52 @@ pub(super) fn write(
     frame: &Frame,
     endpoints: Option<(&Frame, &Frame)>,
     method: &Method,
-    title: &str,
+    (title, header): (&str, Option<&str>),
     stem: &str,
-    header: Option<&str>,
+    refinement: Option<(&Settings, &Method)>,
 ) -> Result<String, Error> {
     let mut text = String::new();
     if let Some(header) = header {
         let _ = writeln!(text, "! {header}");
     }
+    write_link0(&mut text, settings, stem);
+    let basis_sections = write_route(&mut text, settings, frame, method, false)?;
+
+    if let Some((reactant, product)) = endpoints {
+        section(&mut text, settings, &format!("{title} reactant"), reactant);
+        section(&mut text, settings, &format!("{title} product"), product);
+        if settings.job == Job::Qst3 {
+            section(&mut text, settings, &format!("{title} TS guess"), frame);
+        }
+    } else {
+        section(&mut text, settings, title, frame);
+    }
+    text.push_str(&basis_sections);
+    if let Some((high, high_method)) = refinement {
+        let _ = writeln!(text, "--Link1--\n%oldchk={stem}.chk");
+        write_link0(&mut text, high, &format!("{stem}_refine"));
+        let basis_sections = write_route(&mut text, high, frame, high_method, true)?;
+        text.push_str(&basis_sections);
+    }
+    Ok(text)
+}
+
+fn write_link0(text: &mut String, settings: &Settings, stem: &str) {
     let cores = settings.cores;
     let memory = settings.memory_gb;
     let _ = writeln!(
         text,
         "%nprocshared={cores}\n%mem={memory}GB\n%chk={stem}.chk"
     );
+}
 
+fn write_route(
+    text: &mut String,
+    settings: &Settings,
+    frame: &Frame,
+    method: &Method,
+    following_step: bool,
+) -> Result<String, Error> {
     text.push_str("#p ");
     let base = method.base;
     if settings.multiplicity > 1 {
@@ -56,6 +87,9 @@ pub(super) fn write(
         Some(Dispersion::D3) => " EmpiricalDispersion=GD3",
         None => "",
     });
+    let extra = single_line(settings.extra.trim());
+    let has_opt = super::solvation::gaussian_route_has_keyword(&extra, "Opt");
+    let has_freq = super::solvation::gaussian_route_has_keyword(&extra, "Freq");
     match settings.job {
         Job::SinglePoint => text.push_str(" SP"),
         Job::ExcitedStates => {
@@ -64,39 +98,48 @@ pub(super) fn write(
             let spin = if options.triplets { "50-50," } else { "" };
             let _ = write!(text, " {keyword}=({spin}NStates={})", options.n_states);
         }
-        Job::Optimize => text.push_str(" Opt"),
-        Job::OptFreq => text.push_str(" Opt Freq"),
-        Job::TransitionState => text.push_str(" Opt=(TS,CalcFC,NoEigenTest) Freq"),
-        Job::Qst2 => text.push_str(" Opt=QST2 Freq"),
-        Job::Qst3 => text.push_str(" Opt=QST3 Freq"),
+        Job::Optimize | Job::OptFreq | Job::TwoLevel if !has_opt => text.push_str(" Opt=Tight"),
+        Job::TransitionState if !has_opt => text.push_str(" Opt=(TS,CalcFC,Tight)"),
+        Job::Qst2 if !has_opt => text.push_str(" Opt=(QST2,Tight)"),
+        Job::Qst3 if !has_opt => text.push_str(" Opt=(QST3,Tight)"),
         Job::Irc => {
             let _ = write!(text, " IRC=(CalcFC,MaxPoints={})", settings.irc_points);
         }
-        Job::NebTs => {} // Rejected by write before dispatch.
+        Job::Stability => text.push_str(" Stable=Opt"),
+        Job::Nmr => text.push_str(" NMR=GIAO"),
+        Job::Hirshfeld => text.push_str(" Pop=Hirshfeld"),
+        Job::Nbo => text.push_str(" Pop=NBO"),
+        Job::Nbo7 => text.push_str(" Pop=NBO7"),
+        _ => {}
+    }
+    if matches!(
+        settings.job,
+        Job::OptFreq
+            | Job::TwoLevel
+            | Job::Frequencies
+            | Job::TransitionState
+            | Job::Qst2
+            | Job::Qst3
+    ) && !has_freq
+    {
+        text.push_str(" Freq");
+    }
+    if !method.builtin_basis && !super::solvation::gaussian_route_has_keyword(&extra, "SCF") {
+        text.push_str(" SCF=Tight");
     }
     if let Some(solvent) = settings.solvation.solvent() {
         let model = settings.solvation;
         let _ = write!(text, " SCRF=({model},Solvent={})", solvent.gaussian());
     }
-    let extra = single_line(settings.extra.trim());
+    if following_step {
+        text.push_str(" Geom=AllCheck");
+    }
     if !extra.is_empty() {
         let _ = write!(text, " {extra}");
     }
     text.push_str("\n\n");
 
-    if let Some((reactant, product)) = endpoints {
-        section(&mut text, settings, &format!("{title} reactant"), reactant);
-        section(&mut text, settings, &format!("{title} product"), product);
-        if settings.job == Job::Qst3 {
-            section(&mut text, settings, &format!("{title} TS guess"), frame);
-        }
-    } else {
-        section(&mut text, settings, title, frame);
-    }
-    if let Some((_, sections)) = mixed_basis {
-        text.push_str(&sections);
-    }
-    Ok(text)
+    Ok(mixed_basis.map_or_else(String::new, |(_, sections)| sections))
 }
 
 // Gaussian 16 Gen/GenECP and Pseudo: https://gaussian.com/gen/ and
@@ -135,7 +178,6 @@ fn mixed_basis(
             .copied()
             .filter(|&z| !is_metal_basis_element(z)),
     );
-    let main = if main.is_empty() { "STO-3G" } else { main };
     let mut text = String::new();
     if !main_elements.is_empty() {
         let elements = symbols(&main_elements, " ");

@@ -129,7 +129,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<ExportInput, OpEr
         Program::Orca => qc_input::Program::Orca,
         Program::Gamess => qc_input::Program::Gamess,
     };
-    let [template, ..] = qc_input::builtin_templates();
+    let template = qc_input::recommended_templates(program).remove(0);
     let mut settings = Settings::from_template(
         &template,
         program,
@@ -145,10 +145,6 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<ExportInput, OpEr
     settings.method = args.method.unwrap_or(settings.method);
     if let Some(basis) = args.basis {
         settings.basis = basis;
-    } else if program == qc_input::Program::Gamess
-        && let Some(basis) = qc_input::nearest_gamess_basis(&settings.basis)
-    {
-        settings.basis = basis.into();
     }
     settings.cores = args.cores.unwrap_or(settings.cores);
     settings.memory_gb = args.memory_gb.unwrap_or(settings.memory_gb);
