@@ -660,16 +660,21 @@ impl App {
         // Answered in the same step as the edit, before the routed tail, so
         // the waiter's grace always covers a landed edit.
         claim.reply(landed.unwrap_or_else(|| Err(unknown_document())));
+        // The routed tail every edit runs, in the edited tab.
+        let front = id == self.tab.id;
         let tail = self
             .in_tab(id, |app| {
-                Task::batch([app.start_label_refresh(), app.start_caption_names()])
+                if front {
+                    app.sync_keyboard_drawing();
+                } else {
+                    app.tab
+                        .keyboard_drawing
+                        .reconcile(&app.tab.doc, app.tab.file_epoch);
+                }
+                app.sync_drawing_follow_ups(false)
             })
             .unwrap_or_else(Task::none);
-        Task::batch([
-            tagged(tail, id),
-            self.start_autosave(),
-            self.accessibility_refresh(),
-        ])
+        Task::batch([tagged(tail, id), self.accessibility_refresh()])
     }
 
     /// Steps 1 to 4: authorize, replay, Busy, then the snapshot's identity.

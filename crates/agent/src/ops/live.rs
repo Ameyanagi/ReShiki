@@ -329,15 +329,23 @@ impl CompositeStore {
 
     /// Whether a result that used these handles must not reach the agent:
     /// one of its live handles was revoked or disconnected meanwhile.
-    pub(super) fn suppressed<'a>(&self, mut handles: impl Iterator<Item = &'a str>) -> bool {
+    pub(super) fn suppressed<'a>(&self, handles: impl Iterator<Item = &'a str>) -> bool {
+        !self.revoked(handles).is_empty()
+    }
+
+    /// The live handles among these that are no longer granted, all judged
+    /// at one moment, under one lock, after every queued revocation.
+    pub(super) fn revoked<'a>(&self, handles: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
         let state = self.lock();
-        handles.any(|handle| {
-            is_tab_str(handle)
-                && !state
-                    .grants
-                    .iter()
-                    .any(|grant| grant.handle.as_str() == handle)
-        })
+        handles
+            .filter(|handle| {
+                is_tab_str(handle)
+                    && !state
+                        .grants
+                        .iter()
+                        .any(|grant| grant.handle.as_str() == *handle)
+            })
+            .collect()
     }
 
     /// Approves the exact tabs offered by the app when the user consents.

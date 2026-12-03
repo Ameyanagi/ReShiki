@@ -359,10 +359,7 @@ impl ToolHost for HeadlessHost {
         if who != store.principal() {
             return None;
         }
-        let revoked: Vec<_> = handles
-            .iter()
-            .filter(|handle| store.suppressed(std::iter::once(handle.as_str())))
-            .collect();
+        let revoked = store.revoked(handles.iter().map(String::as_str));
         if revoked.is_empty() {
             return None;
         }
@@ -378,7 +375,7 @@ impl ToolHost for HeadlessHost {
             rows.retain(|row| {
                 row.get("document")
                     .and_then(|handle| handle.as_str())
-                    .is_none_or(|handle| !revoked.iter().any(|gone| *gone == handle))
+                    .is_none_or(|handle| !revoked.contains(&handle))
             });
         }
         Some(list)

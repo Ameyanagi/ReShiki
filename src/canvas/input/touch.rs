@@ -18,8 +18,13 @@ pub(in crate::canvas) struct Touch {
 }
 
 impl Touch {
-    pub(in crate::canvas) fn owns_mouse(&self) -> bool {
+    pub(super) fn owns_mouse(&self) -> bool {
         self.mouse_down && !self.navigating && self.fingers.len() == 1
+    }
+
+    /// A finger is on the drawing, from the press the canvas captured.
+    pub(in crate::canvas) fn down(&self) -> bool {
+        !self.fingers.is_empty()
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {

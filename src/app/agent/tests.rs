@@ -696,3 +696,35 @@ async fn a_panic_while_landing_leaves_every_follow_up_untouched() {
     assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
     assert_eq!(agent.frames(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_edit_refreshes_the_numeric_fields_like_any_edit() {
+    use crate::app::numeric_transforms::{Action as Numeric, Field};
+    use reshiki::graphics::{Graphic, GraphicKind};
+    let mut doc = Document::default();
+    for (id, x) in [(1, 0.), (2, 120.)] {
+        doc.graphics.push(Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            Point::new(x, 0.),
+            Point::new(x + 60., 40.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+    }
+    let mut agent = Agent::new(doc);
+    let shared = agent.share().await;
+    agent.app.tab.selected = vec![1, 2];
+    agent.app.sync_numeric_transforms();
+    let edit = agent.delete(&shared, 2, "one");
+    assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
+    assert_eq!(agent.app.tab.selected, [1]);
+    // Return in the Width field applies what it shows: the survivor's own
+    // width, so nothing changes.
+    let survivor = agent.app.tab.doc.clone();
+    let _ = agent
+        .app
+        .update(Message::NumericTransform(Numeric::Apply(Field::Width)));
+    assert_eq!(agent.app.tab.doc, survivor);
+}

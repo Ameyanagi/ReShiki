@@ -803,7 +803,11 @@ async fn a_queued_list_drops_a_tab_revoked_before_it_is_sent() {
         .grant(&req, &handle(&listed[0]), Access::Read)
         .unwrap();
     let kept = handle(&listed[1]);
-    store.revoke_tab(revoked.tab).unwrap();
+    // Revoked from the UI thread while a call held the connection: queued,
+    // then applied before the writer judges every row at once.
+    let held = store.lock();
+    store.drop_tab_soon(revoked.tab.id);
+    drop(held);
     let sent = host
         .withheld(&who, &RequestId::Int(1))
         .expect("the queued list changes");

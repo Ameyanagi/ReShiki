@@ -1277,12 +1277,6 @@ impl App {
             self.xtb_hover_result_bond(bond, entered);
             return Task::none();
         }
-        // Agent requests check the app's state themselves (see agent.rs), so
-        // no gate may drop their tickets.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Message::Agent(action) = message {
-            return self.agent_action(action);
-        }
         // Modifier releases must reach buttons even when a widget or modal captures input.
         if let Message::ModifiersChanged(modifiers) = message {
             self.shift_held = modifiers.shift();
@@ -1485,6 +1479,12 @@ impl App {
         if let Message::Accessibility(action) = message {
             return ControlFlow::Break(self.accessibility_action(action));
         }
+        // Agent requests check the app's state themselves (see agent.rs), so
+        // no gate may drop their tickets. `update` still runs its tail.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Agent(action) = message {
+            return ControlFlow::Break(self.agent_action(action));
+        }
         let message = match message {
             Message::Settings(
                 action @ (settings_page::Action::Preview(..) | settings_page::Action::CloseUps(..)),
@@ -1651,24 +1651,7 @@ impl App {
         if let Some(point) = release_point {
             self.keyboard_pointer_target(Some(point), true);
         }
-        let task = Task::batch([
-            task,
-            self.start_label_refresh(),
-            self.start_caption_names(),
-            self.start_autosave(),
-        ]);
-        self.tab.nmr.invalidate_if_changed_cached(
-            &self.tab.doc,
-            self.tab.file_epoch,
-            self.tab.revision,
-        );
-        self.invalidate_locant_hover();
-        self.invalidate_locant_numbering();
-        self.sync_numeric_transforms();
-        if refresh_dimensions {
-            self.refresh_numeric_dimensions();
-        }
-        self.sync_mapping_preview();
+        let task = Task::batch([task, self.sync_drawing_follow_ups(refresh_dimensions)]);
         if !background
             && inspector_before.0 == self.tab.id
             && inspector_before.1 == self.tab.file_epoch
@@ -1695,6 +1678,30 @@ impl App {
         } else {
             task
         }
+    }
+
+    /// What follows any update of the drawing in front, whoever changed it:
+    /// labels, caption names and drafts start, and the NMR cache, locant
+    /// hovers, numeric fields and the mapping preview catch up.
+    fn sync_drawing_follow_ups(&mut self, refresh_dimensions: bool) -> Task<Message> {
+        let task = Task::batch([
+            self.start_label_refresh(),
+            self.start_caption_names(),
+            self.start_autosave(),
+        ]);
+        self.tab.nmr.invalidate_if_changed_cached(
+            &self.tab.doc,
+            self.tab.file_epoch,
+            self.tab.revision,
+        );
+        self.invalidate_locant_hover();
+        self.invalidate_locant_numbering();
+        self.sync_numeric_transforms();
+        if refresh_dimensions {
+            self.refresh_numeric_dimensions();
+        }
+        self.sync_mapping_preview();
+        task
     }
 
     /// Open completions bypass modal gates inside the routed front update,

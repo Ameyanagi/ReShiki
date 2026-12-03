@@ -4709,3 +4709,61 @@ fn a_press_the_canvas_takes_holds_the_pointer_even_if_the_batch_cursor_left() {
     assert!(state.gesture.is_none());
     assert!(pointer.held(), "the release's own edit is still on its way");
 }
+
+#[test]
+fn a_cancelled_drag_or_a_touch_press_reports_the_canvas_pressed_exactly_while_held() {
+    let mut doc = Document::default();
+    doc.add_atom("C", World::new(0., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
+    let atom = Point::new(200., 150.);
+    let mut state = State::default();
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::CursorMoved { position: atom }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(state.selection_press.is_some() && state.pressed());
+    // Losing focus cancels the drag, and with it the whole press.
+    canvas.update(
+        &mut state,
+        &Event::Window(iced::window::Event::Unfocused),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(!state.pressed(), "a cancelled drag leaves no press behind");
+
+    // A finger is held from the press the canvas captures, before any motion.
+    let mut state = State::default();
+    let finger = iced::touch::Finger(0);
+    canvas.update(
+        &mut state,
+        &Event::Touch(iced::touch::Event::FingerPressed {
+            id: finger,
+            position: atom,
+        }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(state.pressed(), "the touched atom is held");
+    canvas.update(
+        &mut state,
+        &Event::Touch(iced::touch::Event::FingerLifted {
+            id: finger,
+            position: atom,
+        }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(!state.pressed());
+}

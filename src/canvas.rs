@@ -486,14 +486,21 @@ pub struct State {
 }
 
 impl State {
-    /// A gesture the canvas started at a press and has not yet ended.
+    /// A gesture the canvas started at a press and has not yet ended, or a
+    /// finger still on the drawing.
     fn pressed(&self) -> bool {
         self.gesture.is_some()
             || self.relaxation.is_some()
-            || self.selection_press.is_some()
             || self.tube_bend_capture.is_some()
             || self.equipment_trial.is_some()
-            || self.touch.owns_mouse()
+            || self.touch.down()
+    }
+
+    /// Ends a gesture without its release: Escape or a lost focus. The press
+    /// that started it goes too, so nothing of it is left held.
+    fn cancel_gesture(&mut self) -> Option<Gesture> {
+        self.selection_press = None;
+        self.end_gesture()
     }
 }
 
