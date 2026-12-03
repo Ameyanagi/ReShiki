@@ -1,0 +1,2 @@
+- Added a Woodward–Hoffmann scan engine and mapped ethylene [2+2] and Diels–Alder [4+2] example drawings. The engine samples 30 geometries, labels canonical orbitals by the mirror planes retained along the approach and reports frontier crossings or the smallest gap. A qualitative photochemical configuration follows one HOMO-to-LUMO promotion on the same orbitals.
+- Native files containing a forming-distance scan use format 48. Light saves retain the distance axis, orbital tracks and mirror labels.

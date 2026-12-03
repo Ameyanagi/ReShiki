@@ -389,9 +389,13 @@ pub(crate) fn build(
         p(pad + title_height / 2., (top + bottom) / 2.),
         VERTICAL,
     ));
-    let ends = [plot.ends[0], "TS‡", plot.ends[1]];
+    let ends = plot.axis_labels();
     let row_y = bottom + pt(2.) + tick_height / 2.;
-    for (text, cx) in ends.into_iter().zip([left, x(0.), right]) {
+    for (text, cx) in
+        ends.iter()
+            .map(String::as_str)
+            .zip([left, x(plot.coordinate(plot.ts)), right])
+    {
         let w = layout(text, &tick_format).width;
         let cx = cx.clamp(left + w / 2., right - w / 2.);
         annotations.push(annotation(

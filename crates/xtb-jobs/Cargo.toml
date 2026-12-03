@@ -15,6 +15,7 @@ reshiki-optimize = { path = "../optimize" }
 reshiki-qcdata = { path = "../qcdata" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+glam = "0.25"
 reshiki-xtb-worker = { path = "../xtb-worker" }
 serde_json = { version = "1", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "time"] }

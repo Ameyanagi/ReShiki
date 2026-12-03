@@ -132,12 +132,12 @@ pub struct RunSummary {
     /// Counts from a conformer search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchSummary>,
-    /// Transition-state search details, retained with the light result.
+    /// Reaction-path metadata, retained for transition-state searches and forming-bond scans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_state: Option<Box<TransitionStateRun>>,
 }
 
-/// Interpretation and audit details of one transition-state search.
+/// Shared reaction-path record. A forming-distance scan has no saddle, Hessian or NEB band.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransitionStateRun {
     /// Electronic method used for both endpoints, the saddle and its checks.
@@ -146,7 +146,7 @@ pub struct TransitionStateRun {
     /// GFN2-xTB run that supplied the saddle and endpoint geometries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refined_from: Option<TransitionStateId>,
-    /// Ordered IRC geometries and scalar profile. Light saves omit only the geometries.
+    /// Ordered geometries with their scalar profile and full or light orbital diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub irc: Option<crate::IrcPath>,
     /// Drawing arrow, if it still belongs to the document containing this result.
@@ -290,7 +290,19 @@ impl TransitionStateRun {
         if !self.method.capabilities().transition_state
             || matches!(&result.settings, Settings::Xtb(settings) if settings.method != self.method)
             || (self.refined_from.is_some() && self.method != XtbMethod::GXtb)
-            || result.task != Task::TransitionState
+            || !matches!(result.task, Task::TransitionState | Task::FormingBondScan)
+            || (result.task == Task::FormingBondScan)
+                != self
+                    .irc
+                    .as_ref()
+                    .is_some_and(|p| !p.forming_distances_angstrom.is_empty())
+            || (result.task == Task::FormingBondScan
+                && (self.saddle_converged
+                    || self.imaginary != 0
+                    || self.refined_from.is_some()
+                    || self.free_energy
+                    || self.forming_bonds.is_empty()
+                    || result.trajectory.is_some()))
             || self.arrow == Some(0)
             || self.endpoint_energies_hartree.is_some_and(|energies| {
                 result.endpoints.is_none() || energies.iter().any(|energy| !energy.is_finite())
@@ -332,7 +344,7 @@ impl TransitionStateRun {
                 .is_some_and(|value| !value.is_finite() || value >= 0.)
             || match &result.trajectory {
                 Some(path) => self.climbing_image >= path.steps(),
-                None => self.refined_from.is_none(),
+                None => self.refined_from.is_none() && result.task != Task::FormingBondScan,
             }
             || self
                 .forming_bonds
@@ -429,6 +441,8 @@ pub enum Task {
     Conformers,
     /// Search for a transition state between two geometries.
     TransitionState,
+    /// Rigid mapped endpoint interpolation with orbital single points.
+    FormingBondScan,
 }
 
 /// Optimized endpoints of a transition-state search.
@@ -815,9 +829,17 @@ impl CalcResult {
                 "result frame hash does not match geometry".into(),
             ));
         }
-        if self.endpoints.is_some() != (self.task == Task::TransitionState) {
+        if self.endpoints.is_some()
+            != matches!(self.task, Task::TransitionState | Task::FormingBondScan)
+            || self.task == Task::FormingBondScan
+                && self
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.transition_state.as_ref())
+                    .is_none()
+        {
             return Err(Error::Invalid(
-                "endpoints are required exactly for transition-state results".into(),
+                "Invalid reaction path endpoints or missing scan metadata".into(),
             ));
         }
         if let Some(run) = &self.run {

@@ -35,3 +35,6 @@ pub const XTB_NEAR_DEGENERATE: &str = "Near-degenerate electronic structure: res
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod walsh;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wh;

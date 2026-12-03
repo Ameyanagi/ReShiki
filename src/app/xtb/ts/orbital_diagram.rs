@@ -202,6 +202,30 @@ impl Plot {
 }
 
 impl Plot {
+    fn reference_label(&self) -> &'static str {
+        if self.diagram.symmetry.is_some() {
+            "Midpoint"
+        } else {
+            "TS‡"
+        }
+    }
+
+    fn axis_labels(&self) -> [String; 3] {
+        if self.diagram.symmetry.is_some() {
+            [
+                format!("{} · {:.2} Å", self.ends[0], self.coordinate(0)),
+                "Forming distance".into(),
+                format!(
+                    "{} · {:.2} Å",
+                    self.ends[1],
+                    self.coordinate(self.samples() - 1)
+                ),
+            ]
+        } else {
+            [self.ends[0].into(), "TS‡".into(), self.ends[1].into()]
+        }
+    }
+
     pub(crate) fn new(path: &IrcPath) -> Option<Self> {
         let diagram = path.orbitals.get()?;
         let ts = diagram
@@ -210,11 +234,17 @@ impl Plot {
             .position(|f| f.path_index == path.ts_index)?;
         let first = diagram.frames.first()?.coordinate;
         let last = diagram.frames.last()?.coordinate;
-        let arc = &path.arc_lengths_sqrt_amu_bohr;
-        let span = (
-            arc.first().copied().unwrap_or(first).min(first),
-            arc.last().copied().unwrap_or(last).max(last),
-        );
+        let arc = path.orbital_coordinates();
+        let range = arc
+            .iter()
+            .fold((first.min(last), first.max(last)), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            });
+        let span = if first > last {
+            (range.1, range.0)
+        } else {
+            range
+        };
         let ends = path.reached.map(|r| match r {
             reshiki::qcdata::IrcEndpoint::Reactant => "R",
             reshiki::qcdata::IrcEndpoint::Product => "P",
@@ -227,7 +257,7 @@ impl Plot {
             .first()?
             .energies_hartree
             .len();
-        (span.1 > span.0 && levels > 1).then_some(Self {
+        (span.1 != span.0 && levels > 1).then_some(Self {
             diagram,
             ts,
             span,
@@ -236,6 +266,9 @@ impl Plot {
     }
 
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
+        if let Some(h) = self.diagram.scan_homo() {
+            return Some(h);
+        }
         (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
     }
 
@@ -720,16 +753,21 @@ impl Chart {
             }
         }
         let bottom = axes.plot.y + axes.plot.height + 9.;
+        let labels = self.plot.axis_labels();
         for (x, text, align) in [
             (
                 axes.plot.x,
-                self.plot.ends[0],
+                labels[0].as_str(),
                 iced::alignment::Horizontal::Left,
             ),
-            (axes.x(0.), "TS‡", iced::alignment::Horizontal::Center),
+            (
+                axes.x(self.plot.coordinate(self.plot.ts)),
+                labels[1].as_str(),
+                iced::alignment::Horizontal::Center,
+            ),
             (
                 axes.plot.x + axes.plot.width,
-                self.plot.ends[1],
+                labels[2].as_str(),
                 iced::alignment::Horizontal::Right,
             ),
         ] {
@@ -1134,13 +1172,13 @@ impl App {
         let view = self.tab.xtb.orbital_diagram.of(path);
         let full = plot.all_range();
         let chart = Chart {
-            cursor: cursor.and_then(|f| path.arc_lengths_sqrt_amu_bohr.get(f).copied()),
+            cursor: cursor.and_then(|f| path.orbital_coordinates().get(f).copied()),
             range: view.range.unwrap_or(full),
             full,
             selected: view.selected,
             pinned: view.pinned,
             frames: if path.has_frames() && interactive {
-                path.arc_lengths_sqrt_amu_bohr.clone()
+                path.orbital_coordinates().to_vec()
             } else {
                 vec![]
             },
@@ -1244,6 +1282,7 @@ impl App {
         ]
         .spacing(4);
         let ends = chart.plot.ends;
+        let reference = chart.plot.reference_label();
         let mut thumbnails = view.selected.and_then(|track| {
             self.tab.xtb.path_surfaces.thumbnails(
                 &chart.plot.diagram,
@@ -1303,10 +1342,10 @@ impl App {
             if let Some(thumbnails) = thumbnails.take().filter(|_| !pinned) {
                 section = section.push(reshiki::accessibility::image(
                     "xtb-orbitals-thumbnails",
-                    "The selected orbital at the reactant, transition state and product",
+                    "The selected orbital at the start, reference geometry and end",
                     iced::widget::Canvas::new(surfaces::Strip {
                         thumbnails,
-                        labels: [ends[0], "TS‡", ends[1]],
+                        labels: [ends[0], reference, ends[1]],
                     })
                     .width(Length::Fill)
                     .height(78),

@@ -194,3 +194,21 @@ Run the two live reaction checks and the smaller storage check with a built-in w
 ```sh
 cargo test -p reshiki --features xtb --test it xtb::walsh:: -- --ignored --nocapture --test-threads=1
 ```
+
+### Woodward–Hoffmann scans
+
+`wh-ethylene-ethylene.json.zlib` and `wh-butadiene-ethylene.json.zlib` replay
+the 30-frame GFN2-xTB feasibility scans at 300 K electronic temperature. They
+contain both endpoint geometries, the forming pairs, Gaussian shells, total
+energies, energy-ordered orbital energies and occupations, followed coefficient
+rows (rounded to seven decimal places) and track-to-rank assignments. The tests
+rebuild intermediate coordinates and measure mirror expectations from the rows.
+The recorded [2+2] frontier exchange interpolates to 2.268 Å (2.271 Å on the
+denser reference grid). The [4+2] path keeps all 17 filled levels below the gap,
+with a minimum of 2.887 eV at 2.545 Å. Live runs optimize the endpoints before
+interpolation, so their distances and gaps can differ.
+
+The bundled drawings retain reactant and product conformers, including the
+s-cis diene. To evaluate both mapped drawings with an xTB-enabled executable,
+set `RESHIKI_WH_WORKER` to its absolute path and run
+`cargo test -p reshiki-xtb-jobs --lib wh::tests::live_examples -- --ignored --nocapture`.

@@ -24,7 +24,7 @@ pub struct IrcRelaxedEnd {
     pub positions_angstrom: Vec<f64>,
 }
 
-/// One ordered path from its negative end through the saddle to its positive end.
+/// An ordered IRC or rigid scan. A scan follows the reaction arrow from reactant to product.
 /// The reactant branch is negative when identified; the product branch is positive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IrcPath {
@@ -41,6 +41,10 @@ pub struct IrcPath {
     pub orbitals: crate::walsh::OrbitalCache,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orbital_geometries: Vec<crate::walsh::SampleGeometry>,
+    /// Mean forming-pair distance at each rigid scan frame (Å). Empty for an IRC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forming_distances_angstrom: Vec<f64>,
+    /// Reference sample for orbital characterization. A scan uses its midpoint.
     pub ts_index: usize,
     /// Negative and positive end classifications, respectively.
     pub reached: [IrcEndpoint; 2],
@@ -68,6 +72,7 @@ impl IrcPath {
             neb_arc_lengths_sqrt_amu_bohr: Vec::new(),
             orbitals: Default::default(),
             orbital_geometries: Vec::new(),
+            forming_distances_angstrom: Vec::new(),
             ts_index,
             reached,
             completed,
@@ -75,6 +80,15 @@ impl IrcPath {
         };
         path.validate()?;
         Ok(path)
+    }
+
+    /// Abscissae in drawing order (forming distance in Å for a scan, signed IRC arc otherwise).
+    pub fn orbital_coordinates(&self) -> &[f64] {
+        if self.forming_distances_angstrom.is_empty() {
+            &self.arc_lengths_sqrt_amu_bohr
+        } else {
+            &self.forming_distances_angstrom
+        }
     }
 
     pub fn steps(&self) -> usize {
@@ -190,6 +204,9 @@ impl IrcPath {
         band: Option<&Trajectory>,
         climbing: usize,
     ) -> Result<(), Error> {
+        if !self.forming_distances_angstrom.is_empty() {
+            return self.validate();
+        }
         let legacy = self.relaxed_ends.is_none();
         if legacy {
             self.separate_legacy_ends()?;
@@ -281,6 +298,12 @@ impl IrcPath {
             || self.ts_index >= steps
             || self.trajectory.energies_hartree.len() != steps
             || self.trajectory.masses_amu.len() != self.trajectory.numbers.len()
+            || (!self.forming_distances_angstrom.is_empty()
+                && (self.forming_distances_angstrom.len() != steps
+                    || self
+                        .forming_distances_angstrom
+                        .iter()
+                        .any(|&r| !r.is_finite() || r <= 0.)))
             || arc.len() != steps
             || arc.iter().any(|value| !value.is_finite())
             || arc.windows(2).any(|pair| pair[0] > pair[1])
@@ -364,6 +387,7 @@ impl IrcPath {
                 .iter()
                 .map(|s| size_of_val(s.positions_angstrom.as_slice()) + size_of_val(s))
                 .sum::<usize>()
+            + size_of_val(self.forming_distances_angstrom.as_slice())
             + self.trajectory.heap_bytes()
             + size_of_val(self.arc_lengths_sqrt_amu_bohr.as_slice())
             + size_of_val(self.neb_arc_lengths_sqrt_amu_bohr.as_slice())
@@ -408,6 +432,7 @@ impl IrcPath {
                     })
                 })
                 .collect(),
+            forming_distances_angstrom: self.forming_distances_angstrom.clone(),
             ts_index: self.ts_index,
             reached: self.reached,
             completed: self.completed,

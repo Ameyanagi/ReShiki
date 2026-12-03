@@ -1,7 +1,7 @@
 //! Single points for a Walsh diagram. One supervised worker stays warm across the path.
 use crate::run::worker_method;
 use reshiki_qcdata::{
-    IrcPath, XtbSettings,
+    Frame, IrcPath, XtbSettings,
     walsh::{OrbitalFrame, WalshDiagram},
 };
 use reshiki_xtb_worker::{
@@ -18,20 +18,44 @@ pub fn calculate(
     settings: &XtbSettings,
     changes: &[[usize; 2]],
     cancel: &Cancel,
-    mut progress: impl FnMut(usize, usize),
+    progress: impl FnMut(usize, usize),
 ) -> Result<WalshDiagram, String> {
     path.validate().map_err(|e| e.to_string())?;
     let indices = path.orbital_sample_indices();
-    let geometry = |index| {
-        path.orbital_frame(index)
-            .ok_or("The sampled IRC geometries are missing. Run the path search again.")
-    };
-    let first = geometry(indices[0])?;
+    let samples = indices
+        .into_iter()
+        .map(|i| {
+            let frame = path
+                .orbital_frame(i)
+                .ok_or("Missing sampled path geometry")?;
+            Ok((i, path.orbital_coordinates()[i], frame))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let samples = sample(executable, samples, settings, None, cancel, progress)?;
+    analyze(path, samples.frames, changes, cancel)
+}
+
+pub(crate) struct Samples {
+    pub energies: Vec<f64>,
+    pub frames: Vec<OrbitalFrame>,
+    pub reference: Option<reshiki_qcdata::CalcResult>,
+    pub scf_iterations: Vec<u32>,
+}
+
+pub(crate) fn sample(
+    executable: &Path,
+    samples: Vec<(usize, f64, Frame)>,
+    settings: &XtbSettings,
+    reference_index: Option<usize>,
+    cancel: &Cancel,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Samples, String> {
+    let first = &samples.first().ok_or("Empty orbital path")?.2;
     let limits = Limits::default();
     let open = Open {
         method: worker_method(settings.method),
-        numbers: first.numbers,
-        positions: first.positions_angstrom,
+        numbers: first.numbers.clone(),
+        positions: first.positions_angstrom.clone(),
         units: Units::Angstrom,
         charge: first.charge,
         uhf: Some(first.multiplicity - 1),
@@ -49,7 +73,8 @@ pub fn calculate(
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
-    let (mut session, _) = Session::start(executable, limits, cancel).map_err(|e| e.to_string())?;
+    let (mut session, hello) =
+        Session::start(executable, limits, cancel).map_err(|e| e.to_string())?;
     let opened = session.open(&open, cancel).map_err(|e| e.to_string())?;
     let nao = opened
         .basis_functions
@@ -59,7 +84,7 @@ pub fn calculate(
     } else {
         1
     };
-    let total = indices.len();
+    let total = samples.len();
     let estimate = nao.saturating_mul(nao).saturating_mul(4 * spins * total);
     if estimate > reshiki_model::science::MAX_SCIENCE_BYTES {
         return Err(
@@ -67,9 +92,11 @@ pub fn calculate(
         );
     }
     let mut frames = Vec::with_capacity(total);
-    for (sample, index) in indices.into_iter().enumerate() {
-        let frame = geometry(index)?;
-        let response = session
+    let mut energies = Vec::with_capacity(total);
+    let mut reference = None;
+    let mut scf_iterations = Vec::with_capacity(total);
+    for (sample, (index, coordinate, frame)) in samples.into_iter().enumerate() {
+        let mut response = session
             .compute(
                 &Compute {
                     positions: Some(frame.positions_angstrom.clone()),
@@ -79,23 +106,60 @@ pub fn calculate(
                 },
                 cancel,
             )
-            .map_err(|error| format!("IRC frame {}: {error}", index + 1))?;
+            .map_err(|error| format!("Path frame {}: {error}", index + 1))?;
+        energies.push(response.energy);
+        scf_iterations.push(response.scf.as_ref().map_or(0, |s| s.iterations as u32));
         frames.push(
             OrbitalFrame::from_worker(
                 index,
-                path.arc_lengths_sqrt_amu_bohr[index],
+                coordinate,
                 &frame,
                 response
                     .orbitals
+                    .take()
                     .ok_or("The worker returned no orbital spectrum")?,
             )
             .map_err(|e| e.to_string())?,
         );
+        if reference_index == Some(index) {
+            let engine = hello
+                .engine
+                .as_ref()
+                .ok_or("Missing xTB engine provenance")?;
+            reference = Some(
+                response
+                    .to_calc_result(&frame, reshiki_qcdata::Task::Energy, engine, None)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         progress(sample + 1, total);
     }
     session.close(cancel).map_err(|e| e.to_string())?;
+    Ok(Samples {
+        energies,
+        frames,
+        reference,
+        scf_iterations,
+    })
+}
+
+pub(crate) fn analyze(
+    path: &IrcPath,
+    frames: Vec<OrbitalFrame>,
+    changes: &[[usize; 2]],
+    cancel: &Cancel,
+) -> Result<WalshDiagram, String> {
+    let total = frames.len();
+    let nao = frames
+        .first()
+        .and_then(|f| f.channels.first())
+        .ok_or("Missing path orbitals")?
+        .energies_hartree
+        .len();
     let mut diagram = WalshDiagram::new(frames);
-    let ts = geometry(path.ts_index)?;
+    let ts = path
+        .orbital_frame(path.ts_index)
+        .ok_or("Missing path reference frame")?;
     let symbols: Vec<_> = ts
         .numbers
         .iter()
@@ -143,6 +207,11 @@ pub fn calculate(
             || cancel.is_cancelled(),
         )
         .map_err(|e| e.to_string())?;
+    if !path.forming_distances_angstrom.is_empty() {
+        diagram
+            .label_scan(path, || cancel.is_cancelled())
+            .map_err(|e| e.to_string())?;
+    }
     Ok(diagram)
 }
 

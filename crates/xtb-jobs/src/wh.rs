@@ -1,0 +1,340 @@
+//! Rigid Woodward–Hoffmann teaching scans from a mapped drawing. Run on a background thread.
+use crate::walsh;
+use reshiki_model::{
+    document::Document,
+    reaction_mapping,
+    reactions::{self, ts_plan},
+    science,
+};
+use reshiki_qcdata::{
+    self as qc, Frame, IrcEndpoint, IrcPath, Trajectory, XtbMethod, XtbSettings, walsh::MAX_SAMPLES,
+};
+use reshiki_xtb_worker::client::Cancel;
+use std::{path::Path, sync::Arc};
+
+mod endpoints;
+mod geometry;
+mod seed;
+use endpoints::{Site, Species};
+
+#[derive(Debug)]
+pub struct Scan {
+    /// Product-side frame, drawing correspondence and chemistry baseline for attachment.
+    pub launch: science::Launch,
+    /// Reference, reactant and product frames in that order, ready for science::attach.
+    pub frames: Vec<Frame>,
+    /// Native FormingBondScan result. Its path shares the existing orbital cache.
+    pub result: qc::CalcResult,
+}
+
+impl Scan {
+    pub fn path(&self) -> &IrcPath {
+        self.result
+            .run
+            .as_ref()
+            .and_then(|r| r.transition_state.as_ref())
+            .and_then(|r| r.irc.as_ref())
+            .expect("completed scan path")
+    }
+}
+
+/// Build and optimize the drawn endpoints, place the reactants, evaluate 30 GFN2-xTB
+/// single points (300 K electronic temperature), then follow and label the orbitals.
+/// The progress callback counts completed single points. Cancellation publishes no partial scan.
+pub fn calculate(
+    executable: &Path,
+    doc: &Document,
+    arrow: u64,
+    cancel: &Cancel,
+    progress: impl FnMut(usize, usize),
+) -> Result<Scan, String> {
+    let started = std::time::Instant::now();
+    let input = prepare(doc, arrow, cancel, |ids, forming_maps| {
+        endpoints::load(executable, doc, ids, forming_maps, cancel, true)
+    })?;
+    let samples = walsh::sample(
+        executable,
+        input.samples(),
+        &settings(),
+        Some(MAX_SAMPLES / 2),
+        cancel,
+        progress,
+    )?;
+    let path = input.path(samples.energies)?;
+    let changes: Vec<_> = input
+        .forming
+        .iter()
+        .chain(&input.breaking)
+        .copied()
+        .collect();
+    let diagram = walsh::analyze(&path, samples.frames, &changes, cancel)?;
+    check(cancel)?;
+    path.orbitals.publish(Arc::new(diagram));
+    let frames: Vec<_> = [path.ts_index, 0, path.steps() - 1]
+        .map(|k| path.frame(k).expect("full scan frame"))
+        .into();
+    let mapped = |i: usize| -> Result<qc::MappedAtom, String> {
+        let id = input.launch.atoms[i].ok_or("Missing mapped forming atom")?;
+        let a = doc.atom(id).ok_or("Missing mapped forming atom")?;
+        Ok(qc::MappedAtom {
+            element: a.element.clone(),
+            number: a.map_num,
+        })
+    };
+    let labels = |pairs: &[[usize; 2]]| {
+        pairs
+            .iter()
+            .map(|&[a, b]| Ok([mapped(a)?, mapped(b)?]))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let mapping = qc::TransitionStateMapping {
+        formed: labels(&input.forming)?,
+        broken: labels(&input.breaking)?,
+        hydrogen_moves: labels(&input.transfers)?,
+        automatic: false,
+    };
+    let metadata = qc::TransitionStateRun {
+        method: XtbMethod::Gfn2Xtb,
+        arrow: Some(arrow),
+        refined_from: None,
+        context: None,
+        free_energy: false,
+        endpoint_energies_hartree: Some([
+            path.trajectory.energies_hartree[0],
+            *path.trajectory.energies_hartree.last().unwrap(),
+        ]),
+        endpoint_thermo: None,
+        reached_positions_angstrom: vec![],
+        saddle_converged: false,
+        imaginary: 0,
+        imaginary_cm1: None,
+        climbing_image: 0,
+        forming_bonds: input.forming,
+        breaking_bonds: input.breaking,
+        mapping,
+        diagnostics: vec![],
+        irc: Some(path),
+    };
+    let mut result = samples
+        .reference
+        .ok_or("Missing scan reference single point")?;
+    result.input_frame = Some(input.launch.frame.hash());
+    result.task = qc::Task::FormingBondScan;
+    result.endpoints = Some(qc::Endpoints {
+        reactant: frames[1].hash(),
+        product: frames[2].hash(),
+    });
+    result.run = Some(qc::RunSummary {
+        seconds: started.elapsed().as_secs_f64(),
+        scf_iterations: samples.scf_iterations,
+        finished: None,
+        search: None,
+        transition_state: Some(Box::new(metadata)),
+    });
+    result.validate(&frames[0]).map_err(|e| e.to_string())?;
+    Ok(Scan {
+        launch: input.launch,
+        frames,
+        result,
+    })
+}
+
+/// Settings for reproducing a scan diagram from its full or light path.
+pub fn settings() -> XtbSettings {
+    XtbSettings {
+        method: XtbMethod::Gfn2Xtb,
+        conventions: Default::default(),
+        solvent: None,
+        electronic_temperature_k: Some(300.),
+        accuracy: Some(0.1),
+        max_iterations: Some(1000),
+        scf_retries: vec![],
+        gfnff: None,
+        threads: Some(1),
+        convergence: None,
+        fixed_atoms: vec![],
+    }
+}
+
+fn check(cancel: &Cancel) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        Err("Forming-bond scan canceled".into())
+    } else {
+        Ok(())
+    }
+}
+
+struct Input {
+    product: Frame,
+    start: Vec<[f64; 3]>,
+    launch: science::Launch,
+    forming: Vec<[usize; 2]>,
+    breaking: Vec<[usize; 2]>,
+    transfers: Vec<[usize; 2]>,
+}
+
+fn prepare(
+    doc: &Document,
+    arrow: u64,
+    cancel: &Cancel,
+    mut load: impl FnMut(&[u64], &[[u32; 2]]) -> Result<Species, String>,
+) -> Result<Input, String> {
+    check(cancel)?;
+    let plan = ts_plan::plan(doc, arrow).map_err(|e| e.to_string())?;
+    if plan.shape.1 != 1 {
+        return Err("The scan needs one product molecule".into());
+    }
+    let rxn = reaction_mapping::reaction(doc, arrow).map_err(|e| e.to_string())?;
+    let ids = |parts: &[reactions::Participant]| {
+        parts
+            .iter()
+            .flat_map(|p| p.atoms.iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let reverse = plan.start == ts_plan::Side::Product;
+    let (changes, broken) = if reverse {
+        (&plan.break_, &plan.form)
+    } else {
+        (&plan.form, &plan.break_)
+    };
+    let map = |id| {
+        doc.atom(id)
+            .map(|a| a.map_num)
+            .ok_or("Missing forming atom")
+    };
+    let maps = changes
+        .iter()
+        .map(|&(a, b)| Ok([map(a)?, map(b)?]))
+        .collect::<Result<Vec<_>, String>>()?;
+    if maps.is_empty() {
+        return Err("The map has no forming bonds".into());
+    }
+    let mut product = load(&ids(&rxn.products), &maps)?;
+    let index = |m| {
+        product
+            .sites
+            .iter()
+            .position(|&key| key == Site::Mapped(m))
+            .ok_or("Missing mapped forming atom")
+    };
+    let forming = maps
+        .iter()
+        .map(|&[a, b]| Ok([index(a)?, index(b)?]))
+        .collect::<Result<Vec<_>, String>>()?;
+    let resolve = |&(a, b): &(u64, u64)| Ok([index(map(a)?)?, index(map(b)?)?]);
+    let breaking = broken.iter().map(resolve).collect::<Result<_, String>>()?;
+    let mut transfers = plan
+        .hydrogen_moves
+        .iter()
+        .map(resolve)
+        .collect::<Result<Vec<_>, String>>()?;
+    if reverse {
+        for pair in &mut transfers {
+            pair.swap(0, 1);
+        }
+    }
+    let mut reactants = Vec::new();
+    for part in reactions::molecules(doc, &ids(&rxn.reactants)) {
+        check(cancel)?;
+        reactants.push(load(&part, &maps)?);
+    }
+    check(cancel)?;
+    let start = geometry::place(&mut product, &reactants, &forming)?;
+    if product.frame.masses_amu.is_empty() {
+        product.frame.masses_amu = science::isotope_masses(&product.frame).unwrap_or_else(|| {
+            product
+                .frame
+                .numbers
+                .iter()
+                .map(|&z| reshiki_model::chemistry::ELEMENTS[z as usize].average_mass_amu())
+                .collect()
+        });
+    }
+    Arc::make_mut(&mut product.launch.frame)
+        .masses_amu
+        .clone_from(&product.frame.masses_amu);
+    Ok(Input {
+        product: product.frame,
+        start,
+        launch: product.launch,
+        forming,
+        breaking,
+        transfers,
+    })
+}
+
+impl Input {
+    fn samples(&self) -> Vec<(usize, f64, Frame)> {
+        (0..MAX_SAMPLES)
+            .map(|k| {
+                let t = k as f64 / (MAX_SAMPLES - 1) as f64;
+                let positions_angstrom: Vec<_> = self
+                    .start
+                    .iter()
+                    .zip(&self.product.positions_angstrom)
+                    .map(|(a, b)| std::array::from_fn(|d| (1. - t) * a[d] + t * b[d]))
+                    .collect();
+                let distance = self
+                    .forming
+                    .iter()
+                    .map(|&[i, j]| {
+                        glam::DVec3::from(positions_angstrom[i])
+                            .distance(positions_angstrom[j].into())
+                    })
+                    .sum::<f64>()
+                    / self.forming.len() as f64;
+                (
+                    k,
+                    distance,
+                    Frame {
+                        positions_angstrom,
+                        ..self.product.clone()
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn path(&self, energies_hartree: Vec<f64>) -> Result<IrcPath, String> {
+        let mut distances = Vec::new();
+        let mut positions = Vec::new();
+        for (_, r, f) in self.samples() {
+            distances.push(r);
+            positions.extend(f.positions_angstrom.into_flattened());
+        }
+        let p = &self.product;
+        let trajectory = Trajectory {
+            numbers: p.numbers.clone(),
+            isotopes: p.isotopes.clone(),
+            masses_amu: p.masses_amu.clone(),
+            charge: p.charge,
+            multiplicity: p.multiplicity,
+            positions_angstrom: positions,
+            energies_hartree,
+            labels: vec![],
+            minimizer_energies_hartree: vec![],
+            cluster_sizes: vec![],
+            rmsd_to_best_angstrom: vec![],
+        };
+        let reference = MAX_SAMPLES / 2;
+        let arc =
+            IrcPath::geometric_arc_lengths(&trajectory, reference).map_err(|e| e.to_string())?;
+        let path = IrcPath {
+            trajectory,
+            arc_lengths_sqrt_amu_bohr: arc,
+            neb_arc_lengths_sqrt_amu_bohr: vec![],
+            forming_distances_angstrom: distances,
+            orbitals: Default::default(),
+            orbital_geometries: vec![],
+            ts_index: reference,
+            reached: [IrcEndpoint::Reactant, IrcEndpoint::Product],
+            completed: [true; 2],
+            relaxed_ends: None,
+        };
+        path.validate().map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -199,6 +199,7 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
             let unit = if kept == 1 { "conformer" } else { "conformers" };
             format!("{kept} {unit} kept")
         }
+        Task::FormingBondScan => "Forming-bond scan complete".into(),
         Task::TransitionState => {
             let view = super::ts::view::presentation(result, None);
             if view.reliable() {
@@ -846,6 +847,7 @@ pub(super) fn log_with_ts(
         Task::Hessian => "frequencies",
         Task::Energy => "energy",
         Task::Conformers => "conformer search",
+        Task::FormingBondScan => "forming-bond scan",
         Task::TransitionState => "transition-state search",
         _ => "other",
     };

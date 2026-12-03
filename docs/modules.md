@@ -1163,6 +1163,10 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/ibo/pairs.rs`: Resolve the σ and π components of a two-orbital bond before path tracking.
 - `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
+- `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
+- `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.
+- `crates/qcdata/src/walsh/symmetry/planes.rs`: Candidate normals are independent of lab axes.
+- `crates/qcdata/src/walsh/symmetry/verdict.rs`
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
 
 ## reshiki-web
@@ -1185,6 +1189,10 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: Bounds for the Calculate card's SCF overrides.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
+- `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
+- `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.
+- `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.
+- `crates/xtb-jobs/src/wh/seed.rs`: Preserve the drawn cis/trans arrangement of an unbranched, mirror-symmetric carbon skeleton when generating a fresh 3D structure.
 
 ## reshiki-xtb-worker
 

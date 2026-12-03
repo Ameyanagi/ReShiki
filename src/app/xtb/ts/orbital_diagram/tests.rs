@@ -1209,3 +1209,27 @@ async fn the_section_fits_the_default_inspector() {
             .unwrap();
     }
 }
+
+#[test]
+fn scan_uses_decreasing_angstroms_for_the_axis_and_midpoint() {
+    let (_, result) = app_with_diagram();
+    let mut path = irc::saved(&result).unwrap().clone();
+    path.forming_distances_angstrom = vec![3.6, 2.4, 1.5];
+    let mut d = diagram(&path.forming_distances_angstrom);
+    d.symmetry = Some(
+        serde_json::from_value(serde_json::json!({
+            "mirrors":[],"expectations":"","samples":3,"unavailable":"No common mirror"
+        }))
+        .unwrap(),
+    );
+    path.orbitals.publish(Arc::new(d));
+    let plot = Plot::new(&path).unwrap();
+    assert_eq!(plot.span, (3.6, 1.5));
+    assert_eq!(
+        plot.axis_labels(),
+        ["R · 3.60 Å", "Forming distance", "P · 1.50 Å"]
+    );
+    assert_eq!(plot.reference_label(), "Midpoint");
+    let axes = Axes::new(Size::new(500., 200.), plot.span, (-10., 10.));
+    assert!(axes.x(3.6) < axes.x(2.4) && axes.x(2.4) < axes.x(1.5));
+}

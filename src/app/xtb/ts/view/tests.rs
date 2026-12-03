@@ -608,6 +608,7 @@ mod presentation_tests {
         search.method = XtbMethod::GXtb;
         search.refined_from = Some(parent);
         search.irc = Some(IrcPath {
+            forming_distances_angstrom: Vec::new(),
             orbitals: Default::default(),
             orbital_geometries: vec![],
             trajectory,

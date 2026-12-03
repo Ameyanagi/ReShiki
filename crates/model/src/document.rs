@@ -394,6 +394,8 @@ pub const PROFILE_REFERENCES: u32 = 47;
 pub const CUBE_SURFACES: u32 = 47;
 /// Mechanism-arrow ends between two atoms, where a bond forms (same release).
 pub const ARROW_ATOM_PAIRS: u32 = 47;
+/// Rigid forming-distance paths with Woodward–Hoffmann symmetry labels.
+pub const FORMING_DISTANCE_SCAN: u32 = 48;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -459,7 +461,8 @@ pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
 /// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms. |
-pub const VERSION: u32 = PROFILE_REFERENCES;
+/// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
+pub const VERSION: u32 = FORMING_DISTANCE_SCAN;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -853,7 +856,14 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self.models.iter().any(|m| m.volume.is_some())
+        let drawing_floor = if self
+            .science
+            .results
+            .iter()
+            .any(|stored| stored.result.task == reshiki_qcdata::Task::FormingBondScan)
+        {
+            FORMING_DISTANCE_SCAN
+        } else if self.models.iter().any(|m| m.volume.is_some())
             || self.atoms.iter().any(|atom| atom.resting_state)
             || self
                 .graphics
@@ -863,7 +873,8 @@ impl Document {
                     profile.reference.is_some()
                         || profile.resting_source_key.is_some()
                         || !profile.cycle_steps.is_empty()
-                }) {
+                })
+        {
             PROFILE_REFERENCES
         } else if self
             .graphics

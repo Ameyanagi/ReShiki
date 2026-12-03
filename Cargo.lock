@@ -4904,6 +4904,7 @@ dependencies = [
 name = "reshiki-xtb-jobs"
 version = "0.17.1"
 dependencies = [
+ "glam",
  "reshiki-io",
  "reshiki-model",
  "reshiki-optimize",

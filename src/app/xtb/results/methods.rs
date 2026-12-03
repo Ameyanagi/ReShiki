@@ -64,6 +64,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         Task::Conformers if field.is_some() => "Cluster representatives were re-optimized",
         Task::Conformers if xtb_starts => "Conformer starts were optimized",
         Task::Conformers => "Conformer geometries were optimized",
+        Task::FormingBondScan => "Forming-bond distances were scanned",
         Task::TransitionState => "Transition states were searched for",
         Task::Energy => "Energies were computed",
     });
