@@ -690,12 +690,27 @@ fn display_only_apply_preserves_imported_style_string_whitespace() {
 
 #[test]
 fn equal_style_deliberate_actions_keep_existing_apply_semantics() {
-    for action in 0..5 {
+    for (action, current_preset) in [
+        (0, false),
+        (0, true),
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, false),
+    ] {
         let mut app = legacy_style_app();
+        if current_preset {
+            app.tab.doc.drawing_style = Preset::Jacs.style();
+            app.tab.saved = app.tab.doc.clone();
+        }
         let before = app.tab.doc.clone();
+        let mut expected = before.drawing_style.clone();
         send(&mut app, Action::Open);
         match action {
-            0 => send(&mut app, Action::Preset(Preset::Jacs)),
+            0 => {
+                send(&mut app, Action::Preset(Preset::Jacs));
+                expected.crossing_clearance_pt = 0.8;
+            }
             1 => {
                 let (serial, epoch) = (app.tab.styles.serial, app.tab.file_epoch);
                 send(
@@ -719,8 +734,10 @@ fn equal_style_deliberate_actions_keep_existing_apply_semantics() {
         send(&mut app, Action::DisplayUnit(Unit::Millimetres));
         let editor = app.tab.styles.editor.as_ref().unwrap();
         assert!(editor.apply_semantics_requested);
-        assert_eq!(editor.candidate().unwrap(), before.drawing_style);
+        assert_eq!(editor.candidate().unwrap(), expected);
+        assert_eq!(app.tab.doc, before);
         send(&mut app, Action::Apply);
+        assert_eq!(app.tab.doc.drawing_style, expected);
         assert_eq!(app.tab.doc.version, 15);
         assert_eq!(
             app.tab.doc.atoms[0].text_style.as_ref().unwrap().size_pt,

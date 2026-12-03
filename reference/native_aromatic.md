@@ -91,6 +91,14 @@ commit `568513c2333a7f1402eef86fca8ba9efca7f9cea`, decompressed SHA256
 module later tried the mirrored orientation candidate during cleanup (#1121),
 which no captured aromaticity request uses.
 
+Two snapshots from commit `69673f932e37dd374ad6fbcfe05e38d0885e59a4` retain the
+style defaults used during capture:
+
+- `aromatic-drawing-style-source.json.gz` retains `assets/drawing_style.json`,
+  decompressed SHA256 `f0b3c86e0104fa87c4c44c5408f4145a47ae4bbd665f30af7a2c0ced599d1c42`.
+- `aromatic-drawing-styles-source.py.gz` retains `reference/engine/drawing_styles.py`,
+  decompressed SHA256 `b2aacecad7bc67ef02a61492adfc84f991c891182935e8aa687b747d38dac664`.
+
 These are the original recorded hashes in all three fixture headers. The current
 worker adds cubic controls only to CDXML export bounds; its aromaticity handler
 is unchanged. The current abbreviation module reads its presets from the catalog,
@@ -123,6 +131,12 @@ count sentinel, and all output records. A Cargo filter matching zero tests canno
 reuse an old output. Request serialization may run on a different host with the
 same source/schema; the native input platform and serializer source hashes remain
 in the output provenance.
+
+To verify an existing capture, restore the archived sources to their original
+paths in a temporary source tree and check them against the fixture's
+`source_sha256` map. Pass that platform's existing fixture as `--requests` to
+the script from the temporary tree and compare `records_sha256`. This reuses
+the original serialized requests and preflight diagnostics.
 
 Review refreshed fixtures explicitly, then run:
 
