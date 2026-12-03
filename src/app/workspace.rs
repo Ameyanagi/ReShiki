@@ -331,7 +331,7 @@ impl App {
             result_label: self.xtb_label(),
             bond_changes: self.xtb_reaction_bond_marks(),
             outdated_models: self.outdated_models(),
-            outdated_figures: self.outdated_orbital_diagrams(),
+            outdated_figures: self.outdated_figures(),
             selected_model_view: self.selected_model_view(),
             element: self.atom_tool_element(),
             atom_label: (self.element == super::palettes::R_GROUP)
@@ -358,6 +358,8 @@ impl App {
                     .text(&self.tab.bracket_superscript_input),
                 revision: self.tab.revision,
                 profile_animation: self.profile_animation_overlay(),
+                path_animation: self.path_animation_overlay(),
+                playback_speed: self.appearance.playback_speed,
             },
             arrows: ArrowOptions {
                 preset: self.tab.arrow_style,

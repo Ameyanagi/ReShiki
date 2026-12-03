@@ -7,6 +7,7 @@ mod ir_figure;
 pub mod mo_diagram;
 pub mod panel;
 mod path;
+pub mod path_animation;
 mod superscript;
 pub mod table;
 mod tlc;
@@ -27,6 +28,7 @@ pub use ir_figure::{BandShape, Columns, Frame, IrFigure, Journal, YAxis};
 pub use mo_diagram::{MoDiagram, MoPicture};
 pub use panel::{Divider, Panel, TitlePlace};
 pub use path::{MIN_CLOSED_NODES, MIN_OPEN_NODES, PathHandle, PathNodeType, PathSummary};
+pub use path_animation::{PathAnimation, PathOrbital, StillFrame};
 use serde::{Deserialize, Serialize};
 pub use superscript::GraphicLabel;
 pub use tlc::{MAX_TLC_LANES, MAX_TLC_SPOTS, TlcLane, TlcPlate, TlcRfLabel, TlcSpot};
@@ -40,6 +42,8 @@ pub enum GraphicKind {
     TlcPlate,
     MoDiagram,
     EnergyProfile,
+    /// A placed reaction-path animation; see [`path_animation`].
+    PathAnimation,
     /// Lab equipment drawn from a piece definition; see [`crate::equipment`].
     Piece,
     Symbol(crate::scientific::SymbolKind),
@@ -82,7 +86,10 @@ impl GraphicKind {
         matches!(self, Self::Brackets | Self::Parentheses | Self::Braces)
     }
     pub(crate) fn frame_hit(self) -> bool {
-        matches!(self, Self::Picture | Self::MoDiagram | Self::EnergyProfile)
+        matches!(
+            self,
+            Self::Picture | Self::MoDiagram | Self::EnergyProfile | Self::PathAnimation
+        )
     }
 }
 impl std::fmt::Display for GraphicKind {
@@ -104,6 +111,7 @@ impl std::fmt::Display for GraphicKind {
             Self::TlcPlate => "TLC plate",
             Self::MoDiagram => "MO diagram",
             Self::EnergyProfile => "Energy profile",
+            Self::PathAnimation => "Reaction path",
             Self::Piece => "Equipment piece",
             Self::Icon => "Icon",
             Self::Table => "Table",
@@ -406,6 +414,9 @@ pub struct Graphic {
     /// The reaction path result of a placed orbital correlation diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbital_path: Option<Box<OrbitalPathLink>>,
+    /// The path result, view and still frame of a placed reaction-path animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_animation: Option<Box<PathAnimation>>,
     pub id: u64,
     pub kind: GraphicKind,
     pub origin: Point,
@@ -558,6 +569,7 @@ impl Graphic {
                 ir: None,
                 uv: None,
                 orbital_path: None,
+                path_animation: None,
                 id,
                 kind,
                 origin: start,
@@ -619,6 +631,7 @@ impl Graphic {
             ir: None,
             uv: None,
             orbital_path: None,
+            path_animation: None,
             id,
             kind,
             origin,
@@ -680,7 +693,8 @@ impl Graphic {
             GraphicKind::Rectangle
             | GraphicKind::Picture
             | GraphicKind::MoDiagram
-            | GraphicKind::EnergyProfile => vec![
+            | GraphicKind::EnergyProfile
+            | GraphicKind::PathAnimation => vec![
                 Move(p(0., 0.)),
                 Line(p(1., 0.)),
                 Line(p(1., 1.)),
@@ -822,7 +836,7 @@ impl Graphic {
         // legacy mean-radius circle, rather than that storage placeholder.
         let commands = if matches!(
             self.kind,
-            GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::MoDiagram | GraphicKind::EnergyProfile | GraphicKind::PathAnimation
         ) {
             self.commands()
         } else {
@@ -848,7 +862,10 @@ impl Graphic {
                 .iter()
                 .map(|p| p.style.width() * 0.5)
                 .fold(0., f32::max),
-            GraphicKind::Picture | GraphicKind::MoDiagram | GraphicKind::EnergyProfile => 0.,
+            GraphicKind::Picture
+            | GraphicKind::MoDiagram
+            | GraphicKind::EnergyProfile
+            | GraphicKind::PathAnimation => 0.,
             // A piece's outline is painted twice as wide as its style says.
             GraphicKind::Piece => self.style.width(),
             _ => self.style.width() * 0.5,
@@ -944,7 +961,10 @@ impl Graphic {
         }
         if matches!(
             self.kind,
-            GraphicKind::TlcPlate | GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::TlcPlate
+                | GraphicKind::MoDiagram
+                | GraphicKind::EnergyProfile
+                | GraphicKind::PathAnimation
         ) {
             return Ok(());
         }
@@ -1030,6 +1050,12 @@ impl Graphic {
         }
         if let Some(profile) = &self.energy_profile {
             profile.validate(self)?;
+        }
+        if (self.kind == GraphicKind::PathAnimation) != self.path_animation.is_some() {
+            return Err("Path animation data does not match the graphic kind".into());
+        }
+        if let Some(animation) = &self.path_animation {
+            animation.validate()?;
         }
         if self.ir.is_some() && self.kind != GraphicKind::Path {
             return Err("IR figure parameters require a pen path".into());

@@ -413,9 +413,17 @@ impl MoleculeCanvas<'_> {
                 .graphics
                 .profile_animation
                 .filter(|_| translation.is_none() && state.gesture.is_none());
+            // A playing or turned path animation hides its still frame and
+            // draws its own ink: the rest of the scene stays cached.
+            let path = self
+                .path_animation_ink(state, bounds)
+                .filter(|_| translation.is_none());
             let (markers, scene) = {
                 let mut cache = state.scene.borrow_mut();
-                match animation.and_then(|view| view.hidden_picture) {
+                let hidden = animation
+                    .and_then(|view| view.hidden_picture)
+                    .or(path.as_ref().map(|(id, ..)| (*id, 0)));
+                match hidden {
                     Some(hidden) => {
                         cache.render_without_profile_picture(self.doc, selected, hidden)
                     }
@@ -426,9 +434,19 @@ impl MoleculeCanvas<'_> {
             if rotating {
                 rotation_ink = reshiki::scene::label_ink_boxes(&scene);
             }
+            // A live path animation paints in its own place: the scene below
+            // its slot, its frame, then the scene above.
+            let split = path.as_ref().and_then(|(id, ..)| {
+                let g = self.doc.graphics.iter().find(|g| g.id == *id)?;
+                state.path_slot.borrow_mut().split(&scene, g)
+            });
+            let (below, above) = match split {
+                Some((below, above)) => (below, Some(above)),
+                None => (scene, None),
+            };
             state.geometry.borrow_mut().draw(
                 frame,
-                (markers, scene),
+                (markers, below),
                 (camera, bounds),
                 None,
                 &nmr_ids,
@@ -436,6 +454,24 @@ impl MoleculeCanvas<'_> {
             );
             if let Some(animation) = animation {
                 draw_primitives(frame, animation.ink, camera, bounds, 0.);
+            }
+            match &path {
+                Some((_, ink, true)) => {
+                    models3d::coarse(|| draw_primitives(frame, ink, camera, bounds, 0.));
+                }
+                Some((_, ink, false)) => draw_primitives(frame, ink, camera, bounds, 0.),
+                None => {}
+            }
+            if let Some(above) = above {
+                let slot = &mut *state.path_slot.borrow_mut();
+                slot.above.draw(
+                    frame,
+                    (slot.no_markers.clone(), above),
+                    (camera, bounds),
+                    None,
+                    &[],
+                    self.reviewing_pair,
+                );
             }
         } else if let Some(record) = &memo
             && reuse
@@ -480,6 +516,7 @@ impl MoleculeCanvas<'_> {
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
         self.draw_outdated_models(frame, preview, bounds);
+        self.draw_path_animation_bars(frame, state, bounds);
         draw_bond_changes(frame, preview, &self.bond_changes, self.camera, bounds);
         self.draw_editor_markers(frame, preview, bounds);
         self.draw_cycle_drop(frame, cycle_drop.as_ref(), bounds);

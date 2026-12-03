@@ -1,0 +1,568 @@
+//! Placed reaction-path animations on the paper: the small play bar shown on
+//! hover or selection (never printed), and dragging the model to turn it.
+use super::overlay::{ACCENT, ACCENT_STRONG};
+use super::pick::DRAG_SLOP_PX;
+use super::{
+    DOUBLE_CLICK_INTERVAL, Edit, Gesture, MoleculeCanvas, State, World, command_held, layered,
+};
+use iced::time::Instant;
+use iced::widget::canvas::{self, Action, Path, Stroke};
+use iced::{Color, Point, Rectangle, Size};
+use reshiki::graphics::{Graphic, PathAnimation};
+use reshiki::scene::Primitive;
+use std::borrow::Cow;
+use std::rc::Rc;
+
+type Ink = Rc<[Primitive]>;
+
+/// The scene a split was made from, the object it was cut at, and the parts.
+struct Split {
+    scene: Ink,
+    id: u64,
+    below: Ink,
+    above: Ink,
+}
+
+/// The cached scene cut at a live path animation's slot, so its frame paints
+/// in the object's own place: below it, the frame, then what lies above.
+#[derive(Default)]
+pub(super) struct LiveSlot {
+    split: Option<Split>,
+    pub no_markers: Rc<super::markers::Markers>,
+    pub above: super::paper::SceneGeometryCache,
+}
+
+impl LiveSlot {
+    /// `scene` before and after `g`'s slot, or `None` without one.
+    pub(super) fn split(&mut self, scene: &Ink, g: &Graphic) -> Option<(Ink, Ink)> {
+        let fresh = !self
+            .split
+            .as_ref()
+            .is_some_and(|split| Rc::ptr_eq(&split.scene, scene) && split.id == g.id);
+        if fresh {
+            let slot = scene
+                .iter()
+                .position(|p| reshiki::graphics::path_animation::is_live_slot(p, g));
+            self.split = slot.map(|i| Split {
+                scene: scene.clone(),
+                id: g.id,
+                below: scene.get(..i).unwrap_or_default().into(),
+                above: scene.get(i + 1..).unwrap_or_default().into(),
+            });
+        }
+        let split = self.split.as_ref()?;
+        Some((split.below.clone(), split.above.clone()))
+    }
+}
+
+/// What the object's bar and drag ask the app for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PathEdit {
+    Toggle(u64),
+    Seek(u64, usize),
+    CycleSpeed,
+    View(u64, [f32; 4]),
+    ResetView(u64),
+}
+
+/// A drag turning a path animation's own view; the drawing stays still.
+#[derive(Debug)]
+pub(super) struct PathTurn {
+    pub id: u64,
+    start: World,
+    press: Point,
+    last: Point,
+    rotation: [f32; 4],
+    moved: bool,
+}
+
+impl PathTurn {
+    fn rotation_at(&self, point: Point, roll: bool) -> [f32; 4] {
+        if !self.moved && point.distance(self.press) < DRAG_SLOP_PX {
+            return self.rotation;
+        }
+        reshiki::models3d::turn(
+            self.rotation,
+            point.x - self.last.x,
+            point.y - self.last.y,
+            roll,
+        )
+    }
+
+    pub(super) fn track(&mut self, point: Point, roll: bool) {
+        self.rotation = self.rotation_at(point, roll);
+        self.moved |= point.distance(self.press) >= DRAG_SLOP_PX;
+        if self.moved {
+            self.last = point;
+        }
+    }
+}
+
+/// The bar's parts in canvas pixels.
+struct Bar {
+    back: Rectangle,
+    play: Rectangle,
+    track: (f32, f32, f32),
+    speed: Rectangle,
+}
+
+/// Screen pixels the object needs before it shows a bar.
+const MIN_BAR: Size = Size::new(150., 90.);
+const BAR_HEIGHT: f32 = 30.;
+const INSET: f32 = 8.;
+
+fn bar(lo: Point, hi: Point) -> Option<Bar> {
+    let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+    if width < MIN_BAR.width || height < MIN_BAR.height {
+        return None;
+    }
+    let back = Rectangle::new(
+        Point::new(lo.x + INSET, hi.y - INSET - BAR_HEIGHT),
+        Size::new(width - 2. * INSET, BAR_HEIGHT),
+    );
+    let play = Rectangle::new(
+        Point::new(back.x + 4., back.y + 4.),
+        Size::new(24., BAR_HEIGHT - 8.),
+    );
+    let speed = Rectangle::new(
+        Point::new(back.x + back.width - 34., back.y + 4.),
+        Size::new(30., BAR_HEIGHT - 8.),
+    );
+    let track = (play.x + play.width + 10., speed.x - 10., back.y + 11.);
+    Some(Bar {
+        back,
+        play,
+        track,
+        speed,
+    })
+}
+
+/// The frame under `x` on the bar's track.
+fn frame_at(bar: &Bar, x: f32, frames: usize) -> usize {
+    let (left, right, _) = bar.track;
+    let t = ((x - left) / (right - left).max(1.)).clamp(0., 1.);
+    (t * frames.saturating_sub(1) as f32).round() as usize
+}
+
+impl MoleculeCanvas<'_> {
+    /// Path animations in paint order: by layer, then as placed.
+    fn path_objects(&self) -> impl Iterator<Item = (&Graphic, &PathAnimation)> {
+        let mut objects: Vec<_> = self
+            .doc
+            .graphics
+            .iter()
+            .filter_map(|g| Some((g, g.path_animation.as_deref()?)))
+            .collect();
+        objects.sort_by_key(|(g, _)| g.layer);
+        objects.into_iter()
+    }
+
+    /// Whether a table cell holds object `id`.
+    fn in_table_cell(&self, id: u64) -> bool {
+        self.doc
+            .graphics
+            .iter()
+            .filter_map(|g| g.table.as_deref())
+            .any(|table| table.cells.iter().any(|cell| cell.members.contains(&id)))
+    }
+
+    /// The topmost path animation whose frame holds `p`.
+    fn path_object_at(&self, p: World) -> Option<(&Graphic, &PathAnimation)> {
+        self.path_objects()
+            .filter(|(g, _)| {
+                let (lo, hi) = g.frame_box();
+                p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y
+            })
+            .last()
+    }
+
+    fn path_screen_box(&self, g: &Graphic, bounds: Rectangle) -> (Point, Point) {
+        let (lo, hi) = g.frame_box();
+        (
+            self.camera.screen(lo, bounds),
+            self.camera.screen(hi, bounds),
+        )
+    }
+
+    /// The frame shown and whether it plays.
+    fn path_frame(&self, id: u64, animation: &PathAnimation) -> (usize, bool) {
+        self.graphics
+            .path_animation
+            .filter(|view| view.id == id)
+            .map_or((animation.still_index(), false), |view| {
+                (view.frame, view.playing)
+            })
+    }
+
+    /// The ink drawn in place of a path animation's still frame: its turn
+    /// drag at the dragged view, else its playing or scrubbed frame; and
+    /// whether it moves.
+    pub(super) fn path_animation_ink(
+        &self,
+        state: &State,
+        bounds: Rectangle,
+    ) -> Option<(u64, Cow<'_, [Primitive]>, bool)> {
+        if let Some(Gesture::TurnPath(turn)) = &state.gesture {
+            if self.in_table_cell(turn.id) {
+                return None;
+            }
+            let (g, animation) = self.path_objects().find(|(g, _)| g.id == turn.id)?;
+            let view = self.graphics.path_animation.filter(|v| v.id == turn.id);
+            let point = state
+                .cursor
+                .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))?;
+            let ink = reshiki::graphics::path_animation::frame_primitives(
+                g,
+                animation,
+                view.map_or(&animation.still_geometry, |v| v.geometry),
+                turn.rotation_at(point, state.modifiers.shift()),
+                view.map_or(animation.surface.as_ref(), |v| v.surface),
+                true,
+                self.doc,
+            );
+            return Some((turn.id, Cow::Owned(ink), true));
+        }
+        // A table cell clips what it holds: there the cached still frame
+        // stays in its clip rather than live ink over the cell border.
+        // Scrubbing shows each frame as the knob reaches it.
+        let view = self
+            .graphics
+            .path_animation
+            .filter(|_| matches!(state.gesture, None | Some(Gesture::ScrubPath { .. })))?;
+        if self.in_table_cell(view.id) {
+            return None;
+        }
+        Some((view.id, Cow::Borrowed(view.ink), view.playing))
+    }
+
+    /// A press on a shown bar plays, scrubs or changes speed; a press inside
+    /// the object turns it. The frame's edge still selects and moves it.
+    pub(super) fn press_path_animation(
+        &self,
+        state: &mut State,
+        p: World,
+        point: Point,
+        bounds: Rectangle,
+    ) -> Option<Action<Edit>> {
+        if !self.tool.selects() || state.modifiers.alt() || command_held(state.modifiers) {
+            return None;
+        }
+        let (g, animation) = self.path_object_at(p)?;
+        // Chemistry or another object drawn over the animation keeps its click.
+        let reach = self.camera.world_len(super::pick::PICK_RADIUS_PX);
+        if !super::hit::hit_selection(self.doc, p, reach).contains(&g.id) {
+            return None;
+        }
+        let (lo, hi) = self.path_screen_box(g, bounds);
+        if let Some(bar) = bar(lo, hi).filter(|_| !animation.still_only)
+            && bar.back.contains(point)
+        {
+            let edit = if bar.play.contains(point) {
+                PathEdit::Toggle(g.id)
+            } else if bar.speed.contains(point) {
+                PathEdit::CycleSpeed
+            } else {
+                state.gesture = Some(Gesture::ScrubPath { id: g.id });
+                PathEdit::Seek(g.id, frame_at(&bar, point.x, animation.frames()))
+            };
+            return Some(Action::publish(Edit::PathAnimation(edit)).and_capture());
+        }
+        let edge = super::models3d::EDGE_PX;
+        if point.x < lo.x + edge
+            || point.x > hi.x - edge
+            || point.y < lo.y + edge
+            || point.y > hi.y - edge
+        {
+            return None;
+        }
+        state.gesture = Some(Gesture::TurnPath(PathTurn {
+            id: g.id,
+            start: p,
+            press: point,
+            last: point,
+            rotation: animation.rotation,
+            moved: false,
+        }));
+        Some(Action::publish(Edit::Hover(None)).and_capture())
+    }
+
+    /// Scrubbing follows the pointer along the bar's track.
+    pub(super) fn scrub_path_animation(
+        &self,
+        id: u64,
+        point: Point,
+        bounds: Rectangle,
+    ) -> Option<Action<Edit>> {
+        let (g, animation) = self.path_objects().find(|(g, _)| g.id == id)?;
+        let (lo, hi) = self.path_screen_box(g, bounds);
+        let bar = bar(lo, hi)?;
+        let frame = frame_at(&bar, point.x, animation.frames());
+        (self.path_frame(id, animation).0 != frame)
+            .then(|| Action::publish(Edit::PathAnimation(PathEdit::Seek(id, frame))).and_capture())
+    }
+
+    /// A drag commits the turn as one undo step; a click selects the object
+    /// and a double-click resets its view.
+    pub(super) fn release_path_turn(
+        &self,
+        state: &mut State,
+        turn: PathTurn,
+        position: Point,
+        bounds: Rectangle,
+    ) -> std::ops::ControlFlow<Action<Edit>, Edit> {
+        use std::ops::ControlFlow;
+        if turn.moved || position.distance(turn.press) >= DRAG_SLOP_PX {
+            state.last_click = None;
+            let rotation = turn.rotation_at(position, state.modifiers.shift());
+            return ControlFlow::Continue(Edit::PathAnimation(PathEdit::View(turn.id, rotation)));
+        }
+        let now = Instant::now();
+        if state.last_click.is_some_and(|(time, id)| {
+            id == turn.id && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
+        }) {
+            state.last_click = None;
+            return ControlFlow::Continue(Edit::PathAnimation(PathEdit::ResetView(turn.id)));
+        }
+        let result = self.release_move(
+            state,
+            turn.start,
+            vec![turn.id],
+            vec![turn.id],
+            turn.start,
+            bounds,
+        );
+        state.last_click = Some((now, turn.id));
+        result
+    }
+
+    /// The label and bar of each hovered or selected path animation.
+    pub(super) fn draw_path_animation_bars(
+        &self,
+        frame: &mut layered::Frame<'_>,
+        state: &State,
+        bounds: Rectangle,
+    ) {
+        let cursor = state
+            .cursor
+            .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))
+            .map(|p| self.camera.world(p, bounds));
+        let font = iced::Font::with_name(reshiki::style::ui_font_family());
+        let muted = Color::from_rgb8(107, 112, 119);
+        // A still-only object is a picture: it has no bar to play.
+        for (g, animation) in self.path_objects().filter(|(_, a)| !a.still_only) {
+            let (wlo, whi) = g.frame_box();
+            let hovered = cursor
+                .is_some_and(|p| p.x >= wlo.x && p.x <= whi.x && p.y >= wlo.y && p.y <= whi.y);
+            let turning = matches!(&state.gesture, Some(Gesture::TurnPath(t)) if t.id == g.id);
+            if !(hovered || self.selected.contains(&g.id)) || turning {
+                continue;
+            }
+            let (lo, hi) = self.path_screen_box(g, bounds);
+            let Some(bar) = bar(lo, hi) else {
+                continue;
+            };
+            let (shown, playing) = self.path_frame(g.id, animation);
+            // Above the model's tile images.
+            frame.split();
+            frame.fill_text(canvas::Text {
+                content: format!("Reaction path · IRC · {}", animation.frame_name(shown)),
+                position: Point::new(lo.x + 10., lo.y + 7.),
+                color: muted,
+                size: 11.into(),
+                font,
+                ..Default::default()
+            });
+            frame.fill(
+                &Path::rounded_rectangle(bar.back.position(), bar.back.size(), 8.into()),
+                Color::WHITE.scale_alpha(0.92),
+            );
+            frame.stroke(
+                &Path::rounded_rectangle(bar.back.position(), bar.back.size(), 8.into()),
+                Stroke::default()
+                    .with_width(1.)
+                    .with_color(Color::from_rgb8(223, 225, 228)),
+            );
+            // Play triangle or pause bars.
+            let c = bar.play.center();
+            let icon = if playing {
+                Path::new(|b| {
+                    b.rectangle(Point::new(c.x - 5., c.y - 6.), Size::new(3.5, 12.));
+                    b.rectangle(Point::new(c.x + 1.5, c.y - 6.), Size::new(3.5, 12.));
+                })
+            } else {
+                Path::new(|b| {
+                    b.move_to(Point::new(c.x - 4., c.y - 6.));
+                    b.line_to(Point::new(c.x + 6., c.y));
+                    b.line_to(Point::new(c.x - 4., c.y + 6.));
+                    b.close();
+                })
+            };
+            frame.fill(&icon, ACCENT_STRONG);
+            // The scrubber: R, TS‡ and P marked, the shown frame as a knob.
+            let (left, right, y) = bar.track;
+            let at = |i: usize| {
+                left + (right - left) * i as f32
+                    / animation.frames().saturating_sub(1).max(1) as f32
+            };
+            frame.stroke(
+                &Path::line(Point::new(left, y), Point::new(right, y)),
+                Stroke::default()
+                    .with_width(2.)
+                    .with_color(Color::from_rgb8(208, 211, 216)),
+            );
+            frame.stroke(
+                &Path::line(Point::new(left, y), Point::new(at(shown), y)),
+                Stroke::default().with_width(2.).with_color(ACCENT),
+            );
+            let [first, last] = animation
+                .end_frames()
+                .map(|(frame, reached)| (frame, PathAnimation::end_label(reached)));
+            for (index, name) in [first, (animation.ts, "TS‡"), last] {
+                let x = at(index);
+                frame.stroke(
+                    &Path::line(Point::new(x, y - 3.), Point::new(x, y + 3.)),
+                    Stroke::default().with_width(1.).with_color(muted),
+                );
+                let width = crate::app::text_width(name, 9.);
+                frame.fill_text(canvas::Text {
+                    content: name.into(),
+                    position: Point::new(
+                        (x - width / 2.).clamp(left - 4., right - width + 4.),
+                        y + 4.,
+                    ),
+                    color: muted,
+                    size: 9.into(),
+                    font,
+                    ..Default::default()
+                });
+            }
+            frame.fill(&Path::circle(Point::new(at(shown), y), 5.), ACCENT);
+            let speed = self.graphics.playback_speed.to_string();
+            let width = crate::app::text_width(&speed, 12.);
+            frame.fill_text(canvas::Text {
+                content: speed,
+                position: Point::new(bar.speed.center_x() - width / 2., bar.speed.center_y() - 7.),
+                color: ACCENT_STRONG,
+                size: 12.into(),
+                font,
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::PathAnimationView;
+    use reshiki::graphics::{Graphic, GraphicKind};
+
+    fn drawing() -> (reshiki::document::Document, u64) {
+        let doc = reshiki::document::Document::default();
+        super::super::performance::with_path_animation(&doc, World::new(0., 0.))
+    }
+
+    #[test]
+    fn scrubbing_shows_the_live_frame() {
+        let (doc, id) = drawing();
+        let ink = vec![Primitive::Polygon(vec![World::new(0., 0.)])];
+        let frames = super::super::performance::path_animation_frames();
+        let mut canvas =
+            super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+        canvas.graphics.path_animation = Some(PathAnimationView {
+            id,
+            ink: &ink,
+            geometry: &frames[3],
+            surface: None,
+            frame: 3,
+            playing: false,
+        });
+        let mut state = State {
+            gesture: Some(Gesture::ScrubPath { id }),
+            ..State::default()
+        };
+        let bounds = Rectangle::with_size(Size::new(800., 600.));
+        assert!(canvas.path_animation_ink(&state, bounds).is_some());
+        state.gesture = None;
+        assert!(canvas.path_animation_ink(&state, bounds).is_some());
+    }
+
+    #[test]
+    fn in_a_table_cell_the_still_frame_stays_in_its_clip() {
+        use reshiki::graphics::table::{Cell, Table};
+        let (mut doc, id) = drawing();
+        let mut table = Graphic::dragged(
+            doc.next_id(),
+            GraphicKind::Table,
+            World::new(-200., -200.),
+            World::new(0., 0.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        table.table = Some(Box::new(Table {
+            cells: vec![Cell {
+                id: 0,
+                lo: World::new(0., 0.),
+                hi: World::new(1., 1.),
+                members: vec![id],
+                borders: vec![],
+            }],
+        }));
+        doc.graphics.push(table);
+        let ink = vec![Primitive::Polygon(vec![World::new(0., 0.)])];
+        let frames = super::super::performance::path_animation_frames();
+        let mut canvas =
+            super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+        canvas.graphics.path_animation = Some(PathAnimationView {
+            id,
+            ink: &ink,
+            geometry: &frames[3],
+            surface: None,
+            frame: 3,
+            playing: true,
+        });
+        let bounds = Rectangle::with_size(Size::new(800., 600.));
+        assert!(
+            canvas
+                .path_animation_ink(&State::default(), bounds)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_live_frame_keeps_its_place_and_the_top_object_takes_the_click() {
+        let (mut doc, id) = drawing();
+        // A rectangle drawn over the animation, and a second animation
+        // placed earlier but on a higher layer.
+        let over = doc.next_id();
+        let mut rectangle = Graphic::dragged(
+            over,
+            GraphicKind::Rectangle,
+            World::new(-20., -20.),
+            World::new(20., 20.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        rectangle.layer = 1;
+        doc.graphics.push(rectangle);
+        let scene: Rc<[Primitive]> =
+            reshiki::scene::primitives_without_profile_picture(&doc, id, 0).into();
+        let g = doc.graphics.iter().find(|g| g.id == id).unwrap();
+        let mut slot = LiveSlot::default();
+        let (below, above) = slot.split(&scene, g).expect("live slot");
+        assert_eq!(below.len() + above.len() + 1, scene.len());
+        assert!(above.iter().any(|p| matches!(p, Primitive::Path { .. })));
+        assert!(!below.iter().any(|p| matches!(p, Primitive::Path { .. })));
+
+        let mut top = g.clone();
+        top.id = doc.next_id();
+        top.layer = 2;
+        let top_id = top.id;
+        doc.graphics.insert(0, top);
+        let canvas = super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+        let (hit, _) = canvas.path_object_at(World::new(0., 0.)).unwrap();
+        assert_eq!(hit.id, top_id);
+    }
+}

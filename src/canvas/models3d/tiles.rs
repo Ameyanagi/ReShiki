@@ -153,6 +153,14 @@ pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });
 }
 
+/// Draw a moving path animation's ink at the turning resolution, so a
+/// played loop stays in the tile cache; the rest of the paper stays sharp.
+pub(in crate::canvas) fn coarse(draw: impl FnOnce()) {
+    let samples = SAMPLES.replace(TURNING);
+    draw();
+    SAMPLES.set(samples);
+}
+
 /// Release the paper cache after a vector-only frame. Figure thumbnails and
 /// clipped content also draw raster runs, even with no visible model frame.
 pub(in crate::canvas) fn end() {

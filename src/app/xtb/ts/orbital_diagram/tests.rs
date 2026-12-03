@@ -7,7 +7,7 @@ use reshiki::qcdata::walsh::{
 };
 
 const LEVELS: usize = 12;
-pub(super) const HOMO: usize = 5;
+pub(in crate::app::xtb) const HOMO: usize = 5;
 
 fn label(kind: OrbitalKind, name: &str, atoms: [usize; 2]) -> OrbitalLabel {
     OrbitalLabel {
@@ -28,7 +28,7 @@ fn label(kind: OrbitalKind, name: &str, atoms: [usize; 2]) -> OrbitalLabel {
 
 /// Twelve levels at three samples. The HOMO and LUMO characters exchange
 /// order between the saddle and the product, with an avoided crossing.
-pub(super) fn diagram(coordinates: &[f64]) -> WalshDiagram {
+pub(in crate::app::xtb) fn diagram(coordinates: &[f64]) -> WalshDiagram {
     let energy = |k: usize, r: usize| -> f64 {
         let mut e = -20. + 2. * r as f64 + 0.3 * k as f64;
         if r == HOMO {
@@ -90,7 +90,7 @@ pub(super) fn diagram(coordinates: &[f64]) -> WalshDiagram {
     d
 }
 
-pub(super) fn app_with_diagram() -> (App, Arc<CalcResult>) {
+pub(in crate::app::xtb) fn app_with_diagram() -> (App, Arc<CalcResult>) {
     let (mut app, _) = super::super::tests::irc_profile::finished();
     let _ = app.update(Message::Xtb(XtbAction::Palette(
         crate::app::xtb::palette::Action::Show,
@@ -102,7 +102,7 @@ pub(super) fn app_with_diagram() -> (App, Arc<CalcResult>) {
     (app, result)
 }
 
-pub(super) fn act(app: &mut App, action: Action) {
+pub(in crate::app::xtb) fn act(app: &mut App, action: Action) {
     let _ = app.update(send(action));
 }
 
@@ -763,7 +763,7 @@ async fn manual_orbital_scrub_timing() {
 }
 
 /// One s function per level on the first atom, with identity coefficients.
-fn with_coefficients(d: &mut WalshDiagram) {
+pub(in crate::app::xtb) fn with_coefficients(d: &mut WalshDiagram) {
     use reshiki::qcdata::{BasisSet, Shell};
     for frame in &mut d.frames {
         frame.basis = Some(BasisSet {
@@ -807,7 +807,13 @@ pub(super) async fn drive(app: &mut App, task: iced::Task<Message>, stop: impl F
     }
 }
 
-fn sample_key(diagram: &WalshDiagram, path: &IrcPath, track: usize, k: usize, iso: f32) -> String {
+pub(in crate::app::xtb) fn sample_key(
+    diagram: &WalshDiagram,
+    path: &IrcPath,
+    track: usize,
+    k: usize,
+    iso: f32,
+) -> String {
     surfaces::key(
         diagram,
         surfaces::Orbital::Canonical(track),

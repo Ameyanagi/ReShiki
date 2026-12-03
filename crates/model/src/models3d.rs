@@ -1522,6 +1522,12 @@ pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     Some(View::new(doc, model)?.bounds())
 }
 
+/// The reach (Å) the model's view is drawn at: its style's balls and its
+/// orbital surface, unlike [`Model3d::reach`].
+pub fn view_reach(doc: &Document, model: &Model3d) -> Option<f32> {
+    Some(View::new(doc, model)?.reach)
+}
+
 /// [`frame`] grown by the model's orbital panels and their captions.
 pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     let (mut lo, mut hi) = frame(doc, model)?;

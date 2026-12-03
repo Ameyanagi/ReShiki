@@ -337,6 +337,7 @@ impl App {
 
     fn leave_tab(&mut self) {
         self.profile_animation = None;
+        self.end_path_animation();
         // The export dialog names atoms of this tab's drawing.
         self.qc_export = None;
         // Check drawing findings stay with their tab until its drawing changes.

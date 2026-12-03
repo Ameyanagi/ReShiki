@@ -467,6 +467,14 @@ impl App {
             } else {
                 vec![]
             },
+            self.path_animation_menu()
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(|(label, message, enabled)| command(label, message, enabled))
+                        .collect()
+                })
+                .unwrap_or_default(),
             self.tube_bend_context_command()
                 .map(|(label, action)| {
                     vec![command(

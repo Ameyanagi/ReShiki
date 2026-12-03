@@ -976,6 +976,9 @@ impl App {
                 unit,
                 irc::controls::Actions {
                     toggle: send(Action::PlayIrc),
+                    place: Some(send(Action::Animation(
+                        super::path_animation::Action::Place,
+                    ))),
                     seek: |frame| send(Action::IrcSeek(frame)),
                     step: |direction| send(Action::IrcStep(direction)),
                     mode: |mode| send(Action::IrcMode(mode)),

@@ -297,7 +297,7 @@ impl MoleculeCanvas<'_> {
         }
         if matches!(
             state.gesture,
-            Some(Gesture::ArrowHandle { .. } | Gesture::Turn(_))
+            Some(Gesture::ArrowHandle { .. } | Gesture::Turn(_) | Gesture::TurnPath(_))
         ) {
             return mouse::Interaction::Grabbing;
         }

@@ -41,6 +41,8 @@ pub(crate) mod optimization;
 pub(crate) mod overlay;
 mod pages;
 mod paper;
+mod path_animation;
+pub(crate) use path_animation::PathEdit;
 pub(crate) mod pick;
 mod previews;
 mod purpose;
@@ -190,6 +192,8 @@ pub enum Edit {
     PointerHover(Option<Vector>),
     /// Keep the profile readout at the state hidden by a move or resize preview.
     PauseProfileAnimation,
+    /// A placed path animation's bar or turn drag.
+    PathAnimation(PathEdit),
     Chain {
         points: Vec<World>,
         source: Option<u64>,
@@ -455,6 +459,8 @@ pub struct State {
     object_outlines: std::cell::RefCell<paper::SceneGeometryCache>,
     /// What a preview keeps of the drawing, retained apart from `geometry`.
     fragment: std::cell::RefCell<paper::SceneGeometryCache>,
+    /// The scene split around a live path animation, and the part above it.
+    path_slot: std::cell::RefCell<path_animation::LiveSlot>,
     /// The last frame's panned layers, for [`layered::LayeredCanvas::shifted`].
     shifts: std::cell::RefCell<layered::Shifts>,
     grid: std::cell::RefCell<GridCache>,
@@ -638,6 +644,12 @@ enum Gesture {
     Transform(Box<TransformDrag>),
     Tilt(tilt::TiltDrag),
     Turn(models3d::Turn),
+    /// Turning a placed path animation's own view.
+    TurnPath(path_animation::PathTurn),
+    /// Dragging along a path animation's bar.
+    ScrubPath {
+        id: u64,
+    },
     MoveModelView {
         id: u64,
         start: World,
@@ -736,12 +748,27 @@ pub struct GraphicOptions<'a> {
     /// The document revision, which invalidates per-drag caches.
     pub revision: u64,
     pub(crate) profile_animation: Option<ProfileAnimation<'a>>,
+    pub(crate) path_animation: Option<PathAnimationView<'a>>,
+    /// The speed a path animation's bar shows.
+    pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProfileAnimation<'a> {
     pub hidden_picture: Option<(u64, usize)>,
     pub ink: &'a [reshiki::scene::Primitive],
+}
+
+/// A placed path animation's session: the frame drawn in place of its still.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PathAnimationView<'a> {
+    pub id: u64,
+    pub ink: &'a [reshiki::scene::Primitive],
+    /// The frame shown, so a turn drag draws it at the dragged view.
+    pub geometry: &'a reshiki::graphics::EnergyProfileGeometry,
+    pub surface: Option<&'a reshiki::models3d::surface::Figure>,
+    pub frame: usize,
+    pub playing: bool,
 }
 
 impl Default for GraphicOptions<'_> {
@@ -761,6 +788,8 @@ impl Default for GraphicOptions<'_> {
             superscript: None,
             revision: 0,
             profile_animation: None,
+            path_animation: None,
+            playback_speed: Default::default(),
         }
     }
 }

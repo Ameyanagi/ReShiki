@@ -1704,18 +1704,19 @@ fn download_status(filename: &str) -> String {
 }
 
 /// A native open names the file, its saved results, and anything outdated.
-fn opened_results_status(
+pub(in crate::app) fn opened_results_status(
     path: &std::path::Path,
     doc: &reshiki::document::Document,
 ) -> Option<String> {
     let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let damaged = reshiki::graphics::path_animation::repaired_warning(doc);
     let results = doc.science.results.len();
     let outdated_models = doc
         .models
         .iter()
         .filter(|model| model.is_stale(doc))
         .count();
-    if results == 0 && outdated_models == 0 {
+    if results == 0 && outdated_models == 0 && damaged.is_none() {
         return None;
     }
     let outdated_results = doc
@@ -1749,6 +1750,7 @@ fn opened_results_status(
     if outdated_results + outdated_models > 0 {
         parts.push("the drawing changed since".into());
     }
+    parts.extend(damaged);
     Some(parts.join(" · "))
 }
 

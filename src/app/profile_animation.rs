@@ -534,14 +534,17 @@ impl App {
     }
 }
 
-fn field<'a>(label: &'static str, content: Element<'a, Message>) -> Element<'a, Message> {
+pub(in crate::app) fn field<'a>(
+    label: &'static str,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
     row![text(label).size(11).width(54), content]
         .spacing(4)
         .align_y(iced::Alignment::Center)
         .into()
 }
 
-fn select<T: Clone + PartialEq + ToString + 'static>(
+pub(in crate::app) fn select<T: Clone + PartialEq + ToString + 'static>(
     id: &'static str,
     label: &'static str,
     choices: Vec<T>,

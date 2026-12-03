@@ -41,6 +41,10 @@ impl App {
     }
 
     pub(super) fn edit(&mut self, edit: Edit) {
+        if let Edit::PathAnimation(path) = edit {
+            self.path_animation_canvas(path);
+            return;
+        }
         let edit = match edit {
             Edit::PauseProfileAnimation => {
                 self.pause_profile_animation();
@@ -529,6 +533,7 @@ impl App {
             Edit::EquipmentAuthoringPoint(_)
             | Edit::SelectModelView(_)
             | Edit::PauseProfileAnimation
+            | Edit::PathAnimation(_)
             | Edit::TubeBendDrag { .. }
             | Edit::TubeBendFinish { .. }
             | Edit::TubeBendAbort { .. }

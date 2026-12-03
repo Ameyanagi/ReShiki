@@ -174,6 +174,7 @@ impl Graphic {
                 | GraphicKind::TlcPlate
                 | GraphicKind::MoDiagram
                 | GraphicKind::EnergyProfile
+                | GraphicKind::PathAnimation
                 | GraphicKind::Symbol(_)
                 | GraphicKind::Orbital(_)
                 | GraphicKind::Icon

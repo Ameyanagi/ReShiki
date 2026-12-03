@@ -273,6 +273,8 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
+- `src/app/xtb/ts/path_animation.rs`: A placed reaction-path animation
+- `src/app/xtb/ts/path_animation/view.rs`: Properties and the right-click menu of a placed path animation.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
 - `src/app/xtb/ts/review.rs`: Review reaction participants, atom correspondence and electronic state before xTB.
@@ -350,6 +352,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
 - `src/canvas/paper/placement.rs`: Previews that place new structure onto the draft, stroking the conflict when a placement fails.
+- `src/canvas/path_animation.rs`: Placed reaction-path animations on the paper
 - `src/canvas/pen.rs`: One shared plan for pen previews and completed segments.
 - `src/canvas/performance.rs`: Opt-in release-mode measurements of the actual canvas Program path.
 - `src/canvas/performance/drag_audit.rs`: Release-mode measurement of changing pointer positions through Select and Draw.
@@ -962,6 +965,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/path.rs`: Connected path nodes and their editable Bézier constraints.
 - `crates/model/src/graphics/path/smooth.rs`
 - `crates/model/src/graphics/path/symmetry.rs`: Reflection fitting for a connected path, including its Bézier controls.
+- `crates/model/src/graphics/path_animation.rs`: A placed reaction-path animation
 - `crates/model/src/graphics/superscript.rs`
 - `crates/model/src/graphics/table.rs`: Editable table cells own ordinary drawing objects by ID.
 - `crates/model/src/graphics/table/clip.rs`: Pointer geometry clips ink before applying the editor's pick radius.

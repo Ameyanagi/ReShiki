@@ -139,6 +139,10 @@ impl MoleculeCanvas<'_> {
         if let Some(action) = self.press_edit_points(state, p) {
             return Some(action);
         }
+        if let Some(action) = self.press_path_animation(state, p, point, bounds) {
+            state.last_transform_click = None;
+            return Some(action);
+        }
         if let Some(action) =
             self.press_transform_handle(state, p, point, bounds, last_transform_click)
         {
