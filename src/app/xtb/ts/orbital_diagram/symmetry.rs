@@ -405,9 +405,9 @@ pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'s
     let muted = crate::app::workspace::muted_text;
     let mut rows = column![text(plot.verdict_text(light)).size(12)].spacing(3);
     let lines = if light {
-        "solid filled, thin one electron, dashed empty"
+        "Solid: filled · thin: one electron · dashed: empty"
     } else {
-        "solid filled, dashed empty"
+        "Solid: filled · dashed: empty"
     };
     if let Some((labels, meaning)) = plot.legend() {
         let mut legend = row![].spacing(6).align_y(iced::Alignment::Center);
@@ -420,15 +420,10 @@ pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'s
             ));
         }
         rows = rows
-            .push(
-                legend
-                    .push(text(format!("· {lines}")).size(11).style(muted))
-                    .wrap(),
-            )
+            .push(legend.wrap())
             .push(text(meaning).size(11).style(muted));
-    } else {
-        rows = rows.push(text(format!("Lines: {lines}")).size(11).style(muted));
     }
+    rows = rows.push(text(lines).size(11).style(muted));
     if light {
         rows = rows.push(text(LIGHT_NOTE).size(11).style(muted));
     }

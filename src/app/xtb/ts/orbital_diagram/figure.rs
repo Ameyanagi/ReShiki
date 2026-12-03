@@ -152,7 +152,7 @@ pub(crate) fn build(
         ..Default::default()
     };
     let (tick_format, label_format) = (format(tick_size), format(label_size));
-    let range = view.range.unwrap_or_else(|| plot.all_range());
+    let range = view.range.unwrap_or_else(|| plot.default_range());
     let (_, _, ticks) = crate::app::energy_plot::scale::nice_scale(range.0, range.1);
     let ticks: Vec<_> = ticks
         .into_iter()

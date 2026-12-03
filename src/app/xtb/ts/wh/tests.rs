@@ -520,3 +520,134 @@ fn the_placed_figure_keeps_the_colours_and_the_verdict() {
             .any(|a| a.text.starts_with("Symmetry-allowed"))
     );
 }
+
+/// The Path tab in the default 320 pt inspector (288 pt of content): every text
+/// stays inside, and with RESHIKI_WH_EVIDENCE_DIR set each state is saved as a PNG.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter; set RESHIKI_WH_EVIDENCE_DIR for PNGs"]
+async fn the_path_tab_fits_the_inspector() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    use iced::{Rectangle, Size, Theme, mouse};
+    let dir = std::env::var_os("RESHIKI_WH_EVIDENCE_DIR").map(std::path::PathBuf::from);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let width = 288.;
+    for (example, light, name) in [
+        (ScanExample::Cycloaddition, false, "ui-2+2-ground"),
+        (ScanExample::Cycloaddition, true, "ui-2+2-light"),
+        (ScanExample::DielsAlder, false, "ui-4+2-ground"),
+    ] {
+        let (mut app, result) = scanned(example);
+        send(
+            &mut app,
+            TsAction::OrbitalDiagram(DiagramAction::Light(light)),
+        );
+        // The placed figure as Export writes it.
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).unwrap();
+            let before = app.tab.doc.clone();
+            send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+            let mut figure = reshiki::document::Document::default();
+            let placed = app.tab.doc.groups.last().unwrap().members.clone();
+            figure.graphics = app
+                .tab
+                .doc
+                .graphics
+                .iter()
+                .filter(|g| placed.contains(&g.id))
+                .cloned()
+                .collect();
+            figure.annotations = app
+                .tab
+                .doc
+                .annotations
+                .iter()
+                .filter(|a| placed.contains(&a.id))
+                .cloned()
+                .collect();
+            std::fs::write(
+                dir.join(format!("{name}-figure.svg")),
+                reshiki::scene::svg(&figure),
+            )
+            .unwrap();
+            app.tab.doc = before;
+        }
+        let shown = app.xtb_shown().unwrap();
+        let mut view: Element<'_, Message> =
+            iced::widget::container(app.xtb_scan_path(&shown, true))
+                .width(width)
+                .padding([4, 0])
+                .style(|theme: &Theme| iced::widget::container::Style {
+                    background: Some(theme.palette().background.into()),
+                    ..Default::default()
+                })
+                .into();
+        let mut tree = Tree::new(view.as_widget());
+        let limits = layout::Limits::new(Size::ZERO, Size::new(width, 2000.));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        #[derive(Default)]
+        struct Texts(Vec<(String, Rectangle)>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+                self.0.push((content.to_owned(), bounds));
+            }
+        }
+        let mut texts = Texts::default();
+        view.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+        for (text, bounds) in &texts.0 {
+            assert!(
+                bounds.x + bounds.width <= width + 0.5,
+                "{name} {text}: {bounds:?}"
+            );
+        }
+        let verdict = Plot::of(&result).unwrap().verdict_text(light);
+        assert!(
+            texts.0.iter().any(|(t, _)| *t == verdict),
+            "{name}: {:?}",
+            texts.0
+        );
+        let find = |label: &str| texts.0.iter().find(|(t, _)| t == label).map(|(_, b)| *b);
+        let (ground, lit) = (
+            find("Ground state").unwrap(),
+            find("Light (HOMO→LUMO)").unwrap(),
+        );
+        assert!(
+            (ground.y - lit.y).abs() < 1.,
+            "{name}: the switch is one row"
+        );
+        assert_eq!(
+            texts.0.iter().any(|(t, _)| t == symmetry::LIGHT_NOTE),
+            light,
+            "{name}: the qualitative note shows with light only"
+        );
+        let Some(dir) = &dir else { continue };
+        std::fs::create_dir_all(dir).unwrap();
+        let size = node.size();
+        renderer.reset(Rectangle::with_size(size));
+        view.as_widget().draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &Rectangle::with_size(size),
+        );
+        let physical = Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+        let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+        image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    }
+}

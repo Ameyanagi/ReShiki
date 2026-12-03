@@ -333,6 +333,15 @@ impl Plot {
         self.energy(sample, self.level(track, sample))
     }
 
+    /// A scan opens on its frontier orbitals, where the verdict is; a path on every level.
+    pub(crate) fn default_range(&self) -> (f64, f64) {
+        if self.is_scan() {
+            self.frontier_range()
+        } else {
+            self.all_range()
+        }
+    }
+
     pub(crate) fn all_range(&self) -> (f64, f64) {
         self.window(0..self.levels())
     }
@@ -1150,11 +1159,20 @@ impl App {
             Action::Select(Some(_)) | Action::SelectLocalized(Some(_))
         );
         match action {
-            Action::Range(range) => view.range = range,
+            // None is the default window, which for a scan is the frontier: keep "all" explicit.
+            Action::Range(range) => {
+                view.range = range.or_else(|| plot.is_scan().then(|| plot.all_range()));
+            }
             // From any other window Frontier zooms in; from the frontier it shows all.
             Action::Frontier => {
                 let frontier = plot.frontier_range();
-                view.range = (view.range != Some(frontier)).then_some(frontier);
+                let shown = view.range.unwrap_or_else(|| plot.default_range());
+                let next = if shown == frontier {
+                    plot.all_range()
+                } else {
+                    frontier
+                };
+                view.range = (next != plot.default_range()).then_some(next);
             }
             Action::Select(id) => {
                 view.selected = id.filter(|&i| plot.diagram.tracks.get(i).is_some());
@@ -1234,7 +1252,7 @@ impl App {
         let full = plot.all_range();
         let chart = Chart {
             cursor: cursor.and_then(|f| path.orbital_coordinates().get(f).copied()),
-            range: view.range.unwrap_or(full),
+            range: view.range.unwrap_or_else(|| plot.default_range()),
             full,
             selected: view.selected,
             pinned: view.pinned,
@@ -1244,7 +1262,7 @@ impl App {
                 vec![]
             },
             stale,
-            frontier: view.range == Some(plot.frontier_range()),
+            frontier: view.range.unwrap_or_else(|| plot.default_range()) == plot.frontier_range(),
             light: view.light && plot.is_scan(),
             plot,
         };
