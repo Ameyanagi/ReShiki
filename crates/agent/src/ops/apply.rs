@@ -604,6 +604,7 @@ fn edit(
             };
             return Ok(Prepared::Commit(Change {
                 base: step.revision,
+                label_generation: 0,
                 edit: Edit::Step {
                     redo,
                     chemistry_changed,
@@ -682,6 +683,7 @@ pub(super) fn unchanged(
     let reconciled = transaction::replace(&mut doc, (*snapshot.doc).clone());
     Prepared::Commit(Change {
         base: snapshot.revision,
+        label_generation: snapshot.label_generation,
         edit: Edit::Replace { doc, reconciled },
         key,
         labels: None,
@@ -723,6 +725,7 @@ pub(super) fn replace(
     let receipt = receipt(&doc);
     Ok(Prepared::Commit(Change {
         base: snapshot.revision,
+        label_generation: snapshot.label_generation,
         edit: Edit::Replace { doc, reconciled },
         key,
         labels,

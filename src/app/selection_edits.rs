@@ -277,12 +277,7 @@ impl App {
     }
     /// Pointer-picked bonds still use endpoints for movement and styling.
     pub(super) fn selected_bond(&self) -> Option<(u64, u64)> {
-        self.tab.selected_bond.and_then(|((a, b), epoch)| {
-            (epoch == self.tab.file_epoch
-                && matches!(self.tab.selected.as_slice(), [x, y] if (*x == a && *y == b) || (*x == b && *y == a))
-                && self.tab.doc.bond_between(a, b).is_some())
-            .then_some((a, b))
-        })
+        self.tab.picked_bond()
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();

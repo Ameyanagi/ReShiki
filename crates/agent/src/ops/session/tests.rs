@@ -129,6 +129,7 @@ fn replace(
     let reconciled = transaction::reconcile(&mut doc, before).unwrap();
     Change {
         base: snapshot.revision,
+        label_generation: 0,
         edit: Edit::Replace { doc, reconciled },
         key,
         labels: None,
@@ -149,6 +150,7 @@ fn carbons_change(
 fn step(base: u64, redo: bool, key: Option<IdempotencyKey>) -> Change {
     Change {
         base: Revision(base),
+        label_generation: 0,
         edit: Edit::Step {
             redo,
             chemistry_changed: true,

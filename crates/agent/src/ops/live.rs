@@ -21,13 +21,21 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const TAB_HANDLE_PREFIX: &str = "tab_";
+/// How long the first document call waits for the user's answer to the
+/// consent banner.
+pub const CONSENT_WAIT: Duration = Duration::from_secs(60);
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn is_tab(handle: &DocHandle) -> bool {
-    handle.as_str().starts_with(TAB_HANDLE_PREFIX)
+    is_tab_str(handle.as_str())
+}
+
+pub(super) fn is_tab_str(handle: &str) -> bool {
+    handle.starts_with(TAB_HANDLE_PREFIX)
 }
 
 /// Consent on an authenticated connection. The app observes Pending to
@@ -66,6 +74,11 @@ pub enum SnapshotScope<'a> {
 /// claiming an edit. The same check covers any live source in `Req::source`
 /// on receipt lookups and commits. No grant lock is held across these calls.
 pub trait LiveTabs: Send + Sync {
+    /// Asks the user for access and blocks until they answer or the
+    /// request's deadline passes. The app answers after it calls
+    /// [`CompositeStore::allow`] or [`CompositeStore::deny`].
+    fn consent(&self, req: &Req) -> Result<(), OpError>;
+
     fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError>;
 
     /// Check the object limit before copying the drawing or its projection.
@@ -163,15 +176,16 @@ impl CompositeStore {
         self.lock().consent
     }
 
-    /// Moves the first decoded document call to Pending. The app layer
-    /// will park that call while it waits for its consent ticket.
-    pub(super) fn check_call(&self, document: bool) -> Result<(), OpError> {
+    /// Moves the first decoded document call to Pending and returns true:
+    /// that call waits for the user's answer with [`CompositeStore::ask`].
+    /// Every other call before consent is refused.
+    pub(super) fn check_call(&self, document: bool) -> Result<bool, OpError> {
         let mut state = self.lock();
         let message = match state.consent {
-            Consent::Allowed => return Ok(()),
+            Consent::Allowed => return Ok(false),
             Consent::Unrequested if document => {
                 state.consent = Consent::Pending;
-                "Waiting for access in ReShiki"
+                return Ok(true);
             }
             Consent::Unrequested => "Call document_list to request access in ReShiki",
             Consent::Pending => "Waiting for access in ReShiki",
@@ -179,6 +193,42 @@ impl CompositeStore {
             Consent::Disconnected => return Err(unknown_document()),
         };
         Err(OpError::new(ErrorKind::Rejected, message))
+    }
+
+    /// Waits at most [`CONSENT_WAIT`] for the user's answer to the prompt
+    /// [`CompositeStore::check_call`] started. Without an answer the call is
+    /// refused, and the prompt stays until the user answers it or the
+    /// connection closes.
+    pub(super) fn ask(&self, req: &Req) -> Result<(), OpError> {
+        let wait = Instant::now().checked_add(CONSENT_WAIT);
+        let deadline = match (req.deadline, wait) {
+            (Some(deadline), Some(wait)) => Some(deadline.min(wait)),
+            (deadline, wait) => deadline.or(wait),
+        };
+        let req = Req {
+            deadline,
+            ..req.clone()
+        };
+        if let Err(error) = self.tabs.consent(&req) {
+            return Err(match error.kind {
+                ErrorKind::Timeout => OpError::new(ErrorKind::Rejected, "No answer in ReShiki"),
+                _ => error,
+            });
+        }
+        self.check_call(true).map(drop)
+    }
+
+    /// Whether a result that used these handles must not reach the agent:
+    /// one of its live handles was revoked or disconnected meanwhile.
+    pub(super) fn suppressed<'a>(&self, mut handles: impl Iterator<Item = &'a str>) -> bool {
+        let state = self.lock();
+        handles.any(|handle| {
+            is_tab_str(handle)
+                && !state
+                    .grants
+                    .iter()
+                    .any(|grant| grant.handle.as_str() == handle)
+        })
     }
 
     /// Approves the exact tabs offered by the app when the user consents.
@@ -415,9 +465,8 @@ impl Documents for CompositeStore {
                 Edit::Replace { doc, .. } => self.budgets.check_objects(doc)?,
             }
             apply::require_live_key(change.key.as_ref())?;
-            // Once the app claims an edit, preserve its outcome here.
-            // The app writer will replace unsent results for revoked grants
-            // with UnknownDocument when it is wired up in PR 6.
+            // Once the app claims an edit, its outcome is final here. The
+            // host still withholds it when the tab is revoked before it is sent.
             self.tabs.commit(req, &grant, change)
         } else if req.source.as_ref().is_some_and(is_tab) {
             // Keep source authorization and the scratch effect together.

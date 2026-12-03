@@ -10,9 +10,9 @@ use super::{
     export, export_input, files,
     host::{Call, ToolHost},
     import, inspect, label_atoms,
-    live::CompositeStore,
+    live::{self, CompositeStore},
     naming::{self, Hook, Naming},
-    policy::unknown_document,
+    policy::{Access, unknown_document},
     predict_nmr, read_output, render,
     result::ToolResult,
     schema, selection,
@@ -210,6 +210,16 @@ impl ToolHost for HeadlessHost {
                 return Ok(ToolResult::error(&error, &self.versions));
             }
         }
+        // The live handles this call names, to suppress its result if one
+        // of them is revoked before it is sent.
+        let handles: Vec<String> = arguments
+            .as_object()
+            .into_iter()
+            .flat_map(|fields| fields.values())
+            .filter_map(|value| value.as_str())
+            .filter(|value| live::is_tab_str(value))
+            .map(str::to_owned)
+            .collect();
         let op = match catalog::decode(
             &tool,
             arguments,
@@ -221,14 +231,18 @@ impl ToolHost for HeadlessHost {
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        let mut ask = false;
         if let Some(store) = &self.attach
             && !matches!(op, Op::Info | Op::Schema(_))
         {
             let document = !matches!(op, Op::Convert(_) | Op::ExportInput(_) | Op::Calculate(_));
-            if let Err(error) = store.check_call(document) {
-                return Ok(ToolResult::error(&error, &self.versions));
+            match store.check_call(document) {
+                Ok(first) => ask = first,
+                Err(error) => return Ok(ToolResult::error(&error, &self.versions)),
             }
         }
+        let attach = self.attach.clone();
+        let consent = attach.clone().filter(|_| ask);
         let who = principal.clone();
         let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
@@ -244,25 +258,44 @@ impl ToolHost for HeadlessHost {
         };
         let outcome = self
             .exec
-            .run(principal, request, progress, deadline, move |ctx| {
-                run(
-                    op,
-                    ctx,
-                    who,
-                    store,
-                    engine,
-                    versions,
-                    budgets,
-                    grants,
-                    naming,
-                    calculations,
-                    attached,
-                )
-            })
+            .run(
+                principal,
+                request,
+                progress,
+                deadline,
+                move |ctx| async move {
+                    // The first document call waits here, under the executor's
+                    // cancellation and deadline, for the user's answer.
+                    if let Some(store) = consent {
+                        let req = ctx.request(who.clone(), Access::Read);
+                        ctx.blocking(move || store.ask(&req)).await?;
+                    }
+                    run(
+                        op,
+                        ctx,
+                        who,
+                        store,
+                        engine,
+                        versions,
+                        budgets,
+                        grants,
+                        naming,
+                        calculations,
+                        attached,
+                    )
+                    .await
+                },
+            )
             .await;
         match outcome {
-            Ok(result) => Ok(result),
             Err(error) if error.kind == ErrorKind::Cancelled => Err(error),
+            // Nothing derived from a tab revoked meanwhile reaches the agent.
+            _ if attach
+                .is_some_and(|store| store.suppressed(handles.iter().map(String::as_str))) =>
+            {
+                Ok(ToolResult::error(&unknown_document(), &self.versions))
+            }
+            Ok(result) => Ok(result),
             Err(error) => Ok(ToolResult::error(&error, &self.versions)),
         }
     }

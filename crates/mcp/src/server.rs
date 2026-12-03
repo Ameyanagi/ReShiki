@@ -144,7 +144,8 @@ const ATTACH_WORKFLOW: &str = concat!(
     "inspect for object IDs and render for a preview. document_new, import and compose create ",
     "scratch drawings. Copy from a readable drawing with apply. Live edits require Edit ",
     "access, the latest base_revision and an idempotency_key. Each live edit lands as one ",
-    "Undo step the user owns. Object IDs and revisions are decimal strings.",
+    "Undo step the user owns. When an error has retryable true, send the same call again, ",
+    "after retry_after_ms when given. Object IDs and revisions are decimal strings.",
 );
 
 /// Instructions for an attached connection.

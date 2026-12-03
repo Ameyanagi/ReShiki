@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 mod abbreviations;
 mod accessibility;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
@@ -207,6 +209,9 @@ pub enum Message {
     #[cfg(target_os = "linux")]
     LinuxClipboardWindow(iced::window::Id),
     Accessibility(accessibility::Action),
+    /// A request from an attached agent, or the user's answer about its access.
+    #[cfg(not(target_arch = "wasm32"))]
+    Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
     ObjectToolbar(object_toolbar::Action),
@@ -511,6 +516,8 @@ enum Pending {
 
 pub struct App {
     accessibility: accessibility::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    agent: agent::State,
     /// The active document; see `document_tab` for what is per document.
     tab: DocumentTab,
     tabs: tabs::State,
@@ -673,8 +680,12 @@ impl App {
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
         let appearance = crate::appearance::Settings::load();
+        #[cfg(not(target_arch = "wasm32"))]
+        agent::install();
         let mut app = Self {
             accessibility: accessibility::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent: agent::State::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),
@@ -837,6 +848,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             accessibility::subscription(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent::subscription(),
             self.pdf_copy_subscription(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop::subscription(self),
@@ -1250,6 +1263,12 @@ impl App {
         {
             self.xtb_hover_result_bond(bond, entered);
             return Task::none();
+        }
+        // Agent requests check the app's state themselves (see agent.rs), so
+        // no gate may drop their tickets.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Agent(action) = message {
+            return self.agent_action(action);
         }
         // Modifier releases must reach buttons even when a widget or modal captures input.
         if let Message::ModifiersChanged(modifiers) = message {

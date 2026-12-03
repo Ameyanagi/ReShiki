@@ -46,7 +46,7 @@
 //!   Every tool returns the envelope `{value, warnings, validation,
 //!   versions}`. Tool errors are `{error, versions}` objects, where `error`
 //!   is [`error::OpError::json`]: `{code, message, retryable}` plus `reason`,
-//!   `param` and `current_revision` when known. Rejected edits retain the
+//!   `param`, `current_revision` and `retry_after_ms` when known. Rejected edits retain the
 //!   envelope with `value: null` and append the same `error` member.
 //! - Errors are an [`error::OpError`]; only [`error::ErrorKind::UnknownTool`]
 //!   is a protocol error, everything else is a tool execution error.

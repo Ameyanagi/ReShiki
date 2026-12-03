@@ -1,0 +1,796 @@
+//! Answers attached agents' requests on the UI thread.
+//!
+//! Every connection's [`LiveStore`] sends its requests through one bounded
+//! app-wide channel. [`install`] creates it at startup and the subscription
+//! takes its receiver once, so `update` answers each request as
+//! `Message::Agent` before tab routing and modal gates.
+//!
+//! An edit runs the commit path in order: authorize the tab and any live
+//! source, replay a stored receipt, the Busy gates, then the revision and
+//! label generation. Only then does it claim its ticket. It lands as one Undo
+//! step named [`OPERATION`], and its receipt is stored and answered in the
+//! same step, before the routed tail (labels, autosave, accessibility). A
+//! panic while it lands restores the drawing as it was and stores nothing, so
+//! a retry can never apply it twice.
+use super::{
+    App, Message,
+    document_tab::{DocumentTab, TabId},
+    event_slot::{self, Slot},
+    tagged,
+};
+use iced::{Subscription, Task};
+use reshiki::{atom_labels::refresh::Refresh, document::Document, transaction::Reconciled};
+use reshiki_agent::ops::{
+    budget,
+    error::{ErrorKind, OpError},
+    live::{
+        CompositeStore, Consent, LiveTabs, SnapshotScope, TabListing,
+        ticket::{self, Ticket},
+    },
+    policy::{Access, HandleKind, LiveGrant, TabKey, unknown_document},
+    result::ToolResult,
+    session::KEY_REUSED,
+    store::{Applied, Change, Edit, IdempotencyKey, Req, Selected, Snapshot},
+    wire::{Principal, Revision},
+};
+use std::{
+    collections::VecDeque,
+    fmt,
+    panic::{self, AssertUnwindSafe},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+/// Requests in flight across all connections.
+const QUEUE: usize = 32;
+/// Receipts a tab keeps for each connection.
+const RECEIPTS: usize = 64;
+/// The Undo step's name for an agent edit.
+pub(super) const OPERATION: &str = "Agent edit";
+/// The first Busy wait; each Busy answer in a row doubles it up to the cap.
+const BUSY_FIRST: Duration = Duration::from_millis(250);
+const BUSY_CAP: Duration = Duration::from_secs(4);
+
+static SENDER: OnceLock<mpsc::Sender<Envelope>> = OnceLock::new();
+static RECEIVER: Slot<mpsc::Receiver<Envelope>> = Slot::new();
+
+/// Creates the app-wide channel once, before the first subscription runs.
+pub(super) fn install() {
+    SENDER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel(QUEUE);
+        RECEIVER.install(receiver);
+        sender
+    });
+}
+
+pub(super) fn subscription() -> Subscription<Message> {
+    event_slot::subscription(&RECEIVER, QUEUE, |envelope| {
+        Message::Agent(Action::Request(envelope))
+    })
+}
+
+/// A new connection's store, whose requests reach this window. The attach
+/// transport calls it once a connection authenticates.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "The attach transport opens connections")
+)]
+pub(crate) fn connect(sender: mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
+    Arc::new_cyclic(|store| {
+        CompositeStore::new(Arc::new(LiveStore {
+            sender,
+            store: store.clone(),
+        }))
+    })
+}
+
+/// The app-wide sender, for [`connect`].
+#[expect(dead_code, reason = "The attach transport opens connections")]
+pub(crate) fn sender() -> Option<mpsc::Sender<Envelope>> {
+    SENDER.get().cloned()
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// A request from a connection's store.
+    Request(Envelope),
+    /// The user's answer to a connection's prompt: `None` denies; `all`
+    /// shares every tab open now, otherwise the tab in front.
+    #[cfg_attr(not(test), expect(dead_code, reason = "The access banner answers"))]
+    Answer {
+        connection: Principal,
+        access: Option<Access>,
+        all: bool,
+    },
+    /// Ends one tab's grant on a connection.
+    #[cfg_attr(not(test), expect(dead_code, reason = "The access list revokes"))]
+    Revoke(Principal, TabId),
+    /// Ends a connection's access to every tab and its scratch drawings.
+    #[cfg_attr(not(test), expect(dead_code, reason = "The access list disconnects"))]
+    Disconnect(Principal),
+}
+
+/// One request, taken once by `update`. Messages are cloned, so it is shared;
+/// the ticket inside decides who answers.
+#[derive(Clone)]
+pub struct Envelope(Arc<Mutex<Option<Sent>>>);
+
+type Sent = (Weak<CompositeStore>, Request);
+
+impl fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Envelope")
+    }
+}
+
+impl Envelope {
+    fn new(store: Weak<CompositeStore>, request: Request) -> Self {
+        Self(Arc::new(Mutex::new(Some((store, request)))))
+    }
+
+    fn open(&self) -> Option<(Arc<CompositeStore>, Request)> {
+        let (store, request) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        Some((store.upgrade()?, request))
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one request is built per call and moved to the UI thread once"
+)]
+pub(crate) enum Request {
+    Consent(Ticket<()>),
+    List(Vec<LiveGrant>, Ticket<Vec<TabListing>>),
+    Snapshot {
+        req: Req,
+        grant: LiveGrant,
+        scope: Scope,
+        max: usize,
+        ticket: Ticket<Selected>,
+    },
+    Receipt {
+        req: Req,
+        grant: LiveGrant,
+        key: IdempotencyKey,
+        ticket: Ticket<Option<Arc<ToolResult>>>,
+    },
+    Commit {
+        req: Req,
+        grant: LiveGrant,
+        change: Change,
+        ticket: Ticket<Arc<ToolResult>>,
+    },
+}
+
+/// [`SnapshotScope`] with its IDs owned, to cross to the UI thread.
+pub(crate) enum Scope {
+    Drawing,
+    Inspect(Vec<u64>),
+    Selection,
+}
+
+/// A connection's side of the channel: each call waits for the UI thread
+/// under its request's deadline and cancellation.
+struct LiveStore {
+    sender: mpsc::Sender<Envelope>,
+    store: Weak<CompositeStore>,
+}
+
+impl LiveStore {
+    fn call<T>(&self, req: &Req, request: impl FnOnce(Ticket<T>) -> Request) -> Result<T, OpError> {
+        ticket::call(&self.sender, &req.cancel, req.deadline, |ticket| {
+            Envelope::new(self.store.clone(), request(ticket))
+        })
+    }
+}
+
+impl LiveTabs for LiveStore {
+    fn consent(&self, req: &Req) -> Result<(), OpError> {
+        self.call(req, Request::Consent)
+    }
+
+    fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError> {
+        self.call(req, |ticket| Request::List(grants.to_vec(), ticket))
+    }
+
+    fn snapshot(
+        &self,
+        req: &Req,
+        grant: &LiveGrant,
+        scope: SnapshotScope<'_>,
+        max: usize,
+    ) -> Result<Selected, OpError> {
+        let scope = match scope {
+            SnapshotScope::Drawing => Scope::Drawing,
+            SnapshotScope::Inspect(ids) => Scope::Inspect(ids.iter().map(|id| id.0).collect()),
+            SnapshotScope::Selection => Scope::Selection,
+        };
+        self.call(req, |ticket| Request::Snapshot {
+            req: req.clone(),
+            grant: grant.clone(),
+            scope,
+            max,
+            ticket,
+        })
+    }
+
+    fn receipt(
+        &self,
+        req: &Req,
+        grant: &LiveGrant,
+        key: &IdempotencyKey,
+    ) -> Result<Option<Arc<ToolResult>>, OpError> {
+        self.call(req, |ticket| Request::Receipt {
+            req: req.clone(),
+            grant: grant.clone(),
+            key: key.clone(),
+            ticket,
+        })
+    }
+
+    fn commit(
+        &self,
+        req: &Req,
+        grant: &LiveGrant,
+        change: Change,
+    ) -> Result<Arc<ToolResult>, OpError> {
+        self.call(req, |ticket| Request::Commit {
+            req: req.clone(),
+            grant: grant.clone(),
+            change,
+            ticket,
+        })
+    }
+}
+
+/// The connections this window serves.
+#[derive(Default)]
+pub(super) struct State {
+    connections: Vec<Connection>,
+}
+
+struct Connection {
+    store: Arc<CompositeStore>,
+    /// The first document call, waiting for the answer to the prompt.
+    asking: Option<Ticket<()>>,
+    /// The last Busy wait, doubled by the next Busy answer in a row.
+    busy: Option<Duration>,
+}
+
+impl State {
+    /// Serves a connection from its first request on.
+    fn register(&mut self, store: &Arc<CompositeStore>) {
+        if !self
+            .connections
+            .iter()
+            .any(|connection| Arc::ptr_eq(&connection.store, store))
+        {
+            self.connections.push(Connection {
+                store: Arc::clone(store),
+                asking: None,
+                busy: None,
+            });
+        }
+    }
+
+    fn find(&mut self, who: &Principal) -> Option<&mut Connection> {
+        self.connections
+            .iter_mut()
+            .find(|connection| connection.store.principal() == who)
+    }
+
+    /// Whether a connection's prompt is waiting for the user.
+    #[cfg(test)]
+    pub(super) fn asking(&self, who: &Principal) -> bool {
+        self.connections
+            .iter()
+            .any(|connection| connection.store.principal() == who && connection.asking.is_some())
+    }
+}
+
+/// A tab's receipts for agent edits, by connection and idempotency key,
+/// oldest first.
+#[derive(Default)]
+pub(super) struct Receipts(VecDeque<Stored>);
+
+struct Stored {
+    who: Principal,
+    key: IdempotencyKey,
+    result: Arc<ToolResult>,
+}
+
+impl Receipts {
+    fn find(
+        &self,
+        who: &Principal,
+        key: &IdempotencyKey,
+    ) -> Result<Option<Arc<ToolResult>>, OpError> {
+        match self
+            .0
+            .iter()
+            .find(|stored| stored.who == *who && stored.key.key == key.key)
+        {
+            None => Ok(None),
+            Some(stored) if stored.key.digest == key.digest => Ok(Some(Arc::clone(&stored.result))),
+            Some(_) => Err(OpError::invalid(KEY_REUSED).param("idempotency_key")),
+        }
+    }
+
+    fn store(&mut self, who: Principal, key: IdempotencyKey, result: Arc<ToolResult>) {
+        if self.0.iter().filter(|stored| stored.who == who).count() >= RECEIPTS
+            && let Some(oldest) = self.0.iter().position(|stored| stored.who == who)
+        {
+            self.0.remove(oldest);
+        }
+        self.0.push_back(Stored { who, key, result });
+    }
+}
+
+/// What a failed landing restores: the tab as it was before the commit.
+struct Before {
+    doc: Document,
+    undo: usize,
+    top_was_doc: bool,
+    selected: Vec<u64>,
+    selected_bond: Option<((u64, u64), u64)>,
+    selected_model_view: Option<(u64, u64)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the next landing panic: 1 right after the drawing is swapped,
+    /// 2 after its Undo step and revision are recorded.
+    pub(super) static PANIC_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn panic_at(stage: u8) {
+    if PANIC_AT.with(|at| at.get() == stage) {
+        PANIC_AT.with(|at| at.set(0));
+        panic!("injected panic while an agent edit lands");
+    }
+}
+
+fn busy(reason: &str, wait: Duration) -> OpError {
+    OpError::new(ErrorKind::Busy, format!("{reason}; try again shortly")).retry_after(wait)
+}
+
+fn objects_over(count: usize, max: usize) -> Option<OpError> {
+    (count > max).then(|| {
+        OpError::new(
+            ErrorKind::Budget,
+            format!("The drawing has {count} objects; attach reads at most {max}"),
+        )
+    })
+}
+
+impl App {
+    pub(super) fn agent_action(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::Request(envelope) => {
+                let Some((store, request)) = envelope.open() else {
+                    return Task::none();
+                };
+                self.agent_request(store, request)
+            }
+            Action::Answer {
+                connection,
+                access,
+                all,
+            } => {
+                let tabs: Vec<_> = if all {
+                    self.strip().map(tab_key).collect()
+                } else {
+                    vec![tab_key(&self.tab)]
+                };
+                if let Some(connection) = self.agent.find(&connection) {
+                    match access {
+                        Some(access) => connection.store.allow(&tabs, access),
+                        None => connection.store.deny(),
+                    }
+                    if let Some(ticket) = connection.asking.take() {
+                        ticket.answer(Ok(()));
+                    }
+                }
+                Task::none()
+            }
+            Action::Revoke(connection, tab) => {
+                if let Some(connection) = self.agent.find(&connection) {
+                    connection.store.drop_tab(tab.0);
+                }
+                Task::none()
+            }
+            Action::Disconnect(connection) => {
+                let connections = &mut self.agent.connections;
+                if let Some(index) = connections
+                    .iter()
+                    .position(|live| live.store.principal() == &connection)
+                {
+                    // Its waiting prompt goes too, so that call ends at once.
+                    connections.remove(index).store.revoke_connection();
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn agent_request(&mut self, store: Arc<CompositeStore>, request: Request) -> Task<Message> {
+        // A request queued before Disconnect ends with its dropped ticket.
+        if store.consent() == Consent::Disconnected {
+            return Task::none();
+        }
+        self.agent.register(&store);
+        match request {
+            Request::Consent(ticket) => {
+                if let Some(connection) = self.agent.find(store.principal()) {
+                    connection.asking = Some(ticket);
+                }
+            }
+            Request::List(grants, ticket) => {
+                if ticket.is_open() {
+                    ticket.answer(Ok(grants
+                        .iter()
+                        .filter_map(|grant| self.agent_listing(grant))
+                        .collect()));
+                }
+            }
+            Request::Snapshot {
+                req,
+                grant,
+                scope,
+                max,
+                ticket,
+            } => {
+                if ticket.is_open() {
+                    let selected = self
+                        .agent_authorize(&store, &req, &grant)
+                        .and_then(|id| self.agent_snapshot(id, &grant, scope, max));
+                    ticket.answer(selected);
+                }
+            }
+            Request::Receipt {
+                req,
+                grant,
+                key,
+                ticket,
+            } => {
+                if ticket.is_open() {
+                    let receipt = self.agent_authorize(&store, &req, &grant).and_then(|id| {
+                        self.agent_tab(id)
+                            .ok_or_else(unknown_document)?
+                            .agent_receipts
+                            .find(&req.who, &key)
+                    });
+                    ticket.answer(receipt);
+                }
+            }
+            Request::Commit {
+                req,
+                grant,
+                change,
+                ticket,
+            } => return self.agent_commit(&store, req, grant, change, ticket),
+        }
+        Task::none()
+    }
+
+    fn agent_tab(&self, id: TabId) -> Option<&DocumentTab> {
+        self.strip().find(|tab| tab.id == id)
+    }
+
+    fn agent_listing(&self, grant: &LiveGrant) -> Option<TabListing> {
+        let tab = self.strip().find(|tab| tab_key(tab) == grant.tab)?;
+        Some(TabListing {
+            tab: grant.tab,
+            revision: Revision(tab.revision),
+            objects: budget::objects(&tab.doc),
+            title: tab.name(),
+            active: tab.id == self.tab.id,
+            dirty: self.edited(tab),
+            selected: !tab.selected.is_empty(),
+        })
+    }
+
+    /// Step 1: the connection still holds the grant and any live source's,
+    /// and both tabs still show the drawing they were granted for. A tab
+    /// that closed or started a new drawing loses its grant.
+    fn agent_authorize(
+        &self,
+        store: &CompositeStore,
+        req: &Req,
+        grant: &LiveGrant,
+    ) -> Result<TabId, OpError> {
+        let source = store.check_grant(req, grant)?;
+        for granted in std::iter::once(grant).chain(source.as_ref()) {
+            if !self.strip().any(|tab| tab_key(tab) == granted.tab) {
+                store.revoke_tab(granted.tab);
+                return Err(unknown_document());
+            }
+        }
+        Ok(TabId(grant.tab.id))
+    }
+
+    /// Counts objects before copying the drawing or its projection.
+    fn agent_snapshot(
+        &self,
+        id: TabId,
+        grant: &LiveGrant,
+        scope: Scope,
+        max: usize,
+    ) -> Result<Selected, OpError> {
+        let tab = self.agent_tab(id).ok_or_else(unknown_document)?;
+        let doc = match scope {
+            Scope::Inspect(ids) => {
+                let projection = reshiki::editing::selection(&tab.doc, &ids);
+                if let Some(error) = objects_over(budget::objects(&projection), max) {
+                    return Err(error);
+                }
+                projection
+            }
+            Scope::Drawing | Scope::Selection => {
+                if let Some(error) = objects_over(budget::objects(&tab.doc), max) {
+                    return Err(error);
+                }
+                tab.doc.clone()
+            }
+        };
+        Ok(Selected {
+            snapshot: Snapshot {
+                handle: grant.handle.clone(),
+                kind: HandleKind::Live,
+                doc: Arc::new(doc),
+                revision: Revision(tab.revision),
+                label_generation: tab.label_generation,
+            },
+            ids: tab.selected.clone(),
+            bond: tab.picked_bond(),
+        })
+    }
+
+    /// The commit path (design §2). Every refusal answers without changing
+    /// anything; the ticket is claimed only after every check passed.
+    fn agent_commit(
+        &mut self,
+        store: &CompositeStore,
+        req: Req,
+        grant: LiveGrant,
+        change: Change,
+        ticket: Ticket<Arc<ToolResult>>,
+    ) -> Task<Message> {
+        if !ticket.is_open() {
+            return Task::none();
+        }
+        let checked = self.agent_check(store, &req, &grant, &change);
+        let id = match checked {
+            Ok(Ok(id)) => id,
+            Ok(Err(stored)) => {
+                ticket.answer(Ok(stored));
+                return Task::none();
+            }
+            Err(error) => {
+                ticket.answer(Err(error));
+                return Task::none();
+            }
+        };
+        let Change {
+            base,
+            label_generation: _,
+            edit,
+            key,
+            labels,
+            receipt,
+        } = change;
+        let Edit::Replace { doc, reconciled } = edit else {
+            // CompositeStore refuses live undo and redo before they get here.
+            ticket.answer(Err(OpError::new(
+                ErrorKind::Rejected,
+                "Undo belongs to the user",
+            )));
+            return Task::none();
+        };
+        let outcome = reconciled.outcome(&doc);
+        let applied = Applied {
+            revision: Revision(if outcome.recorded {
+                base.0.wrapping_add(1)
+            } else {
+                base.0
+            }),
+            recorded: outcome.recorded,
+            chemistry_changed: outcome.chemistry_changed,
+            label_notice: match &labels {
+                Some(Ok(refresh)) if outcome.chemistry_changed => refresh.notice.clone(),
+                Some(Err(error)) if outcome.chemistry_changed => Some(error.clone()),
+                _ => None,
+            },
+        };
+        // Step 5: the caller may have given up meanwhile; then nothing lands.
+        let Some(claim) = ticket.claim() else {
+            return Task::none();
+        };
+        if let Some(connection) = self.agent.find(&req.who) {
+            connection.busy = None;
+        }
+        // Built before anything changes: a panic here leaves the drawing as
+        // it was and the claim answers Failed.
+        let Ok(result) = panic::catch_unwind(AssertUnwindSafe(|| Arc::new(receipt(&applied))))
+        else {
+            claim.reply(Err(OpError::failed(
+                "ReShiki could not describe the edit; nothing changed",
+            )));
+            return Task::none();
+        };
+        let who = req.who;
+        let landed = self.in_tab(id, |app| {
+            let landed = app.agent_land(doc, reconciled, labels, outcome.recorded);
+            if landed.is_ok()
+                && let Some(key) = key
+            {
+                app.tab.agent_receipts.store(who, key, Arc::clone(&result));
+            }
+            app.tab.forget_unsaved();
+            landed
+        });
+        // Answered in the same step as the edit, before the routed tail, so
+        // the waiter's grace always covers a landed edit.
+        claim.reply(
+            landed
+                .unwrap_or_else(|| Err(unknown_document()))
+                .map(|()| result),
+        );
+        let tail = self
+            .in_tab(id, |app| {
+                Task::batch([app.start_label_refresh(), app.start_caption_names()])
+            })
+            .unwrap_or_else(Task::none);
+        Task::batch([
+            tagged(tail, id),
+            self.start_autosave(),
+            self.accessibility_refresh(),
+        ])
+    }
+
+    /// Steps 1 to 4: authorize, replay, Busy, then the snapshot's identity.
+    /// `Ok(Err(receipt))` replays a stored receipt.
+    fn agent_check(
+        &mut self,
+        store: &CompositeStore,
+        req: &Req,
+        grant: &LiveGrant,
+        change: &Change,
+    ) -> Result<Result<TabId, Arc<ToolResult>>, OpError> {
+        let id = self.agent_authorize(store, req, grant)?;
+        let tab = self.agent_tab(id).ok_or_else(unknown_document)?;
+        if let Some(key) = &change.key
+            && let Some(stored) = tab.agent_receipts.find(&req.who, key)?
+        {
+            return Ok(Err(stored));
+        }
+        if let Some(reason) = self.agent_busy(id) {
+            let connection = self.agent.find(&req.who);
+            let wait = connection
+                .as_ref()
+                .and_then(|connection| connection.busy)
+                .map_or(BUSY_FIRST, |wait| (wait * 2).min(BUSY_CAP));
+            if let Some(connection) = connection {
+                connection.busy = Some(wait);
+            }
+            return Err(busy(reason, wait));
+        }
+        let tab = self.agent_tab(id).ok_or_else(unknown_document)?;
+        if change.base.0 != tab.revision {
+            return Err(OpError::new(
+                ErrorKind::Stale,
+                "The drawing changed since base_revision; take a fresh snapshot",
+            )
+            .at_revision(tab.revision)
+            .param("base_revision"));
+        }
+        // A label refresh at the same revision moved the geometry the edit
+        // was prepared against; preparing it again uses the current labels.
+        let prepared_from = match &change.edit {
+            Edit::Replace { reconciled, .. } => Some(reconciled.before()),
+            Edit::Step { .. } => None,
+        };
+        if change.label_generation != tab.label_generation
+            || prepared_from.is_some_and(|before| *before != tab.doc)
+        {
+            return Err(OpError::new(
+                ErrorKind::Stale,
+                "ReShiki refreshed the atom labels; send the same call again",
+            )
+            .at_revision(tab.revision)
+            .retry_unchanged());
+        }
+        Ok(Ok(id))
+    }
+
+    /// Step 6, with the tab in front: one Undo step against the true
+    /// pre-commit drawing, named only when recorded, the precomputed labels,
+    /// and a selection of surviving objects. A panic restores the tab.
+    fn agent_land(
+        &mut self,
+        doc: Document,
+        reconciled: Reconciled,
+        labels: Option<Result<Refresh, String>>,
+        recorded: bool,
+    ) -> Result<(), OpError> {
+        let before = Before {
+            undo: self.tab.history.undo_frames().len(),
+            top_was_doc: self.tab.history.peek(false) == Some(&self.tab.doc),
+            selected: self.tab.selected.clone(),
+            selected_bond: self.tab.selected_bond,
+            selected_model_view: self.tab.selected_model_view,
+            doc: std::mem::replace(&mut self.tab.doc, doc),
+        };
+        let landed = panic::catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at(1);
+            self.prepare_document_change(recorded);
+            if recorded {
+                self.tab.erase_stroke = false;
+            }
+            self.commit_changed(reconciled, false);
+            #[cfg(test)]
+            panic_at(2);
+            if !recorded {
+                return;
+            }
+            self.tab.history.set_last_operation(OPERATION);
+            match labels {
+                Some(Ok(refresh)) if self.tab.labels_dirty => {
+                    refresh.apply(&mut self.tab.doc);
+                    self.tab.chemistry_notice = refresh.notice;
+                    self.tab.labels_dirty = false;
+                }
+                Some(Err(error)) if self.tab.labels_dirty => {
+                    self.tab.chemistry_notice = Some(error);
+                }
+                _ => {}
+            }
+            let epoch = self.tab.file_epoch;
+            self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
+            self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));
+        }));
+        landed.map_err(|_| {
+            self.agent_restore(before);
+            OpError::failed(
+                "ReShiki could not apply the edit and left the drawing unchanged; \
+                 take a fresh snapshot and try again",
+            )
+        })
+    }
+
+    /// Puts the tab back as it was before a landing that panicked. Its
+    /// revision still moves on, so nothing computed for the abandoned
+    /// drawing applies and an old base_revision is stale.
+    fn agent_restore(&mut self, before: Before) {
+        let history = &mut self.tab.history;
+        let pushed = history.undo_frames().len() != before.undo
+            || (!before.top_was_doc && history.peek(false) == Some(&before.doc));
+        if pushed {
+            history.discard_last();
+        }
+        self.tab.doc = before.doc;
+        self.tab.selected = before.selected;
+        self.tab.selected_bond = before.selected_bond;
+        self.tab.selected_model_view = before.selected_model_view;
+        self.tab.revision = self.tab.revision.wrapping_add(1);
+        self.tab.analysis = None;
+        self.tab.labels_dirty = true;
+    }
+}
+
+fn tab_key(tab: &DocumentTab) -> TabKey {
+    TabKey {
+        id: tab.id.0,
+        epoch: tab.file_epoch,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -67,7 +67,8 @@ pub fn check(required: Access, granted: Option<Access>) -> Result<(), OpError> {
     }
 }
 
-pub(super) fn unknown_document() -> OpError {
+/// The error for an unknown, expired, foreign or revoked handle.
+pub fn unknown_document() -> OpError {
     OpError::new(ErrorKind::UnknownDocument, UNKNOWN_DOCUMENT)
 }
 

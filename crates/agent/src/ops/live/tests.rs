@@ -34,6 +34,11 @@ struct Tabs {
     revoke_on_snapshot: Mutex<Option<Weak<CompositeStore>>>,
     commits: AtomicUsize,
     receipt: Mutex<Option<(IdempotencyKey, Arc<ToolResult>)>>,
+    /// The store whose consent prompt the user answers, and how: allow these
+    /// tabs, deny, or leave it unanswered until the deadline.
+    answer: Mutex<Option<(Weak<CompositeStore>, Option<Access>)>>,
+    /// Revokes this tab as the edit lands, before its result is sent.
+    revoke_on_commit: Mutex<Option<(Weak<CompositeStore>, TabKey)>>,
 }
 
 impl Tabs {
@@ -45,11 +50,24 @@ impl Tabs {
             revoke_on_snapshot: Mutex::new(None),
             commits: AtomicUsize::new(0),
             receipt: Mutex::new(None),
+            answer: Mutex::new(None),
+            revoke_on_commit: Mutex::new(None),
         }
     }
 }
 
 impl LiveTabs for Tabs {
+    fn consent(&self, req: &Req) -> Result<(), OpError> {
+        let Some((store, access)) = self.answer.lock().unwrap().take() else {
+            return Err(OpError::new(ErrorKind::Rejected, "No prompt in this test"));
+        };
+        let store = store.upgrade().unwrap();
+        assert!(req.deadline.is_some());
+        let access = access.ok_or_else(|| OpError::new(ErrorKind::Timeout, "no answer"))?;
+        store.allow(&[FIRST], access);
+        Ok(())
+    }
+
     fn list(&self, _req: &Req, _grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError> {
         // Simulate a concurrently reset tab and an unshared tab.
         Ok([SECOND, FIRST, RESET]
@@ -93,6 +111,7 @@ impl LiveTabs for Tabs {
                 kind: HandleKind::Live,
                 doc,
                 revision: Revision(3),
+                label_generation: 0,
             },
             ids: self.ids.clone(),
             bond: self.bond,
@@ -128,6 +147,9 @@ impl LiveTabs for Tabs {
             label_notice: None,
         }));
         *self.receipt.lock().unwrap() = Some((change.key.unwrap(), result.clone()));
+        if let Some((store, tab)) = self.revoke_on_commit.lock().unwrap().take() {
+            store.upgrade().unwrap().revoke_tab(tab).unwrap();
+        }
         Ok(result)
     }
 }
@@ -338,6 +360,26 @@ async fn catalogs_and_dispatch_are_distinct_and_consent_is_explicit() {
         ErrorKind::Rejected,
     );
     assert_eq!(store.consent(), Consent::Denied);
+}
+
+#[tokio::test]
+async fn the_first_document_call_waits_for_the_answer_to_the_prompt() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Some(Access::Read)));
+    let listed = list(&host, &who).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(store.consent(), Consent::Allowed);
+
+    // No answer before the deadline: refused, and the prompt stays.
+    let (who, store, host) = setup(tabs.clone());
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), None));
+    let result = invoke(&host, &who, "document_list", json!({})).await;
+    error(&result, ErrorKind::Rejected);
+    assert_eq!(result.value["error"]["message"], "No answer in ReShiki");
+    assert_eq!(store.consent(), Consent::Pending);
+    store.allow(&[FIRST], Access::Read);
+    assert_eq!(list(&host, &who).await.len(), 1);
 }
 
 #[tokio::test]
@@ -689,6 +731,21 @@ async fn apply_replay_requires_the_live_source_grant() {
 }
 
 #[tokio::test]
+async fn a_result_for_a_tab_revoked_before_it_is_sent_is_withheld() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST, SECOND], Access::Edit).await;
+    let docs = list(&host, &who).await;
+    let args = edits(&handle(&docs[1]), &handle(&docs[0]))[0].1.clone();
+    *tabs.revoke_on_commit.lock().unwrap() = Some((Arc::downgrade(&store), SECOND));
+    error(
+        &invoke(&host, &who, "apply", args).await,
+        ErrorKind::UnknownDocument,
+    );
+    assert_eq!(tabs.commits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn selection_includes_abbreviation_members_and_the_selected_bond() {
     let mut doc = chain();
     doc.contract(&[2, 3], "OMe", "").unwrap();
@@ -769,6 +826,7 @@ async fn attach_caps_requests_snapshots_and_commit_candidates() {
         &id,
         Change {
             base: Revision(3),
+            label_generation: 0,
             edit: Edit::Replace {
                 doc: (*tabs.doc).clone(),
                 reconciled,

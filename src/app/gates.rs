@@ -88,6 +88,48 @@ impl App {
         self.abbreviation_member_gate(message)
     }
 
+    /// Why an agent edit to tab `id` must wait: a dialog or another modal
+    /// surface owns input, or the drawing is in the middle of a gesture or a
+    /// preview. The edit is answered Busy; nothing is queued.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn agent_busy(&self, id: super::document_tab::TabId) -> Option<&'static str> {
+        if self.exit.frozen() || self.updates.restarting {
+            return Some("ReShiki is closing");
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.desktop.opening {
+            return Some("ReShiki is opening drawings");
+        }
+        if self.pending.is_some()
+            || self.prompt.is_some()
+            || self.recovery_manager.open()
+            || self.updates.open
+            || self.github.dialog_open()
+            || self.frames_import.is_some()
+        {
+            return Some("A dialog is open in ReShiki");
+        }
+        if self.tabs.opening.iter().any(|(tab, _)| *tab == id) {
+            return Some("The drawing is still opening");
+        }
+        let tab = self.strip().find(|tab| tab.id == id)?;
+        // A slider drag continues one Undo step only at its own revision.
+        let sliding = tab
+            .piece_sliding
+            .as_ref()
+            .is_some_and(|slide| slide.0 == tab.revision)
+            || tab
+                .model_sliding
+                .is_some_and(|slide| slide.0 == tab.revision);
+        let gesture = tab.drawing_edit_active()
+            || tab.tube_bend.is_some()
+            || sliding
+            || tab.erase_stroke
+            || tab.busy
+            || tab.cycle_inputs.proposal.is_some();
+        gesture.then_some("The drawing is being edited in ReShiki")
+    }
+
     /// Join admission precedes hue/text commits and preview cancellation.
     /// Modal atom text/cleanup ownership and unrelated commands are unchanged.
     fn generic_join_gate(&mut self, message: Message) -> Gate {

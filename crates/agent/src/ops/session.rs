@@ -48,7 +48,8 @@ use std::{
 };
 
 const STALE: &str = "The drawing changed; inspect it and retry";
-const KEY_REUSED: &str = "idempotency_key was already used with different arguments";
+/// A key reused with a different request digest.
+pub const KEY_REUSED: &str = "idempotency_key was already used with different arguments";
 
 fn budget(message: String) -> OpError {
     OpError::new(ErrorKind::Budget, message)
@@ -435,6 +436,7 @@ impl Documents for SessionStore {
             kind: HandleKind::Session,
             doc: Arc::clone(&entry.doc),
             revision: Revision(entry.revision),
+            label_generation: 0,
         })
     }
 
@@ -496,6 +498,7 @@ impl Documents for SessionStore {
         let entry = store.entries.get_mut(handle).ok_or_else(unknown_document)?;
         let Change {
             base: _,
+            label_generation: _,
             edit,
             key,
             labels,

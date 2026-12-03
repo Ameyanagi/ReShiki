@@ -103,8 +103,12 @@ pub(super) struct DocumentTab {
     pub(super) clipboard_busy: bool,
     pub(super) labels_dirty: bool,
     pub(super) label_refresh: label_refresh::State,
-    /// Counts computed-label writes that need not bump revision; keys the mapping thumbnail.
+    /// Counts computed-label writes that need not bump revision; keys the
+    /// mapping thumbnail and an agent edit's snapshot.
     pub(super) label_generation: u64,
+    /// Receipts of agent edits to this drawing, for retries.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) agent_receipts: super::agent::Receipts,
     pub(super) chemistry_notice: Option<String>,
     pub(super) stereo_notes: Vec<reshiki::chemistry::stereo_lint::Note>,
     /// A finding's atoms pulsing on the canvas, and when the pulse began.
@@ -180,6 +184,17 @@ impl DocumentTab {
         }
     }
 
+    /// The pointer-picked bond while it is still the whole selection and
+    /// still in this drawing.
+    pub(super) fn picked_bond(&self) -> Option<(u64, u64)> {
+        self.selected_bond.and_then(|((a, b), epoch)| {
+            (epoch == self.file_epoch
+                && matches!(self.selected.as_slice(), [x, y] if (*x == a && *y == b) || (*x == b && *y == a))
+                && self.doc.bond_between(a, b).is_some())
+            .then_some((a, b))
+        })
+    }
+
     pub(super) fn drawing_edit_active(&self) -> bool {
         self.equipment_authoring.is_some()
             || self.joining.is_some()
@@ -251,6 +266,8 @@ impl DocumentTab {
             labels_dirty: false,
             label_refresh: Default::default(),
             label_generation: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_receipts: Default::default(),
             chemistry_notice: None,
             stereo_notes: vec![],
             pulse: None,
