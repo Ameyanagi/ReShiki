@@ -571,7 +571,8 @@ pub(crate) fn gaps_with_opacity(
             .iter()
             .copied()
             .filter(|stroke| {
-                longest_run(*stroke, gaps, &mut intervals) + 0.0001 < useful_length(*stroke)
+                longest_run(*stroke, stroke.span, gaps, &mut intervals) + 0.0001
+                    < useful_length(*stroke)
             })
             .collect::<Vec<_>>();
         if short.is_empty() {
@@ -592,7 +593,8 @@ pub(crate) fn gaps_with_opacity(
             })
             .collect::<Vec<_>>();
         short.retain(|&stroke| {
-            longest_run(stroke, &exact, &mut intervals) > longest_run(stroke, gaps, &mut intervals)
+            longest_run(stroke, stroke.span, &exact, &mut intervals)
+                > longest_run(stroke, stroke.span, gaps, &mut intervals)
         });
         let needs_exact = |gap: &Gap| short.iter().any(|stroke| cuts_rail(gap, *stroke));
         gaps.retain(|gap| !needs_exact(gap));
@@ -632,8 +634,12 @@ fn useful_length(rail: Rail) -> f32 {
     (2. * rail.width).min(rail.span.1 - rail.span.0)
 }
 
-fn longest_run(rail: Rail, gaps: &[Gap], intervals: &mut Vec<(f32, f32)>) -> f32 {
-    let (mut start, end) = rail.span;
+fn longest_run(
+    rail: Rail,
+    (mut start, end): (f32, f32),
+    gaps: &[Gap],
+    intervals: &mut Vec<(f32, f32)>,
+) -> f32 {
     intervals.clear();
     intervals.extend(
         gaps.iter()
@@ -663,7 +669,20 @@ pub fn projection_defects(doc: &Document) -> (usize, usize) {
         }
         let rails = sides.rails(bond, &opacity);
         let visible = |rail: Rail, intervals: &mut Vec<_>| {
-            longest_run(rail, &gaps, intervals) >= 2. * rail.width
+            // The single rail keeps its original identity for matching gaps.
+            // Only the portion outside the atom labels contributes to its score.
+            let span = if bond.order == 1 {
+                let Some(stroke) =
+                    crate::scene::bond_segment_with_faces(sides.faces(), bond, Some(&opacity))
+                        .and_then(|points| sides.rail_from_points(bond, points, rail.width))
+                else {
+                    return false;
+                };
+                stroke.span
+            } else {
+                rail.span
+            };
+            longest_run(rail, span, &gaps, intervals) >= 2. * rail.width
         };
         let readable = rails.strokes.iter().any(|&r| visible(r, &mut intervals));
         defects.0 += usize::from(!readable);

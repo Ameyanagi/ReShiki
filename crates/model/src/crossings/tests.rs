@@ -1618,6 +1618,30 @@ fn bonds_far_apart_along_either_axis_are_never_paired() {
 }
 
 #[test]
+fn projection_defects_count_a_single_bond_hidden_by_atom_labels() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("O", Point::default());
+    let b = doc.add_atom("O", Point::new(10., 10.));
+    doc.atom_mut(b).unwrap().depth = 30.;
+    doc.add_bond(a, b, 1, "plain");
+    tag(&mut doc);
+    assert!(
+        inks(&crate::scene::vector_primitives(&doc))
+            .iter()
+            .all(|ink| ink.owner.is_none())
+    );
+    assert_eq!(super::projection_defects(&doc), (1, 0));
+
+    doc.atom_mut(b).unwrap().position = Point::new(80., 30.);
+    assert!(
+        inks(&crate::scene::vector_primitives(&doc))
+            .iter()
+            .any(|ink| ink.owner == Some(0))
+    );
+    assert_eq!(super::projection_defects(&doc), (0, 0));
+}
+
+#[test]
 fn c60_crossing_clearance_keeps_the_same_bonds_on_canvas_and_in_export() {
     let mut doc = Document::from_json(include_bytes!(
         "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
