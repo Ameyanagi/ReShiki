@@ -136,6 +136,7 @@ pub(in crate::canvas) struct Preview {
     pub(super) draft: Draft<'static>,
     pub(super) fragment: OnceCell<Option<Fragment>>,
     markers: OnceCell<Rc<Markers>>,
+    artwork: OnceCell<Rc<Markers>>,
     pub(super) whole: OnceCell<Rc<[Primitive]>>,
     pub(super) geometry: RefCell<SceneGeometryCache>,
     pub(super) matches_document: OnceCell<bool>,
@@ -154,6 +155,7 @@ impl Preview {
             draft,
             fragment: OnceCell::new(),
             markers: OnceCell::new(),
+            artwork: OnceCell::new(),
             whole: OnceCell::new(),
             geometry: RefCell::default(),
             matches_document: OnceCell::new(),
@@ -164,6 +166,12 @@ impl Preview {
     pub(super) fn markers(&self, selected: &[u64]) -> &Rc<Markers> {
         self.markers
             .get_or_init(|| Rc::new(Markers::new(&self.draft.preview, selected)))
+    }
+
+    pub(super) fn object_outlines(&self, selected: &[u64]) -> Rc<Markers> {
+        self.artwork
+            .get_or_init(|| Rc::new(Markers::object_outlines(&self.draft.preview, selected)))
+            .clone()
     }
 
     pub(super) fn matches(&self, inputs: &Inputs<'_>, piece: Option<&Arc<Definition>>) -> bool {

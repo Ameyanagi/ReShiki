@@ -5,14 +5,18 @@
 use super::mesh::{self, Grid, Mesh};
 use super::visible::{self, Input, Line, Occluder, Visible};
 use super::{Figure, Fill, Look, OrbitalRef, fit, volume};
+use crate::canvas_theme::CanvasTheme;
 use crate::document::{Document, Point};
 use crate::graphics::PathCommand;
-use crate::models3d::{BLACK, Model3d, Style, View, WHITE, dot, mix, rgb, rotate, sub};
+use crate::models3d::{
+    BLACK, Model3d, ModelPaint, Style, View, WHITE, dot, float, mix, rgb, rotate, sub,
+};
 use crate::scene::{Outline, Primitive, SurfaceFill, SurfaceGroup, SurfaceStroke};
 use crate::science::{self, Freshness};
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -257,6 +261,14 @@ pub fn registered(key: u64) -> Option<Arc<[Mesh; 2]>> {
 
 /// Identity of the rendered view, independent of the frame's position.
 pub fn view_signature(doc: &Document, model: &Model3d) -> String {
+    view_signature_on(doc, model, doc.canvas_theme)
+}
+
+pub(in crate::models3d) fn view_signature_on(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> String {
     use crate::models3d as m;
 
     // Keep the original wire representation so existing snapshots still match.
@@ -355,7 +367,7 @@ pub fn view_signature(doc: &Document, model: &Model3d) -> String {
             .collect::<Vec<_>>()
     });
     let mut bytes =
-        serde_json::to_vec(&(WithoutSnapshot(model), doc.canvas_theme, points)).unwrap_or_default();
+        serde_json::to_vec(&(WithoutSnapshot(model), canvas, points)).unwrap_or_default();
     if let Some(build) = volume_build(doc, model)
         && let Some(placement) = model.volume.as_ref().and_then(|v| v.placed)
     {
@@ -430,24 +442,27 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
     }
 }
 
-pub(in crate::models3d) fn snapshot<'a>(
+pub(in crate::models3d) fn matching_snapshot<'a>(
     doc: &Document,
     model: &'a Model3d,
-) -> Option<&'a super::Snapshot> {
-    if volume_build(doc, model).is_some() {
+) -> Option<(&'a super::Snapshot, CanvasTheme)> {
+    let cube = volume_build(doc, model).is_some();
+    let saved = if cube {
         model.volume.as_ref()?.snapshot.as_ref()
     } else {
         model.surface.as_ref()?.snapshot.as_ref()
+    }?;
+    if !saved.reach.is_finite() || saved.reach <= 0. || (!cube && !figure_ready(doc, model)) {
+        return None;
     }
-}
-
-pub(in crate::models3d) fn snapshot_reach(doc: &Document, model: &Model3d) -> Option<f32> {
-    let saved = snapshot(doc, model)?;
-    (saved.reach.is_finite()
-        && saved.reach > 0.
-        && (figure_ready(doc, model) || volume_build(doc, model).is_some())
-        && saved.view == view_signature(doc, model))
-    .then_some(saved.reach)
+    let canvas = doc.canvas_theme;
+    if saved.view == view_signature(doc, model) {
+        return Some((saved, canvas));
+    }
+    // A saved orbital's signature identifies its original paint as well as
+    // its geometry. Reuse that geometry when only its canvas changed.
+    let other = canvas.toggled();
+    (!cube && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
 }
 
 /// The manual range, or the range measured on the cached isosurface.
@@ -462,10 +477,7 @@ pub fn esp_limit(doc: &Document, model: &Model3d) -> Option<f32> {
                 .as_ref()
                 .map(|samples| samples.limit)
         })
-        .or_else(|| {
-            snapshot_reach(doc, model)?;
-            snapshot(doc, model)?.esp_limit
-        })
+        .or_else(|| matching_snapshot(doc, model)?.0.esp_limit)
         .filter(|limit| limit.is_finite() && *limit > 0.)
 }
 
@@ -702,6 +714,77 @@ fn shade(base: [f32; 3], light: f32, backdrop: [f32; 3], fade: f32) -> [f32; 3] 
         mix(base, WHITE, (light - 0.6) / 0.4 * 0.5)
     };
     mix(color, backdrop, fade)
+}
+
+fn mesh_color(base: [f32; 3], backdrop: [f32; 3], fade: f32) -> [u8; 3] {
+    rgb(mix(mix(base, BLACK, 0.45), backdrop, fade))
+}
+
+/// Translate the saved phase and tone colors without changing the saved paths.
+pub(in crate::models3d) fn repaint_snapshot(
+    groups: &mut [SurfaceGroup],
+    model: &Model3d,
+    look: Look,
+    source: CanvasTheme,
+    target: CanvasTheme,
+) {
+    let [source, target] = [source, target].map(|canvas| ModelPaint::on(canvas, model));
+    let [old, new] = [&source, &target].map(|paint| float(paint.backdrop));
+    let [old_colors, new_colors] = [&source, &target].map(|paint| phase_colors(model, paint.dark));
+    let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
+    let counts = phase_tone_counts(look, old_colors, old, fade);
+    // Snapshots store RGB colors. Rebuild the original palette to recover
+    // the phase and lightness used for each contour.
+    let mut fills = HashMap::from([(source.backdrop, target.backdrop)]);
+    for (from, to) in old_colors.into_iter().zip(new_colors) {
+        match look.fill {
+            Fill::Shaded => {
+                let ramp = Ramp::new(from, old, fade);
+                for &count in &counts {
+                    for tone in 0..count {
+                        let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
+                        fills.insert(shaded(from, light, old, fade), shaded(to, light, new, fade));
+                    }
+                }
+            }
+            Fill::Solid => {
+                fills.insert(rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+            }
+            Fill::Outline | Fill::None => {}
+        }
+    }
+    let mesh = [0, 1].map(|i| {
+        (
+            mesh_color(old_colors[i], old, fade),
+            mesh_color(new_colors[i], new, fade),
+        )
+    });
+    let rims = source.outline(1.).zip(target.outline(1.));
+    let repaint = |color: &mut [u8; 3]| {
+        if let Some(&paint) = fills.get(color) {
+            *color = paint;
+        }
+    };
+    for group in groups {
+        for fill in &mut group.fills {
+            repaint(&mut fill.color);
+            for (_, color) in &mut fill.tones {
+                repaint(color);
+            }
+        }
+        for stroke in &mut group.strokes {
+            if let Some((from, to)) = rims
+                && stroke.outline.color == from.color
+            {
+                stroke.outline.color = to.color;
+                stroke.outline.alpha = to.alpha;
+            } else if let Some((_, to)) =
+                mesh.iter().find(|(from, _)| stroke.outline.color == *from)
+            {
+                stroke.outline.color = *to;
+            }
+        }
+    }
 }
 
 /// The bend of every shading ramp (lightness 0.6) on the Lambert axis
@@ -1167,7 +1250,7 @@ impl Prepared {
                         strokes.push(SurfaceStroke {
                             paths,
                             outline: Outline {
-                                color: rgb(mix(mix(base, BLACK, 0.45), backdrop, fade)),
+                                color: mesh_color(base, backdrop, fade),
                                 alpha: 0.9,
                                 width: outline
                                     .map_or(0.45 * line_width, |o| (0.45 * o.width).max(0.35)),

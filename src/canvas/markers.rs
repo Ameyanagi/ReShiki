@@ -5,6 +5,16 @@ use iced::widget::canvas::{Path, Stroke};
 use iced::{Color, Size};
 use std::collections::{HashMap, HashSet};
 
+const OUTLINE: Color = Color::from_rgb8(20, 130, 112);
+
+fn outlined_groups<'a>(doc: &'a Document, ids: &[u64]) -> Vec<&'a reshiki::grouping::Group> {
+    let outer = doc.outer_selected_groups(ids);
+    doc.groups
+        .iter()
+        .filter(|group| outer.contains(&group.id))
+        .collect()
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Markers {
     multiple: bool,
@@ -12,6 +22,7 @@ pub(super) struct Markers {
     atoms: Vec<(u64, World)>,
     /// Each selected caption's turned box, clipped when owned by a table cell.
     captions: Vec<CaptionOutline>,
+    artwork: Vec<(World, World)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,6 +41,56 @@ impl CaptionOutline {
 }
 
 impl Markers {
+    /// In a multi-selection, outline each selected group and standalone arrow or graphic.
+    /// The extents stay in drawing coordinates so the layer can pan or drag as a unit.
+    pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {
+        if ids.len() < 2 {
+            return Self::default();
+        }
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let groups = outlined_groups(doc, ids);
+        let grouped: HashSet<_> = groups
+            .iter()
+            .flat_map(|group| group.members.iter().copied())
+            .collect();
+        // A selected group counts once, even though its members all have selected IDs.
+        if groups.len() + selected.difference(&grouped).take(2).count() < 2 {
+            return Self::default();
+        }
+        let group_bounds = if groups.is_empty() {
+            Vec::new()
+        } else {
+            let members: Vec<_> = groups
+                .into_iter()
+                .map(|group| group.members.clone())
+                .collect();
+            reshiki::scene::drawing_selections_bounds(doc, &members, None)
+        };
+        let outlined = |id| selected.contains(&id) && !grouped.contains(&id);
+        let text = doc.drawing_style.text_style();
+        let artwork = doc
+            .arrows
+            .iter()
+            .filter(|a| outlined(a.id))
+            .map(|a| a.bounds())
+            .chain(
+                doc.graphics
+                    .iter()
+                    .filter(|g| outlined(g.id))
+                    .map(|g| g.bounds_with_text_style(&text)),
+            )
+            .chain(group_bounds.into_iter().flatten())
+            .collect();
+        Self {
+            artwork,
+            ..Default::default()
+        }
+    }
+
+    pub fn has_object_outlines(&self) -> bool {
+        !self.artwork.is_empty()
+    }
+
     pub fn text_hover(
         doc: &Document,
         id: u64,
@@ -71,12 +132,17 @@ impl Markers {
             return Self::default();
         }
         let selected: HashSet<_> = ids.iter().copied().collect();
+        let grouped: HashSet<_> = if captions && !doc.annotations.is_empty() {
+            outlined_groups(doc, ids)
+                .into_iter()
+                .flat_map(|group| group.members.iter().copied())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let included = |id| selected.contains(&id) && !grouped.contains(&id);
         let cells = captions
-            .then(|| {
-                reshiki::scene::table::Layout::selected_annotations(doc, |id| {
-                    selected.contains(&id)
-                })
-            })
+            .then(|| reshiki::scene::table::Layout::selected_annotations(doc, included))
             .flatten();
         let atoms: HashMap<_, _> = doc.atoms.iter().map(|atom| (atom.id, atom)).collect();
         let hidden: HashSet<_> = doc
@@ -112,7 +178,7 @@ impl Markers {
             captions: doc
                 .annotations
                 .iter()
-                .filter(|caption| captions && selected.contains(&caption.id))
+                .filter(|caption| captions && included(caption.id))
                 .map(|caption| {
                     cells
                         .as_ref()
@@ -122,6 +188,7 @@ impl Markers {
                 })
                 .filter(|caption| !caption.points().is_empty())
                 .collect(),
+            artwork: Vec::new(),
         }
     }
 
@@ -199,6 +266,18 @@ impl Markers {
             }
         }
         if selected {
+            const PAD: f32 = 3.;
+            for &(lo, hi) in &self.artwork {
+                let lo = camera.screen(lo, bounds);
+                let hi = camera.screen(hi, bounds);
+                if visible(lo, hi, PAD + 1.) {
+                    let path = Path::rectangle(
+                        Point::new(lo.x - PAD, lo.y - PAD),
+                        Size::new(hi.x - lo.x + 2. * PAD, hi.y - lo.y + 2. * PAD),
+                    );
+                    frame.stroke(&path, Stroke::default().with_width(1.).with_color(OUTLINE));
+                }
+            }
             for caption in &self.captions {
                 let mut points = caption.points().iter().map(|p| camera.screen(*p, bounds));
                 let Some(first) = points.next() else {
@@ -218,10 +297,7 @@ impl Markers {
                         }
                         path.close();
                     });
-                    frame.stroke(
-                        &outline,
-                        Stroke::default().with_color(Color::from_rgb8(20, 130, 112)),
-                    );
+                    frame.stroke(&outline, Stroke::default().with_color(OUTLINE));
                 }
             }
         }

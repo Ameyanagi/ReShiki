@@ -7,11 +7,11 @@ use iced::futures::StreamExt;
 use iced::{Rectangle, Size};
 use reshiki::qcdata::{Beta, OrbitalSet, Orbitals};
 
-fn uv(app: &mut App, action: Action) {
+pub(super) fn uv(app: &mut App, action: Action) {
     send(app, XtbAction::UvVis(action));
 }
 
-fn state(
+pub(super) fn state(
     index: u32,
     multiplicity: u32,
     energy_ev: f64,
@@ -47,12 +47,13 @@ fn state(
             })
             .collect(),
         has_nto: false,
+        ntos: Vec::new(),
     }
 }
 
 /// T1 (dark), S1 (HOMO→LUMO) and S2 (HOMO−1→LUMO with a minor pair) on
 /// water's four occupied and two virtual levels.
-fn states() -> Vec<ExcitedState> {
+pub(super) fn states() -> Vec<ExcitedState> {
     vec![
         state(1, 3, 6.5, None, &[(3, 4, 0.98)]),
         state(1, 1, 7.0, Some(0.05), &[(3, 4, 0.95)]),
@@ -66,7 +67,7 @@ fn states() -> Vec<ExcitedState> {
     ]
 }
 
-fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
+pub(super) fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
     let stored = app.tab.doc.science.results.last_mut().unwrap();
     let mut result = (*stored.result).clone();
     result.excited_states = excited;
@@ -87,7 +88,7 @@ fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
 }
 
 /// Water with three excited states, its UV-Vis tab open.
-fn opened() -> App {
+pub(super) fn opened() -> App {
     let (mut app, _) = water(CalcTask::OptFreq);
     event(
         &mut app,
@@ -103,7 +104,7 @@ fn opened() -> App {
     app
 }
 
-fn chart_of(app: &App) -> Arc<Chart> {
+pub(super) fn chart_of(app: &App) -> Arc<Chart> {
     let shown = app.xtb_shown().unwrap();
     app.xtb_uv_chart(&shown.stored.result)
 }
@@ -303,7 +304,10 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let mut app = opened();
     let before = app.tab.doc.clone();
     let (id, figure) = placed(&mut app);
-    assert_eq!(app.status, "Placed the UV-Vis spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the UV-Vis spectrum · {} undoes", undo_key())
+    );
     assert_eq!(figure.method, "CAM-B3LYP");
     assert_eq!(figure.name, "water");
     let texts: Vec<_> = app
@@ -1773,7 +1777,10 @@ fn every_transition_is_plotted_copied_and_placed() {
     assert_eq!(table(&chart, &result.excited_states).lines().count(), 1201);
     let (_, figure) = placed(&mut app);
     assert_eq!(figure.bands, chart.figure.bands);
-    assert_eq!(app.status, "Placed the UV-Vis spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the UV-Vis spectrum · {} undoes", undo_key())
+    );
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
         Link::Current(None)

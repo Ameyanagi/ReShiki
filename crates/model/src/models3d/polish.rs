@@ -147,7 +147,7 @@ impl Model3d {
             .collect()
     }
 
-    pub(super) fn capture_generated(&mut self, doc: &Document) {
+    pub(super) fn freeze_generated(&mut self, doc: &Document) {
         if self.is_file_derived() {
             return;
         }
@@ -170,6 +170,138 @@ impl Model3d {
             });
             self.fingerprint = Some(generated_fingerprint(doc, &self.chemistry_ids(doc)));
             self.index_geometry();
+        }
+    }
+
+    /// Apply the frozen baseline to the edited model and carry over snapshots
+    /// signed against its view immediately before the representation changes.
+    pub(super) fn capture_generated(
+        &mut self,
+        doc: &Document,
+        before: Option<(&Document, &Self)>,
+        diagram_signatures: &mut Vec<(usize, usize, String)>,
+    ) {
+        let (source, original) = before.unwrap_or((doc, self));
+        let mut baseline = original.clone();
+        baseline.freeze_generated(source);
+        let capture_geometry = self.generated.is_none() && baseline.generated.is_some();
+        let capture_fingerprint = self.fingerprint.is_none() && baseline.fingerprint.is_some();
+        if !capture_geometry && !capture_fingerprint {
+            return;
+        }
+        let legacy = self.clone();
+        if capture_geometry {
+            self.atoms = baseline.atoms;
+            self.hydrogens = baseline.hydrogens;
+            self.generated = baseline.generated;
+        }
+        if capture_fingerprint {
+            self.fingerprint = baseline.fingerprint;
+        }
+        // The frozen baseline can come from before a chemical edit. Re-sign
+        // only when the visible geometry survives the conversion.
+        let Some(points) = legacy.points(doc) else {
+            return;
+        };
+        let shown = legacy.shown(doc);
+        if Some(points) != self.points(doc)
+            || shown != self.shown(doc)
+            || sticks(doc, &legacy, &shown) != sticks(doc, self, &shown)
+        {
+            return;
+        }
+        self.resign_generated_snapshots(doc, &legacy, diagram_signatures);
+    }
+
+    fn resign_generated_snapshots(
+        &mut self,
+        doc: &Document,
+        legacy: &Self,
+        diagrams: &mut Vec<(usize, usize, String)>,
+    ) {
+        use crate::graphics::MoDiagram;
+        use surface::draw::view_signature_on;
+
+        let resign = |saved: &surface::Snapshot, from: &Self, to: &Self| {
+            [doc.canvas_theme, doc.canvas_theme.toggled()]
+                .into_iter()
+                .find(|&theme| saved.view == view_signature_on(doc, from, theme))
+                .map(|theme| view_signature_on(doc, to, theme))
+        };
+        let set_view = |saved: &mut Option<surface::Snapshot>, view| {
+            if let (Some(saved), Some(view)) = (saved, view) {
+                saved.view = view;
+            }
+        };
+
+        if let Some(figure) = &self.surface {
+            let view = figure
+                .snapshot
+                .as_ref()
+                .and_then(|saved| resign(saved, legacy, self));
+            if let Some(figure) = &mut self.surface {
+                set_view(&mut figure.snapshot, view);
+            }
+        }
+        let orbital_views: Vec<_> = self
+            .panels
+            .iter()
+            .map(|panel| {
+                let saved = panel.figure.snapshot.as_ref()?;
+                resign(
+                    saved,
+                    &panel_model(legacy, &panel.figure),
+                    &panel_model(self, &panel.figure),
+                )
+            })
+            .collect();
+        for (panel, view) in self.panels.iter_mut().zip(orbital_views) {
+            set_view(&mut panel.figure.snapshot, view);
+        }
+        if let Some(volume) = &self.volume {
+            let view = volume
+                .snapshot
+                .as_ref()
+                .and_then(|saved| resign(saved, legacy, self));
+            let cube_views: Vec<_> = volume
+                .panels
+                .iter()
+                .map(|panel| {
+                    let saved = panel.snapshot.as_ref()?;
+                    resign(
+                        saved,
+                        &cube_panel_model(legacy, panel),
+                        &cube_panel_model(self, panel),
+                    )
+                })
+                .collect();
+            if let Some(volume) = &mut self.volume {
+                set_view(&mut volume.snapshot, view);
+                for (panel, view) in volume.panels.iter_mut().zip(cube_views) {
+                    set_view(&mut panel.snapshot, view);
+                }
+            }
+        }
+        for (graphic, mo) in doc
+            .graphics
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| Some((i, g.mo.as_ref()?)))
+        {
+            if !mo.molecule.is_some_and(|id| self.contains(id)) {
+                continue;
+            }
+            for (picture, p) in mo.pictures.iter().enumerate() {
+                if let Some(saved) = &p.figure.snapshot
+                    && let Some(view) = resign(
+                        saved,
+                        &MoDiagram::orbital_view(legacy, &p.figure),
+                        &MoDiagram::orbital_view(self, &p.figure),
+                    )
+                {
+                    diagrams.push((graphic, picture, view));
+                }
+            }
         }
     }
 

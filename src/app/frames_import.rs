@@ -9,7 +9,7 @@ use super::{
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::canvas;
-use iced::widget::{Column, column, container, row, scrollable, text};
+use iced::widget::{Column, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, mouse};
 use reshiki::qcdata::{
     self, CalcResult, Frame, MAX_SAVED_CONFORMERS, Provenance, Source, Status, Trajectory,
@@ -724,6 +724,7 @@ impl App {
         } else {
             "Up to 32 frames, the lowest in energy, are kept with the molecule and saved in the file."
         };
+        let import_key = super::shortcuts::keys(Modifiers::COMMAND, "Enter");
         let message = if job_rows {
             let result_at_earlier_geometry = file
                 .file
@@ -737,13 +738,13 @@ impl App {
                 ""
             };
             format!(
-                "Job {} of {} opens{geometry}. ⌘Return imports.",
+                "Job {} of {} opens{geometry}. {import_key} imports.",
                 index + 1,
                 file.count()
             )
         } else {
             format!(
-                "{frame_name} {} of {} opens{}. ⌘Return imports.",
+                "{frame_name} {} of {} opens{}. {import_key} imports.",
                 index + 1,
                 steps.len(),
                 match (dialog.choice, energies.as_ref()) {
@@ -763,7 +764,10 @@ impl App {
             )
         };
         let footer = row![
-            text(message).size(12).style(muted_text).width(Length::Fill),
+            rich_text(super::shortcuts::spans(&message))
+                .size(12)
+                .style(muted_text)
+                .width(Length::Fill),
             accessible_command("frames-cancel", "Cancel", "Cancel").on_press(send(Action::Close)),
             reshiki::accessibility::button("frames-import", "Import", text("Import").size(12))
                 .padding([7, 18])

@@ -8,6 +8,7 @@
 // The browser editor shows only a note: runs, previews and results are desktop-only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
 use super::{App, Message};
+use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
 use reshiki::document::Document;
@@ -447,6 +448,7 @@ pub(super) fn is_progress(message: &Message) -> bool {
                         | ts::orbital_diagram::Action::Surface(..)
                         | ts::orbital_diagram::Action::Pictures(..)
                 ))
+                | Action::UvVis(uv_vis::Action::Surface(..) | uv_vis::Action::Drawn(..))
         )
     );
     #[cfg(target_arch = "wasm32")]
@@ -691,6 +693,7 @@ impl App {
                 .or_else(|| self.xtb_irc_preview())
                 .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
+                .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
         };
         (run.revision == (self.tab.file_epoch, self.tab.revision))
@@ -1562,7 +1565,7 @@ impl App {
         if applied {
             let energy = pending.line.split(" · ").next().unwrap_or_default();
             self.xtb_set_molecule_status(
-                format!("Applied xTB geometry · {energy} · ⌘Z undoes"),
+                format!("Applied xTB geometry · {energy} · {} undoes", undo_key()),
                 &pending.launch.atoms,
             );
         } else if let Some(arrow) = reaction_arrow {

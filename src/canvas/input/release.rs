@@ -26,6 +26,17 @@ impl MoleculeCanvas<'_> {
         inside: bool,
     ) -> Option<Action<Edit>> {
         let gesture = state.end_gesture()?;
+        let spectrum_click = match (state.selection_press, point) {
+            (Some((SelectionTarget::Spectrum { curve, .. }, start)), Some(end))
+                if inside
+                    && matches!(gesture, Gesture::Select { .. } | Gesture::Lasso { .. })
+                    && start.distance(Point::new(bounds.x + end.x, bounds.y + end.y))
+                        < CLICK_SLOP_PX =>
+            {
+                Some(curve)
+            }
+            _ => None,
+        };
         if !matches!(gesture, Gesture::Move { .. }) || point.is_none() {
             state.selection_press = None;
             state.shift_click = None;
@@ -225,6 +236,17 @@ impl MoleculeCanvas<'_> {
                     ControlFlow::Continue(edit) => edit,
                     ControlFlow::Break(action) => return Some(action),
                 }
+            }
+            Gesture::Select { .. } | Gesture::Lasso { .. } if spectrum_click.is_some() => {
+                let ids = self
+                    .doc
+                    .expand_groups(&spectrum_click.into_iter().collect::<Vec<_>>());
+                Edit::Select(reshiki::selection_region::combine(
+                    self.drawing_selected(),
+                    &ids,
+                    state.modifiers.shift(),
+                    state.modifiers.alt(),
+                ))
             }
             Gesture::Select { start } => {
                 let polygon = vec![start, World::new(p.x, start.y), p, World::new(start.x, p.y)];
@@ -570,6 +592,7 @@ impl MoleculeCanvas<'_> {
                 return ControlFlow::Continue(Edit::MoLevelClick(*id, column, index));
             }
             if !state.modifiers.shift()
+                && !matches!(press, Some((SelectionTarget::Spectrum { .. }, _)))
                 && let Some(label) = hit_object(self.doc, p, self.camera.world_len(HANDLE_PICK_PX))
                     .filter(|id| {
                         self.doc.annotations.iter().any(|a| a.id == *id)

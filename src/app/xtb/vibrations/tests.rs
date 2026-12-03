@@ -304,7 +304,10 @@ async fn editing_a_visible_result_keeps_the_edit_status_and_scroll_position() {
     let task = app.update(Message::Xtb(XtbAction::Vibrations(Action::PlaceSpectrum)));
     assert_ne!(app.tab.revision, revision);
     assert_eq!(mode_reveals(task, 0).await, 0);
-    assert_eq!(app.status, "Placed the IR spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the IR spectrum · {} undoes", undo_key())
+    );
 }
 
 #[tokio::test]
@@ -516,9 +519,15 @@ fn placing_the_spectrum_selects_one_group_and_undo_removes_it() {
             .iter()
             .all(|a| !a.text.starts_with("GFN2-xTB"))
     );
-    assert_eq!(app.status, "Placed the IR spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the IR spectrum · {} undoes", undo_key())
+    );
     vibrations(&mut app, Action::Tick);
-    assert_eq!(app.status, "Placed the IR spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the IR spectrum · {} undoes", undo_key())
+    );
 
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);

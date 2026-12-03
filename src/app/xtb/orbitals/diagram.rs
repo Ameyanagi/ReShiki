@@ -1,5 +1,6 @@
 //! Placed MO diagram edits and the orbital rows a picture is waiting for.
 use super::{App, Choice, Figure, OrbitalRef, Settings, Stored, View, levels, science};
+use crate::app::shortcuts::undo_key;
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
 use reshiki::scene;
@@ -151,7 +152,7 @@ impl App {
         self.changed(before);
         if !self.error {
             self.set_selection(vec![id]);
-            self.status = "Placed the MO diagram · ⌘Z removes it".into();
+            self.status = format!("Placed the MO diagram · {} removes it", undo_key());
         }
     }
 
@@ -255,7 +256,7 @@ impl App {
             self.error = false;
             self.changed(before);
             if !self.error {
-                self.status = "Removed the orbital picture · ⌘Z restores it".into();
+                self.status = format!("Removed the orbital picture · {} restores it", undo_key());
             }
             return;
         }
@@ -401,7 +402,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.status = "Added the orbital picture · ⌘Z removes it".into();
+            self.status = format!("Added the orbital picture · {} removes it", undo_key());
         }
         true
     }
@@ -487,7 +488,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error && matches!(edit, DiagramEdit::Remove) {
-            self.status = "Removed the MO diagram · ⌘Z restores it".into();
+            self.status = format!("Removed the MO diagram · {} restores it", undo_key());
         }
     }
 }

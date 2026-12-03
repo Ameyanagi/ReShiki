@@ -247,7 +247,10 @@ fn place_curly_arrows_draws_the_three_claisen_arrows_on_the_reactant_in_one_undo
     assert!(!app.error, "{}", app.status);
     assert_eq!(
         app.status,
-        "Placed 3 candidate arrows from the orbital tracks · ⌘Z undoes"
+        format!(
+            "Placed 3 candidate arrows from the orbital tracks · {} undoes",
+            undo_key()
+        )
     );
     let sorted = |[a, b]: [u64; 2]| vec![a.min(b), a.max(b)];
     assert_eq!(
@@ -337,9 +340,12 @@ fn arrows_through_undrawn_atoms_are_skipped_and_named() {
     assert!(!app.error);
     assert_eq!(
         app.status,
-        "Placed 1 candidate arrow from the orbital tracks · 2 skipped · ⌘Z undoes\n\
+        format!(
+            "Placed 1 candidate arrow from the orbital tracks · 2 skipped · {} undoes\n\
          π C5=C#6 → π C4=C5: C#6 is not drawn\n\
-         π C1=C2 → σ C1–C#6: C#6 is not drawn"
+         π C1=C2 → σ C1–C#6: C#6 is not drawn",
+            undo_key()
+        )
     );
     let sorted = |a: u64, b: u64| vec![a.min(b), a.max(b)];
     assert_eq!(arrows(&app), [(sorted(o3, c4), sorted(c2, o3))]);

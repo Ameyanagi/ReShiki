@@ -695,7 +695,7 @@ impl Model3d {
             turning: false,
             overlay: vec![],
         };
-        model.capture_generated(doc);
+        model.freeze_generated(doc);
         model.fit(doc);
         model
     }
@@ -1208,7 +1208,7 @@ struct View<'a> {
     /// Wireframe line width in drawing units.
     wire: f32,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
-    orbital_snapshot_reach: Option<f32>,
+    orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
 }
 
 fn wire_width(size: f32) -> f32 {
@@ -1295,12 +1295,12 @@ impl View<'_> {
         } else {
             model.center(&points)
         };
-        let orbital_snapshot_reach = orbital_meshes
+        let orbital_snapshot = orbital_meshes
             .is_none()
-            .then(|| surface::draw::snapshot_reach(doc, model))
+            .then(|| surface::draw::matching_snapshot(doc, model))
             .flatten();
         let surface_reach = orbital_meshes.as_ref().map_or_else(
-            || orbital_snapshot_reach.unwrap_or_default(),
+            || orbital_snapshot.map_or(0., |(saved, _)| saved.reach),
             |meshes| surface::draw::reach(meshes, c),
         );
         // The bounding sphere holds the cell and its labels too.
@@ -1354,7 +1354,7 @@ impl View<'_> {
             perspective: model.perspective,
             wire: wire_width(model.size),
             orbital_meshes,
-            orbital_snapshot_reach,
+            orbital_snapshot,
         })
     }
     /// Drawing point and perspective factor of a rotated point.
@@ -2219,6 +2219,7 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     crystal::inherit_distance_bonds(doc, before);
     let present: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
     let models = std::mem::take(&mut doc.models);
+    let mut diagram_signatures = Vec::new();
     doc.models = models
         .into_iter()
         .filter_map(|mut model| {
@@ -2229,16 +2230,7 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 .then_some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
-                let mut baseline = old.cloned().unwrap_or_else(|| model.clone());
-                baseline.capture_generated(if old.is_some() { before } else { doc });
-                if model.generated.is_none() && baseline.generated.is_some() {
-                    model.atoms = baseline.atoms;
-                    model.hydrogens = baseline.hydrogens;
-                    model.generated = baseline.generated;
-                }
-                if model.fingerprint.is_none() {
-                    model.fingerprint = baseline.fingerprint;
-                }
+                model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
             }
             prune_sources(&mut model, &present);
             if model.linked_atoms.is_empty() {
@@ -2259,6 +2251,17 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             Some(model)
         })
         .collect();
+    for (graphic, picture, view) in diagram_signatures {
+        if let Some(snapshot) = doc
+            .graphics
+            .get_mut(graphic)
+            .and_then(|graphic| graphic.mo.as_mut())
+            .and_then(|mo| mo.pictures.get_mut(picture))
+            .and_then(|picture| picture.figure.snapshot.as_mut())
+        {
+            snapshot.view = view;
+        }
+    }
     require_version(doc);
 }
 
@@ -3547,8 +3550,12 @@ struct ModelPaint {
 
 impl ModelPaint {
     fn new(doc: &Document, model: &Model3d) -> Self {
-        let paper = doc.canvas_theme.background();
-        let dark = doc.canvas_theme.is_dark();
+        Self::on(doc.canvas_theme, model)
+    }
+
+    fn on(canvas: crate::canvas_theme::CanvasTheme, model: &Model3d) -> Self {
+        let paper = canvas.background();
+        let dark = canvas.is_dark();
         // On a dark canvas the card is the paper lightened a little.
         let (card, card_edge) = if dark {
             let lighter = |t| rgb(mix(float(paper), WHITE, t));
@@ -3817,7 +3824,7 @@ pub(crate) fn push_orbital_picture(
     out: &mut Vec<Primitive>,
 ) -> Option<()> {
     let mut view = View::new(doc, model)?;
-    if view.orbital_meshes.is_none() && view.orbital_snapshot_reach.is_none() {
+    if view.orbital_meshes.is_none() && view.orbital_snapshot.is_none() {
         return None;
     }
     let scale = side / (2. * view.half_side());
@@ -4389,15 +4396,24 @@ fn paint_model(
         }
     }
     if let Some(orbital) = orbital.map(|(_, primitive)| primitive).or_else(|| {
-        view.orbital_snapshot_reach?;
+        let (saved, source) = view.orbital_snapshot?;
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
-        let saved = surface::draw::snapshot(doc, model)?;
-        let primitive =
+        let mut primitive =
             surface::snapshot::decode_scaled(&saved.shapes, view.origin, snapshot_scale).ok()?;
-        matches!(&primitive, Primitive::Surface { groups } if !groups.is_empty())
-            .then_some(primitive)
+        let Primitive::Surface { groups } = &mut primitive else {
+            return None;
+        };
+        if groups.is_empty() {
+            return None;
+        }
+        if source != doc.canvas_theme
+            && let Some(figure) = &model.surface
+        {
+            surface::draw::repaint_snapshot(groups, model, figure.look, source, doc.canvas_theme);
+        }
+        Some(primitive)
     }) {
         drawn.push((1., orbital));
         drawn.extend(late);

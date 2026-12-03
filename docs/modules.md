@@ -295,7 +295,9 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/wh/job.rs`: The scan's background job, one per document, canceled when dropped.
 - `src/app/xtb/uv_vis.rs`: The UV-Vis tab
 - `src/app/xtb/uv_vis/figure.rs`: A UV-Vis spectrum built from editable drawing objects
+- `src/app/xtb/uv_vis/pictures.rs`: Small orbital pictures for the chosen excited state, and one of them shown large on the molecule's 3D model while the UV-Vis tab stays open.
 - `src/app/xtb/uv_vis/plot.rs`: Axes, curve and sticks of a UV-Vis plot, shared by the tab's chart and the placed or exported figure.
+- `src/app/xtb/uv_vis/transitions.rs`: The chosen state's panel
 - `src/app/xtb/uv_vis/view.rs`: The UV-Vis tab's widgets
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.
@@ -320,6 +322,7 @@ explains how the crates and modules fit together.
 - `src/canvas/grid.rs`: The paper's dot grid and its retained geometry.
 - `src/canvas/guides.rs`: Canvas-only measuring aids; coordinates share the drawing/export scale.
 - `src/canvas/hit.rs`: Hit testing
+- `src/canvas/hit/spectrum.rs`: Pick the transparent interiors of placed spectrum frames.
 - `src/canvas/hit/table.rs`: Pointer-local table clipping.
 - `src/canvas/hit/target_cache.rs`: One bond drag's target and source plane, invalidated with the scene's document.
 - `src/canvas/input.rs`: Pointer and keyboard events on the molecule canvas.
@@ -505,6 +508,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
 - `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
+- `crates/agent/src/ops/live/ticket.rs`: Request tickets that carry one live agent call to the UI thread and its reply back.
 - `crates/agent/src/ops/naming.rs`: Chemical naming for the operation tools.
 - `crates/agent/src/ops/policy.rs`: Who may read or edit which document.
 - `crates/agent/src/ops/predict_nmr.rs`: The `predict_nmr` tool

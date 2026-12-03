@@ -3,6 +3,7 @@
 //! "Saved in file" and the large-results question on Save.
 use super::results::{self, RunInfo, View};
 use super::{Request, is, state, ts};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use reshiki::atom_labels::{Number, shift_label_style};
@@ -981,7 +982,10 @@ impl App {
         };
         let (labels, kept) = placed_charge_labels(&self.tab.doc, shown.atoms, charges);
         let n = labels.len();
-        let mut status = format!("Placed {n} {scheme} charges as atom labels · ⌘Z undoes");
+        let mut status = format!(
+            "Placed {n} {scheme} charges as atom labels · {} undoes",
+            undo_key()
+        );
         if kept > 0 {
             status.push_str(&if kept == 1 {
                 " · 1 atom kept its own label".to_owned()
@@ -1425,9 +1429,16 @@ impl App {
         if !self.error {
             let text = match self.xtb_shown() {
                 Some(shown) if super::conformers::is_search(&shown.stored.result) => {
-                    format!("Applied conformer {} to the 3D model · ⌘Z undoes", rank + 1)
+                    format!(
+                        "Applied conformer {} to the 3D model · {} undoes",
+                        rank + 1,
+                        undo_key()
+                    )
                 }
-                _ => format!("Applied xTB geometry of step {index} · ⌘Z undoes"),
+                _ => format!(
+                    "Applied xTB geometry of step {index} · {} undoes",
+                    undo_key()
+                ),
             };
             self.xtb_set_molecule_status(text, &atoms);
         }
