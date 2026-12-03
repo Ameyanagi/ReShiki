@@ -1,6 +1,6 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{FigurePlan, SceneGeometryCache, ScenePart};
+use super::paper::{EditPlan, FigurePlan, SceneGeometryCache, ScenePart};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -41,6 +41,7 @@ pub(super) struct SceneCache {
     /// The base scene of the objects that move together.
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
+    edit: Option<(u64, Option<EditPlan>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
     /// Orbital meshes registered when the scene was made: a new mesh
@@ -349,6 +350,7 @@ impl SceneCache {
 
     pub(super) fn release_move(&mut self) {
         self.figure = None;
+        self.edit = None;
         self.moved_part = None;
         self.moved_geometry = None;
         self.preview = None;
@@ -461,6 +463,14 @@ impl SceneCache {
             .map(|plan| SceneGeometryCache::for_figure(plan.selection));
         self.figure = Some((target.clone().into_owned(), plan.clone()));
         plan
+    }
+
+    pub fn edit_plan(&mut self, doc: &Document, id: u64) -> Option<&EditPlan> {
+        self.document(doc);
+        if !matches!(&self.edit, Some((key, _)) if *key == id) {
+            self.edit = Some((id, EditPlan::new(doc, id)));
+        }
+        self.edit.as_ref()?.1.as_ref()
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {

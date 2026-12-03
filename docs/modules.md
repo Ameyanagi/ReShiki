@@ -342,6 +342,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
 - `src/canvas/paper/draft.rs`: Previews of drags that edit the draft document directly (tilts, pointer edits, transforms and moves) or select a region.
 - `src/canvas/paper/fragment.rs`: Render independent preview ink over the cached rest of the drawing.
+- `src/canvas/paper/fragment/edit.rs`: Keep the stationary drawing while a handle, member or attachment changes shape.
 - `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document

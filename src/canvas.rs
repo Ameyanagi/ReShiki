@@ -552,7 +552,13 @@ impl State {
         let gesture = self.gesture.take();
         if matches!(
             gesture,
-            Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+            Some(
+                Gesture::Move { .. }
+                    | Gesture::MoveModelView { .. }
+                    | Gesture::ArrowHandle { .. }
+                    | Gesture::GraphicPoint { .. }
+                    | Gesture::PathPoint(_)
+            )
         ) {
             scene.release_move();
         }

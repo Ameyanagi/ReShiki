@@ -251,6 +251,8 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
         assert!(FigurePlan::new(&connected, &target, camera, bounds).is_none());
     }
     let reactant = &doc.reactions[0].reactants[0].atoms;
+    assert!(EditPlan::new(&doc, reactant[0]).is_none());
+    assert!(EditPlan::new(&doc, doc.models[0].linked_atoms[0]).is_none());
     let mut inferred = doc.clone();
     inferred.reactions.clear();
     assert!(ScenePart::remainder(&inferred, reactant, || unreachable!()).is_none());
