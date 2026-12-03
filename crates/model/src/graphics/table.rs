@@ -525,7 +525,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 Target::Atom { atom } | Target::LonePair { atom, .. } => {
                     require_same(&ownership, [arrow.id, atom])?
                 }
-                Target::Bond { a, b, .. } => require_same(&ownership, [arrow.id, a, b])?,
+                Target::Bond { a, b, .. } | Target::Pair { a, b } => {
+                    require_same(&ownership, [arrow.id, a, b])?
+                }
             }
         }
     }

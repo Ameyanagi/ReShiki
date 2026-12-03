@@ -72,8 +72,34 @@ pub(in crate::app::xtb) struct Surfaces {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Identity {
     diagram: usize,
-    track: usize,
+    orbital: Orbital,
     iso: u32,
+}
+
+/// The orbital shown on the path: a canonical character track or a ranked localized one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Orbital {
+    Canonical(usize),
+    Localized(usize),
+}
+
+/// A sample's phase-aligned AO row and basis. Light saves have neither.
+pub(super) fn row(
+    diagram: &WalshDiagram,
+    orbital: Orbital,
+    sample: usize,
+) -> Option<(&[f32], &reshiki::qcdata::BasisSet)> {
+    let (row, basis) = match orbital {
+        Orbital::Canonical(track) => {
+            let point = diagram.point(diagram.tracks.get(track)?, sample)?;
+            (point.coefficients, point.basis)
+        }
+        Orbital::Localized(rank) => {
+            let point = diagram.ibo_point(rank, sample)?;
+            (point.coefficients, point.basis)
+        }
+    };
+    Some((row?, basis?))
 }
 
 /// One sample's mesh key: its phase-aligned row, geometry, basis and isovalue.
@@ -81,14 +107,12 @@ pub(crate) struct Identity {
 /// they would build the same one.
 pub(super) fn key(
     diagram: &WalshDiagram,
-    track: usize,
+    orbital: Orbital,
     sample: usize,
     iso: f32,
     frame: &Frame,
 ) -> Option<String> {
-    let point = diagram.point(diagram.tracks.get(track)?, sample)?;
-    let row = point.coefficients?;
-    let basis = point.basis?;
+    let (row, basis) = row(diagram, orbital, sample)?;
     let mut hash = std::hash::DefaultHasher::new();
     iso.to_bits().hash(&mut hash);
     for c in row {
@@ -163,12 +187,12 @@ impl Surfaces {
     pub(super) fn thumbnails(
         &self,
         diagram: &Arc<WalshDiagram>,
-        track: usize,
+        orbital: Orbital,
         iso: f32,
     ) -> Option<Rc<[Thumbnail; 3]>> {
         let wanted = Identity {
             diagram: Arc::as_ptr(diagram) as usize,
-            track,
+            orbital,
             iso: iso.to_bits(),
         };
         let (id, _, thumbnails) = self.thumbnails.as_ref()?;
@@ -231,15 +255,15 @@ impl App {
         let appearance = self.tab.xtb.orbitals.appearance();
         let wanted = self.xtb_orbital_path().and_then(|(_, _, path)| {
             let plot = Plot::new(path)?;
-            let track = self.tab.xtb.orbital_diagram.of(path).selected?;
+            let orbital = self.tab.xtb.orbital_diagram.of(path).shown()?;
             plot.diagram.has_coefficients().then_some(())?;
             let cursor = self
                 .xtb_irc_frame()
                 .and_then(|f| path.arc_lengths_sqrt_amu_bohr.get(f).copied())
                 .unwrap_or(0.);
-            Some((plot, track, cursor))
+            Some((plot, orbital, cursor))
         });
-        let Some((plot, track, cursor)) = wanted else {
+        let Some((plot, orbital, cursor)) = wanted else {
             if let Some(model) = self.xtb_irc_model_mut()
                 && model
                     .surface
@@ -254,7 +278,7 @@ impl App {
         };
         let identity = Identity {
             diagram: Arc::as_ptr(&plot.diagram) as usize,
-            track,
+            orbital,
             iso: appearance.0.to_bits(),
         };
         let keys = match &self.tab.xtb.path_surfaces.keys {
@@ -264,7 +288,7 @@ impl App {
                     .map(|k| {
                         key(
                             &plot.diagram,
-                            track,
+                            orbital,
                             k,
                             appearance.0,
                             &self.xtb_path_sample_frame(&plot, k)?,
@@ -274,7 +298,7 @@ impl App {
                 else {
                     return Task::none();
                 };
-                // A new track, path or isovalue. A build in flight finishes (its mesh
+                // A new orbital, path or isovalue. A build in flight finishes (its mesh
                 // stays registered); the next build is the new selection's.
                 self.tab.xtb.path_surfaces.keys = Some((identity, keys.clone()));
                 keys
@@ -394,18 +418,12 @@ impl App {
                     && !self.tab.xtb.path_surfaces.failed.contains(key))
                 .then(|| (k, key.clone()))
             })
-            && let Some(basis) = plot
-                .diagram
-                .frames
-                .get(sample)
-                .and_then(|f| f.basis.clone())
-            && let Some(row) = plot
-                .diagram
-                .tracks
-                .get(track)
-                .and_then(|t| plot.diagram.point(t, sample))
-                .and_then(|p| p.coefficients)
-                .map(|row| row.iter().copied().map(f64::from).collect::<Vec<_>>())
+            && let Some((row, basis)) = row(&plot.diagram, orbital, sample).map(|(row, basis)| {
+                (
+                    row.iter().copied().map(f64::from).collect::<Vec<_>>(),
+                    basis.clone(),
+                )
+            })
             && let Some(frame) = self.xtb_path_sample_frame(&plot, sample)
         {
             self.tab.xtb.path_surfaces.building = Some(key.clone());

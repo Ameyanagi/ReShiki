@@ -7,7 +7,7 @@ use reshiki::qcdata::walsh::{
 };
 
 const LEVELS: usize = 12;
-const HOMO: usize = 5;
+pub(super) const HOMO: usize = 5;
 
 fn label(kind: OrbitalKind, name: &str, atoms: [usize; 2]) -> OrbitalLabel {
     OrbitalLabel {
@@ -90,7 +90,7 @@ pub(super) fn diagram(coordinates: &[f64]) -> WalshDiagram {
     d
 }
 
-fn app_with_diagram() -> (App, Arc<CalcResult>) {
+pub(super) fn app_with_diagram() -> (App, Arc<CalcResult>) {
     let (mut app, _) = super::super::tests::irc_profile::finished();
     let _ = app.update(Message::Xtb(XtbAction::Palette(
         crate::app::xtb::palette::Action::Show,
@@ -102,7 +102,7 @@ fn app_with_diagram() -> (App, Arc<CalcResult>) {
     (app, result)
 }
 
-fn act(app: &mut App, action: Action) {
+pub(super) fn act(app: &mut App, action: Action) {
     let _ = app.update(send(action));
 }
 
@@ -772,7 +772,7 @@ fn with_coefficients(d: &mut WalshDiagram) {
     }
 }
 
-fn path_surface(app: &mut App) -> Option<String> {
+pub(super) fn path_surface(app: &mut App) -> Option<String> {
     app.xtb_irc_model_mut()?
         .surface
         .as_ref()
@@ -780,7 +780,7 @@ fn path_surface(app: &mut App) -> Option<String> {
 }
 
 /// Run a task's outputs through the app until `stop` holds or the outputs end.
-async fn drive(app: &mut App, task: iced::Task<Message>, stop: impl Fn(&App) -> bool) {
+pub(super) async fn drive(app: &mut App, task: iced::Task<Message>, stop: impl Fn(&App) -> bool) {
     use iced::futures::StreamExt;
     let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return;
@@ -797,7 +797,14 @@ async fn drive(app: &mut App, task: iced::Task<Message>, stop: impl Fn(&App) -> 
 }
 
 fn sample_key(diagram: &WalshDiagram, path: &IrcPath, track: usize, k: usize, iso: f32) -> String {
-    surfaces::key(diagram, track, k, iso, &path.orbital_frame(k).unwrap()).unwrap()
+    surfaces::key(
+        diagram,
+        surfaces::Orbital::Canonical(track),
+        k,
+        iso,
+        &path.orbital_frame(k).unwrap(),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -877,7 +884,7 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
         app.tab
             .xtb
             .path_surfaces
-            .thumbnails(&plot.diagram, HOMO, iso)
+            .thumbnails(&plot.diagram, surfaces::Orbital::Canonical(HOMO), iso)
             .is_none()
     );
     // The thumbnail scenes are drawn off the UI thread.
@@ -911,14 +918,14 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
         app.tab
             .xtb
             .path_surfaces
-            .thumbnails(&plot.diagram, HOMO, iso)
+            .thumbnails(&plot.diagram, surfaces::Orbital::Canonical(HOMO), iso)
             .is_none()
     );
     let thumbnails = |app: &App| {
         app.tab
             .xtb
             .path_surfaces
-            .thumbnails(&plot.diagram, HOMO, iso)
+            .thumbnails(&plot.diagram, surfaces::Orbital::Canonical(HOMO), iso)
             .is_some()
     };
     drive(&mut app, task, thumbnails).await;
@@ -927,7 +934,7 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
     assert_eq!(path_surface(&mut app), None);
 }
 
-fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
+pub(super) fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
     let (mut app, result) = app_with_diagram();
     let path = irc::saved(&result).unwrap();
     let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
@@ -943,7 +950,7 @@ fn mesh_keys_include_the_sample_geometry_and_basis() {
     let path = irc::saved(&result).unwrap();
     let frame = path.orbital_frame(0).unwrap();
     let key = |d: &WalshDiagram, frame: &reshiki::qcdata::Frame| {
-        surfaces::key(d, HOMO, 0, 0.05, frame).unwrap()
+        surfaces::key(d, surfaces::Orbital::Canonical(HOMO), 0, 0.05, frame).unwrap()
     };
     let mut moved = frame.clone();
     for p in &mut moved.positions_angstrom {

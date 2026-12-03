@@ -95,18 +95,45 @@ pub fn calculate(
     }
     session.close(cancel).map_err(|e| e.to_string())?;
     let mut diagram = WalshDiagram::new(frames);
-    diagram
-        .follow(
-            |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
-            || cancel.is_cancelled(),
-        )
-        .map_err(|e| e.to_string())?;
     let ts = geometry(path.ts_index)?;
     let symbols: Vec<_> = ts
         .numbers
         .iter()
         .map(|&z| reshiki_model::chemistry::ELEMENTS[usize::from(z)].symbol)
         .collect();
+    // Localize unmodified occupied rows. Near-degenerate canonical tracking
+    // may subsequently align levels on opposite sides of the occupation gap.
+    let occupied = diagram.frames[0]
+        .channels
+        .iter()
+        .flat_map(|s| s.occupations.iter().chain(&s.shared_beta))
+        .filter(|&&q| q > 0.5)
+        .count();
+    let localized_bytes = total
+        .saturating_mul(occupied)
+        .saturating_mul(nao + symbols.len())
+        .saturating_mul(size_of::<f32>());
+    if diagram.heap_bytes().saturating_add(localized_bytes)
+        > reshiki_model::science::MAX_SCIENCE_BYTES
+    {
+        diagram.ibo_warning =
+            Some("IBO-style xTB orbitals exceed the document calculation storage limit".into());
+    } else if let Err(error) = diagram.localize(
+        |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
+        &symbols,
+        || cancel.is_cancelled(),
+    ) {
+        if cancel.is_cancelled() {
+            return Err(error.to_string());
+        }
+        diagram.ibo_warning = Some(error.to_string());
+    }
+    diagram
+        .follow(
+            |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
+            || cancel.is_cancelled(),
+        )
+        .map_err(|e| e.to_string())?;
     diagram
         .characterize(
             path.ts_index,
