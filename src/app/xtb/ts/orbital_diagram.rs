@@ -63,6 +63,8 @@ pub(crate) enum Action {
     Pictures(Result<surfaces::Pictures, String>),
     /// A forming-bond scan in its ground state, or after one HOMO→LUMO promotion.
     Light(bool),
+    /// Color a path's lines by mirror symmetry instead of energy and filling.
+    Symmetry(bool),
 }
 
 /// The result a button was drawn for. The weak link keeps its address from
@@ -96,6 +98,10 @@ pub(crate) struct View {
     pub(super) more: bool,
     /// A scan shows its photoexcited configuration.
     pub(super) light: bool,
+    /// A path's lines are colored by mirror symmetry. Carries over like Localized.
+    pub(super) symmetry: bool,
+    /// The shown path's mirrors and labels, on the stored view.
+    labels: symmetry::LabelCache,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
@@ -138,6 +144,7 @@ impl View {
             Self {
                 cache: path.orbitals.clone(),
                 localized: self.localized,
+                symmetry: self.symmetry,
                 ..Self::default()
             }
         }
@@ -158,6 +165,8 @@ pub(crate) struct Plot {
     pub mirrors: Vec<(usize, &'static str)>,
     /// "C–C" when every forming bond of a scan joins the same two elements.
     pub bond: Option<String>,
+    /// A path's mirror labels in its Symmetry view, measured along its own geometry.
+    pub path_labels: Option<Arc<reshiki::qcdata::walsh::symmetry::PathSymmetry>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,13 +306,14 @@ impl Plot {
             mirrors: diagram
                 .symmetry
                 .as_ref()
-                .map(|s| symmetry::named_mirrors(s, &[]))
+                .map(|s| symmetry::named_mirrors(&s.mirrors, &[]))
                 .unwrap_or_default(),
             diagram,
             ts,
             span,
             ends,
             bond: None,
+            path_labels: None,
         })
     }
 
@@ -313,7 +323,7 @@ impl Plot {
         let mut plot = Self::new(path)?;
         if let (Some(sym), Some(search)) = (&plot.diagram.symmetry, super::saved_search(result)) {
             let forming = &search.forming_bonds;
-            plot.mirrors = symmetry::named_mirrors(sym, forming);
+            plot.mirrors = symmetry::named_mirrors(&sym.mirrors, forming);
             let symbol = |i: usize| {
                 let z = usize::from(*path.trajectory.numbers.get(i)?);
                 Some(reshiki::chemistry::ELEMENTS.get(z)?.symbol)
@@ -392,14 +402,20 @@ impl Plot {
     }
 
     /// Crossings worth circling: sampled degeneracies are not encounters. A scan
-    /// circles only its verdict's crossing.
+    /// circles only its verdict's crossing, and the Symmetry view its
+    /// `symmetry_crossings`.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
         let scan = self.is_scan();
         self.diagram
             .crossings
             .iter()
             .enumerate()
-            .filter(move |(_, c)| !scan && c.channel == 0 && c.kind != CrossingKind::Degenerate)
+            .filter(move |(_, c)| {
+                !scan
+                    && self.path_labels.is_none()
+                    && c.channel == 0
+                    && c.kind != CrossingKind::Degenerate
+            })
             .map(|(i, _)| i)
     }
 
@@ -458,7 +474,7 @@ impl Plot {
 
     /// Occupancy at the saddle, or at a scan's midpoint in its shown configuration.
     pub(crate) fn occupancy_word(&self, id: usize, light: bool) -> &'static str {
-        if self.is_scan() {
+        if self.colored() {
             return match symmetry::electrons_class(self.electrons(light, id, self.ts)) {
                 2 => "occupied",
                 1 => "one electron",
@@ -668,6 +684,7 @@ struct Key {
     palette: u64,
     stale: bool,
     light: bool,
+    colored: bool,
 }
 
 impl Chart {
@@ -778,6 +795,7 @@ impl Chart {
             palette: palette_key(theme),
             stale: self.stale,
             light: self.light,
+            colored: self.plot.colored(),
         }
     }
 
@@ -905,7 +923,7 @@ impl Chart {
                 },
                 ..Stroke::default().with_color(color).with_width(width)
             };
-            if plot.is_scan() {
+            if plot.colored() {
                 self.draw_scan(frame, theme, &axes, ink, muted);
             } else {
                 for rank in 0..plot.levels() {
@@ -944,8 +962,8 @@ impl Chart {
                 .into_iter()
                 .filter_map(|(id, color, width)| Some((id?, color, width)))
             {
-                // A scan's highlight keeps the track's occupation style.
-                if plot.is_scan() {
+                // A colored highlight keeps the track's occupation style.
+                if plot.colored() {
                     self.draw_scan_track(frame, &axes, id, color, width);
                     continue;
                 }
@@ -985,6 +1003,10 @@ impl Chart {
             }
             if plot.is_scan() {
                 self.draw_mark(frame, &axes, amber);
+            }
+            for (x, e) in plot.symmetry_crossings() {
+                let circle = Path::circle(Point::new(axes.x(x), axes.y(e)), 7.);
+                frame.stroke(&circle, Stroke::default().with_color(amber).with_width(1.8));
             }
         });
     }
@@ -1194,7 +1216,7 @@ impl App {
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
-        let Some(plot) = Plot::of(&result) else {
+        let Some(plot) = self.xtb_plot(&result) else {
             return iced::Task::none();
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
@@ -1236,6 +1258,7 @@ impl App {
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
             Action::Light(on) => view.light = on,
+            Action::Symmetry(on) => view.symmetry = on,
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1295,6 +1318,40 @@ impl App {
         Some(plot.verdict_text(self.tab.xtb.orbital_diagram.of(path).light))
     }
 
+    /// Why a path cannot show its Symmetry view, or its labels once computed. The
+    /// labels are measured once per diagram, the first time they are asked for.
+    pub(in crate::app::xtb) fn xtb_path_labels(
+        &self,
+        result: &CalcResult,
+        compute: bool,
+    ) -> Result<Option<Arc<reshiki::qcdata::walsh::symmetry::PathSymmetry>>, String> {
+        let path = irc::saved(result).ok_or(symmetry::NO_ORBITALS)?;
+        let diagram = path.orbitals.get().ok_or(symmetry::NO_ORBITALS)?;
+        let forming = super::saved_search(result).map_or(&[][..], |s| &s.forming_bonds);
+        symmetry::path_labels(
+            &self.tab.xtb.orbital_diagram.labels,
+            path,
+            &diagram,
+            forming,
+            compute,
+        )
+    }
+
+    /// A result's plot as the Path tab shows it: in the Symmetry view, a path carries
+    /// its mirror labels.
+    pub(super) fn xtb_plot(&self, result: &CalcResult) -> Option<Plot> {
+        let mut plot = Plot::of(result)?;
+        if self.tab.xtb.orbital_diagram.symmetry
+            && !plot.is_scan()
+            && let Ok(Some(labels)) = self.xtb_path_labels(result, true)
+        {
+            let forming = super::saved_search(result).map_or(&[][..], |s| &s.forming_bonds);
+            plot.mirrors = symmetry::named_mirrors(&labels.mirrors, forming);
+            plot.path_labels = Some(labels);
+        }
+        Some(plot)
+    }
+
     /// The canvas program for a result's path, with the frame shown by the scrubber.
     pub(super) fn xtb_orbital_chart(
         &self,
@@ -1304,7 +1361,7 @@ impl App {
         stale: bool,
     ) -> Option<(Chart, View)> {
         let path = irc::saved(result)?;
-        let plot = Plot::of(result)?;
+        let plot = self.xtb_plot(result)?;
         let view = self.tab.xtb.orbital_diagram.of(path);
         let full = plot.all_range();
         let chart = Chart {
@@ -1386,6 +1443,12 @@ impl App {
         let mut header = column![switch].spacing(4);
         if chart.plot.is_scan() {
             header = header.push(symmetry::light_switch(chart.light));
+        } else {
+            let reason = self.xtb_path_labels(result, false).err();
+            header = header.push(symmetry::symmetry_switch(
+                chart.plot.path_labels.is_some(),
+                reason,
+            ));
         }
         let header = header.push(
             row![
@@ -1435,13 +1498,19 @@ impl App {
             .collect();
         let scan = chart
             .plot
-            .is_scan()
+            .colored()
             .then(|| symmetry::below(&chart.plot, chart.light, result));
         let name = if chart.plot.is_scan() {
             format!(
                 "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
                 chart.plot.levels(),
                 chart.plot.verdict_text(chart.light)
+            )
+        } else if let Some(note) = chart.plot.symmetry_note() {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {} filled–empty crossings of different symmetry circled · {note}",
+                chart.plot.levels(),
+                chart.plot.crossings().count()
             )
         } else {
             format!(

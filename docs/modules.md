@@ -272,7 +272,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
-- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
+- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
 - `src/app/xtb/ts/review.rs`: Review reaction participants, atom correspondence and electronic state before xTB.
@@ -1183,6 +1183,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
 - `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.
+- `crates/qcdata/src/walsh/symmetry/path.rs`: Mirror parities along a relaxed path, such as an IRC, whose geometry may leave the mirror.
 - `crates/qcdata/src/walsh/symmetry/planes.rs`: Candidate normals are independent of lab axes.
 - `crates/qcdata/src/walsh/symmetry/verdict.rs`
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.

@@ -179,11 +179,18 @@ pub(crate) fn build(
     let right = width - pad;
     let top = pad + pt(2.);
     let legend_row = tick_height * 1.3;
-    // A scan adds its label key and verdict below the selection legend.
+    // Colored lines add their label key, and a scan its verdict or a path its
+    // symmetry note, below the selection legend.
     let scan = plot.is_scan();
-    let key = plot.legend().filter(|_| scan);
+    let colored = plot.colored();
+    let key = plot.legend().filter(|_| colored);
     let mut caption = vec![];
-    if scan {
+    if let Some(note) = plot.symmetry_note() {
+        caption.extend(wrap(&note, &tick_format, right - left));
+        if let Some((_, meaning)) = &key {
+            caption.extend(wrap(meaning, &tick_format, right - left));
+        }
+    } else if scan {
         let verdict = plot.verdict_text(view.light);
         let (head, rest) = verdict.split_once(" · ").unwrap_or((&verdict, ""));
         caption.push(head.to_owned());
@@ -299,7 +306,7 @@ pub(crate) fn build(
             ));
         }
     }
-    if scan {
+    if colored {
         // Each track along its character, one pen per label and occupancy.
         type Runs = Vec<Vec<(f32, f64)>>;
         let mut groups: Vec<(symmetry::LineStyle, Runs)> = vec![];
@@ -347,7 +354,7 @@ pub(crate) fn build(
         (true, Color::Ink, line_width),
     ]
     .into_iter()
-    .filter(|_| !scan)
+    .filter(|_| !colored)
     {
         let mut lines = (0..plot.levels()).flat_map(|rank| {
             let mut runs: Vec<Vec<_>> = vec![];
@@ -375,7 +382,7 @@ pub(crate) fn build(
             .map(|k| (x(plot.coordinate(k)), plot.track_energy(track, k)))
             .collect()
     };
-    let mut character = plot.tracks().filter(|_| !scan).flat_map(|(_, track)| {
+    let mut character = plot.tracks().filter(|_| !colored).flat_map(|(_, track)| {
         (1..samples)
             .filter(|&k| plot.level(track, k - 1) != plot.level(track, k))
             .map(|k| {
@@ -404,7 +411,7 @@ pub(crate) fn build(
         let mut runs: Vec<(u8, Vec<(f32, f64)>)> = vec![];
         for (k, pair) in line.windows(2).enumerate() {
             let &[a, b] = pair else { continue };
-            let class = if scan {
+            let class = if colored {
                 symmetry::electrons_class(plot.electrons(view.light, track, k))
             } else {
                 2
@@ -459,6 +466,23 @@ pub(crate) fn build(
                 style(Color::Palette(Hue::Amber, Row::Strong), width, pattern),
             ));
         }
+    }
+    let rings: Vec<_> = plot
+        .symmetry_crossings()
+        .into_iter()
+        .filter(|(_, e)| (range.0..=range.1).contains(e))
+        .flat_map(|(c, e)| ring(x(c), y(e), pt(4.5)))
+        .collect();
+    if !rings.is_empty() {
+        graphics.push(pen(
+            id(),
+            rings,
+            style(
+                Color::Palette(Hue::Amber, Row::Strong),
+                line_width * 1.3,
+                LinePattern::Solid,
+            ),
+        ));
     }
     let mut annotations = vec![];
     let amber = |width| {

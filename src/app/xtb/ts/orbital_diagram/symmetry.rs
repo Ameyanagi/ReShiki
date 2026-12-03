@@ -1,4 +1,5 @@
-//! Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
+//! Mirror labels, line colors, occupations and the verdict of a scan diagram, and the
+//! same labels measured along a transition-state path.
 use super::{Axes, Chart, Plot};
 use crate::app::Message;
 use crate::app::workspace::accessible_command;
@@ -6,8 +7,11 @@ use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
 use iced::widget::{column, row, text};
 use iced::{Color, Element, Point};
 use reshiki::palette::Hue;
-use reshiki::qcdata::CalcResult;
-use reshiki::qcdata::walsh::symmetry::{Configuration, Parity, ScanSymmetry, Verdict};
+use reshiki::qcdata::walsh::WalshDiagram;
+use reshiki::qcdata::walsh::symmetry::{Configuration, Mirror, Parity, PathSymmetry, Verdict};
+use reshiki::qcdata::{CalcResult, IrcPath};
+use std::cell::RefCell;
+use std::sync::{Arc, Weak};
 
 pub(crate) const BETWEEN_BONDS: &str = "mirror between the forming bonds";
 pub(crate) const BETWEEN_REACTANTS: &str = "mirror between the reactants";
@@ -17,11 +21,10 @@ pub(crate) const BETWEEN_REACTANTS: &str = "mirror between the reactants";
 /// that leaves the forming atoms in place cannot tell their orbitals apart and is not
 /// named. Without either plane, the first two mirrors keep their own order.
 pub(super) fn named_mirrors(
-    symmetry: &ScanSymmetry,
+    mirrors: &[Mirror],
     forming: &[[usize; 2]],
 ) -> Vec<(usize, &'static str)> {
-    let mut named: Vec<_> = symmetry
-        .mirrors
+    let mut named: Vec<_> = mirrors
         .iter()
         .enumerate()
         .filter_map(|(i, m)| {
@@ -44,7 +47,7 @@ pub(super) fn named_mirrors(
         })
         .collect();
     if named.is_empty() {
-        return (0..symmetry.mirrors.len())
+        return (0..mirrors.len())
             .zip(["first mirror", "second mirror"])
             .collect();
     }
@@ -94,6 +97,89 @@ impl Plot {
         self.diagram.symmetry.is_some()
     }
 
+    /// Lines colored by mirror label: a scan, or a path shown in its Symmetry view.
+    pub(crate) fn colored(&self) -> bool {
+        self.is_scan() || self.path_labels.is_some()
+    }
+
+    /// Where an orbital filled at R and empty at P trades places with one empty at R
+    /// and filled at P, the two of different kept symmetry: the crossings a
+    /// Woodward–Hoffmann diagram circles, as interpolated (coordinate, energy). Read
+    /// from the lines themselves, since the tracker does not record every exchange; a
+    /// sample where the two are degenerate is stepped over.
+    pub(crate) fn symmetry_crossings(&self) -> Vec<(f64, f64)> {
+        let n = self.samples();
+        if self.path_labels.is_none() || n < 2 {
+            return vec![];
+        }
+        let class = |t: usize, k: usize| electrons_class(self.electrons(false, t, k));
+        let swapping: Vec<_> = self
+            .tracks()
+            .filter(|&(id, _)| class(id, 0) != class(id, n - 1))
+            .collect();
+        // A label at one of two samples, wherever it is kept.
+        let kept = |t: usize, samples: [usize; 2]| {
+            samples
+                .into_iter()
+                .filter_map(|k| self.label(t, k))
+                .find(|l| !l.contains('?'))
+        };
+        let mut found = vec![];
+        for (i, &(a, ta)) in swapping.iter().enumerate() {
+            for &(b, tb) in swapping.iter().skip(i + 1) {
+                if class(a, 0) == class(b, 0) {
+                    continue;
+                }
+                let gap = |k: usize| self.track_energy(ta, k) - self.track_energy(tb, k);
+                let mut last: Option<(usize, f64)> = None;
+                for k in 0..n {
+                    let d = gap(k);
+                    if d.abs() < DEGENERATE_EV {
+                        continue;
+                    }
+                    if let Some((j, before)) = last
+                        && before * d < 0.
+                        && let (Some(la), Some(lb)) = (kept(a, [j, k]), kept(b, [j, k]))
+                        && la != lb
+                    {
+                        let t = before / (before - d);
+                        let (x0, x1) = (self.coordinate(j), self.coordinate(k));
+                        let (e0, e1) = (self.track_energy(ta, j), self.track_energy(ta, k));
+                        found.push((x0 + t * (x1 - x0), e0 + t * (e1 - e0)));
+                    }
+                    last = Some((k, d));
+                }
+            }
+        }
+        found
+    }
+
+    /// How much of a path keeps its mirror symmetry, read on HOMO−1 … LUMO+1 at the
+    /// saddle: "Symmetry kept on all 30 sampled frames", or on how many, and whether
+    /// the saddle itself lost it. Grey lines show where.
+    pub(crate) fn symmetry_note(&self) -> Option<String> {
+        self.path_labels.as_ref()?;
+        let homo = self.homo(self.ts)?;
+        let tracks: Vec<usize> = (homo.saturating_sub(1)..(homo + 3).min(self.levels()))
+            .filter_map(|rank| self.track_at(self.ts, rank))
+            .collect();
+        let kept = |k: usize| {
+            tracks
+                .iter()
+                .all(|&t| self.label(t, k).is_some_and(|l| !l.contains('?')))
+        };
+        let n = self.samples();
+        let lost: Vec<usize> = (0..n).filter(|&k| !kept(k)).collect();
+        if lost.is_empty() {
+            return Some(format!("Symmetry kept on all {n} sampled frames"));
+        }
+        let mut note = format!("Symmetry kept on {} / {n} sampled frames", n - lost.len());
+        if lost.contains(&self.ts) {
+            note.push_str(" · lost at TS‡");
+        }
+        Some(note)
+    }
+
     fn configuration(light: bool) -> Configuration {
         if light {
             Configuration::Photoexcited
@@ -106,6 +192,13 @@ impl Plot {
     pub(crate) fn label(&self, track: usize, sample: usize) -> Option<String> {
         if self.mirrors.is_empty() {
             return None;
+        }
+        if let Some(labels) = &self.path_labels {
+            return self
+                .mirrors
+                .iter()
+                .map(|&(m, _)| labels.symbol(track, sample, m))
+                .collect();
         }
         let parities: Vec<Parity> = self
             .diagram
@@ -307,7 +400,12 @@ impl Chart {
                     });
                     let stroke = Stroke::default()
                         .with_color(color)
-                        .with_width(if class == 2 { 1.6 } else { 1. })
+                        // Where symmetry is lost the line fades: grey and thin.
+                        .with_width(match (class, label.as_deref()) {
+                            (_, Some(l)) if l.contains('?') => 0.8,
+                            (2, _) => 1.6,
+                            _ => 1.,
+                        })
                         .with_line_join(canvas::LineJoin::Round);
                     frame.stroke(
                         &path,
@@ -468,15 +566,122 @@ pub(super) fn light_switch(light: bool) -> Element<'static, Message> {
     .into()
 }
 
-/// Under a scan diagram: the verdict, what the colors and lines mean, the light
-/// caveat and any note the scan saved.
+/// Planes are found within this many Å at the saddle of a relaxed path.
+const PLANE_TOLERANCE: f64 = 0.25;
+/// Two orbitals closer than this, in eV, are degenerate at a sample.
+const DEGENERATE_EV: f64 = 1e-3;
+pub(crate) const NO_FORMING: &str = "No bond forms on this path";
+pub(crate) const NO_ORBITALS: &str = "This save has no orbital coefficients";
+pub(crate) const NO_MIRROR: &str = "No mirror plane between the reacting atoms";
+
+/// One diagram's reacting mirrors, or why it has none, and their labels along the
+/// path once the Symmetry view first shows them.
+#[derive(Clone, Debug)]
+pub(crate) struct PathLabels {
+    diagram: Weak<WalshDiagram>,
+    mirrors: Result<Vec<Mirror>, &'static str>,
+    labels: Option<Result<Arc<PathSymmetry>, String>>,
+}
+
+/// Kept on the stored view: switching views reads it and never recomputes.
+pub(crate) type LabelCache = RefCell<Option<PathLabels>>;
+
+/// A path's mirror labels: Err with why the Symmetry view is unavailable, None until
+/// `compute` first asks for them.
+pub(crate) fn path_labels(
+    cache: &LabelCache,
+    path: &IrcPath,
+    diagram: &Arc<WalshDiagram>,
+    forming: &[[usize; 2]],
+    compute: bool,
+) -> Result<Option<Arc<PathSymmetry>>, String> {
+    let mut cache = cache.borrow_mut();
+    if cache
+        .as_ref()
+        .is_some_and(|e| !std::ptr::eq(e.diagram.as_ptr(), Arc::as_ptr(diagram)))
+    {
+        *cache = None;
+    }
+    let entry = cache.get_or_insert_with(|| PathLabels {
+        diagram: Arc::downgrade(diagram),
+        mirrors: if forming.is_empty() {
+            Err(NO_FORMING)
+        } else if diagram.frames.iter().any(|f| f.basis.is_none()) {
+            Err(NO_ORBITALS)
+        } else {
+            Some(diagram.path_mirrors(path, forming, PLANE_TOLERANCE))
+                .filter(|m| !m.is_empty())
+                .ok_or(NO_MIRROR)
+        },
+        labels: None,
+    });
+    let mirrors = entry.mirrors.as_ref().map_err(|r| (*r).to_owned())?;
+    if compute && entry.labels.is_none() {
+        entry.labels = Some(
+            diagram
+                .label_path(path, mirrors, || false)
+                .map(Arc::new)
+                .map_err(|e| e.to_string()),
+        );
+    }
+    entry.labels.clone().transpose()
+}
+
+/// "Energy | Symmetry" over a path's canonical diagram. Symmetry stays off, with its
+/// reason beside it, where the path has no labels.
+pub(super) fn symmetry_switch(on: bool, reason: Option<String>) -> Element<'static, Message> {
+    let available = reason.is_none();
+    let mode = |id: &'static str, name: &'static str, label: &'static str, value: bool| {
+        let active = on == value;
+        accessible_command(id, name, label)
+            .padding([2, 6])
+            .checked(active)
+            .style(crate::app::workspace::control(active))
+            .on_press_maybe(
+                (available || !value).then(|| super::send(super::Action::Symmetry(value))),
+            )
+    };
+    let mut switch = row![
+        mode(
+            "xtb-orbitals-energy",
+            "Draw the lines by energy and filling",
+            "Energy",
+            false
+        ),
+        mode(
+            "xtb-orbitals-symmetry",
+            "Color the lines by mirror symmetry",
+            "Symmetry",
+            true
+        ),
+    ]
+    .spacing(4)
+    .align_y(iced::Alignment::Center);
+    if let Some(reason) = reason {
+        switch = switch.push(
+            text(reason)
+                .size(11)
+                .style(crate::app::workspace::muted_text),
+        );
+    }
+    switch.wrap().into()
+}
+
+/// Under a colored diagram: a scan's verdict or a path's symmetry note, what the
+/// colors and lines mean, the light caveat and any note the scan saved.
 pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'static, Message> {
     let muted = crate::app::workspace::muted_text;
-    let mut rows = column![text(plot.verdict_text(light)).size(12)].spacing(3);
-    let lines = if light {
-        "Solid: filled · thin: one electron · dashed: empty"
+    let scan = plot.is_scan();
+    let headline = if scan {
+        plot.verdict_text(light)
     } else {
-        "Solid: filled · dashed: empty"
+        plot.symmetry_note().unwrap_or_default()
+    };
+    let mut rows = column![text(headline).size(12)].spacing(3);
+    let lines = match (light, scan) {
+        (true, _) => "Solid: filled · thin: one electron · dashed: empty",
+        (false, true) => "Solid: filled · dashed: empty",
+        (false, false) => "Solid: filled · dashed: empty · grey: symmetry lost",
     };
     if let Some((labels, meaning)) = plot.legend() {
         let mut legend = row![].spacing(6).align_y(iced::Alignment::Center);
@@ -496,7 +701,10 @@ pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'s
     if light {
         rows = rows.push(text(LIGHT_NOTE).size(11).style(muted));
     }
-    for (label, note) in super::super::saved_search(result).map_or(&[][..], |s| &s.diagnostics) {
+    let diagnostics = super::super::saved_search(result)
+        .filter(|_| scan)
+        .map_or(&[][..], |s| &s.diagnostics);
+    for (label, note) in diagnostics {
         rows = rows.push(
             text(with_units(&format!("{label}: {note}")))
                 .size(11)

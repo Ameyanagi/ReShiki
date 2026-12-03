@@ -15,6 +15,9 @@ use reshiki_xtb_jobs::wh::Scan;
 use serde::Deserialize;
 use std::sync::Arc;
 
+// The scan fixtures as stand-in transition-state paths, in the Symmetry view.
+mod irc;
+
 #[derive(Deserialize)]
 struct Fixture {
     numbers: Vec<u8>,

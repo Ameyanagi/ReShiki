@@ -1012,6 +1012,14 @@ fn placed_scan_diagram() -> Document {
     ))
 }
 
+/// The placed figures plus the GFN2 [4+2] IRC diagram in its Symmetry view, where the
+/// Claisen diagram sits in [`placed_orbital_diagram`].
+fn placed_irc_symmetry_diagram() -> Document {
+    placed_below(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-irc-symmetry-diagram.rsk"
+    ))
+}
+
 fn placed_below(fixture: &[u8]) -> Document {
     let mut doc = placed_figures();
     let figure = Document::from_json(fixture).unwrap();
@@ -1139,6 +1147,8 @@ enum FigureTarget {
     Orbital,
     /// Only in [`placed_scan_diagram`].
     ScanOrbital,
+    /// Only in [`placed_irc_symmetry_diagram`].
+    IrcSymmetry,
 }
 
 impl FigureTarget {
@@ -1200,7 +1210,7 @@ impl FigureTarget {
             Self::Model | Self::Cube => {
                 reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap()
             }
-            Self::Orbital | Self::ScanOrbital => {
+            Self::Orbital | Self::ScanOrbital | Self::IrcSymmetry => {
                 let g = doc
                     .graphics
                     .iter()
@@ -1243,7 +1253,10 @@ impl FigureTarget {
                 assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
                 assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
             }
-            (Some(Gesture::Move { ids, .. }), Self::Uv | Self::Orbital | Self::ScanOrbital) => {
+            (
+                Some(Gesture::Move { ids, .. }),
+                Self::Uv | Self::Orbital | Self::ScanOrbital | Self::IrcSymmetry,
+            ) => {
                 let group = canvas.doc.groups.last().unwrap();
                 assert_eq!(ids.len(), group.members.len());
                 assert!(ids.iter().all(|i| group.members.contains(i)));
@@ -1277,7 +1290,10 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
             World::new(-250., -310.)
         } else if target == FigureTarget::Uv {
             UV_AT.offset(300., 200.)
-        } else if matches!(target, FigureTarget::Orbital | FigureTarget::ScanOrbital) {
+        } else if matches!(
+            target,
+            FigureTarget::Orbital | FigureTarget::ScanOrbital | FigureTarget::IrcSymmetry
+        ) {
             World::new(190., 1000.)
         } else {
             World::new(490., 245.)
@@ -1437,18 +1453,24 @@ async fn manual_placed_figure_drag() {
     let doc = placed_figures();
     let orbital = placed_orbital_diagram();
     let scan = placed_scan_diagram();
+    let irc = placed_irc_symmetry_diagram();
     let cube = placed_cube_figure();
     println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
     println!(
         "PERF,workload,warm_moves,first_ms,median_ms,p95_ms,max_ms,scene_builds,mo_layouts,tile_renders,vector_primitives_built,legend_builds,cube_geometry_matches"
     );
-    for target in FigureTarget::FIGURES
-        .into_iter()
-        .chain([Repeat, Pan, Orbital, ScanOrbital, Cube])
-    {
+    for target in FigureTarget::FIGURES.into_iter().chain([
+        Repeat,
+        Pan,
+        Orbital,
+        ScanOrbital,
+        IrcSymmetry,
+        Cube,
+    ]) {
         let drawing = match target {
             Orbital => &orbital,
             ScanOrbital => &scan,
+            IrcSymmetry => &irc,
             Cube => &cube,
             _ => &doc,
         };
@@ -1531,7 +1553,8 @@ async fn manual_placed_figure_drag() {
                         | LinkedMo
                         | LinkedProfile
                         | Orbital
-                        | ScanOrbital,
+                        | ScanOrbital
+                        | IrcSymmetry,
                     Some(Edit::Move(..))
                 )
                 | (Pan, _)

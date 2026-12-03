@@ -1,0 +1,8370 @@
+{
+  "atom_labels": {
+    "carbons": "skeletal",
+    "hydrogens": true,
+    "stereo": false
+  },
+  "version": 40,
+  "atoms": [],
+  "bonds": [],
+  "annotations": [
+    {
+      "id": 42,
+      "position": {
+        "x": 3.3750038,
+        "y": 580.7367
+      },
+      "text": "−10.0",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 43,
+      "position": {
+        "x": 26.652794,
+        "y": 453.633
+      },
+      "text": "0.0",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 44,
+      "position": {
+        "x": 15.298012,
+        "y": 326.52924
+      },
+      "text": "10.0",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 45,
+      "position": {
+        "x": 15.298012,
+        "y": 199.4255
+      },
+      "text": "20.0",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 46,
+      "position": {
+        "x": -53.896484,
+        "y": 442.375
+      },
+      "text": "E (eV)",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 8.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      },
+      "angle": -90.0
+    },
+    {
+      "id": 47,
+      "position": {
+        "x": 62.326416,
+        "y": 708.0833
+      },
+      "text": "R",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 48,
+      "position": {
+        "x": 428.19785,
+        "y": 708.0833
+      },
+      "text": "TS‡",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 49,
+      "position": {
+        "x": 610.7156,
+        "y": 708.0833
+      },
+      "text": "P",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 51,
+      "position": {
+        "x": 91.49309,
+        "y": 732.5833
+      },
+      "text": "S",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 53,
+      "position": {
+        "x": 151.77751,
+        "y": 732.5833
+      },
+      "text": "A",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 54,
+      "position": {
+        "x": 62.3264,
+        "y": 764.4333
+      },
+      "text": "Symmetry kept on all 30 sampled frames",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 55,
+      "position": {
+        "x": 62.326416,
+        "y": 796.2833
+      },
+      "text": "S · symmetric, A · antisymmetric — mirror between the",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    },
+    {
+      "id": 56,
+      "position": {
+        "x": 62.326424,
+        "y": 828.1333
+      },
+      "text": "forming bonds",
+      "format": {
+        "style": {
+          "family": "Arial",
+          "size_pt": 7.0,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "script": "normal",
+          "formula": false
+        },
+        "spans": [],
+        "alignment": "left",
+        "line_spacing": 1.2,
+        "width_pt": null
+      }
+    }
+  ],
+  "arrows": [],
+  "graphics": [
+    {
+      "orbital_path": {
+        "result": "fff3790bd995239b",
+        "attachment": 1
+      },
+      "id": 35,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": [
+          0,
+          0,
+          0
+        ],
+        "fill": null,
+        "width_pt": 0.75,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 17.5
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 17.5
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 509.25
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 108.826416,
+            "y": 509.25
+          }
+        },
+        {
+          "command": "close"
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": [
+          0,
+          0,
+          0
+        ],
+        "fill": "blue.tint",
+        "width_pt": 0.0,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 406.61166
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 405.8683
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 405.86975
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 405.86105
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 405.873
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 405.8656
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 405.87018
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 405.86798
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 405.89578
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 405.8648
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 405.86996
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 405.8562
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 405.8211
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 405.71426
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 405.55008
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 405.36652
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 405.0309
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 404.7146
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 404.36542
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 404.13812
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 403.93753
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 403.8252
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 403.2194
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 402.14694
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 401.80432
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 402.49777
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 403.695
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 404.8839
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 405.84747
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 405.5519
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 339.06604
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 339.30145
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 340.46747
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 341.8684
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 343.6093
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 345.08597
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 348.9313
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 352.46457
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 354.18503
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 355.04352
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 355.71533
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 356.26944
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 356.91525
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 357.39447
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 357.84204
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 358.07025
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 358.27054
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 358.40692
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 358.46036
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 358.4909
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 358.516
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 358.48053
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 358.51965
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 358.51538
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 358.52414
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 358.511
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 358.53345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 358.5188
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 358.52124
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 108.826416,
+            "y": 358.4346
+          }
+        },
+        {
+          "command": "close"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "blue.strong",
+        "fill": null,
+        "width_pt": 0.75,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 489.02106
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 487.96472
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 487.9638
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 487.95847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 487.9646
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 487.95508
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 487.95813
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 487.95474
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 487.96658
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 487.94247
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 487.9528
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 487.97122
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 487.99594
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 488.03568
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 488.06302
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 488.06964
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 488.0404
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 487.9741
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 487.85797
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 487.74942
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 487.61423
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 487.46698
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 487.23196
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 486.9793
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 486.89902
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 487.15182
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 487.77682
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 488.82828
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 490.89822
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 491.03705
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 482.49014
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 482.52136
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 482.5213
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 482.52283
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 482.49448
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 482.4847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 482.46957
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 482.46606
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 482.4412
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 482.289
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 482.11234
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 481.89926
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 481.70712
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 481.449
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 481.24
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 481.08997
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 480.90884
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 480.7921
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 480.69055
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 480.6313
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 480.56137
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 480.50467
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 480.39847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 480.25342
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 480.09875
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 480.06503
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 480.3047
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 480.8644
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 481.94165
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 482.23242
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 469.83203
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 469.28546
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 469.28467
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 469.2845
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 469.2859
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 469.2847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 469.2868
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 469.28632
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 469.29395
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 469.29877
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 469.3211
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 469.35056
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 469.37604
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 469.40054
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 469.4035
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 469.38834
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 469.3335
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 469.2583
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 469.1502
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 469.06046
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 468.96106
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 468.85815
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 468.71814
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 468.6111
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 468.6688
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 468.91666
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 469.3008
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 469.75995
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 470.4901
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 470.67352
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 452.71375
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 452.08615
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 452.08527
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 452.08246
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 452.0889
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 452.08392
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 452.08792
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 452.08545
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 452.10114
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 452.09695
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 452.1241
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 452.1579
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 452.19135
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 452.2343
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 452.25653
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 452.25488
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 452.21002
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 452.1302
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 452.00082
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 451.88422
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 451.74133
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 451.58832
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 451.34192
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 451.05664
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 450.86783
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 450.92615
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 451.30002
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 452.01434
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 453.3809
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 453.45795
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 446.82892
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 415.13043
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 415.1267
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 415.13513
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 415.0669
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 415.03998
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 415.00708
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 414.99408
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 414.92618
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 414.5304
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 414.01004
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 413.33316
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 412.6663
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 411.66098
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 410.71326
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 409.91568
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 408.72855
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 407.73773
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 406.6577
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 405.8966
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 405.10324
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 404.32123
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 403.2194
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 402.14694
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 401.80432
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 402.49777
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 403.695
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 404.8839
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 405.84747
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 405.5519
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 439.86993
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 439.4929
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 439.49286
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 439.49277
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 439.49292
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 439.49414
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 439.4947
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 439.4956
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 439.50107
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 439.50784
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 439.5255
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 439.54648
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 439.5622
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 439.56854
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 439.54355
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 439.49176
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 439.35693
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 439.19156
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 438.9618
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 438.77176
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 438.55212
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 438.3138
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 437.93137
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 437.4256
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 436.8502
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 436.51413
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 437.26935
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 438.7553
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 440.38324
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 440.30157
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 434.82776
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 434.98804
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 434.98764
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 434.98682
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 434.97006
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 434.96268
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 434.95355
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 434.95023
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 434.93347
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 434.83606
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 434.72882
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 434.60825
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 434.50854
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 434.39084
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 434.31345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 434.2718
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 434.24512
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 434.2506
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 434.27908
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 434.31256
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 434.35025
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 434.40756
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 434.50195
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 434.64255
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 434.78598
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 434.86725
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 434.37787
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 433.0738
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 431.5554
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 431.18497
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 427.40033
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 427.4874
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 427.48798
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 427.48178
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 427.50674
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 427.5085
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 427.5199
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 427.52255
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 427.5606
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 427.63568
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 427.76776
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 427.92285
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 428.06647
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 428.2736
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 428.46872
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 428.64044
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 428.92087
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 429.18634
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 429.513
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 429.76706
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 430.04294
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 430.35345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 430.8384
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 431.52267
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 432.43216
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 433.19403
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 433.48315
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 433.78592
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 434.2482
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 434.49585
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 421.30286
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 420.93604
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 420.93457
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 420.9401
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 420.93573
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 420.9433
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 420.94098
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 420.94214
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 420.93494
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 420.9775
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 421.024
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 421.09537
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 421.16995
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 421.28265
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 421.3752
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 421.433
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 421.4742
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 421.46494
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 421.4157
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 421.36145
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 421.29706
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 421.22412
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 421.12277
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 421.0231
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 420.9312
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 420.71088
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 420.18472
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 419.24554
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 417.88123
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 417.74777
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 415.45914
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 446.9665
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 446.96753
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 446.96503
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 446.94998
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 446.94067
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 446.9315
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 446.92844
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 446.90634
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 446.8102
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 446.69937
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 446.58102
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 446.49136
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 446.40393
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 446.3705
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 446.37582
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 446.4319
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 446.51337
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 446.62625
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 446.71808
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 446.8149
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 446.92044
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 447.0824
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 447.305
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 447.5922
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 447.96558
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 448.60443
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 449.63852
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 451.5779
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 451.92072
+          }
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "red.strong",
+        "fill": null,
+        "width_pt": 0.75,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 481.64957
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 480.77112
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 480.77087
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 480.76483
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 480.77148
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 480.76227
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 480.7661
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 480.76236
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 480.78177
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 480.74966
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 480.75305
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 480.74902
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 480.73444
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 480.67987
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 480.58713
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 480.47614
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 480.25317
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 480.01324
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 479.69824
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 479.44305
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 479.1479
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 478.83517
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 478.33514
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 477.72238
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 477.22647
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 477.18295
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 477.71588
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 478.90112
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 481.31277
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 482.04858
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 461.8518
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 461.95282
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 461.95477
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 461.94574
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 461.9361
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 461.92337
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 461.91522
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 461.9109
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 461.88266
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 461.7853
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 461.66693
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 461.54114
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 461.44617
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 461.35648
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 461.3294
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 461.3478
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 461.43802
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 461.5627
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 461.73892
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 461.88715
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 462.053
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 462.24103
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 462.55048
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 463.00278
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 463.5745
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 464.1463
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 464.80353
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 465.5498
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 466.55182
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 467.01733
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 455.93845
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 455.11798
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 455.11774
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 455.11722
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 455.1193
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 455.1189
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 455.12177
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 455.12067
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 455.12866
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 455.13232
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 455.14157
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 455.14404
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 455.13208
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 455.08026
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 454.99054
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 454.88422
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 454.67923
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 454.47305
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 454.2226
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 454.03345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 453.8321
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 453.62656
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 453.3238
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 452.97293
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 452.66904
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 452.5067
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 452.45886
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 452.47983
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 452.5862
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 452.27255
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 437.74152
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 436.23914
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 436.23917
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 436.23776
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 436.2392
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 436.23697
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 436.2385
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 436.23718
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 436.24875
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 436.2353
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 436.23795
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 436.23065
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 436.20416
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 436.1173
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 435.98752
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 435.8469
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 435.589
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 435.33093
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 435.00827
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 434.7553
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 434.4688
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 434.16998
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 433.6938
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 433.0821
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 432.43707
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 431.97015
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 431.78534
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 432.0679
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 433.43814
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 435.04187
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 422.316
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 421.88184
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 421.88303
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 421.88367
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 421.8938
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 421.90326
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 421.90887
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 421.91302
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 421.93295
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 422.01953
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 422.14343
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 422.30737
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 422.47113
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 422.71826
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 422.94635
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 423.13208
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 423.39728
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 423.6108
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 423.84265
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 424.0126
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 424.20386
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 424.40308
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 424.75394
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 425.2939
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 426.00876
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 426.7537
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 427.6989
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 428.98608
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 430.95645
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 431.53864
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 421.12018
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 343.32645
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 406.61166
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 405.8683
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 405.86975
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 405.86105
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 405.873
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 405.8656
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 405.87018
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 405.86798
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 405.89578
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 405.8648
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 405.86996
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 405.8562
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 405.8211
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 405.71426
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 405.55008
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 405.36652
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 405.0309
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 404.7146
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 404.36542
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 404.13812
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 403.93753
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 403.8252
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 403.88913
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 404.68152
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 407.0362
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 410.45038
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 413.55396
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 414.27246
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 413.05154
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 412.77176
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 283.45593,
+            "y": 420.9879
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 420.98807
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 420.98203
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 420.96207
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 420.93906
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 420.9296
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 420.9199
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 420.86914
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 420.71948
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 420.5042
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 420.2452
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 420.0055
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 419.67346
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 419.3949
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 419.18842
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 418.9314
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 418.76422
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 418.62823
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 418.55768
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 418.50934
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 418.46802
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 418.42938
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 418.37085
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 418.22644
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 418.00122
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 418.1017
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 419.54834
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 421.08118
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 420.65997
+          }
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "red.strong",
+        "fill": null,
+        "width_pt": 0.525,
+        "pattern": "dashed"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 283.45593,
+            "y": 343.32645
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 343.32623
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 343.31094
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 343.3028
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 343.26715
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 343.2619
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 343.24524
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 343.1756
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 343.0144
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 342.75336
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 342.44208
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 342.16144
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 341.80817
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 341.57925
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 341.48578
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 341.54376
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 341.78613
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 342.2448
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 342.67834
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 343.21692
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 343.7839
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 344.64093
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 345.37927
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 345.08597
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 343.6093
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 341.8684
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 340.46747
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 339.30145
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 339.06604
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 343.3646
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 420.9879
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 323.44952
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 320.9843
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 320.9851
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 321.0001
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 320.96802
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 320.9854
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 320.97134
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 320.97498
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 320.93484
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 320.94543
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 320.8899
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 320.81485
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 320.7177
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 320.5222
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 320.2718
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 319.9975
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 319.45508
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 318.86334
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 318.0719
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 317.4198
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 316.6706
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 315.81396
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 314.31885
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 311.7724
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 306.9613
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 298.6207
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 284.42206
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 262.7284
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 231.25018
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 230.09906
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 230.39838
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 229.38837
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 229.40414
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 229.37656
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 229.37946
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 229.37833
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 229.35486
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 229.36005
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 229.30853
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 229.24252
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 229.09558
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 228.85577
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 228.54321
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 227.91348
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 227.17871
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 226.51004
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 225.55267
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 224.8576
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 224.18445
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 223.71207
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 223.17847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 222.5708
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 221.50519
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 219.98862
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 218.82248
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 220.1052
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 225.6673
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 234.04819
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 242.67511
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 241.87918
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 222.79364
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 222.85086
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 222.81274
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 222.95303
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 222.7995
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 222.8352
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 222.80728
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 222.80194
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 222.89899
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 222.67957
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 222.57166
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 222.43185
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 222.29785
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 222.0664
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 221.76575
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 221.4024
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 220.586
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 219.61969
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 218.3352
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 217.34793
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 216.30707
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 215.30493
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 213.99036
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 212.89566
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 212.79608
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 214.45258
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 218.53958
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 222.1828
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 218.67426
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 215.41397
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 210.25333
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 207.82193
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 207.82883
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 207.83966
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 207.80118
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 207.82272
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 207.79254
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 207.81421
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 207.8204
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 207.7154
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 207.62338
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 207.46313
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 207.26074
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 206.8771
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 206.46234
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 206.09518
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 205.53757
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 205.06674
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 204.5437
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 204.15881
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 203.72504
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 203.28992
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 202.58768
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 201.75397
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 201.39651
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 202.34265
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 203.27158
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 202.79324
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 199.52463
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 201.60495
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 186.26395
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 183.63882
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 183.64395
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 183.65192
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 183.62378
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 183.63992
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 183.6066
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 183.61685
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 183.56564
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 183.48709
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 183.32257
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 183.05576
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 182.70514
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 181.98663
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 181.11765
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 180.26498
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 178.82968
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 177.50955
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 175.97574
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 174.844
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 173.61282
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 172.44452
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 170.76874
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 169.36514
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 170.20853
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 173.2344
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 179.96277
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 187.47305
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 194.12076
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 193.43542
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 118.75375
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 119.75192
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 119.69876
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 119.8696
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 119.68109
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 119.73474
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 119.70288
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 119.69644
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 119.831696
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 119.56378
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 119.44476
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 119.29184
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 119.16705
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 119.04074
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 119.01834
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 119.10156
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 119.463745
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 120.054016
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 121.07922
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 122.09076
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 123.43027
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 125.17166
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 128.55429
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 134.06772
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 143.12311
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 151.46683
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 157.25476
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 159.77545
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 159.06677
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 159.02972
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 101.11749
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 99.15018
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 99.164856
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 99.18182
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 99.10947
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 99.15225
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 99.09689
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 99.12314
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 99.04291
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 98.965
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 98.7738
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 98.492096
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 98.13403
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 97.44205
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 96.68497
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 96.015656
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 95.00467
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 94.14392
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 93.15311
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 92.40091
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 91.183716
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 90.15985
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 87.85892
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 83.93588
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 75.87927
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 67.93854
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 61.297882
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 56.26935
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 51.62378
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 51.91217
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 62.602142
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 62.269104
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 62.282745
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 62.128357
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 62.36032
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 62.190186
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 62.29431
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 62.216766
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 61.94046
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 62.368744
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 62.49002
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 62.85486
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 63.368774
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 64.5181
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 66.13025
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 67.98447
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 71.77536
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 76.06183
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 82.0914
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 87.295074
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 94.17319
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 101.47391
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 114.94861
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 135.4761
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 159.29675
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 177.35397
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 183.85501
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 184.0054
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 181.12302
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 181.07056
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 38.743256
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 36.019012
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 36.008514
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 36.150055
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 35.940308
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 36.109802
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 36.025208
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 36.073883
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 35.71295
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 36.31906
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 36.489716
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 36.946686
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 37.51242
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 38.63913
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 40.039642
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 41.504944
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 44.24759
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 47.134644
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 51.007812
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 54.26822
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 58.247864
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 62.727417
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 70.64801
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 81.92743
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 96.97345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 108.992035
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 118.03082
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 124.52289
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 128.54538
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 126.22531
+          }
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "blue.strong",
+        "fill": null,
+        "width_pt": 0.525,
+        "pattern": "dashed"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 358.4346
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 358.52124
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 358.5188
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 358.53345
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 358.511
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 358.52414
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 358.51538
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 358.51965
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 358.48053
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 358.516
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 358.4909
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 358.46036
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 358.40692
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 358.27054
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 358.07025
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 357.84204
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 357.39447
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 356.91525
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 356.26944
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 355.71533
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 355.04352
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 354.18503
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 352.46457
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 348.9313
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 341.5547
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 329.69318
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 312.17505
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 287.75598
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 251.0058
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 246.08557
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 230.24445
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 231.27637
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 231.2825
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 231.29599
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 231.2752
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 231.3042
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 231.2825
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 231.30704
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 231.34424
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 231.32834
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 231.38803
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 231.445
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 231.5022
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 231.58963
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 231.65341
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 231.6709
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 231.59875
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 231.42233
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 231.08984
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 230.75714
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 230.28265
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 229.76715
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 228.75534
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 227.1647
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 224.84607
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 223.1229
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 222.98117
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 225.4336
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 228.80908
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 229.63
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 221.56418
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 221.98022
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 221.98486
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 221.97766
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 222.00385
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 222.0242
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 222.00696
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 222.0282
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 221.97183
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 222.13242
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 222.24103
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 222.38513
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 222.52191
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 222.71906
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 222.89114
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 223.0263
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 223.21893
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 223.37915
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 223.56189
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 223.70038
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 223.85541
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 224.0361
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 224.35684
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 224.86847
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 225.86478
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 226.62317
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 227.59412
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 229.54193
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 234.90945
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 235.72998
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 215.29382
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 217.03415
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 216.99103
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 217.14282
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 216.94592
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 217.00644
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 216.95581
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 216.95993
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 217.08353
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 216.70761
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 216.46954
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 216.1467
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 215.84753
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 215.43323
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 215.07822
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 214.79898
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 214.40729
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 214.09995
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 213.78635
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 213.57889
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 213.31747
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 213.18393
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 212.98627
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 213.08817
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 214.15323
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 216.03311
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 217.56421
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 220.5672
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 224.3009
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 223.4754
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 200.47302
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 201.04666
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 201.00687
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 201.14001
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 200.97394
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 200.99146
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 200.95764
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 200.94333
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 200.98788
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 200.66528
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 200.37686
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 200.02066
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 199.69922
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 199.2815
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 198.97855
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 198.80527
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 198.71039
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 198.80319
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 199.10355
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 199.44907
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 199.94601
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 200.57574
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 201.81042
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 203.8522
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 206.75143
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 209.74722
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 213.0874
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 213.83911
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 209.63986
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 205.61658
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 151.42676
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 152.00427
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 152.01263
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 152.01288
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 151.99896
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 152.0253
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 151.98792
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 152.01431
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 151.91663
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 151.99051
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 151.97134
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 151.97473
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 151.99872
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 152.09448
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 152.26215
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 152.46701
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 152.89441
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 153.38348
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 154.08432
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 154.70428
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 155.47324
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 156.42181
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 158.18732
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 161.17719
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 167.28671
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 182.25058
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 193.95123
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 199.39175
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 199.33643
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 197.44528
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 93.362885
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.45593,
+            "y": 94.67053
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.71576,
+            "y": 94.655914
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 283.96338,
+            "y": 94.80762
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 287.9762,
+            "y": 94.60394
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 290.6704,
+            "y": 94.76837
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 292.4775,
+            "y": 94.68741
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 293.68677,
+            "y": 94.73956
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 299.503,
+            "y": 94.37976
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 319.96817,
+            "y": 95.02203
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 341.64917,
+            "y": 95.232574
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 363.33188,
+            "y": 95.74365
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 380.678,
+            "y": 96.35477
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 402.36072,
+            "y": 97.53528
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 419.70697,
+            "y": 98.99017
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 432.71667,
+            "y": 100.52142
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 450.063,
+            "y": 103.42285
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 463.07266,
+            "y": 106.52008
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 476.0818,
+            "y": 110.72809
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 484.75272,
+            "y": 114.30966
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 493.41977,
+            "y": 118.73807
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 502.08908,
+            "y": 123.760956
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 515.09717,
+            "y": 132.83652
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 532.44324,
+            "y": 146.75558
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 554.12616,
+            "y": 163.2381
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 575.8091,
+            "y": 168.86774
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 597.492,
+            "y": 172.41089
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 619.1747,
+            "y": 174.63449
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 645.18555,
+            "y": 175.46527
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 670.8334,
+            "y": 175.25583
+          }
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": [
+          0,
+          0,
+          0
+        ],
+        "fill": null,
+        "width_pt": 0.75,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 399.98672
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 117.576416,
+            "y": 399.98672
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 272.883
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 117.576416,
+            "y": 272.883
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 145.77924
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 117.576416,
+            "y": 145.77924
+          }
+        },
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 18.675507
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 117.576416,
+            "y": 18.675507
+          }
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "blue.strong",
+        "fill": null,
+        "width_pt": 1.5,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 108.826416,
+            "y": 551.8333
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 132.15974,
+            "y": 551.8333
+          }
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "kind": "path",
+      "origin": {
+        "x": -46.5,
+        "y": 193.0
+      },
+      "axis_x": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "axis_y": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "style": {
+        "stroke": "red.strong",
+        "fill": null,
+        "width_pt": 1.5,
+        "pattern": "solid"
+      },
+      "sides": "both",
+      "phase": "solid",
+      "phase_flipped": false,
+      "layer": -1,
+      "path": [
+        {
+          "command": "move",
+          "points": {
+            "x": 169.11084,
+            "y": 551.8333
+          }
+        },
+        {
+          "command": "line",
+          "points": {
+            "x": 192.44417,
+            "y": 551.8333
+          }
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": 57,
+      "members": [
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56
+      ],
+      "integral": false
+    }
+  ]
+}
