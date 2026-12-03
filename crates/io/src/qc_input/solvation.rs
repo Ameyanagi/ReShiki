@@ -150,11 +150,17 @@ impl Solvation {
 }
 
 pub(super) fn gaussian_route_has_keyword(route: &str, key: &str) -> bool {
+    gaussian_route_items(route)
+        .filter_map(|(_, item)| item.split(['(', '=', '!']).next())
+        .any(|keyword| keyword.eq_ignore_ascii_case(key))
+}
+
+pub(super) fn gaussian_route_items(route: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut depth = 0usize;
     let mut quoted = false;
     let mut commented = false;
     route
-        .split(|c: char| {
+        .split(move |c: char| {
             if commented {
                 return false;
             }
@@ -171,8 +177,12 @@ pub(super) fn gaussian_route_has_keyword(route: &str, key: &str) -> bool {
             }
             false
         })
-        .filter_map(|item| item.split(['(', '=', '!']).next())
-        .any(|keyword| keyword.eq_ignore_ascii_case(key))
+        .scan(0, |next, item| {
+            let start = *next;
+            // Every route separator above is one ASCII byte.
+            *next += item.len() + 1;
+            Some((start, item))
+        })
 }
 
 fn extra_has_keyword(extra: &str, comment: char, keywords: &[&str]) -> bool {

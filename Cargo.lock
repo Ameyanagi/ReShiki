@@ -4697,6 +4697,7 @@ dependencies = [
  "quick-xml",
  "reshiki-geometry",
  "reshiki-model",
+ "reshiki-optimize",
  "reshiki-process-heap",
  "reshiki-qcdata",
  "reshiki-windows",

@@ -381,14 +381,12 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
             flag: "--refinement-method",
             value: Some("M"),
             help: "Method for the single-point step in --job two-level.",
-            sets: Some("export_input.refinement_method"),
             ..QC_OPTION
         },
         OptionSpec {
             flag: "--refinement-basis",
             value: Some("B"),
             help: "Basis for the single-point step in --job two-level.",
-            sets: Some("export_input.refinement_basis"),
             ..QC_OPTION
         },
         OptionSpec {

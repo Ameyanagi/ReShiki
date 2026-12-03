@@ -377,6 +377,22 @@ def test_orca_hessian_companion(tmp_path: Path, fixtures: Path) -> None:
         qc.write_input(tmp_path / "wrong.inp", other, program="orca", job="ts", hessian=result)
 
 
+def test_orca_irc_uses_a_supplied_hessian(tmp_path: Path, fixtures: Path) -> None:
+    file = qc.read(fixtures / "qc/cclib/g09_dvb_ir.fchk")
+    assert file.default_job is not None and file.default_job.result is not None
+    result = file.default_job.result
+    path = tmp_path / "path.inp"
+    with pytest.warns(UserWarning, match="supplied IRC Hessian uses the selected level"):
+        written = qc.write_input(path, result.geometry, program="orca", job="irc", hessian=result)
+    assert written == [path, tmp_path / "path_irc.hess"]
+    assert "InitHess read" in path.read_text()
+    assert 'Hess_Filename "path_irc.hess"' in path.read_text()
+    companion = written[1].read_text()
+    assert "$hessian\n60\n" in companion
+    assert "$vibrational_frequencies\n60\n" in companion
+    assert "$normal_modes\n60 60\n" in companion
+
+
 def test_reader_warnings_are_retained(fixtures: Path) -> None:
     with pytest.warns(UserWarning, match="Orbital shapes left out") as captured:
         file = qc.read(fixtures / "qc/cclib/g09_C_bigbasis.fchk")

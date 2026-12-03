@@ -5,6 +5,7 @@ use super::metal_basis::{
     Ecp, MetalBasis, common_basis_coverage, is_def2_basis, is_metal_basis_element, lanl2dz_covers,
     past_krypton, symbols, unique_elements,
 };
+use super::solvation::{gaussian_route_has_keyword, gaussian_route_items};
 use super::{
     Dispersion, Error, Frame, Job, Method, Program, Settings, metal_elements, single_line,
     write_atoms,
@@ -87,9 +88,9 @@ fn write_route(
         Some(Dispersion::D3) => " EmpiricalDispersion=GD3",
         None => "",
     });
-    let extra = single_line(settings.extra.trim());
-    let has_opt = super::solvation::gaussian_route_has_keyword(&extra, "Opt");
-    let has_freq = super::solvation::gaussian_route_has_keyword(&extra, "Freq");
+    let mut extra = single_line(settings.extra.trim());
+    let has_opt = gaussian_route_has_keyword(&extra, "Opt");
+    let has_freq = gaussian_route_has_keyword(&extra, "Freq");
     match settings.job {
         Job::SinglePoint => text.push_str(" SP"),
         Job::ExcitedStates => {
@@ -99,9 +100,9 @@ fn write_route(
             let _ = write!(text, " {keyword}=({spin}NStates={})", options.n_states);
         }
         Job::Optimize | Job::OptFreq | Job::TwoLevel if !has_opt => text.push_str(" Opt=Tight"),
-        Job::TransitionState if !has_opt => text.push_str(" Opt=(TS,CalcFC,Tight)"),
-        Job::Qst2 if !has_opt => text.push_str(" Opt=(QST2,Tight)"),
-        Job::Qst3 if !has_opt => text.push_str(" Opt=(QST3,Tight)"),
+        Job::TransitionState => extra = write_transition_opt(text, &extra, &["TS", "CalcFC"])?,
+        Job::Qst2 => extra = write_transition_opt(text, &extra, &["QST2"])?,
+        Job::Qst3 => extra = write_transition_opt(text, &extra, &["QST3"])?,
         Job::Irc => {
             let _ = write!(text, " IRC=(CalcFC,MaxPoints={})", settings.irc_points);
         }
@@ -124,7 +125,7 @@ fn write_route(
     {
         text.push_str(" Freq");
     }
-    if !method.builtin_basis && !super::solvation::gaussian_route_has_keyword(&extra, "SCF") {
+    if !method.builtin_basis && !gaussian_route_has_keyword(&extra, "SCF") {
         text.push_str(" SCF=Tight");
     }
     if let Some(solvent) = settings.solvation.solvent() {
@@ -140,6 +141,83 @@ fn write_route(
     text.push_str("\n\n");
 
     Ok(mixed_basis.map_or_else(String::new, |(_, sections)| sections))
+}
+
+fn opt_convergence(option: &str) -> bool {
+    ["Loose", "Tight", "VeryTight", "VTight"]
+        .iter()
+        .any(|threshold| option.eq_ignore_ascii_case(threshold))
+}
+
+/// Add user options to the single Opt keyword that selects the saddle search.
+fn write_transition_opt(
+    text: &mut String,
+    extra: &str,
+    required: &[&str],
+) -> Result<String, Error> {
+    let mut options = required.to_vec();
+    let mut remaining = Vec::new();
+    let mut consumed = 0;
+    let trim_separators = |c: char| c.is_ascii_whitespace() || matches!(c, ',' | '/');
+    for (start, item) in gaussian_route_items(extra) {
+        let key = item.split(['(', '=', '!']).next().unwrap_or_default();
+        if start < consumed || !key.eq_ignore_ascii_case("Opt") {
+            continue;
+        }
+        remaining.push(extra[consumed..start].trim_matches(trim_separators));
+        consumed = start + key.len();
+        let tail = extra[consumed..].trim_start();
+        let value = if let Some(rest) = tail.strip_prefix('=') {
+            rest.trim_start()
+        } else if tail.starts_with('(') {
+            tail
+        } else {
+            continue;
+        };
+        let (_, item) = gaussian_route_items(value).next().unwrap_or_default();
+        let argument = item.split_once('!').map_or(item, |(code, _)| code);
+        consumed = extra.len() - value.len() + argument.len();
+        let argument = argument
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .unwrap_or(argument);
+        for option in argument.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if options
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(option))
+            {
+                continue;
+            }
+            let name = option
+                .split('=')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_uppercase();
+            let changes_goal = matches!(name.as_str(), "TS" | "QST2" | "QST3" | "MIN" | "SADDLE");
+            let replaces_calcfc = required.contains(&"CalcFC")
+                && matches!(name.as_str(), "READFC" | "RCFC" | "FCCARDS" | "CALCALL");
+            if changes_goal || replaces_calcfc {
+                return Err(Error::Invalid(format!(
+                    "Opt={option} conflicts with the selected transition-state task."
+                )));
+            }
+            if opt_convergence(option) {
+                options.retain(|known| !opt_convergence(known));
+            }
+            options.push(option);
+        }
+    }
+    remaining.push(extra[consumed..].trim_matches(trim_separators));
+    if !options.iter().any(|option| opt_convergence(option)) {
+        options.insert(required.len(), "Tight");
+    }
+    let _ = write!(text, " Opt=({})", options.join(","));
+    Ok(remaining
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 // Gaussian 16 Gen/GenECP and Pseudo: https://gaussian.com/gen/ and

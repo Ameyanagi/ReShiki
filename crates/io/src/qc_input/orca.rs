@@ -1,6 +1,7 @@
 //! ORCA 6 input: the keyword line, %pal, %maxcore, job blocks and the xyz block.
 use std::fmt::Write;
 
+use super::hess;
 use super::metal_basis::{
     Ecp, MetalBasis, common_basis_coverage, element_symbol, is_all_electron_basis, is_def2_basis,
     is_recontracted_def2, lanl2dz_covers, past_krypton, symbols,
@@ -173,6 +174,62 @@ fn extra_directives(input: &str) -> impl Iterator<Item = usize> {
     extra_tokens(input).filter_map(|(start, word)| word.starts_with('%').then_some(start))
 }
 
+fn directive_name<'a>(
+    tokens: &mut impl Iterator<Item = (usize, &'a str)>,
+) -> Option<(usize, &'a str)> {
+    let (start, token) = tokens.next()?;
+    match token.strip_prefix('%')? {
+        "" => tokens.next(),
+        name => Some((start + 1, name)),
+    }
+}
+
+// ORCA 6.1 manual, Table 2.2. A value can also be on the following line.
+fn global_line_end(directive: &str, section: &str, name_end: usize) -> Option<usize> {
+    const GLOBALS: [&str; 7] = [
+        "base",
+        "cclib",
+        "id",
+        "ljcoefficients",
+        "maxcore",
+        "moinp",
+        "pointcharges",
+    ];
+    if !GLOBALS
+        .iter()
+        .any(|global| directive.eq_ignore_ascii_case(global))
+    {
+        return None;
+    }
+    let value_end = extra_tokens(&section[name_end..])
+        .find(|(_, word)| *word != "=")
+        .map_or(section.len(), |(start, value)| {
+            name_end + start + value.len()
+        });
+    Some(
+        section[value_end..]
+            .find(['\r', '\n'])
+            .map_or(section.len(), |offset| value_end + offset),
+    )
+}
+
+fn compact_pal(line: &str) -> Option<&str> {
+    if line.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut tokens = extra_tokens(line);
+    if !directive_name(&mut tokens)?.1.eq_ignore_ascii_case("pal")
+        || !tokens.next()?.1.eq_ignore_ascii_case("nprocs")
+    {
+        return None;
+    }
+    let (start, count) = tokens.next()?;
+    if count.parse::<u32>().is_err() || tokens.next().is_some() {
+        return None;
+    }
+    line.get(..start + count.len())
+}
+
 // The last unquoted `end` before the next directive closes the block. Earlier
 // `end` tokens may close nested options such as %basis NewGTO or %geom Constraints.
 fn extra_sections(input: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
@@ -180,22 +237,30 @@ fn extra_sections(input: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
     let prefix_end = directives.peek().copied().unwrap_or(input.len());
     std::iter::once((None, &input[..prefix_end])).chain(std::iter::from_fn(move || {
         let start = directives.next()?;
-        if extra_tokens(&input[start..])
-            .next()
-            .is_some_and(|(_, word)| word.eq_ignore_ascii_case("%compound"))
-        {
+        let (name_start, directive) = directive_name(&mut extra_tokens(&input[start..]))?;
+        if directive.eq_ignore_ascii_case("compound") {
             directives.by_ref().for_each(drop);
             return Some((Some(input[start..].trim_end()), ""));
         }
         let end = directives.peek().copied().unwrap_or(input.len());
         let section = &input[start..end];
-        let block_end = extra_tokens(section)
-            .filter_map(|(index, word)| {
-                word.eq_ignore_ascii_case("end")
-                    .then_some(index + word.len())
-            })
-            .last()
-            .unwrap_or(section.len());
+        let block_end = global_line_end(directive, section, name_start + directive.len())
+            .unwrap_or_else(|| {
+                extra_tokens(section)
+                    .filter_map(|(index, word)| {
+                        word.eq_ignore_ascii_case("end")
+                            .then_some(index + word.len())
+                    })
+                    .last()
+                    .unwrap_or_else(|| {
+                        let line_end = section.find(['\r', '\n']).unwrap_or(section.len());
+                        if compact_pal(&section[..line_end]).is_some() {
+                            line_end
+                        } else {
+                            section.len()
+                        }
+                    })
+            });
         Some((Some(section[..block_end].trim_end()), &section[block_end..]))
     }))
 }
@@ -362,7 +427,12 @@ fn write_resources(text: &mut String, settings: &Settings) {
 
 fn write_extra_blocks(text: &mut String, extra: &str) {
     for block in extra_sections(extra).filter_map(|(block, _)| block) {
-        let _ = writeln!(text, "{block}");
+        if let Some(pal) = compact_pal(block) {
+            // Unlike global settings, a PAL block requires `end`.
+            let _ = writeln!(text, "{pal} end");
+        } else {
+            let _ = writeln!(text, "{block}");
+        }
     }
 }
 
@@ -481,7 +551,11 @@ pub(super) fn write(
             let name = format!("{companion_stem}_{suffix}.hess");
             files.push(File {
                 name: name.clone(),
-                text: write_orca_hess(frame, hessian)?,
+                text: if settings.job == Job::Irc {
+                    hess::write_for_irc(frame, hessian)?
+                } else {
+                    write_orca_hess(frame, hessian)?
+                },
             });
             Some(name)
         } else {

@@ -668,3 +668,97 @@ fn warns_about_recognized_foreign_extra_syntax() {
     assert!(extra_syntax_warning(Program::Gamess, "$PCM SMD=.TRUE. $END").is_none());
     assert!(extra_syntax_warning(Program::Orca, "%moinp \"$state.gbw\" # Opt=Tight").is_none());
 }
+
+#[test]
+fn orca_moves_keywords_after_global_directives_and_compact_pal() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    for (directive, emitted) in [
+        ("%base \"water run\"", "%base \"water run\""),
+        ("%cclib \"coefficients.dat\"", "%cclib \"coefficients.dat\""),
+        ("%id \"end\"", "%id \"end\""),
+        ("%ljcoefficients \"lj.dat\"", "%ljcoefficients \"lj.dat\""),
+        ("%maxcore 1000", "%maxcore 1000"),
+        ("%maxcore\n 1000", "%maxcore\n 1000"),
+        ("%moinp \"old molecule.gbw\"", "%moinp \"old molecule.gbw\""),
+        (
+            "%pointcharges \"charges.pc\"",
+            "%pointcharges \"charges.pc\"",
+        ),
+        (
+            "% pointcharges \"charges.pc\"",
+            "% pointcharges \"charges.pc\"",
+        ),
+        ("%PAL NPROCS 1 # resource", "%PAL NPROCS 1 end"),
+        ("%pal nprocs 1\nend", "%pal nprocs 1\nend"),
+    ] {
+        settings.extra = format!("{directive}\r\nTightSCF DefGrid3");
+        let text = write(&settings, &geometry(&frame), "water", "tests")
+            .unwrap()
+            .main
+            .text;
+        assert!(text.contains(" SP TightSCF DefGrid3\n"), "{text}");
+        assert!(text.contains(&format!("{emitted}\n\n* xyz")), "{text}");
+    }
+}
+
+#[test]
+fn gaussian_transition_tasks_merge_extra_opt_options() {
+    let frame = water();
+    let path = Geometry {
+        reactant: Some(&frame),
+        product: Some(&frame),
+        ..geometry(&frame)
+    };
+    for (job, extra, expected) in [
+        (
+            Job::TransitionState,
+            "Opt=VeryTight IOp(1/2=3)",
+            "Opt=(TS,CalcFC,VeryTight)",
+        ),
+        (
+            Job::TransitionState,
+            "Opt=(CalcFC,MaxCycles=12)",
+            "Opt=(TS,CalcFC,Tight,MaxCycles=12)",
+        ),
+        (
+            Job::Qst2,
+            "InT=UltraFine/opt(VeryTight, MaxStep=8)",
+            "Opt=(QST2,VeryTight,MaxStep=8)",
+        ),
+        (
+            Job::Qst3,
+            "opt = (VTight, MaxStep=8) SCF=XQC",
+            "Opt=(QST3,VTight,MaxStep=8)",
+        ),
+    ] {
+        let mut config = settings(Program::Gaussian, job);
+        config.extra = extra.into();
+        let output = write(&config, &path, "water", GENERATOR).unwrap();
+        let route = output
+            .main
+            .text
+            .lines()
+            .find(|line| line.starts_with("#p "))
+            .unwrap();
+        assert!(route.contains(expected), "{route}");
+        assert_eq!(
+            route.to_ascii_lowercase().matches(" opt=").count(),
+            1,
+            "{route}"
+        );
+        for keyword in ["IOp(1/2=3)", "InT=UltraFine", "SCF=XQC"] {
+            if extra.contains(keyword) {
+                assert!(route.contains(keyword), "{route}");
+            }
+        }
+    }
+    let mut config = settings(Program::Gaussian, Job::Qst2);
+    config.extra = "Opt=TS".into();
+    let error = write(&config, &path, "water", GENERATOR).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("conflicts with the selected transition-state task")
+    );
+}

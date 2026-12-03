@@ -478,9 +478,13 @@ impl Geometry<'_> {
 
     fn supplied_orca_irc_hessian(&self) -> Option<&[f64]> {
         let result = self.result?;
-        // An explicit CLI --hessian is a user assertion about the level of theory.
+        // The CLI and Python bindings only wrap a Hessian this way when the
+        // caller explicitly supplies it. A saved TS result stays automatic.
         match &result.provenance.source {
-            crate::qcdata::Source::Imported { format, .. } if format == "orca-hess" => {
+            crate::qcdata::Source::Imported { format, .. }
+                if result.task == Task::Hessian
+                    && matches!(format.as_str(), "orca-hess" | "Python") =>
+            {
                 self.hessian()
             }
             _ => None,
