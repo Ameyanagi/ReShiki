@@ -1936,15 +1936,21 @@ async fn manual_c60_rim_evidence() {
         "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
     ))
     .unwrap();
-    for (name, tilt) in [("saved", None), ("rotated", Some((29., -17.)))] {
+    let mut rotated = doc.clone();
+    let ids = rotated.all_ids();
+    reshiki::projection::tilt(&mut rotated, &ids, 29., true);
+    reshiki::projection::tilt(&mut rotated, &ids, -17., false);
+    let mut views = vec![("saved", doc), ("rotated", rotated)];
+    if let Some(input) = std::env::var_os("RESHIKI_C60_EVIDENCE_WINDOWS_VIEWS") {
+        let input = std::path::PathBuf::from(input);
+        for name in ["windows-saved", "windows-turn-1", "windows-turn-2"] {
+            let bytes = std::fs::read(input.join(format!("{name}.rsk"))).unwrap();
+            views.push((name, Document::from_json(&bytes).unwrap()));
+        }
+    }
+    for (name, view) in views {
         let output = output.join(name);
         std::fs::create_dir_all(&output).unwrap();
-        let mut view = doc.clone();
-        if let Some((horizontal, vertical)) = tilt {
-            let ids = view.all_ids();
-            reshiki::projection::tilt(&mut view, &ids, horizontal, true);
-            reshiki::projection::tilt(&mut view, &ids, vertical, false);
-        }
         let mut canvas = tests::chain_canvas(&view, ChainMode::Straight);
         let (lo, hi) = view.bounds();
         let size = iced::Size::new(1166, 1251);

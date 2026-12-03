@@ -12,6 +12,8 @@ pub(crate) mod attachment_ink;
 mod bond_pass;
 mod bond_rails;
 mod cage_bonds;
+#[cfg(test)]
+pub(crate) use cage_bonds::tests::assert_seen_cage_double_rails;
 mod cage_crossings;
 mod charge_placement;
 pub(crate) mod depth_field;

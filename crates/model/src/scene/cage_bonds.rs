@@ -16,6 +16,7 @@ const HIDDEN_WIDTH: f32 = 0.65;
 const HIDDEN_INK: Color = Color::Custom([154; 3]);
 const INNER_OFFSET: f32 = 0.15;
 const INNER_TRIM: f32 = 0.17;
+const MIN_INSET_SPACING: f32 = 1.25;
 const MIN_END_FRAGMENT: f32 = 0.15;
 const MIN_MIDDLE_FRAGMENT: f32 = 0.25;
 
@@ -23,12 +24,15 @@ type Edge = (u64, u64);
 
 struct CageEdge {
     cage: usize,
-    face: Option<Rc<CageFace>>,
+    faces: [Option<Rc<CageFace>>; 2],
 }
 
-/// Every classified edge and its nearest visible face, if any.
+/// Each classified edge and the adjacent faces that can carry its inset.
 #[derive(Default)]
-pub(super) struct CageBonds(BTreeMap<Edge, CageEdge>);
+pub(super) struct CageBonds {
+    edges: BTreeMap<Edge, CageEdge>,
+    outlines: Vec<(Point, Vec<Point>)>,
+}
 
 fn edge(a: u64, b: u64) -> Edge {
     (a.min(b), a.max(b))
@@ -36,7 +40,7 @@ fn edge(a: u64, b: u64) -> Edge {
 
 impl CageBonds {
     pub(super) fn new(doc: &Document, opacity: &Paint) -> Self {
-        let cages = crate::rear_opacity::cage_face_centroids(doc);
+        let cages = crate::rear_opacity::projected_cages(doc);
         if cages.is_empty() {
             return Self::default();
         }
@@ -55,49 +59,43 @@ impl CageBonds {
             .map(|b| edge(b.a, b.b))
             .collect();
         let mut result = Self::default();
-        for (cage_index, cage) in cages.into_iter().enumerate() {
-            let mut facing = BTreeMap::new();
-            for face in cage {
+        for cage in cages {
+            let mut facing = BTreeMap::<_, [Option<Rc<CageFace>>; 2]>::new();
+            for face in cage.faces {
                 let face = Rc::new(face);
                 for (a, b) in closed_edges(&face.atoms) {
-                    let nearest = facing.entry(edge(a, b)).or_insert(None::<Rc<CageFace>>);
-                    if face.sees_bond(a, b)
-                        && nearest
-                            .as_ref()
-                            .is_none_or(|previous| face.depth > previous.depth)
-                    {
-                        *nearest = Some(Rc::clone(&face));
+                    let sides = facing.entry(edge(a, b)).or_default();
+                    if let Some(side) = sides.iter_mut().find(|side| side.is_none()) {
+                        *side = Some(Rc::clone(&face));
                     }
                 }
             }
             if facing.keys().all(|edge| plain.contains(edge)) {
-                result.0.extend(facing.into_iter().map(|(edge, face)| {
-                    (
-                        edge,
-                        CageEdge {
-                            cage: cage_index,
-                            face,
-                        },
-                    )
-                }));
+                let index = result.outlines.len();
+                result.outlines.push((cage.center, cage.outline));
+                result.edges.extend(
+                    facing
+                        .into_iter()
+                        .map(|(edge, faces)| (edge, CageEdge { cage: index, faces })),
+                );
             }
         }
         result
     }
 
     pub(super) fn contains(&self, bond: &Bond) -> bool {
-        self.0.contains_key(&edge(bond.a, bond.b))
+        self.edges.contains_key(&edge(bond.a, bond.b))
     }
 
     pub(super) fn same_cage(&self, a: &Bond, b: &Bond) -> bool {
-        self.0
+        self.edges
             .get(&edge(a.a, a.b))
-            .zip(self.0.get(&edge(b.a, b.b)))
+            .zip(self.edges.get(&edge(b.a, b.b)))
             .is_some_and(|(a, b)| a.cage == b.cage)
     }
 
     pub(super) fn ink(&self, faces: &FaceIndex<'_>, opacity: &Paint) -> CageInk {
-        if self.0.is_empty() {
+        if self.edges.is_empty() {
             return CageInk::default();
         }
 
@@ -108,7 +106,7 @@ impl CageBonds {
         let mut seen = Vec::new();
         let mut hidden = Vec::new();
         for (index, bond) in doc.bonds.iter().enumerate() {
-            let Some(cage_edge) = self.0.get(&edge(bond.a, bond.b)) else {
+            let Some(cage_edge) = self.edges.get(&edge(bond.a, bond.b)) else {
                 continue;
             };
             let Some((a, b)) = bond_segment_with_faces(faces, bond, Some(opacity)) else {
@@ -122,14 +120,43 @@ impl CageBonds {
                 b,
                 bond: index,
                 cage: cage_edge.cage,
-                atoms: Some([bond.a, bond.b]),
             };
-            if let Some(face) = &cage_edge.face {
+            let incident = cage_edge.faces.iter().flatten();
+            let visible = incident
+                .clone()
+                .filter(|face| face.sees_bond(bond.a, bond.b));
+            if visible.clone().next().is_some() {
                 seen.push(line);
-                if bond.order == 2
-                    && let Some(inner) = line.inner(face, style.bond_length_world, width, clearance)
-                {
-                    seen.push(inner);
+                if bond.order == 2 {
+                    let fit = |face: &CageFace| {
+                        line.inner(
+                            face.center,
+                            &face.points,
+                            style.bond_length_world,
+                            width,
+                            clearance,
+                        )
+                    };
+                    let best = |candidate: (Line, f32), other: (Line, f32)| {
+                        candidate.1.total_cmp(&other.1)
+                    };
+                    let inset = visible
+                        .filter_map(|face| fit(face))
+                        .max_by(|a, b| best(*a, *b))
+                        .or_else(|| {
+                            incident
+                                .filter_map(|face| fit(face))
+                                .max_by(|a, b| best(*a, *b))
+                        })
+                        .or_else(|| {
+                            // When the incident faces project too thin, keep the
+                            // double stroke inside the cage's projected outline.
+                            let (center, outline) = self.outlines.get(cage_edge.cage)?;
+                            line.inner(*center, outline, style.bond_length_world, width, clearance)
+                        });
+                    if let Some((inner, _)) = inset {
+                        seen.push(inner);
+                    }
                 }
             } else if let Some((first, last)) =
                 faces.graph().atom(bond.a).zip(faces.graph().atom(bond.b))
@@ -205,21 +232,68 @@ struct Line {
     b: Point,
     bond: usize,
     cage: usize,
-    atoms: Option<[u64; 2]>,
 }
 
 impl Line {
-    fn inner(self, face: &CageFace, bond_length: f32, width: f32, clearance: f32) -> Option<Self> {
-        let minimum = width + clearance;
-        let preferred = (INNER_OFFSET * bond_length).max(minimum);
-        let fit = |offset| {
-            let rail = self.offset_inner(face.center, offset)?;
-            let (a, b) = projected_bonds::clip(rail.a, rail.b, &face.points, width * 0.5)?;
-            (a.distance(b) >= width).then_some(Self { a, b, ..rail })
+    fn inner(
+        self,
+        center: Point,
+        face: &[Point],
+        bond_length: f32,
+        width: f32,
+        clearance: f32,
+    ) -> Option<(Self, f32)> {
+        let length = self.a.distance(self.b);
+        if length <= 0.001 {
+            return None;
+        }
+        let (x, y) = (
+            (self.b.x - self.a.x) / length,
+            (self.b.y - self.a.y) / length,
+        );
+        let transverse = |p: Point| (p.y - self.a.y) * x - (p.x - self.a.x) * y;
+        let side = transverse(center).signum();
+        let room = face
+            .iter()
+            .map(|p| side * transverse(*p))
+            .fold(0., f32::max);
+        let margin = width * 0.5;
+        let comfortable = width + clearance;
+        let preferred = (INNER_OFFSET * bond_length).max(comfortable);
+        let fit = |spacing| {
+            let rail = self.offset_inner(center, spacing)?;
+            if let Some((a, b)) = projected_bonds::clip(rail.a, rail.b, face, margin)
+                && a.distance(b) >= width
+            {
+                return Some(Self { a, b, ..rail });
+            }
+
+            // A foreshortened face can shear the usable inset along the bond.
+            // Slide the trimmed stroke as little as possible to fit that face.
+            let mid = rail.a.lerp(rail.b, 0.5);
+            let (a, b) = projected_bonds::clip(
+                mid.offset(-x * bond_length, -y * bond_length),
+                mid.offset(x * bond_length, y * bond_length),
+                face,
+                margin,
+            )?;
+            let available = a.distance(b);
+            if available < width {
+                return None;
+            }
+            let half = rail.a.distance(rail.b).max(width).min(available) * 0.5;
+            let at = ((mid.x - a.x) * x + (mid.y - a.y) * y).clamp(half, available - half);
+            Some(Self {
+                a: a.offset(x * (at - half), y * (at - half)),
+                b: a.offset(x * (at + half), y * (at + half)),
+                ..rail
+            })
         };
-        // A narrow face can still fit a parallel inner stroke if there is
-        // room for both strokes and the specified clearance between them.
-        fit(preferred).or_else(|| (preferred > minimum).then(|| fit(minimum)).flatten())
+        [preferred, comfortable, MIN_INSET_SPACING * width]
+            .into_iter()
+            .filter(|spacing| spacing + margin <= room)
+            .find_map(fit)
+            .map(|rail| (rail, room))
     }
 
     fn offset_inner(self, center: Point, spacing: f32) -> Option<Self> {
@@ -243,7 +317,6 @@ impl Line {
                 .b
                 .lerp(self.a, INNER_TRIM)
                 .offset(x * offset, y * offset),
-            atoms: None,
             ..self
         })
     }
@@ -258,18 +331,13 @@ impl Line {
     ) {
         cuts.clear();
         for line in seen {
-            if self.cage != line.cage
-                || self
-                    .atoms
-                    .zip(line.atoms)
-                    .is_some_and(|(a, b)| a.iter().any(|id| b.contains(id)))
-            {
+            if self.cage != line.cage {
                 continue;
             }
             if let Some((from, to)) =
-                crate::crossings::line_clearance((self.a, self.b), (line.a, line.b), radius)
+                crate::crossings::capsule_clearance((self.a, self.b), (line.a, line.b), radius)
             {
-                cuts.push((from.max(0.), to.min(1.)));
+                cuts.push((from, to));
             }
         }
         cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -311,8 +379,148 @@ fn stroke(lines: impl Iterator<Item = Line>, stroke: Color, width: f32) -> Optio
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(crate) fn assert_seen_cage_double_rails(doc: &Document, seen: &BTreeSet<Edge>, pose: u64) {
+        let mut view = doc.clone();
+        let ids = view.all_ids();
+        crate::depth_appearance::set_rear_opacity(&mut view, &ids, 1.).unwrap();
+        let opacity = Paint::new(&view);
+        let ink = CageBonds::new(&view, &opacity).ink(&FaceIndex::new(&view), &opacity);
+        for (index, bond) in view.bonds.iter().enumerate() {
+            if bond.order == 2 && seen.contains(&edge(bond.a, bond.b)) {
+                assert_eq!(
+                    CageInk::lines_for(&ink.seen, index).count(),
+                    2,
+                    "pose {pose}, double bond {}–{}",
+                    bond.a,
+                    bond.b,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_c60_views_keep_their_double_rails_and_clear_front_ink() {
+        use crate::graphics::segment_distance;
+
+        let source = Document::from_json(include_bytes!(
+            "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+        ))
+        .unwrap();
+        // Relative rotations from the three drawings embedded in the Windows
+        // exports. Translation has no effect on the renderer geometry.
+        for (pose, (x, y, z, doubles)) in [
+            (0., 0., 0_f32, 19),
+            (19., 38.667, 0., 18),
+            (-7.549, 5.975, -18.497, 19),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut view = source.clone();
+            let ids = view.all_ids();
+            crate::projection::tilt(&mut view, &ids, x, true);
+            crate::projection::tilt(&mut view, &ids, y, false);
+            let (sin, cos) = z.to_radians().sin_cos();
+            for atom in &mut view.atoms {
+                let (x, y) = (atom.position.x, atom.position.y);
+                atom.position = Point::new(x * cos - y * sin, x * sin + y * cos);
+            }
+            let seen: BTreeSet<_> = crate::rear_opacity::projected_cages(&view)[0]
+                .faces
+                .iter()
+                .flat_map(|face| {
+                    closed_edges(&face.atoms)
+                        .filter(|(a, b)| face.sees_bond(*a, *b))
+                        .map(|(a, b)| edge(a, b))
+                })
+                .collect();
+            assert_eq!(
+                view.bonds
+                    .iter()
+                    .filter(|b| b.order == 2 && seen.contains(&edge(b.a, b.b)))
+                    .count(),
+                doubles
+            );
+            assert_seen_cage_double_rails(&view, &seen, pose as u64);
+
+            let clearance = view
+                .drawing_style
+                .world(view.drawing_style.crossing_clearance_pt);
+            for render in [crate::scene::primitives, crate::scene::vector_primitives] {
+                let mut front = Vec::new();
+                let mut rear = Vec::new();
+                for part in render(&view) {
+                    let Primitive::Path {
+                        commands,
+                        style,
+                        filled: false,
+                    } = part
+                    else {
+                        continue;
+                    };
+                    let target = match style.stroke {
+                        HIDDEN_INK => &mut rear,
+                        Color::Ink => &mut front,
+                        _ => continue,
+                    };
+                    target.extend(commands.as_chunks::<2>().0.iter().filter_map(|commands| {
+                        let [PathCommand::Move(a), PathCommand::Line(b)] = commands else {
+                            return None;
+                        };
+                        Some((*a, *b, style.width()))
+                    }));
+                }
+                assert!(!front.is_empty() && !rear.is_empty());
+                let side = |a: Point, b: Point, p: Point| {
+                    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+                };
+                for &(a, b, rear_width) in &rear {
+                    for &(c, d, front_width) in &front {
+                        let cross = side(a, b, c) * side(a, b, d) < 0.
+                            && side(c, d, a) * side(c, d, b) < 0.;
+                        let distance = [
+                            segment_distance(a, c, d),
+                            segment_distance(b, c, d),
+                            segment_distance(c, a, b),
+                            segment_distance(d, a, b),
+                        ]
+                        .into_iter()
+                        .fold(f32::INFINITY, f32::min);
+                        let required = clearance + (rear_width + front_width) * 0.5;
+                        assert!(
+                            !cross && distance + 0.002 >= required,
+                            "pose {pose}: rear {a:?}–{b:?} is {distance} from front {c:?}–{d:?}, need {required}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rear_stroke_that_misses_the_inner_rail_still_clears_its_cap() {
+        let rear = Line {
+            a: Point::new(-20., 1.),
+            b: Point::new(20., 1.),
+            bond: 0,
+            cage: 0,
+        };
+        let front = Line {
+            a: Point::new(0., 0.),
+            b: Point::new(0., -20.),
+            bond: 1,
+            ..rear
+        };
+        let mut parts = Vec::new();
+        rear.visible_parts(&[front], 3., 40., &mut Vec::new(), &mut parts);
+        assert_eq!(parts.len(), 2);
+        let x = 8_f32.sqrt();
+        assert!((parts[0].b.x + x).abs() < 0.001);
+        assert!((parts[1].a.x - x).abs() < 0.001);
+    }
 
     #[test]
     fn a_seen_inner_line_masks_a_rear_crossing_and_removes_a_short_end() {
@@ -321,7 +529,6 @@ mod tests {
             b: Point::new(bx, by),
             bond: 0,
             cage: 0,
-            atoms: None,
         };
         let crossing = from(12., -250., 12., 250.);
         let inner = crossing
@@ -361,17 +568,21 @@ mod tests {
             b,
             bond: 0,
             cage: 0,
-            atoms: Some([1, 2]),
         };
         let width = 1.75;
         let clearance = 3.2;
-        assert!(bond.inner(&face, 42., width, clearance).is_none());
+        assert!(
+            bond.inner(face.center, &face.points, 42., width, clearance)
+                .is_none()
+        );
 
         let wider = CageFace {
             points: vec![a, b, Point::new(42., 6.), Point::new(0., 6.)],
             ..face
         };
-        let inner = bond.inner(&wider, 42., width, clearance).unwrap();
+        let (inner, _) = bond
+            .inner(wider.center, &wider.points, 42., width, clearance)
+            .unwrap();
         assert!((inner.a.y - (width + clearance)).abs() < 0.001);
         assert_eq!(inner.a.y, inner.b.y);
     }
@@ -383,7 +594,6 @@ mod tests {
             b: Point::new(33., 0.),
             bond: 0,
             cage: 0,
-            atoms: None,
         };
         let seen = [11., 30.].map(|x| Line {
             a: Point::new(x, -2.),

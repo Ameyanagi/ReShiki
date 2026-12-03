@@ -1485,9 +1485,8 @@ fn closed_c60_draws_seen_bonds_and_their_inner_lines_after_hidden_ink() {
         let (hidden, rear) = stroke(crate::palette::Color::Custom([154; 3]), 0.65 * width);
         let (seen, front) = stroke(crate::palette::Color::Ink, width);
         assert!(hidden < seen && !rear.is_empty());
-        // The saved view exposes 55 bonds. Of its 19 visible double bonds,
-        // 17 have enough room for their inner stroke.
-        assert_eq!(front.len(), 2 * (55 + 17));
+        // The saved view exposes 55 bonds, including 19 double bonds.
+        assert_eq!(front.len(), 2 * (55 + 19));
 
         // Each saved silhouette edge is a complete seen stroke.
         let rim = [

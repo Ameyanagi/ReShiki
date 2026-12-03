@@ -15,7 +15,7 @@ mod ink;
 mod visibility;
 pub(crate) use clip::capsule;
 use clip::{flatten, mask_clip, split_curve, split_fill, split_intervals};
-pub(crate) use visibility::{CageFace, cage_face_centroids};
+pub(crate) use visibility::{CageFace, projected_cages};
 
 pub const EXPORT_NOTICE: &str = "This chemical format does not retain rear opacity. Chemical structure and XYZ are unchanged; use native ReShiki for editable appearance or SVG/PDF/PNG for the figure.";
 

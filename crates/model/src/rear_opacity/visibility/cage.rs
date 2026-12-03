@@ -149,8 +149,14 @@ impl CageFace {
     }
 }
 
+pub(crate) struct ProjectedCage {
+    pub(crate) faces: Vec<CageFace>,
+    pub(crate) outline: Vec<Point>,
+    pub(crate) center: Point,
+}
+
 /// The same closed cage faces used by rear opacity, before triangulation.
-pub(crate) fn cage_face_centroids(doc: &Document) -> Vec<Vec<CageFace>> {
+pub(crate) fn projected_cages(doc: &Document) -> Vec<ProjectedCage> {
     let mut cages = Vec::new();
     if doc.atoms.first().is_none_or(|first| {
         doc.atoms
@@ -203,8 +209,17 @@ pub(crate) fn cage_face_centroids(doc: &Document) -> Vec<Vec<CageFace>> {
         else {
             return;
         };
-        retain_projected_rim(doc, ids, &mut faces);
-        cages.push(faces);
+        let mut projected: Vec<_> = ids
+            .iter()
+            .filter_map(|id| doc.atom(*id).map(|atom| (atom.position, *id)))
+            .collect();
+        let hull = convex_hull(&mut projected);
+        retain_projected_rim(doc, &hull, &mut faces);
+        cages.push(ProjectedCage {
+            faces,
+            outline: hull.into_iter().map(|(point, _)| point).collect(),
+            center: Point::new(origin[0] as f32, origin[1] as f32),
+        });
     });
     cages
 }
@@ -223,18 +238,13 @@ fn outward_face_normal(points: &[V], center: V) -> Option<V> {
     Some(normal)
 }
 
-fn retain_projected_rim(doc: &Document, ids: &[u64], faces: &mut [CageFace]) {
+fn retain_projected_rim(doc: &Document, hull: &[(Point, u64)], faces: &mut [CageFace]) {
     let seen: BTreeSet<_> = faces
         .iter()
         .filter(|face| face.seen)
         .flat_map(|face| closed_edges(&face.atoms))
         .map(|(a, b)| (a.min(b), a.max(b)))
         .collect();
-    let mut points: Vec<_> = ids
-        .iter()
-        .filter_map(|id| doc.atom(*id).map(|atom| (atom.position, *id)))
-        .collect();
-    let hull = convex_hull(&mut points);
     let mut nearer: BTreeMap<(u64, u64), (usize, f64)> = BTreeMap::new();
     for (index, face) in faces.iter().enumerate() {
         for (a, b) in closed_edges(&face.atoms) {
@@ -250,7 +260,7 @@ fn retain_projected_rim(doc: &Document, ids: &[u64], faces: &mut [CageFace]) {
             // silhouette bond. Require both endpoints on the same exact hull
             // segment so no projected interior bond receives this fallback.
             if a != b
-                && closed_edges(&hull).any(|(x, y)| {
+                && closed_edges(hull).any(|(x, y)| {
                     on_projected_segment(a, x.0, y.0) && on_projected_segment(b, x.0, y.0)
                 })
                 && !covered_by_seen_bond(doc, &seen, a_atom, b_atom)

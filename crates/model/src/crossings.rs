@@ -809,24 +809,53 @@ fn centerlines_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     let (t, u) = (cross(ac, cd) / determinant, cross(ac, ab) / determinant);
     (-0.0001..=1.0001).contains(&t) && (-0.0001..=1.0001).contains(&u)
 }
-/// Interval on a crossing line inside a front stroke's clearance band.
-pub(crate) fn line_clearance(
+/// Interval of the rear centerline covered by a segment and its round caps.
+pub(crate) fn capsule_clearance(
     (a, b): (Point, Point),
     (from, to): (Point, Point),
     radius: f32,
 ) -> Option<(f32, f32)> {
-    if !centerlines_cross(a, b, from, to) {
+    let separated = |a: f32, b: f32, c: f32, d: f32| {
+        a.max(b) + radius < c.min(d) || c.max(d) + radius < a.min(b)
+    };
+    if separated(a.x, b.x, from.x, to.x) || separated(a.y, b.y, from.y, to.y) {
         return None;
     }
-    clearance(
+    let direction = delta(a, b);
+    let length_squared = direction.x * direction.x + direction.y * direction.y;
+    if length_squared <= 0. {
+        return None;
+    }
+    let cap = |center| {
+        let d = delta(a, center);
+        let discriminant = radius * radius * length_squared - cross(direction, d).powi(2);
+        if discriminant < 0. {
+            return None;
+        }
+        let center = direction.x * d.x + direction.y * d.y;
+        let reach = discriminant.sqrt();
+        Some((
+            (center - reach) / length_squared,
+            (center + reach) / length_squared,
+        ))
+    };
+    let body = clearance(
         Stroke {
             from,
             to,
-            ends: radius,
+            ends: 0.,
             band: (-radius, radius),
         },
-        (a, delta(a, b)),
-    )
+        (a, direction),
+    );
+    [body, cap(from), cap(to)]
+        .into_iter()
+        .flatten()
+        .filter_map(|(start, end)| {
+            let (start, end) = (start.max(0.), end.min(1.));
+            (start < end).then_some((start, end))
+        })
+        .reduce(|(lo, hi), (start, end)| (lo.min(start), hi.max(end)))
 }
 
 fn projection(p: Point, g: Gap) -> f32 {

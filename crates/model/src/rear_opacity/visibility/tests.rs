@@ -284,16 +284,18 @@ fn assert_seen_projected_rim_bonds(
     let mut normal_misses = 0;
     for orientation in 0..300 {
         let doc = orient_cage(&source, orientation, stretch);
-        let cages = cage_face_centroids(&doc);
+        let cages = projected_cages(&doc);
         assert_eq!(cages.len(), 1, "Missing cage at orientation {orientation}");
-        assert_eq!(cages[0].len(), expected_faces);
+        assert_eq!(cages[0].faces.len(), expected_faces);
         let normal_seen: BTreeSet<_> = cages[0]
+            .faces
             .iter()
             .filter(|face| face.seen)
             .flat_map(|face| crate::polygon::closed_edges(&face.atoms))
             .map(|(a, b)| (a.min(b), a.max(b)))
             .collect();
         let seen: BTreeSet<_> = cages[0]
+            .faces
             .iter()
             .flat_map(|face| {
                 crate::polygon::closed_edges(&face.atoms).filter(|(a, b)| face.sees_bond(*a, *b))
@@ -322,7 +324,7 @@ fn assert_seen_projected_rim_bonds(
             }
         }
         let mut retained = BTreeSet::new();
-        for face in &cages[0] {
+        for face in &cages[0].faces {
             for edge in &face.rim_bonds {
                 assert!(
                     rim.contains(edge),
@@ -335,6 +337,7 @@ fn assert_seen_projected_rim_bonds(
                 assert!(retained.insert(*edge), "Two faces own one rim fallback");
                 assert!(
                     cages[0]
+                        .faces
                         .iter()
                         .filter(|other| {
                             crate::polygon::closed_edges(&other.atoms)
@@ -346,6 +349,7 @@ fn assert_seen_projected_rim_bonds(
             }
         }
         assert_eq!(retained, rim.difference(&normal_seen).copied().collect());
+        crate::scene::assert_seen_cage_double_rails(&doc, &seen, orientation);
     }
     assert!(
         tested > 300,
@@ -394,16 +398,17 @@ fn exact_edge_on_cage_keeps_coincident_rear_rim_bonds_hidden() {
             }
         }
     }
-    let cages = cage_face_centroids(&doc);
+    let cages = projected_cages(&doc);
     assert_eq!(cages.len(), 1);
-    assert_eq!(cages[0].len(), 6);
-    assert_eq!(cages[0].iter().filter(|face| face.seen).count(), 1);
-    assert!(cages[0].iter().all(|face| face.rim_bonds.is_empty()));
+    assert_eq!(cages[0].faces.len(), 6);
+    assert_eq!(cages[0].faces.iter().filter(|face| face.seen).count(), 1);
+    assert!(cages[0].faces.iter().all(|face| face.rim_bonds.is_empty()));
     for bond in &doc.bonds {
         let front =
             doc.atom(bond.a).unwrap().depth == 10. && doc.atom(bond.b).unwrap().depth == 10.;
         assert_eq!(
             cages[0]
+                .faces
                 .iter()
                 .filter(|face| face.atoms.contains(&bond.a) && face.atoms.contains(&bond.b))
                 .any(|face| face.sees_bond(bond.a, bond.b)),
