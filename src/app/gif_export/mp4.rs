@@ -1,6 +1,10 @@
 //! Safe, cancellable MP4 export with atomic destination replacement.
 
 use super::{CANCELED, FPS, Options, RENDERING, SAVING, Work};
+#[cfg(target_os = "macos")]
+use reshiki_macos::mp4 as native;
+#[cfg(windows)]
+use reshiki_windows::mp4 as native;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -26,12 +30,13 @@ pub(super) fn save(
         .tempdir_in(parent)
         .map_err(|e| e.to_string())?;
     let movie = temporary.path().join("animation.mp4");
-    let encoded = reshiki_macos::mp4::encode(
+    let encoded = native::encode(
         &movie,
-        reshiki_macos::mp4::Settings {
+        native::Settings {
             size: options.size,
             fps: FPS as u16,
             per_frame: options.plot,
+            background: options.background.rgb().unwrap_or([255; 3]),
         },
         sequence,
         || work.state.load(Relaxed) == CANCELED,
@@ -60,8 +65,7 @@ mod tests {
     fn options() -> Options {
         Options {
             size: 32,
-            transparent: true,
-            plot: false,
+            ..Options::default()
         }
     }
 

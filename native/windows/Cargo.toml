@@ -27,6 +27,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",
   "Win32_Foundation",
+  "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Credentials",

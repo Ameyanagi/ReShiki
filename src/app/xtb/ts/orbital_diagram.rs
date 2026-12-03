@@ -17,14 +17,14 @@ use reshiki::qcdata::{CalcResult, HARTREE_TO_EV, IrcPath};
 use std::sync::Arc;
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-pub(in crate::app::xtb) mod evidence;
+pub(in crate::app) mod evidence;
 pub(crate) mod figure;
 mod localized;
 pub(in crate::app::xtb) mod surfaces;
 pub(crate) mod symmetry;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-pub(super) mod tests;
+pub(in crate::app) mod tests;
 
 /// Levels below the HOMO and above the LUMO in the frontier window.
 const FRONTIER: usize = 4;

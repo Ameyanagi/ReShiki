@@ -1,4 +1,4 @@
-//! Desktop export for molecular previews and placed energy profiles.
+//! Desktop export for molecular previews and placed figures.
 use super::{
     App, Message,
     animation::{PATH_FRAME_SECONDS, PathSample, PlaybackMode},
@@ -21,7 +21,10 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 mod encode;
-#[cfg(target_os = "macos")]
+mod placed;
+use super::xtb::ts::path_animation::export::PathSource;
+use placed::Background;
+#[cfg(any(target_os = "macos", windows))]
 mod mp4;
 
 const ACTION_ID: &str = "gif-export-save";
@@ -45,6 +48,7 @@ pub(super) struct Source {
 }
 
 pub(super) enum Motion {
+    Path(Box<PathSource>),
     Profile {
         id: u64,
         timeline: Timeline,
@@ -61,8 +65,9 @@ pub(super) enum Motion {
 }
 
 impl Source {
-    fn sequence(&self) -> Vec<usize> {
+    fn sequence(&self, options: Options) -> Vec<usize> {
         match &self.motion {
+            Motion::Path(path) => placed::sequence(path, options.turntable, self.mode, self.speed),
             Motion::Profile { timeline, .. } => timeline.sequence(FPS, self.mode, self.speed),
             Motion::Irc {
                 samples, ts_index, ..
@@ -79,7 +84,9 @@ impl Source {
 #[derive(Clone, Copy)]
 struct Options {
     size: u16,
-    transparent: bool,
+    background: Background,
+    turntable: bool,
+    orbital: bool,
     plot: bool,
 }
 
@@ -87,7 +94,9 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             size: 480,
-            transparent: false,
+            background: Background::White,
+            turntable: false,
+            orbital: false,
             plot: false,
         }
     }
@@ -97,8 +106,9 @@ impl Default for Options {
 pub enum Format {
     #[default]
     Gif,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Mp4,
+    Glb,
 }
 
 impl Format {
@@ -113,16 +123,18 @@ impl Format {
     fn title(self) -> &'static str {
         match self {
             Self::Gif => "GIF",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Mp4 => "MP4",
+            Self::Glb => "GLB (3D)",
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
             Self::Gif => "gif",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Mp4 => "mp4",
+            Self::Glb => "glb",
         }
     }
 }
@@ -132,6 +144,10 @@ pub enum Action {
     OpenIrc,
     OpenMode,
     OpenProfile,
+    OpenPath(u64),
+    Background(Background),
+    Turntable(bool),
+    Orbital(bool),
     Format(Format),
     Size(u16),
     Transparent(bool),
@@ -226,28 +242,42 @@ impl App {
     pub(super) fn gif_export_action(&mut self, action: Action) -> Task<Message> {
         if matches!(
             action,
-            Action::OpenIrc | Action::OpenMode | Action::OpenProfile
+            Action::OpenIrc | Action::OpenMode | Action::OpenProfile | Action::OpenPath(_)
         ) {
             if self.gif_export.is_some() {
                 return Task::none();
             }
             let source = match action {
                 Action::OpenIrc => self.xtb_irc_gif_source(),
+                Action::OpenPath(id) => self.placed_export_source(id),
                 Action::OpenProfile => self.profile_export_source(),
                 _ => self.xtb_vibration_gif_source(),
             };
             if let Some(source) = source {
                 self.context_menu = None;
+                let (options, format) = match &source.motion {
+                    Motion::Path(path) => (
+                        Options {
+                            size: 720,
+                            orbital: path.has_orbital(),
+                            ..Options::default()
+                        },
+                        Background::White.preferred(),
+                    ),
+                    _ => (Options::default(), Format::Gif),
+                };
                 self.gif_export = Some(Dialog {
                     id: NEXT_DIALOG.fetch_add(1, Relaxed),
                     source: Arc::new(source),
-                    options: Options::default(),
-                    format: Format::default(),
+                    options,
+                    format,
                     stage: Stage::Options,
                 });
                 return iced::widget::operation::focus(ACTION_ID);
             }
-            self.status = if matches!(action, Action::OpenProfile) {
+            self.status = if matches!(action, Action::OpenPath(_)) {
+                "This animation has no saved path frames."
+            } else if matches!(action, Action::OpenProfile) {
                 "Select an energy profile to export."
             } else {
                 "GIF export requires saved frames and a matching 3D model."
@@ -259,6 +289,11 @@ impl App {
         let Some(dialog) = &mut self.gif_export else {
             return Task::none();
         };
+        if let (Stage::Options, Motion::Path(path)) = (&dialog.stage, &dialog.source.motion)
+            && placed::edit(&action, &mut dialog.options, &mut dialog.format, path)
+        {
+            return Task::none();
+        }
         match action {
             Action::Cancel => {
                 if let Stage::Rendering(work, _) = &dialog.stage
@@ -279,13 +314,19 @@ impl App {
                     .contains(&format)
                 {
                     dialog.format = format;
-                    dialog.options.transparent &= format == Format::Gif;
+                    if format != Format::Gif {
+                        dialog.options.background = Background::White;
+                    }
                 }
             }
             Action::Transparent(value)
                 if matches!(dialog.stage, Stage::Options) && dialog.format == Format::Gif =>
             {
-                dialog.options.transparent = value;
+                dialog.options.background = if value {
+                    Background::Transparent
+                } else {
+                    Background::White
+                };
             }
             Action::Plot(value) if matches!(dialog.stage, Stage::Options) => {
                 dialog.options.plot = value && matches!(dialog.source.motion, Motion::Irc { .. });
@@ -295,7 +336,10 @@ impl App {
                 let id = dialog.id;
                 let format = dialog.format;
                 let name = encode::file_name(&dialog.source.name, format.extension());
-                let title = if matches!(dialog.source.motion, Motion::Profile { .. }) {
+                let title = if matches!(
+                    dialog.source.motion,
+                    Motion::Profile { .. } | Motion::Path(_)
+                ) {
                     "Export animation"
                 } else {
                     "Export animated GIF"
@@ -315,7 +359,7 @@ impl App {
                 let work = Arc::new(Work::default());
                 let source = Arc::clone(&dialog.source);
                 let options = dialog.options;
-                let sequence = source.sequence();
+                let sequence = source.sequence(options);
                 let format = dialog.format;
                 dialog.stage = Stage::Rendering(Arc::clone(&work), sequence.len());
                 return Task::batch([
@@ -364,14 +408,19 @@ impl App {
         let profile = matches!(dialog.source.motion, Motion::Profile { .. });
         let formats = Format::available(profile);
         let format = dialog.format.title();
-        let title = if profile {
+        let placed = matches!(dialog.source.motion, Motion::Path(_));
+        let title = if profile || placed {
             "Export animation"
         } else {
             "Export animated GIF"
         };
         let mut content = column![text(title).size(16)].spacing(12);
-        let cancel_available = match &dialog.stage {
-            Stage::Options => {
+        let cancel_available = match (&dialog.stage, &dialog.source.motion) {
+            (Stage::Options, Motion::Path(path)) => {
+                content = content.push(placed::controls(path, dialog));
+                true
+            }
+            (Stage::Options, _) => {
                 let options = dialog.options;
                 if matches!(dialog.source.motion, Motion::Irc { .. }) {
                     content = content.push(choice(
@@ -422,13 +471,13 @@ impl App {
                             (
                                 "gif-white",
                                 "White",
-                                !options.transparent,
+                                options.background != Background::Transparent,
                                 Action::Transparent(false),
                             ),
                             (
                                 "gif-transparent",
                                 "Transparent",
-                                options.transparent,
+                                options.background == Background::Transparent,
                                 Action::Transparent(true),
                             ),
                         ],
@@ -448,12 +497,12 @@ impl App {
                 content = content.push(text(summary).size(12).style(muted_text));
                 true
             }
-            Stage::Picking => {
+            (Stage::Picking, _) => {
                 content =
                     content.push(text(format!("Choose where to save the {format}.")).size(12));
                 false
             }
-            Stage::Rendering(work, total) => {
+            (Stage::Rendering(work, total), _) => {
                 let done = work.completed.load(Relaxed);
                 let saving = work.state.load(Relaxed) == SAVING;
                 content = content
@@ -475,7 +524,11 @@ impl App {
                 .style(crate::appearance::secondary)
                 .on_press_maybe(cancel_available.then(|| cancel.clone()));
         let save = matches!(dialog.stage, Stage::Options).then(|| {
-            let label = format!("Save {format}…");
+            let label = if placed {
+                "Export…".to_string()
+            } else {
+                format!("Save {format}…")
+            };
             reshiki::accessibility::button(ACTION_ID, label.clone(), text(label).size(12))
                 .padding([6, 12])
                 .style(crate::appearance::primary)
@@ -486,8 +539,14 @@ impl App {
         modal(
             base,
             content.into(),
-            420.,
-            if profile { 345. } else { 315. },
+            if placed { 460. } else { 420. },
+            if placed {
+                425.
+            } else if profile {
+                345.
+            } else {
+                315.
+            },
             Placement::Fit,
             cancel,
         )
@@ -529,18 +588,25 @@ fn render(
             &source.doc,
             source.model,
             u32::from(options.size),
-            options.transparent,
+            options.background == Background::Transparent,
         )
     };
     match &source.motion {
+        Motion::Path(path_source) => {
+            placed::render(path_source, source, options, format, sequence, work, path)
+        }
         Motion::Profile {
             id,
             timeline,
             highlight,
             ..
         } => {
-            let mut renderer =
-                FrameRenderer::new(&source.doc, *id, options.size, options.transparent)?;
+            let mut renderer = FrameRenderer::new(
+                &source.doc,
+                *id,
+                options.size,
+                options.background == Background::Transparent,
+            )?;
             let render = |_, index| {
                 let frame = timeline
                     .frame(index)
@@ -550,7 +616,8 @@ fn render(
             };
             match format {
                 Format::Gif => encode::save(path, options, source.mode, sequence, work, render),
-                #[cfg(target_os = "macos")]
+                Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
+                #[cfg(any(target_os = "macos", windows))]
                 Format::Mp4 => mp4::save(path, options, sequence, work, render),
             }
         }
@@ -625,3 +692,6 @@ fn render(
 
 #[cfg(test)]
 mod profile_tests;
+
+#[cfg(all(test, feature = "xtb"))]
+mod placed_tests;

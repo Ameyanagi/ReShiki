@@ -76,6 +76,10 @@ pub(super) fn save(
     let Some(bytes) = encode(options, mode, sequence, work, render)? else {
         return Ok(false);
     };
+    commit(path, &bytes, work)
+}
+
+pub(super) fn commit(path: &Path, bytes: &[u8], work: &Work) -> Result<bool, String> {
     // A cancel before this transition wins, even after the last frame.
     if work
         .state
@@ -84,7 +88,7 @@ pub(super) fn save(
     {
         return Ok(false);
     }
-    crate::app::files::write(path, &bytes)?;
+    crate::app::files::write(path, bytes)?;
     Ok(true)
 }
 
@@ -132,7 +136,7 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
     if rgba.len() != usize::from(side).pow(2) * 4 {
         return Err("The renderer returned an incomplete frame.".into());
     }
-    if options.transparent {
+    if options.background == super::Background::Transparent {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             if pixel[3] < 128 {
                 *pixel = [0; 4];
@@ -141,7 +145,7 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
     }
     let mut frame = gif::Frame::from_rgba_speed(side, side, rgba, 20);
     frame.delay = FRAME_DELAY;
-    if options.transparent {
+    if options.background == super::Background::Transparent {
         frame.dispose = gif::DisposalMethod::Background;
     }
     Ok(frame)
@@ -157,7 +161,9 @@ mod tests {
 
     const SMALL: Options = Options {
         size: 2,
-        transparent: true,
+        background: super::super::Background::Transparent,
+        turntable: false,
+        orbital: false,
         plot: false,
     };
 

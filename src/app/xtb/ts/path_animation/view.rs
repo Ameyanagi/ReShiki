@@ -124,11 +124,13 @@ impl App {
             )
             .style(crate::appearance::primary)
             .on_press_maybe(playable.then(|| send(Action::Toggle(id)))),
-            // Exporting the animation is the next step; the place is kept.
             accessible_command(
                 "path-animation-export",
-                "Export the path animation (coming soon)",
+                "Export the path animation",
                 "Export animation…"
+            )
+            .on_press_maybe(
+                (playable && cfg!(not(target_arch = "wasm32"))).then(|| send(Action::Export(id)))
             ),
         ]
         .spacing(6)
@@ -314,7 +316,11 @@ impl App {
                 send(Action::Toggle(id)),
                 !animation.still_only,
             ),
-            ("Export animation…", send(Action::Toggle(id)), false),
+            (
+                "Export animation…",
+                send(Action::Export(id)),
+                cfg!(not(target_arch = "wasm32")) && self.path_animation_current(&animation.link),
+            ),
             ("Reset view", send(Action::Edit(id, Edit::ResetView)), true),
         ])
     }

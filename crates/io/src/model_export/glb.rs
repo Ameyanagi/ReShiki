@@ -1,5 +1,7 @@
 //! Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
 
+pub mod animation;
+
 use std::collections::BTreeMap;
 
 use reshiki_model::models3d::{Style, export_geometry::Geometry};
@@ -207,46 +209,7 @@ pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, Strin
     let mut primitives = Vec::new();
     for (kind, batches) in materials {
         let material = gltf_materials.len();
-        gltf_materials.push(match kind {
-            Material::Fill(color) => {
-                let [red, green, blue] = color;
-                let rgb = color.map(linear);
-                let [r, g, b] = rgb;
-                let [dr, dg, db] = if matte { rgb.map(|c| c * 0.35) } else { rgb };
-                let mut material = serde_json::Map::new();
-                material.insert(
-                    "name".into(),
-                    json!(format!("#{red:02X}{green:02X}{blue:02X}")),
-                );
-                material.insert(
-                    "pbrMetallicRoughness".into(),
-                    json!({
-                        "baseColorFactor": [dr, dg, db, 1.0],
-                        "metallicFactor": 0.0,
-                        "roughnessFactor": if matte { 1.0 } else { 0.3 }
-                    }),
-                );
-                if matte {
-                    material.insert("emissiveFactor".into(), json!(rgb.map(|c| c * 0.45)));
-                    material.insert(
-                        "extras".into(),
-                        json!({ "sourceBaseColorFactor": [r, g, b, 1.0] }),
-                    );
-                }
-                Value::Object(material)
-            }
-            Material::Outline => json!({
-                "name": "ReShiki flat outline",
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 1.0
-                },
-                "emissiveFactor": ([64, 67, 71].map(linear)),
-                "doubleSided": false,
-                "extras": { "maximumThicknessAngstrom": OUTLINE_ANGSTROM }
-            }),
-        });
+        gltf_materials.push(material_value(kind, matte));
         for batch in batches {
             let vertex_view = views.len();
             let vertex_offset = binary.len();
@@ -333,6 +296,49 @@ pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, Strin
         "accessors": accessors
     });
     package(document, binary)
+}
+
+fn material_value(kind: Material, matte: bool) -> Value {
+    match kind {
+        Material::Fill(color) => {
+            let [red, green, blue] = color;
+            let rgb = color.map(linear);
+            let [r, g, b] = rgb;
+            let [dr, dg, db] = if matte { rgb.map(|c| c * 0.35) } else { rgb };
+            let mut material = serde_json::Map::new();
+            material.insert(
+                "name".into(),
+                json!(format!("#{red:02X}{green:02X}{blue:02X}")),
+            );
+            material.insert(
+                "pbrMetallicRoughness".into(),
+                json!({
+                    "baseColorFactor": [dr, dg, db, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": if matte { 1.0 } else { 0.3 }
+                }),
+            );
+            if matte {
+                material.insert("emissiveFactor".into(), json!(rgb.map(|c| c * 0.45)));
+                material.insert(
+                    "extras".into(),
+                    json!({ "sourceBaseColorFactor": [r, g, b, 1.0] }),
+                );
+            }
+            Value::Object(material)
+        }
+        Material::Outline => json!({
+            "name": "ReShiki flat outline",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 1.0
+            },
+            "emissiveFactor": ([64, 67, 71].map(linear)),
+            "doubleSided": false,
+            "extras": { "maximumThicknessAngstrom": OUTLINE_ANGSTROM }
+        }),
+    }
 }
 
 fn append(
@@ -707,7 +713,7 @@ mod tests {
         encode(geometry, Style::Wireframe)
     }
 
-    fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
+    pub(super) fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
         let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         assert_eq!(word(0), 0x4654_6c67);
         assert_eq!(word(4), 2);

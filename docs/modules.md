@@ -96,9 +96,11 @@ explains how the crates and modules fit together.
 - `src/app/frames_import/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/app/gates.rs`: Modal gates that run before message dispatch.
 - `src/app/generic.rs`: Finite expansion creates a new drawing; the source and its history stay intact.
-- `src/app/gif_export.rs`: Desktop export for molecular previews and placed energy profiles.
+- `src/app/gif_export.rs`: Desktop export for molecular previews and placed figures.
 - `src/app/gif_export/encode.rs`
 - `src/app/gif_export/mp4.rs`: Safe, cancellable MP4 export with atomic destination replacement.
+- `src/app/gif_export/nv12.rs`: Pixel layout and color conversion shared by the native H.264 encoders.
+- `src/app/gif_export/placed.rs`: Options, timing and rendering for a placed reaction-path export.
 - `src/app/github.rs`: GitHub in the editor
 - `src/app/github/account.rs`: The sign-in dialog
 - `src/app/github/compare.rs`: Two versions of a drawing side by side, with what changed marked by kind
@@ -274,6 +276,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/app/xtb/ts/path_animation.rs`: A placed reaction-path animation
+- `src/app/xtb/ts/path_animation/export.rs`: Immutable input for exporting a placed reaction path on a worker thread.
 - `src/app/xtb/ts/path_animation/view.rs`: Properties and the right-click menu of a placed path animation.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
@@ -780,6 +783,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/lib.rs`
 - `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
 - `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
+- `crates/io/src/model_export/glb/animation.rs`: Animated path geometry with instanced spheres and cylinders and core glTF keyframes.
 - `crates/io/src/model_export/stl.rs`: A single union boundary for slicers, rather than intersecting primitive shells.
 - `crates/io/src/native_windows.rs`: Windows print geometry is passed to the isolated Rust platform crate.
 - `crates/io/src/nmr.rs`: Complete drawing graph adapter and separately licensed offline NMR index.
@@ -1271,6 +1275,7 @@ explains how the crates and modules fit together.
 - `native/windows/src/desktop.rs`: Local, authenticated desktop IPC.
 - `native/windows/src/lib.rs`: Safe entry points for the editor.
 - `native/windows/src/metafile_worker.rs`: Native file playback is isolated from the editor and bounded by a Windows job, including allocations GDI+ makes outside the Rust global allocator.
+- `native/windows/src/mp4.rs`: H.264 movies written with the Windows Media Foundation sink writer.
 - `native/windows/src/ole.rs`: Out-of-process OLE embedding.
 - `native/windows/src/ole/embedded.rs`: Read embedded ChemDraw's root CONTENTS stream without activating its server.
 - `native/windows/src/ole/object.rs`

@@ -783,6 +783,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenPath(_)
+                | Action::Background(_)
+                | Action::Turntable(_)
+                | Action::Orbital(_)
                 | Action::Format(_)
                 | Action::Size(_)
                 | Action::Transparent(_)

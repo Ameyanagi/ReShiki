@@ -20,6 +20,8 @@ use reshiki::scene::Primitive;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app) mod export;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
 pub(in crate::app) mod view;
@@ -29,6 +31,7 @@ pub(in crate::app) mod view;
 pub(crate) enum Action {
     Place,
     Toggle(u64),
+    Export(u64),
     Seek(u64, usize),
     /// Arrow keys on the Properties timeline step the selected object.
     Step(i32),
@@ -360,6 +363,12 @@ impl App {
             Action::Place => {
                 self.xtb_place_path_animation();
                 return crate::app::focus_drawing();
+            }
+            Action::Export(id) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                return self.gif_export_action(crate::app::gif_export::Action::OpenPath(id));
+                #[cfg(target_arch = "wasm32")]
+                let _ = id;
             }
             Action::Toggle(id) => {
                 let mode = self.appearance.playback_mode;

@@ -528,6 +528,19 @@ fn scratch(geometry: &EnergyProfileGeometry, source: &Document) -> Option<(Docum
     Some((doc, model))
 }
 
+/// The same frame's atoms and bonds as solids for an animated 3D file.
+pub fn frame_solids(
+    geometry: &EnergyProfileGeometry,
+    source: &Document,
+    style: Style,
+    rotation: [f32; 4],
+) -> Result<models3d::export_geometry::Geometry, String> {
+    let (doc, mut model) = scratch(geometry, source).ok_or("Invalid reaction-path frame")?;
+    model.style = style;
+    model.rotation = rotation;
+    models3d::export_geometry::geometry(&doc, &model)
+}
+
 /// The reach (Å) one frame is drawn at in `style`, without an orbital.
 /// The widest frame's sets [`PathAnimation::reach`].
 pub fn frame_reach(geometry: &EnergyProfileGeometry, style: Style) -> Option<f32> {

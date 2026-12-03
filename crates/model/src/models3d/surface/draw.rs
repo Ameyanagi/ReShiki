@@ -239,8 +239,29 @@ pub fn register_path(key: String, meshes: Meshes) {
     entries.push((key, meshes));
 }
 
+thread_local! {
+    static EXPORT_MESHES: std::cell::RefCell<Option<Meshes>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Resolve the export worker's figure without changing the canvas mesh generation.
+pub const EXPORT_ORBITAL: &str = "path:export";
+
+pub fn with_export_meshes<T>(meshes: Meshes, draw: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Meshes>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXPORT_MESHES.with_borrow_mut(|active| *active = self.0.take());
+        }
+    }
+    let _restore = Restore(EXPORT_MESHES.replace(Some(meshes)));
+    draw()
+}
+
 /// A registered path orbital, promoted as recently used.
 pub fn path_registered(key: &str) -> Option<Meshes> {
+    if key == EXPORT_ORBITAL {
+        return EXPORT_MESHES.with_borrow(Clone::clone);
+    }
     let mut entries = PATH_REGISTERED.lock().ok()?;
     let at = entries.iter().position(|(k, _)| k == key)?;
     let entry = entries.remove(at);
