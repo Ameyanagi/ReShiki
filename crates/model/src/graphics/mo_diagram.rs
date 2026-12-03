@@ -211,13 +211,17 @@ impl MoDiagram {
 
     /// The model that draws a picture of this orbital in the diagram.
     pub fn orbital_model(&self, doc: &Document, figure: &Figure) -> Option<Model3d> {
-        let mut small = models3d::panel_model(self.model(doc)?, figure);
+        Some(Self::orbital_view(self.model(doc)?, figure))
+    }
+
+    pub(crate) fn orbital_view(model: &Model3d, figure: &Figure) -> Model3d {
+        let mut small = models3d::panel_model(model, figure);
         small.display = models3d::Display::ThreeD;
         small.morph = None;
         if !models3d::surface::draw::supports_style(small.style) {
             small.style = models3d::Style::BallStick;
         }
-        Some(small)
+        small
     }
 
     pub(crate) fn refresh_snapshots(&mut self, doc: &Document) {
