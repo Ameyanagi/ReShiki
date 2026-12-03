@@ -4,7 +4,7 @@
 #![allow(clippy::indexing_slicing)]
 use super::mesh::{self, Grid, Mesh};
 use super::visible::{self, Input, Line, Occluder, Visible};
-use super::{Figure, Fill, Look, OrbitalRef, fit};
+use super::{Figure, Fill, Look, OrbitalRef, fit, volume};
 use crate::document::{Document, Point};
 use crate::graphics::PathCommand;
 use crate::models3d::{BLACK, Model3d, Style, View, WHITE, dot, mix, rgb, rotate, sub};
@@ -109,8 +109,63 @@ type Meshes = Arc<[Mesh; 2]>;
 static REGISTERED: Mutex<Vec<(u64, Meshes)>> = Mutex::new(Vec::new());
 const REGISTERED_LIMIT: usize = 24;
 
-/// The mesh identity of the model's placed orbital and geometry.
+type SameGeometry = (Arc<reshiki_qcdata::Frame>, u64, bool);
+
+thread_local! {
+    static CUBE_GEOMETRIES: RefCell<Vec<SameGeometry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cube_geometry_matches(doc: &Document, model: &Model3d, volume: &volume::Volume) -> Option<bool> {
+    // Rotation, translation and panel placement leave physical coordinates
+    // unchanged. Hash the source symbols as well to catch atom label edits.
+    let mut stamp = DefaultHasher::new();
+    for (i, atom) in model.atoms.iter().enumerate() {
+        (model.symbol(doc, i)?, atom.xyz.map(f32::to_bits)).hash(&mut stamp);
+    }
+    for hydrogen in &model.hydrogens {
+        hydrogen.xyz.map(f32::to_bits).hash(&mut stamp);
+    }
+    (
+        model.atoms.len(),
+        model.hydrogens.len(),
+        &model.frame_atom_order,
+    )
+        .hash(&mut stamp);
+    let stamp = stamp.finish();
+    CUBE_GEOMETRIES.with_borrow_mut(|entries| {
+        if let Some(index) = entries
+            .iter()
+            .position(|(geometry, key, _)| *key == stamp && Arc::ptr_eq(geometry, &volume.geometry))
+        {
+            let entry = entries.remove(index);
+            let matches = entry.2;
+            entries.push(entry);
+            return Some(matches);
+        }
+        let matches = volume.matches(&model.in_frame_order(model.points(doc)?));
+        if entries.len() == REGISTERED_LIMIT {
+            entries.remove(0);
+        }
+        entries.push((Arc::clone(&volume.geometry), stamp, matches));
+        Some(matches)
+    })
+}
+
+/// A cube surface that still matches the atoms of the displayed model.
+pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
+    if !supported(model) || model.display == crate::models3d::Display::TwoD {
+        return None;
+    }
+    let volume = model.volume.as_ref()?;
+    let build = volume.build()?;
+    cube_geometry_matches(doc, model, volume)?.then_some(build)
+}
+
+/// The mesh identity of the model's placed surface and geometry.
 pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
+    if let Some(build) = volume_build(doc, model) {
+        return Some(volume_key(&build));
+    }
     let figure = model.surface.as_ref()?;
     let points = model.points(doc)?;
     if points.is_empty() {
@@ -128,6 +183,12 @@ pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
         (element, xyz.map(f32::to_bits)).hash(&mut hash);
     }
     Some(hash.finish())
+}
+
+pub fn volume_key(build: &volume::Build) -> u64 {
+    let mut hash = DefaultHasher::new();
+    ("cube", build.identity()).hash(&mut hash);
+    hash.finish()
 }
 
 /// Counts registrations, so a cached picture of an unchanged drawing knows a
@@ -261,8 +322,13 @@ pub fn view_signature(doc: &Document, model: &Model3d) -> String {
             .map(|(element, xyz)| (element, xyz.map(f32::to_bits)))
             .collect::<Vec<_>>()
     });
-    let bytes =
+    let mut bytes =
         serde_json::to_vec(&(WithoutSnapshot(model), doc.canvas_theme, points)).unwrap_or_default();
+    if let Some(build) = volume_build(doc, model)
+        && let Some(placement) = model.volume.as_ref().and_then(|v| v.placed)
+    {
+        bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
+    }
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -318,7 +384,9 @@ pub(crate) fn ready_result<'a>(
 }
 
 pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
-    if model.surface.is_some() {
+    if let Some(build) = volume_build(doc, model) {
+        registered(volume_key(&build))
+    } else if model.surface.is_some() {
         registered(key(doc, model)?).filter(|_| figure_ready(doc, model))
     } else if supported(model) {
         demo_meshes(doc, model)
@@ -327,13 +395,43 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
     }
 }
 
+pub(in crate::models3d) fn snapshot<'a>(
+    doc: &Document,
+    model: &'a Model3d,
+) -> Option<&'a super::Snapshot> {
+    if volume_build(doc, model).is_some() {
+        model.volume.as_ref()?.snapshot.as_ref()
+    } else {
+        model.surface.as_ref()?.snapshot.as_ref()
+    }
+}
+
 pub(in crate::models3d) fn snapshot_reach(doc: &Document, model: &Model3d) -> Option<f32> {
-    let saved = model.surface.as_ref()?.snapshot.as_ref()?;
+    let saved = snapshot(doc, model)?;
     (saved.reach.is_finite()
         && saved.reach > 0.
-        && figure_ready(doc, model)
+        && (figure_ready(doc, model) || volume_build(doc, model).is_some())
         && saved.view == view_signature(doc, model))
     .then_some(saved.reach)
+}
+
+/// The manual range, or the range measured on the cached isosurface.
+pub fn esp_limit(doc: &Document, model: &Model3d) -> Option<f32> {
+    let esp = model.volume.as_ref()?.placed?.esp?;
+    let key = volume_key(&volume_build(doc, model)?);
+    esp.limit
+        .or_else(|| {
+            registered(key)?
+                .first()?
+                .esp
+                .as_ref()
+                .map(|samples| samples.limit)
+        })
+        .or_else(|| {
+            snapshot_reach(doc, model)?;
+            snapshot(doc, model)?.esp_limit
+        })
+        .filter(|limit| limit.is_finite() && *limit > 0.)
 }
 
 fn demo_meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
@@ -537,7 +635,7 @@ fn mesh_lines(
 }
 
 pub(in crate::models3d) fn phase_colors(model: &Model3d, dark: bool) -> [[f32; 3]; 2] {
-    if model.surface.is_none() {
+    if model.surface.is_none() && model.volume.as_ref().and_then(|v| v.placed).is_none() {
         demo_colors(dark)
     } else {
         figure_colors(dark).map(|c| c.map(f32::from))
@@ -703,9 +801,14 @@ pub(in crate::models3d) fn live(
     if model.morph.is_some_and(|m| m < 1.) {
         return None;
     }
-    let look = match &model.surface {
-        Some(figure) => figure.look,
-        None => switch()?.2,
+    let look = if volume_build(doc, model).is_some() {
+        model.volume.as_ref()?.placed?.look
+    } else {
+        model
+            .surface
+            .as_ref()
+            .map(|figure| figure.look)
+            .or_else(|| switch().map(|(_, _, look)| look))?
     };
     // Changing angles need fresh coarse geometry. Skip key construction and
     // retention until a turning view is requested again at the same angle.
@@ -810,6 +913,7 @@ pub(in crate::models3d) struct Prepared {
     look: Look,
     tones: Vec<usize>,
     turning: bool,
+    mapped: bool,
 }
 
 impl Prepared {
@@ -857,16 +961,32 @@ impl Prepared {
                 phase[v as usize] = usize::from(!positive);
             }
         }
-        let lightness: Vec<f32> = mesh
-            .normals
-            .iter()
-            .zip(&phase)
-            .map(|(n, &phase)| {
-                ramps[phase].tone(dot(rotate(model.rotation, *n), light).clamp(0., 1.))
-            })
-            .collect();
+        let esp = model
+            .volume
+            .as_ref()
+            .and_then(|v| v.placed)
+            .and_then(|p| p.esp);
+        let mapped = esp.zip(mesh.esp.as_ref());
+        let lightness: Vec<f32> = if let Some((esp, samples)) = mapped {
+            let limit = esp.limit.unwrap_or(samples.limit);
+            samples
+                .values
+                .iter()
+                .map(|&v| (0.5 + 0.5 * (v / limit)).clamp(0., 1.))
+                .collect()
+        } else {
+            mesh.normals
+                .iter()
+                .zip(&phase)
+                .map(|(n, &phase)| {
+                    ramps[phase].tone(dot(rotate(model.rotation, *n), light).clamp(0., 1.))
+                })
+                .collect()
+        };
         let mut tones = phase_tone_counts(look, colors, backdrop, fade);
-        if model.turning {
+        if mapped.is_some() {
+            tones = vec![if model.turning { 12 } else { 33 }];
+        } else if model.turning {
             tones.truncate(1);
             for count in &mut tones {
                 *count = (*count).min(TURNING_TONES);
@@ -910,6 +1030,7 @@ impl Prepared {
             look,
             tones,
             turning: model.turning,
+            mapped: mapped.is_some(),
         }
     }
 
@@ -972,13 +1093,20 @@ impl Prepared {
             let mut strokes = Vec::new();
             for (sign, (positive, base)) in [true, false].into_iter().zip(colors).enumerate() {
                 let ramp = Ramp::new(base, backdrop, fade);
-                let color = |tone: usize| match self.look.fill {
-                    Fill::Shaded => {
-                        let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
-                        shaded(base, light, backdrop, fade)
+                let color = |tone: usize| {
+                    if self.mapped {
+                        return volume::esp_color(
+                            tone as f32 / count.saturating_sub(1).max(1) as f32,
+                        );
                     }
-                    Fill::Solid => rgb(mix(base, backdrop, fade)),
-                    Fill::Outline | Fill::None => rgb(backdrop),
+                    match self.look.fill {
+                        Fill::Shaded => {
+                            let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
+                            shaded(base, light, backdrop, fade)
+                        }
+                        Fill::Solid => rgb(mix(base, backdrop, fade)),
+                        Fill::Outline | Fill::None => rgb(backdrop),
+                    }
                 };
                 let mut layers = layers
                     .iter()

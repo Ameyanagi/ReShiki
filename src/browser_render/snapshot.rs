@@ -85,13 +85,15 @@ impl<'a> Snapshot<'a> {
     pub fn borrowed(document: &'a Document) -> Self {
         Self {
             visible: Visible::capture(document),
-            document: Cow::Borrowed(document),
+            document: document
+                .with_cube_surface_snapshots()
+                .map_or(Cow::Borrowed(document), Cow::Owned),
         }
     }
     pub fn owned(document: Document) -> Self {
         Self {
             visible: Visible::capture(&document),
-            document: Cow::Owned(document),
+            document: Cow::Owned(document.with_cube_surface_snapshots().unwrap_or(document)),
         }
     }
     pub fn into_document(self) -> Document {

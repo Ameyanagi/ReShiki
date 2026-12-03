@@ -29,13 +29,7 @@ impl App {
         self.preserve_inspector_page_position(width, viewport);
         if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
         {
-            let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-            let zoom = self.tab.camera.zoom;
-            if (hi.x - lo.x) * zoom <= paper.width && (hi.y - lo.y) * zoom <= paper.height {
-                self.pan_to_show(lo, hi);
-            } else {
-                self.reveal_if_clipped(lo, hi);
-            }
+            self.reveal_placed_figure(lo, hi);
         }
     }
 

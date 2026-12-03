@@ -390,6 +390,8 @@ pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
 pub const MAP_PINS: u32 = 46;
 /// Resting-state roles, placed profile references and catalytic-cycle links.
 pub const PROFILE_REFERENCES: u32 = 47;
+/// Sampled cube fields stored on 3D models (same release as `PROFILE_REFERENCES`).
+pub const CUBE_SURFACES: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -454,7 +456,7 @@ pub const PROFILE_REFERENCES: u32 = 47;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Resting-state roles, explicit zero-energy references and catalytic-cycle profile links. |
+/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models. |
 pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -756,6 +758,18 @@ impl Document {
         saved
     }
 
+    /// Copy the cube surface snapshots into a document going to an isolated renderer.
+    #[doc(hidden)]
+    pub fn with_cube_surface_snapshots(&self) -> Option<Self> {
+        self.models.iter().any(|m| m.volume.is_some()).then(|| {
+            let mut snapshot = self.clone();
+            for model in snapshot.models.iter_mut().filter(|m| m.volume.is_some()) {
+                crate::models3d::refresh_surface_snapshot(self, model);
+            }
+            snapshot
+        })
+    }
+
     fn orbital_figures(
         &self,
     ) -> impl Iterator<
@@ -837,7 +851,8 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self.atoms.iter().any(|atom| atom.resting_state)
+        let drawing_floor = if self.models.iter().any(|m| m.volume.is_some())
+            || self.atoms.iter().any(|atom| atom.resting_state)
             || self
                 .graphics
                 .iter()
@@ -1606,16 +1621,32 @@ struct SharedPayloads {
     bytes: usize,
     /// Calculation lists and attachments each snapshot owns itself.
     containers: usize,
+    cube_bytes: usize,
 }
 impl SharedPayloads {
+    fn cube_payloads(doc: &Document) -> impl Iterator<Item = (usize, usize)> + '_ {
+        doc.models
+            .iter()
+            .filter_map(|m| m.volume.as_ref())
+            .flat_map(|volume| volume.payloads())
+    }
+
     fn hold(&mut self, doc: &Document) {
         if !doc.science.is_empty() {
             self.containers += doc.science.container_bytes();
         }
-        for (address, bytes) in doc.science.payloads() {
+        for ((address, bytes), cube) in doc
+            .science
+            .payloads()
+            .map(|p| (p, false))
+            .chain(Self::cube_payloads(doc).map(|p| (p, true)))
+        {
             let entry = self.held.entry(address).or_insert((0, bytes));
             if entry.0 == 0 {
                 self.bytes += bytes;
+                if cube {
+                    self.cube_bytes += bytes;
+                }
             }
             entry.0 += 1;
         }
@@ -1624,12 +1655,21 @@ impl SharedPayloads {
         if !doc.science.is_empty() {
             self.containers -= doc.science.container_bytes();
         }
-        for (address, _) in doc.science.payloads() {
+        for ((address, _), cube) in doc
+            .science
+            .payloads()
+            .map(|p| (p, false))
+            .chain(Self::cube_payloads(doc).map(|p| (p, true)))
+        {
             if let std::collections::hash_map::Entry::Occupied(mut entry) = self.held.entry(address)
             {
                 entry.get_mut().0 -= 1;
                 if entry.get().0 == 0 {
-                    self.bytes -= entry.remove().1;
+                    let bytes = entry.remove().1;
+                    self.bytes -= bytes;
+                    if cube {
+                        self.cube_bytes -= bytes;
+                    }
                 }
             }
         }
@@ -1979,7 +2019,7 @@ impl History {
     /// Calculation heap bytes of `live` and every snapshot together, each
     /// payload once.
     pub fn science_bytes(&self, live: &Document) -> usize {
-        self.shared.bytes
+        self.shared.bytes - self.shared.cube_bytes
             + self.shared.containers
             + if live.science.is_empty() {
                 0

@@ -9,6 +9,7 @@ pub mod orbital;
 mod signing;
 pub mod snapshot;
 pub mod visible;
+pub mod volume;
 
 pub use draw::demo_on_this_thread;
 pub use figure::{Figure, OrbitalRef, Panel, Snapshot};
