@@ -6,17 +6,18 @@ use reshiki::graphics::{Frame as IrFrame, Graphic, GraphicKind, table::Frame};
 /// its curve. Reconstruct the frame from those lines so old files and turned
 /// or resized figures all use the ink actually on the paper.
 pub(in crate::canvas) struct SpectrumFrame {
-    curve: u64,
+    pub(super) curve: u64,
+    pub(super) group: u64,
     edges: [u64; 4],
     frame: Frame,
-    order: (i32, usize),
+    pub(super) order: (i32, usize),
 }
 
-pub(super) fn spectrum_at(
-    frames: &[SpectrumFrame],
+pub(super) fn spectrum_at<'a>(
+    frames: &'a [SpectrumFrame],
     point: World,
     clips: &CellClips<'_>,
-) -> Option<u64> {
+) -> Option<&'a SpectrumFrame> {
     frames
         .iter()
         .filter(|plot| {
@@ -25,7 +26,6 @@ pub(super) fn spectrum_at(
                 && plot.edges.iter().all(|&edge| clips.allows(edge, point))
         })
         .max_by_key(|plot| plot.order)
-        .map(|plot| plot.curve)
 }
 
 pub(in crate::canvas) fn spectrum_frames(doc: &Document) -> Vec<SpectrumFrame> {
@@ -62,6 +62,7 @@ pub(in crate::canvas) fn spectrum_frames(doc: &Document) -> Vec<SpectrumFrame> {
             let lines: [&Graphic; 4] = lines.get(..4)?.try_into().ok()?;
             Some(SpectrumFrame {
                 curve: curve.id,
+                group: members.id,
                 edges: lines.map(|g| g.id),
                 frame: closed_frame(lines)?,
                 order: (curve.layer, index),
@@ -160,5 +161,122 @@ mod spectrum_tests {
             let center = Frame::of(g).unwrap().point(World::new(0.5, 0.5));
             assert_eq!(hit_selection(&doc, center, 1.), [g.id]);
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::canvas::{Camera, ChainMode, Edit, Gesture, State, Tool, hit, tests};
+    use iced::{Event, Point, Rectangle, Size, mouse, widget::canvas::Program};
+
+    fn ir_blank() -> (Document, u64, World) {
+        let doc = crate::canvas::placed_figures();
+        let frames = spectrum_frames(&doc);
+        let plot = &frames[0];
+        let curve = doc.graphics.iter().find(|g| g.id == plot.curve).unwrap();
+        let blank = (2..8)
+            .flat_map(|x| (2..8).map(move |y| World::new(x as f32 / 10., y as f32 / 10.)))
+            .map(|p| plot.frame.point(p))
+            .find(|&p| !curve.hit(p, 10.) && hit::hit_selection(&doc, p, 10.) == [plot.curve])
+            .unwrap();
+        (doc, plot.curve, blank)
+    }
+
+    #[test]
+    fn review_spectrum_interior_uses_graphic_and_table_paint_order() {
+        let (mut doc, curve, blank) = ir_blank();
+        let layer = doc.graphics.iter().find(|g| g.id == curve).unwrap().layer;
+        let id = doc.next_id();
+        let mut shape = Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            blank.offset(-40., -40.),
+            blank.offset(40., 40.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        shape.style.fill = Some(Default::default());
+        shape.layer = layer - 1;
+        doc.graphics.push(shape);
+        assert_eq!(hit::hit_selection(&doc, blank, 2.), [curve]);
+        doc.graphics.last_mut().unwrap().layer = layer + 1;
+        assert_eq!(hit::hit_selection(&doc, blank, 2.), [id]);
+        doc.graphics.pop();
+
+        let mut table = reshiki::graphics::table::editor::dragged(
+            id,
+            blank.offset(-40., -40.),
+            blank.offset(85., 85.),
+            [2, 2],
+            1.2,
+        )
+        .unwrap();
+        table.layer = layer + 1;
+        doc.graphics.push(table);
+        assert_eq!(hit::hit_selection(&doc, blank, 2.), [id]);
+        doc.graphics.last_mut().unwrap().layer = layer - 1;
+        assert_eq!(hit::hit_selection(&doc, blank, 2.), [curve]);
+    }
+
+    #[test]
+    fn review_blank_spectrum_click_selects_and_only_selected_interiors_drag() {
+        let (doc, curve, blank) = ir_blank();
+        let ids = doc.expand_groups(&[curve]);
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.camera = Camera {
+            center: blank,
+            zoom: 1.,
+        };
+        let bounds = Rectangle::with_size(Size::new(800., 600.));
+        let position = canvas.camera.screen(blank, bounds);
+        let end = position + iced::Vector::new(35., 35.);
+        let send =
+            |canvas: &crate::canvas::MoleculeCanvas<'_>, state: &mut State, event, at: Point| {
+                canvas
+                    .update(
+                        state,
+                        &Event::Mouse(event),
+                        bounds,
+                        mouse::Cursor::Available(at),
+                    )
+                    .and_then(|action| action.into_inner().0)
+            };
+        let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+        let release = mouse::Event::ButtonReleased(mouse::Button::Left);
+        for tool in [Tool::Select, Tool::Lasso] {
+            canvas.tool = tool;
+            let mut state = State::default();
+            send(&canvas, &mut state, press, position);
+            assert!(matches!(
+                state.gesture,
+                Some(Gesture::Select { .. } | Gesture::Lasso { .. })
+            ));
+            assert!(
+                matches!(send(&canvas, &mut state, release, position), Some(Edit::Select(picked)) if picked == ids)
+            );
+            send(&canvas, &mut state, press, position);
+            send(
+                &canvas,
+                &mut state,
+                mouse::Event::CursorMoved { position: end },
+                end,
+            );
+            assert!(matches!(
+                send(&canvas, &mut state, release, end),
+                Some(Edit::Select(_))
+            ));
+        }
+        canvas.selected = &ids;
+        let mut state = State::default();
+        send(&canvas, &mut state, press, position);
+        assert!(
+            matches!(&state.gesture, Some(Gesture::Move { ids: moving, .. }) if moving == &ids)
+        );
+        assert!(matches!(
+            send(&canvas, &mut state, release, end),
+            Some(Edit::Move(_, ..))
+        ));
     }
 }

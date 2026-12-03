@@ -27,10 +27,16 @@ fn indexed_markers_preserve_document_and_selection_order_and_abbreviation_visibi
             .filter_map(|id| doc.atom(*id).filter(|atom| doc.atom_visible(atom.id)))
             .map(|atom| atom.position)
             .collect::<Vec<_>>();
+        let grouped = doc.outer_selected_groups(&ids);
         let captions = doc
             .annotations
             .iter()
-            .filter(|caption| ids.contains(&caption.id))
+            .filter(|caption| {
+                ids.contains(&caption.id)
+                    && !doc.groups.iter().any(|group| {
+                        grouped.contains(&group.id) && group.members.contains(&caption.id)
+                    })
+            })
             .map(|caption| CaptionOutline::Box(caption.corners()))
             .collect::<Vec<_>>();
         assert_eq!(markers.bonds, bonds);
@@ -345,4 +351,47 @@ fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
         [doc.arrows[0].bounds(), doc.graphics[0].bounds()]
     );
     assert!(!Markers::object_outlines(&doc, &[99]).has_object_outlines());
+
+    let mut separate = doc.graphics[0].clone();
+    separate.id = 4;
+    separate.origin.x += 170.;
+    let separate_bounds = separate.bounds();
+    doc.graphics.push(separate);
+    for (id, members) in [(5, vec![1, 2]), (6, vec![1, 2, 3])] {
+        doc.groups.push(reshiki::grouping::Group {
+            id,
+            members,
+            integral: false,
+            layout: None,
+        });
+    }
+    let outer = reshiki::scene::selection_bounds(&doc, &[1, 2, 3]).unwrap();
+    assert_eq!(
+        Markers::object_outlines(&doc, &[1, 2, 3, 4]).artwork,
+        [separate_bounds, outer],
+    );
+    let inner = reshiki::scene::selection_bounds(&doc, &[1, 2]).unwrap();
+    assert_eq!(
+        Markers::object_outlines(&doc, &[1, 2, 4]).artwork,
+        [separate_bounds, inner],
+    );
+}
+
+#[test]
+fn review_grouped_figures_have_one_outline_each() {
+    let doc = crate::canvas::placed_figures();
+    for graphic in doc
+        .graphics
+        .iter()
+        .filter(|g| g.ir.is_some() || g.uv.is_some() || g.energy_profile.is_some())
+    {
+        let ids = doc.expand_groups(&[graphic.id]);
+        let outlines = Markers::object_outlines(&doc, &ids);
+        assert!(Markers::new(&doc, &ids).captions.is_empty());
+        let expected = reshiki::scene::selections_ink_bounds(&doc, &[ids])
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(outlines.artwork, expected, "figure {}", graphic.id);
+    }
 }

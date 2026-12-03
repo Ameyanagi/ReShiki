@@ -1383,7 +1383,10 @@ impl MoleculeCanvas<'_> {
             return;
         }
         if self.tool.selects() && self.optimizer.is_none() {
-            if !selected.is_empty() && (!preview.graphics.is_empty() || !preview.arrows.is_empty())
+            if !selected.is_empty()
+                && (!preview.graphics.is_empty()
+                    || !preview.arrows.is_empty()
+                    || !preview.groups.is_empty())
             {
                 let outlines = if artwork_offset.is_some() {
                     state.scene.borrow_mut().object_outlines(self.doc, selected)

@@ -514,6 +514,7 @@ async fn selection_markers_match_unculled_reference() {
     let all = doc.all_ids();
     for ids in [&all[..], &all[..2]] {
         let markers = markers::Markers::new(&doc, ids);
+        let grouped = doc.outer_selected_groups(ids);
         for zoom in [0.08, 0.12, 0.5, 1.25, 2.5] {
             for center in [World::new(378., 294.), World::new(750., 580.)] {
                 let camera = Camera { center, zoom };
@@ -522,7 +523,12 @@ async fn selection_markers_match_unculled_reference() {
                     let mut frame = layered::Frame::new(&renderer, bounds.size());
                     if reference {
                         draw_reference_atom_markers(&mut frame, &doc, ids, camera, bounds, true);
-                        for annotation in doc.annotations.iter().filter(|a| ids.contains(&a.id)) {
+                        for annotation in doc.annotations.iter().filter(|a| {
+                            ids.contains(&a.id)
+                                && !doc.groups.iter().any(|group| {
+                                    grouped.contains(&group.id) && group.members.contains(&a.id)
+                                })
+                        }) {
                             let (width, height) = annotation.size();
                             frame.stroke(
                                 &Path::rectangle(
@@ -1724,4 +1730,60 @@ async fn manual_object_outline_review() {
         cached,
         "the moving outlines must reuse their tessellated geometry"
     );
+}
+
+#[tokio::test]
+#[ignore = "Grouped selection visual review requires a headless renderer"]
+async fn manual_grouped_outline_review() {
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_GROUPED_OUTLINE_PNG_DIR").expect("capture directory"),
+    );
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = placed_figures();
+    let bounds = Rectangle::with_size(iced::Size::new(760., 450.));
+    for (file, target) in [
+        ("grouped-ir-selection.png", FigureTarget::Ir),
+        ("grouped-uv-vis-selection.png", FigureTarget::Uv),
+        ("energy-profile-selection.png", FigureTarget::Profile),
+    ] {
+        let graphic = doc
+            .graphics
+            .iter()
+            .find(|g| match target {
+                FigureTarget::Ir => g.ir.is_some(),
+                FigureTarget::Uv => g.uv.is_some(),
+                _ => target.is_plot(g),
+            })
+            .unwrap();
+        let ids = doc.expand_groups(&[graphic.id]);
+        let drawing = reshiki::editing::selection(&doc, &ids);
+        let (lo, hi) = reshiki::scene::selection_bounds(&drawing, &ids).unwrap();
+        let mut canvas = tests::chain_canvas(&drawing, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.selected = &ids;
+        canvas.camera = Camera {
+            center: lo.lerp(hi, 0.5),
+            zoom: ((bounds.width - 60.) / (hi.x - lo.x))
+                .min((bounds.height - 116.) / (hi.y - lo.y)),
+        };
+        let state = State {
+            cursor: Some(Point::new(15., 15.)),
+            ..Default::default()
+        };
+        let pixels = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+        image::save_buffer(
+            directory.join(file),
+            &pixels,
+            760,
+            450,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
 }
