@@ -9,7 +9,7 @@ use reshiki::{
 const DRAWING: &str = include_str!("../../assets/examples/shortcut-examples.rsk");
 const NAME: &str = "Shortcut examples";
 
-/// A mapped reaction that opens at its review, one click from Scan forming bonds.
+/// A mapped reaction that opens at its review, one click from Orbitals along the path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScanExample {
     /// Two ethylenes to cyclobutane: thermally forbidden, allowed with light.
@@ -67,7 +67,7 @@ impl App {
         self.help_open = false;
         self.commands.open = false;
         if !super::xtb::available() {
-            self.status = "Scan examples need the xTB build".into();
+            self.status = "These examples need the xTB build".into();
             self.error = false;
             return Task::none();
         }
@@ -82,7 +82,10 @@ impl App {
             self.error = true;
             return Task::none();
         }
-        self.status = format!("{} · Scan forming bonds is in the review", example.name());
+        self.status = format!(
+            "{} · Orbitals along the path is in the review",
+            example.name()
+        );
         let Some(arrow) = self.tab.doc.reactions.first().map(|r| r.arrow) else {
             return Task::none();
         };

@@ -371,8 +371,8 @@ impl App {
             });
             let button = accessible_command(
                 "ts.review.scan",
-                "Scan forming bonds (orbital symmetry)",
-                "Scan forming bonds",
+                "Follow the orbitals from reactants to product (orbital symmetry)",
+                "Orbitals along the path",
             )
             .style(crate::appearance::secondary)
             .on_press_maybe(ready.is_ok().then(|| send(Action::Scan)));

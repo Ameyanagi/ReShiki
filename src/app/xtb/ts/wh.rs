@@ -39,7 +39,7 @@ impl App {
             (crate::app::xtb::palette::path_dock_height(self.window_size.height) - 190.)
                 .clamp(180., 300.)
         };
-        let note = text("Rigid scan from the drawn reactants to the product · GFN2-xTB")
+        let note = text("Rigid path from the drawn reactants to the product · GFN2-xTB")
             .size(11)
             .style(crate::app::workspace::muted_text);
         let diagram = self
@@ -50,7 +50,7 @@ impl App {
                 !self.xtb_running() && !shown.stale,
                 shown.stale,
             )
-            .unwrap_or_else(|| text("This scan has no orbital diagram").size(12).into());
+            .unwrap_or_else(|| text("This path has no orbital diagram").size(12).into());
         column![note, diagram].spacing(6).width(Length::Fill).into()
     }
 }

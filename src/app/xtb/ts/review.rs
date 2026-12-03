@@ -31,8 +31,8 @@ pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
 pub(super) const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
-/// Why "Scan forming bonds" waits when the map forms no bond.
-pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is nothing to scan";
+/// Why "Orbitals along the path" waits when the map forms no bond.
+pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
 /// Two different hydrogen transfers fit the drawing about equally well.
 pub(super) const HYDROGEN_CHOICE_NOTE: &str =
     "Two ways fit. Click the amber H, then the atom that gets it.";
@@ -1113,7 +1113,7 @@ impl Dialog {
         Ok(())
     }
 
-    /// Whether "Scan forming bonds" can run with this map, or the one-line reason.
+    /// Whether "Orbitals along the path" can run with this map, or the one-line reason.
     /// Scans offer only for a single reaction, not a scheme step or an energy run.
     pub(super) fn scan_ready(&self) -> Option<Result<(), String>> {
         if self.mode != Mode::TransitionState || self.scheme.is_some() || self.retry.is_some() {
@@ -1132,17 +1132,17 @@ impl Dialog {
             let plan = self.plan.as_ref().map_err(|error| match error {
                 TsPlanError::NoChange => SCAN_NO_FORMING.into(),
                 TsPlanError::Unmapped { .. } | TsPlanError::UnmappedHydrogen => {
-                    "Map the reaction to scan its forming bonds".into()
+                    "Map the reaction to follow its orbitals".into()
                 }
                 TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
                 _ => error.to_string(),
             })?;
             // The engine's refusals, checked before the click.
             if plan.shape.0 != 2 {
-                return Err("Scan forming bonds needs two reactants for now".into());
+                return Err("Orbitals along the path needs two reactants for now".into());
             }
             if plan.shape.1 != 1 {
-                return Err("The scan needs one product molecule".into());
+                return Err("Orbitals along the path needs one product molecule".into());
             }
             let forming = if plan.start == Side::Product {
                 &plan.break_
@@ -1156,7 +1156,7 @@ impl Dialog {
                 .iter()
                 .any(|s| s.multiplicity != 1)
             {
-                return Err("Scan forming bonds needs closed-shell molecules".into());
+                return Err("Orbitals along the path needs closed-shell molecules".into());
             }
             Ok(())
         })())
@@ -1843,7 +1843,7 @@ impl App {
     }
 
     /// The review of a mapped reaction, shown even when its map needs no review,
-    /// so Scan forming bonds is one click away.
+    /// so Orbitals along the path is one click away.
     pub(in crate::app) fn xtb_open_scan_review(&mut self, arrow: u64) -> Task<Message> {
         self.xtb_review_show(Mode::TransitionState, Some(arrow))
     }

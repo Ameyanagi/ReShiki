@@ -2352,15 +2352,15 @@ fn view(app: &App) -> Vec<Command> {
             send(
                 "[2+2] orbital symmetry example",
                 View,
-                "Open two ethylenes mapped to cyclobutane, ready to scan forming bonds",
-                "Woodward-Hoffmann cycloaddition ethylene dimerization correlation diagram scan teaching",
+                "Open two ethylenes mapped to cyclobutane, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann cycloaddition ethylene dimerization correlation diagram orbitals along the path scan teaching",
                 Message::OpenScanExample(super::super::shortcut_examples::ScanExample::Cycloaddition),
             ),
             send(
                 "[4+2] orbital symmetry example",
                 View,
-                "Open butadiene and ethylene mapped to cyclohexene, ready to scan forming bonds",
-                "Woodward-Hoffmann Diels-Alder cycloaddition correlation diagram scan teaching",
+                "Open butadiene and ethylene mapped to cyclohexene, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann Diels-Alder cycloaddition correlation diagram orbitals along the path scan teaching",
                 Message::OpenScanExample(super::super::shortcut_examples::ScanExample::DielsAlder),
             ),
         ]);

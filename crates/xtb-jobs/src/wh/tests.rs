@@ -216,7 +216,7 @@ fn refuse_one_or_three_reactant_molecules_before_loading_geometry() {
         )
         .err()
         .unwrap();
-        assert_eq!(error, "Scan forming bonds needs two reactants for now");
+        assert_eq!(error, "Orbitals along the path needs two reactants for now");
     }
 }
 
@@ -327,6 +327,6 @@ fn reviewed_charges_are_checked_after_they_apply() {
         prepare_charged(&doc, &[(butadiene, 1), (product, 1)])
             .err()
             .as_deref(),
-        Some("The teaching scan requires closed-shell endpoints")
+        Some("Orbitals along the path needs closed-shell molecules")
     );
 }

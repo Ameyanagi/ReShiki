@@ -220,11 +220,11 @@ fn prepare(
     let parts = reactions::molecules(doc, &ids(&rxn.reactants));
     let parts: [Vec<u64>; 2] = parts
         .try_into()
-        .map_err(|_| "Scan forming bonds needs two reactants for now")?;
+        .map_err(|_| "Orbitals along the path needs two reactants for now")?;
     // Charges are checked below on the reviewed values, not as drawn.
     let plan = ts_plan::plan_for_review(doc, arrow).map_err(|e| e.to_string())?;
     if plan.shape.1 != 1 {
-        return Err("The scan needs one product molecule".into());
+        return Err("Orbitals along the path needs one product molecule".into());
     }
     let charge = |ids: &[u64]| {
         charge_of(charges, ids).unwrap_or_else(|| {
@@ -258,7 +258,7 @@ fn prepare(
             .sum::<i64>()
             - i64::from(charge(species));
         if electrons % 2 != 0 {
-            return Err("The teaching scan requires closed-shell endpoints".into());
+            return Err("Orbitals along the path needs closed-shell molecules".into());
         }
     }
     // The TS planner starts from the single product. Reverse its edits to scan

@@ -1301,6 +1301,7 @@ impl App {
             .xtb_vibration_entry()
             .map(|stored| (stored.attachment, Arc::downgrade(&stored.result)));
         let menu = self.context_menu.is_some();
+        let dock_result = self.xtb_dock_result();
         let mut task = self.handle(message);
         self.sync_profile_animation();
         self.xtb_sync_conformer_inversion();
@@ -1320,6 +1321,11 @@ impl App {
                     self.xtb_selected_reaction(),
                 ),
         );
+        // Whatever changed what the dock shows (molecule selection, a tab, Undo),
+        // the reaction-path headline in the status line follows it.
+        if self.xtb_dock_result() != dock_result {
+            self.xtb_path_headline(false);
+        }
         self.xtb_invalidate_bond_hover();
         let shown = self
             .xtb_vibration_entry()

@@ -30,7 +30,7 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
 }
 
 impl App {
-    /// "Scan · TS path" when the shown arrow has both, so the other is one click away.
+    /// "Orbitals along the path · TS path" when the shown arrow has both, so the other is one click away.
     pub(in crate::app::xtb) fn xtb_path_switch(
         &self,
         shown: &Shown<'_>,
@@ -60,8 +60,8 @@ impl App {
             row![
                 choice(
                     "xtb-path-switch-scan",
-                    "Show the forming-bond scan",
-                    "Scan",
+                    "Show the orbitals along the path",
+                    "Orbitals along the path",
                     scan,
                     scan_shown
                 ),
@@ -236,7 +236,7 @@ impl App {
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(progress) = self.xtb_scan_progress() {
             let header = self.xtb_palette_header(
-                "Forming-bond scan".into(),
+                "Orbitals along the path".into(),
                 vec![View::Path],
                 View::Path,
                 inspector,

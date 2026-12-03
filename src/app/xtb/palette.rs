@@ -420,6 +420,12 @@ impl App {
             })
     }
 
+    /// The identity of the result the dock shows, for noticing that it changed.
+    pub(in crate::app) fn xtb_dock_result(&self) -> Option<*const CalcResult> {
+        self.xtb_shown_entry()
+            .map(|(_, stored)| Arc::as_ptr(&stored.result))
+    }
+
     pub(super) fn xtb_shown(&self) -> Option<Shown<'_>> {
         self.xtb_result(self.xtb_shown_entry()?)
     }
@@ -694,7 +700,7 @@ impl App {
     /// the result the dock shows, or clears when that has none. Any other status (an
     /// error, job progress, a save) stays, unless `claim`, an explicit action on the
     /// shown path such as the switch, Light or a finished scan.
-    pub(in crate::app::xtb) fn xtb_path_headline(&mut self, claim: bool) {
+    pub(in crate::app) fn xtb_path_headline(&mut self, claim: bool) {
         let wanted = self
             .xtb_shown()
             .and_then(|shown| self.xtb_headline_of(&shown.stored.result));

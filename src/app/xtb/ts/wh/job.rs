@@ -66,7 +66,7 @@ impl App {
             self.tab.xtb.palette.collapsed = false;
         }
         self.xtb_reveal_results_dock();
-        self.status = "Scanning forming bonds…".into();
+        self.status = "Following the path…".into();
         self.error = false;
         let doc = self.tab.doc.clone();
         // Start only when iced polls the task (headless updates can discard it).
@@ -117,7 +117,7 @@ impl App {
             }
             Action::Cancel => {
                 if self.tab.xtb.scan.take().is_some() {
-                    self.status = "Scan canceled".into();
+                    self.status = "Path canceled".into();
                     self.error = false;
                 }
             }
@@ -131,7 +131,7 @@ impl App {
                 match scan {
                     Ok(scan) => self.xtb_scan_store(&scan, active.identity.clone()),
                     Err(error) => {
-                        self.status = format!("Scan failed: {error}");
+                        self.status = format!("Orbitals along the path failed: {error}");
                         self.error = true;
                     }
                 }
@@ -162,7 +162,7 @@ impl App {
         if let Err(error) =
             reshiki::science::attach(&mut doc, &scan.launch, scan.frames.clone(), result)
         {
-            self.status = format!("The scan could not be stored: {error}");
+            self.status = format!("The path could not be stored: {error}");
             self.error = true;
             return;
         }
@@ -186,8 +186,8 @@ impl App {
         let arrow = super::super::saved_search(&result).and_then(|s| s.arrow);
         if !(self.tab.xtb.palette.open || arrow.is_some() && self.xtb_selected_reaction() == arrow)
         {
-            self.status = super::super::orbital_diagram::Plot::of(&result)
-                .map_or_else(|| "Scan complete".into(), |plot| plot.verdict_text(false));
+            // A plain event: an untagged verdict would outlive its result.
+            self.status = "Orbitals along the path finished".into();
             self.error = false;
             return;
         }
@@ -204,7 +204,7 @@ impl App {
         if Arc::ptr_eq(&shown, &result) {
             self.xtb_path_headline(true);
         } else {
-            self.status = "Scan finished, but the reaction changed while it ran".into();
+            self.status = "Path finished, but the reaction changed while it ran".into();
             self.error = false;
         }
     }
@@ -213,7 +213,7 @@ impl App {
     pub(in crate::app::xtb) fn xtb_scan_progress(&self) -> Option<Element<'_, Message>> {
         let (done, total) = self.tab.xtb.scan.as_ref()?.progress;
         let status = if done < total {
-            format!("Scanning forming bonds · {done}/{total}")
+            format!("Following the path · {done}/{total}")
         } else {
             "Following orbitals and mirror labels…".into()
         };
@@ -222,7 +222,7 @@ impl App {
                 row![
                     // The text wraps first: Cancel keeps its whole label.
                     text(status).size(12).width(iced::Length::Fill),
-                    accessible_command("xtb-scan-cancel", "Cancel the scan", "Cancel")
+                    accessible_command("xtb-scan-cancel", "Cancel following the path", "Cancel")
                         .on_press(send(Action::Cancel)),
                 ]
                 .spacing(8)

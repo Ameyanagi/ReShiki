@@ -447,7 +447,7 @@ fn scan_is_disabled_with_a_reason() {
             .unwrap()
     };
     // The engine scans two reactants into one product.
-    const TWO: &str = "Scan forming bonds needs two reactants for now";
+    const TWO: &str = "Orbitals along the path needs two reactants for now";
     assert_eq!(reason(claisen()), Err(TWO.into()));
     assert_eq!(reason(diels_alder()), Ok(()));
     // Retro-Diels–Alder: only breaks bonds.
@@ -1075,7 +1075,15 @@ async fn the_path_switch_sits_in_the_results_card() {
     view.as_widget_mut()
         .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
     let find = |label: &str| texts.0.iter().find(|(t, _)| t == label).map(|(_, b)| *b);
-    let (scan, search) = (find("Scan").unwrap(), find("TS path").unwrap());
+    let search = find("TS path").unwrap();
+    // The card's title reads the same: the switch's button sits on the TS path row.
+    let scan = texts
+        .0
+        .iter()
+        .filter(|(t, b)| t == "Orbitals along the path" && (b.y - search.y).abs() < 1.)
+        .map(|(_, b)| *b)
+        .next()
+        .unwrap();
     assert!(
         (scan.y - search.y).abs() < 1. && scan.x < search.x,
         "one row"
@@ -1259,7 +1267,7 @@ async fn the_progress_row_fits_the_inspector() {
         let status = texts
             .0
             .iter()
-            .find(|(t, _)| t.starts_with("Scanning"))
+            .find(|(t, _)| t.starts_with("Following"))
             .unwrap()
             .1;
         assert!(
@@ -1342,7 +1350,41 @@ fn scan_progress_survives_reselecting_the_arrow() {
     let _ = app.xtb_open_scan_review(arrow);
     send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
     assert!(app.xtb_scan_running());
-    assert_eq!(app.status, "Scanning forming bonds…");
+    assert_eq!(app.status, "Following the path…");
     reselect_arrow(&mut app);
-    assert_eq!(app.status, "Scanning forming bonds…");
+    assert_eq!(app.status, "Following the path…");
+}
+
+#[test]
+fn selecting_a_reactant_takes_the_verdict_away() {
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let verdict = Plot::of(&result).unwrap().verdict_text(false);
+    assert_eq!(app.status, verdict);
+    let atom = app.tab.doc.reactions[0].reactants[0].atoms[0];
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![atom])));
+    assert!(!shows(&app, &result));
+    assert_ne!(app.status, verdict, "the dock no longer shows the scan");
+}
+
+#[test]
+fn a_scan_finishing_behind_a_closed_dock_leaves_no_verdict() {
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Close,
+    )));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![])));
+    let scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    let verdict = Plot::of(&result).unwrap().verdict_text(false);
+    assert_ne!(
+        app.status, verdict,
+        "an untagged verdict would outlive its scan"
+    );
+    assert_eq!(app.status, "Orbitals along the path finished");
 }

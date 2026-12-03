@@ -44,7 +44,7 @@ pub(super) fn load(
         .filter_map(|&id| doc.atom(id))
         .any(|a| a.radical_electrons != 0)
     {
-        return Err("The teaching scan requires closed-shell endpoints".into());
+        return Err("Orbitals along the path needs closed-shell molecules".into());
     }
     let mut drawing = std::borrow::Cow::Borrowed(doc);
     let atom = *ids.first().ok_or("Empty scan fragment")?;
