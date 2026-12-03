@@ -783,15 +783,62 @@ async fn the_transport_withholds_a_result_whose_tab_is_revoked_before_it_is_sent
     let read = json!({"document": shared, "ids": ["1"]});
     ok(invoke(&host, &who, "inspect", read.clone()).await);
     // Asked once per answer: still granted, so it is sent, and forgotten.
-    assert_eq!(host.withheld(&who, &RequestId::Int(1)), None);
+    assert!(host.withheld(&who, &RequestId::Int(1)).is_none());
     ok(invoke(&host, &who, "inspect", read).await);
     store.revoke_tab(FIRST).unwrap();
+    let withheld = host.withheld(&who, &RequestId::Int(1)).unwrap();
+    assert_eq!(withheld.value["error"]["code"], "unknown_document");
+    assert!(host.withheld(&who, &RequestId::Int(1)).is_none());
+}
+
+#[tokio::test]
+async fn a_queued_list_drops_a_tab_revoked_before_it_is_sent() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST, SECOND], Access::Read).await;
+    let listed = list(&host, &who).await;
+    assert_eq!(listed.len(), 2);
+    let req = Req::detached(who.clone(), Access::Read);
+    let revoked = store
+        .grant(&req, &handle(&listed[0]), Access::Read)
+        .unwrap();
+    let kept = handle(&listed[1]);
+    store.revoke_tab(revoked.tab).unwrap();
+    let sent = host
+        .withheld(&who, &RequestId::Int(1))
+        .expect("the queued list changes");
+    let documents = sent.value["value"]["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 1, "{documents:?}");
+    assert_eq!(handle(&documents[0]), kept);
+}
+
+#[tokio::test]
+async fn the_ui_never_waits_on_a_call_that_holds_the_connection() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST, SECOND], Access::Read).await;
+    let req = Req::detached(who.clone(), Access::Read);
+    let first = handle(&list(&host, &who).await[1]);
+    let grant = store.grant(&req, &first, Access::Read).unwrap();
+    // A scratch commit from a live source holds the state for its effect.
+    let held = store.lock();
     assert_eq!(
-        host.withheld(&who, &RequestId::Int(1))
-            .map(|error| error.kind),
-        Some(ErrorKind::UnknownDocument)
+        store.check_grant_now(&req, &grant).unwrap_err().kind,
+        ErrorKind::Busy
     );
-    assert_eq!(host.withheld(&who, &RequestId::Int(1)), None);
+    store.drop_tab_soon(grant.tab.id);
+    assert!(!store.is_disconnected());
+    drop(held);
+    // The revocation applies before any grant is read again.
+    assert_eq!(
+        store.check_grant(&req, &grant).unwrap_err().kind,
+        ErrorKind::UnknownDocument
+    );
+    let held = store.lock();
+    store.disconnect_soon();
+    assert!(store.is_disconnected());
+    drop(held);
+    assert_eq!(store.consent(), Consent::Disconnected);
 }
 
 #[tokio::test]

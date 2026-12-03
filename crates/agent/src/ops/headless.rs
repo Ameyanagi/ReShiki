@@ -39,7 +39,31 @@ pub struct HeadlessHost {
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
     /// The live handles of attached results not yet written, by request.
-    unsent: Mutex<HashMap<RequestId, Vec<String>>>,
+    unsent: Mutex<HashMap<RequestId, Unsent>>,
+}
+
+/// An attached result the transport has not written yet.
+struct Unsent {
+    /// The live handles it was read from or names.
+    handles: Vec<String>,
+    /// A document_list result, which loses a revoked tab's row instead of
+    /// being withheld whole.
+    list: Option<ToolResult>,
+}
+
+/// The live tab handles a document_list result names.
+fn listed(result: &ToolResult) -> impl Iterator<Item = &str> {
+    documents(&result.value)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("document")?.as_str())
+        .filter(|handle| live::is_tab_str(handle))
+}
+
+fn documents(
+    value: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&Vec<serde_json::Value>> {
+    value.get("value")?.get("documents")?.as_array()
 }
 
 /// The arguments that name a document.
@@ -239,6 +263,7 @@ impl ToolHost for HeadlessHost {
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        let listing = matches!(op, Op::DocumentList);
         let mut ask = false;
         if let Some(store) = &self.attach
             && !matches!(op, Op::Info | Op::Schema(_))
@@ -305,27 +330,58 @@ impl ToolHost for HeadlessHost {
                 Ok(ToolResult::error(&unknown_document(), &self.versions))
             }
             outcome => {
+                let result =
+                    outcome.unwrap_or_else(|error| ToolResult::error(&error, &self.versions));
                 // The transport asks again just before it writes the result.
+                let mut handles = handles;
+                if listing {
+                    handles.extend(listed(&result).map(str::to_owned));
+                }
                 if attach.is_some() && !handles.is_empty() {
+                    let list = listing.then(|| result.clone());
                     self.unsent
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id, handles);
+                        .insert(id, Unsent { handles, list });
                 }
-                outcome.or_else(|error| Ok(ToolResult::error(&error, &self.versions)))
+                Ok(result)
             }
         }
     }
 
-    fn withheld(&self, who: &Principal, id: &RequestId) -> Option<OpError> {
+    fn withheld(&self, who: &Principal, id: &RequestId) -> Option<ToolResult> {
         let store = self.attach.as_ref()?;
-        let handles = self
+        let Unsent { handles, list } = self
             .unsent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id)?;
-        (who == store.principal() && store.suppressed(handles.iter().map(String::as_str)))
-            .then(unknown_document)
+        if who != store.principal() {
+            return None;
+        }
+        let revoked: Vec<_> = handles
+            .iter()
+            .filter(|handle| store.suppressed(std::iter::once(handle.as_str())))
+            .collect();
+        if revoked.is_empty() {
+            return None;
+        }
+        let Some(mut list) = list else {
+            return Some(ToolResult::error(&unknown_document(), &self.versions));
+        };
+        if let Some(rows) = list
+            .value
+            .get_mut("value")
+            .and_then(|value| value.get_mut("documents"))
+            .and_then(|rows| rows.as_array_mut())
+        {
+            rows.retain(|row| {
+                row.get("document")
+                    .and_then(|handle| handle.as_str())
+                    .is_none_or(|handle| !revoked.iter().any(|gone| *gone == handle))
+            });
+        }
+        Some(list)
     }
 
     fn cancel(&self, who: &Principal, id: &RequestId) {

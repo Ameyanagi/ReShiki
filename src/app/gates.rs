@@ -88,9 +88,12 @@ impl App {
         self.abbreviation_member_gate(message)
     }
 
-    /// Why an agent edit to tab `id` must wait: a dialog or another modal
-    /// surface owns input, or the drawing is in the middle of a gesture or a
-    /// preview. The edit is answered Busy; nothing is queued.
+    /// Why an agent edit to tab `id` must wait. This is the one place that
+    /// says when the user has an uncommitted interaction: a dialog or modal
+    /// surface owns input, or the drawing is mid-gesture, mid-placement or
+    /// showing a preview that a Cancel would take back. The edit is answered
+    /// Busy; nothing is queued. A new interaction that edits the drawing
+    /// before it commits belongs here.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn agent_busy(&self, id: super::document_tab::TabId) -> Option<&'static str> {
         if self.exit.frozen() || self.updates.restarting {
@@ -106,6 +109,7 @@ impl App {
             || self.updates.open
             || self.github.dialog_open()
             || self.frames_import.is_some()
+            || self.qc_export.is_some()
             || (self.gif_export.is_some() && id == self.tab.id)
         {
             return Some("A dialog is open in ReShiki");
@@ -113,7 +117,14 @@ impl App {
         if self.file_io.saving && self.file_io.saving_tab == Some(id) {
             return Some("ReShiki is saving the drawing");
         }
-        if id == self.tab.id && self.canvas_pointer.held() {
+        // Front-tab interactions: a pointer gesture, the color popover (whose
+        // hue session recolors the drawing until Done or Cancel) and a context
+        // menu, whose items act on what the pointer touched.
+        if id == self.tab.id
+            && (self.canvas_pointer.held()
+                || self.style_menu.is_some()
+                || self.context_menu.is_some())
+        {
             return Some("The drawing is being edited in ReShiki");
         }
         if self.tabs.opening.iter().any(|(tab, _)| *tab == id) {
@@ -133,7 +144,10 @@ impl App {
             || sliding
             || tab.erase_stroke
             || tab.busy
-            || tab.cycle_inputs.proposal.is_some();
+            || tab.cycle_inputs.proposal.is_some()
+            // The first click of a two-click placement.
+            || tab.arrows.source().is_some()
+            || tab.connect.is_some();
         gesture.then_some("The drawing is being edited in ReShiki")
     }
 

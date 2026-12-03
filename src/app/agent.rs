@@ -28,7 +28,7 @@ use reshiki_agent::ops::{
     budget,
     error::{ErrorKind, OpError},
     live::{
-        CompositeStore, Consent, LiveTabs, SnapshotScope, TabListing,
+        CompositeStore, LiveTabs, SnapshotScope, TabListing,
         ticket::{self, Ticket},
     },
     policy::{Access, HandleKind, LiveGrant, TabKey, unknown_document},
@@ -360,13 +360,10 @@ impl Receipts {
     }
 }
 
-/// What a failed landing restores: the tab as it was before the commit.
+/// What a failed landing restores: the tab's drawing and history.
 struct Before {
     doc: Document,
     history: History,
-    selected: Vec<u64>,
-    selected_bond: Option<((u64, u64), u64)>,
-    selected_model_view: Option<(u64, u64)>,
 }
 
 #[cfg(test)]
@@ -417,6 +414,8 @@ impl App {
                     vec![tab_key(&self.tab)]
                 };
                 if let Some(connection) = self.agent.find(&connection) {
+                    // Both act only while the prompt is pending, when no call
+                    // can be holding the connection's state, so they never wait.
                     match access {
                         Some(access) => connection.store.allow(&tabs, access),
                         None => connection.store.deny(),
@@ -429,7 +428,7 @@ impl App {
             }
             Action::Revoke(connection, tab) => {
                 if let Some(connection) = self.agent.find(&connection) {
-                    connection.store.drop_tab(tab.0);
+                    connection.store.drop_tab_soon(tab.0);
                 }
                 Task::none()
             }
@@ -440,7 +439,7 @@ impl App {
                     .position(|live| live.store.principal() == &connection)
                 {
                     // Its waiting prompt goes too, so that call ends at once.
-                    connections.remove(index).store.revoke_connection();
+                    connections.remove(index).store.disconnect_soon();
                     for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
                         tab.agent_receipts.forget(&connection);
                     }
@@ -452,7 +451,7 @@ impl App {
 
     fn agent_request(&mut self, store: Arc<CompositeStore>, request: Request) -> Task<Message> {
         // A request queued before Disconnect ends with its dropped ticket.
-        if store.consent() == Consent::Disconnected {
+        if store.is_disconnected() {
             return Task::none();
         }
         self.agent.register(&store);
@@ -514,7 +513,7 @@ impl App {
     /// result read from its old drawing reaches an agent.
     pub(super) fn agent_forget_tab(&mut self, id: TabId) {
         for connection in &self.agent.connections {
-            connection.store.drop_tab(id.0);
+            connection.store.drop_tab_soon(id.0);
         }
     }
 
@@ -544,10 +543,10 @@ impl App {
         req: &Req,
         grant: &LiveGrant,
     ) -> Result<TabId, OpError> {
-        let source = store.check_grant(req, grant)?;
+        let source = store.check_grant_now(req, grant)?;
         for granted in std::iter::once(grant).chain(source.as_ref()) {
             if !self.strip().any(|tab| tab_key(tab) == granted.tab) {
-                store.revoke_tab(granted.tab);
+                store.drop_tab_soon(granted.tab.id);
                 return Err(unknown_document());
             }
         }
@@ -617,7 +616,7 @@ impl App {
             }
         };
         let Change {
-            base,
+            base: _,
             label_generation: _,
             edit,
             deleted,
@@ -633,21 +632,6 @@ impl App {
             )));
             return Task::none();
         };
-        let outcome = reconciled.outcome(&doc);
-        let applied = Applied {
-            revision: Revision(if outcome.recorded {
-                base.0.wrapping_add(1)
-            } else {
-                base.0
-            }),
-            recorded: outcome.recorded,
-            chemistry_changed: outcome.chemistry_changed,
-            label_notice: match &labels {
-                Some(Ok(refresh)) if outcome.chemistry_changed => refresh.notice.clone(),
-                Some(Err(error)) if outcome.chemistry_changed => Some(error.clone()),
-                _ => None,
-            },
-        };
         // Step 5: the caller may have given up meanwhile; then nothing lands.
         let Some(claim) = ticket.claim() else {
             return Task::none();
@@ -655,33 +639,27 @@ impl App {
         if let Some(connection) = self.agent.find(&req.who) {
             connection.busy = None;
         }
-        // Built before anything changes: a panic here leaves the drawing as
-        // it was and the claim answers Failed.
-        let Ok(result) = panic::catch_unwind(AssertUnwindSafe(|| Arc::new(receipt(&applied))))
-        else {
-            claim.reply(Err(OpError::failed(
-                "ReShiki could not describe the edit; nothing changed",
-            )));
-            return Task::none();
-        };
         let who = req.who;
         let landed = self.in_tab(id, |app| {
-            let landed = app.agent_land(doc, reconciled, labels, &deleted, outcome.recorded);
-            if landed.is_ok()
-                && let Some(key) = key
-            {
+            let applied = app.agent_land(doc, reconciled, labels, &deleted)?;
+            app.tab.forget_unsaved();
+            // Built from what landed, so `recorded` says whether an Undo
+            // step was kept. A panic here comes after the edit: the call
+            // fails, and the edit's new revision makes a retry stale.
+            let result = panic::catch_unwind(AssertUnwindSafe(|| Arc::new(receipt(&applied))))
+                .map_err(|_| {
+                    OpError::failed(
+                        "The edit landed, but ReShiki could not describe it; take a fresh snapshot",
+                    )
+                })?;
+            if let Some(key) = key {
                 app.tab.agent_receipts.store(who, key, Arc::clone(&result));
             }
-            app.tab.forget_unsaved();
-            landed
+            Ok(result)
         });
         // Answered in the same step as the edit, before the routed tail, so
         // the waiter's grace always covers a landed edit.
-        claim.reply(
-            landed
-                .unwrap_or_else(|| Err(unknown_document()))
-                .map(|()| result),
-        );
+        claim.reply(landed.unwrap_or_else(|| Err(unknown_document())));
         let tail = self
             .in_tab(id, |app| {
                 Task::batch([app.start_label_refresh(), app.start_caption_names()])
@@ -750,88 +728,99 @@ impl App {
     }
 
     /// Step 6, with the tab in front: one Undo step against the true
-    /// pre-commit drawing, named only when recorded, the precomputed labels,
-    /// and a selection without the objects the edit removed, even where a
-    /// new object reuses an ID.
+    /// pre-commit drawing, named only when kept, the precomputed labels, and a
+    /// selection without the objects the edit removed, even where a new
+    /// object reuses an ID.
     ///
-    /// The edit records its step in a history of its own, moved onto the
-    /// tab's only once it has landed, so a panic restores the tab's drawing,
-    /// selection and Undo and Redo exactly.
+    /// The core changes only the drawing and a history of its own, so a panic
+    /// there restores the tab exactly and touches nothing else. Only once it
+    /// has landed does the step move onto the tab's history (where the usual
+    /// budgets apply) and the follow-ups of every edit run.
     fn agent_land(
         &mut self,
         doc: Document,
         reconciled: Reconciled,
         labels: Option<Result<Refresh, String>>,
         deleted: &[u64],
-        recorded: bool,
-    ) -> Result<(), OpError> {
+    ) -> Result<Applied, OpError> {
+        // No byte budget. Its science budget can still drop the step for a
+        // drawing whose calculations alone exceed it, as for any edit.
+        let own = History::with_limit(1);
         let before = Before {
-            history: std::mem::take(&mut self.tab.history),
-            selected: self.tab.selected.clone(),
-            selected_bond: self.tab.selected_bond,
-            selected_model_view: self.tab.selected_model_view,
+            history: std::mem::replace(&mut self.tab.history, own),
             doc: std::mem::replace(&mut self.tab.doc, doc),
         };
-        let landed = panic::catch_unwind(AssertUnwindSafe(|| {
+        let core = panic::catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
             panic_at(1);
-            self.prepare_document_change(recorded);
-            if recorded {
-                self.tab.erase_stroke = false;
-            }
-            self.commit_changed(reconciled, false);
+            let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, false);
             #[cfg(test)]
             panic_at(2);
-            self.tab.selected.retain(|id| !deleted.contains(id));
-            let epoch = self.tab.file_epoch;
-            self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
-            self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));
-            if !recorded {
-                return;
-            }
-            match labels {
-                Some(Ok(refresh)) if self.tab.labels_dirty => {
+            let notice = match labels {
+                Some(Ok(refresh)) if committed.chemistry_changed => {
                     refresh.apply(&mut self.tab.doc);
-                    self.tab.chemistry_notice = refresh.notice;
-                    self.tab.labels_dirty = false;
+                    Some(Ok(refresh.notice))
                 }
-                Some(Err(error)) if self.tab.labels_dirty => {
-                    self.tab.chemistry_notice = Some(error);
-                }
-                _ => {}
-            }
+                Some(Err(error)) if committed.chemistry_changed => Some(Err(error)),
+                _ => None,
+            };
+            (committed, notice)
         }));
-        if landed.is_err() {
-            self.agent_restore(before);
+        let Ok((committed, notice)) = core else {
+            self.tab.history = before.history;
+            self.tab.doc = before.doc;
             return Err(OpError::failed(
                 "ReShiki could not apply the edit and left the drawing unchanged; \
-                 take a fresh snapshot and try again",
+                 send the same call again",
             ));
-        }
-        // The step moves onto the tab's history like any edit: Redo goes and
-        // the oldest steps may give way.
+        };
+        // The step moves onto the tab's history like any edit: Redo goes, and
+        // the oldest steps may give way to the budgets.
         let step = std::mem::replace(&mut self.tab.history, before.history).discard_last();
-        if let Some(step) = step
-            && self.tab.history.commit(step, &self.tab.doc)
-        {
+        let recorded = step.is_some_and(|step| self.tab.history.commit(step, &self.tab.doc));
+        if recorded {
             self.tab.history.set_last_operation(OPERATION);
-            self.trim_histories(super::tabs::HISTORY_BYTES);
         }
-        Ok(())
-    }
-
-    /// Puts the tab back as it was before a landing that panicked. Its
-    /// revision still moves on, so nothing computed for the abandoned
-    /// drawing applies and an old base_revision is stale.
-    fn agent_restore(&mut self, before: Before) {
-        self.tab.history = before.history;
-        self.tab.doc = before.doc;
-        self.tab.selected = before.selected;
-        self.tab.selected_bond = before.selected_bond;
-        self.tab.selected_model_view = before.selected_model_view;
-        self.tab.revision = self.tab.revision.wrapping_add(1);
-        self.tab.analysis = None;
-        self.tab.labels_dirty = true;
+        // Whether the drawing changed, which the follow-ups go by; `recorded`
+        // says whether an Undo step was kept for it.
+        let changed = committed.recorded;
+        let revision = self.tab.revision;
+        // The follow-ups of every edit. The edit has landed whatever happens
+        // here, so its revision always moves on.
+        let follow = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.prepare_document_change(changed);
+            if changed {
+                self.tab.erase_stroke = false;
+            }
+            let unit_cell_removed = self.observe_commit(&before.doc, false);
+            self.finish_commit(committed, unit_cell_removed);
+        }));
+        if follow.is_err() && changed && self.tab.revision == revision {
+            self.tab.revision = revision.wrapping_add(1);
+        }
+        let label_notice = match notice {
+            Some(Ok(notice)) if changed => {
+                // The labels are current: no refresh needs to follow.
+                self.tab.labels_dirty = false;
+                self.tab.chemistry_notice.clone_from(&notice);
+                notice
+            }
+            Some(Err(error)) if changed => {
+                self.tab.chemistry_notice = Some(error.clone());
+                Some(error)
+            }
+            _ => None,
+        };
+        self.tab.selected.retain(|id| !deleted.contains(id));
+        let epoch = self.tab.file_epoch;
+        self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
+        self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));
+        Ok(Applied {
+            revision: Revision(self.tab.revision),
+            recorded,
+            chemistry_changed: committed.chemistry_changed,
+            label_notice,
+        })
     }
 }
 

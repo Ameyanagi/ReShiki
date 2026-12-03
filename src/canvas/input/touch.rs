@@ -18,7 +18,7 @@ pub(in crate::canvas) struct Touch {
 }
 
 impl Touch {
-    pub(super) fn owns_mouse(&self) -> bool {
+    pub(in crate::canvas) fn owns_mouse(&self) -> bool {
         self.mouse_down && !self.navigating && self.fingers.len() == 1
     }
 

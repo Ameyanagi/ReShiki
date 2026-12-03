@@ -507,12 +507,14 @@ async fn a_panic_while_landing_restores_the_drawing_and_a_retry_applies_once() {
         assert_eq!(agent.app.tab.doc, before, "stage {stage}");
         assert_eq!(agent.frames(), frames, "stage {stage}");
         assert_eq!(agent.app.tab.history.operation(false), None);
-        assert!(agent.app.tab.revision > revision);
+        assert_eq!(agent.app.tab.revision, revision);
 
-        // The same call is stale, never a second edit; a fresh one lands once.
-        assert_eq!(code(&agent.call("apply", edit).await), "stale");
-        assert_eq!(agent.app.tab.doc, before);
-        let edit = agent.delete(&shared, 3, "panics");
+        // Nothing changed and nothing was stored: the same call lands once.
+        assert_eq!(
+            agent.call("apply", edit.clone()).await["value"]["recorded"],
+            true
+        );
+        // And a retry after that replays its receipt, never a second edit.
         assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
         assert_eq!(agent.frames(), frames + 1);
         assert_eq!(agent.app.tab.history.peek(false), Some(&before));
@@ -654,4 +656,43 @@ async fn a_held_pointer_and_a_save_of_the_tab_are_busy() {
         gate(&mut agent.app, false);
     }
     assert!(agent.app.tab.doc.atom(3).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_hue_preview_and_a_half_placed_arrow_are_busy() {
+    use crate::app::color_popover::Action as Popover;
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    for action in [Popover::Color, Popover::EditHues, Popover::Chip(4)] {
+        let _ = agent.app.update(Message::StyleMenu(action));
+    }
+    let edit = agent.delete(&shared, 3, "hues");
+    assert_eq!(code(&agent.call("apply", edit).await), "busy");
+    let _ = agent.app.update(Message::StyleMenu(Popover::Cancel));
+    let _ = agent.app.update(Message::Escape);
+
+    let atom = agent.app.tab.doc.atom(1).unwrap().position;
+    let pick = reshiki::arrow_anchors::pick(&agent.app.tab.doc, atom, 10.).unwrap();
+    agent.app.tab.arrows.begin_source(pick);
+    let edit = agent.delete(&shared, 3, "arrow");
+    assert_eq!(code(&agent.call("apply", edit).await), "busy");
+    assert!(agent.app.tab.doc.atom(3).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_while_landing_leaves_every_follow_up_untouched() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    agent.app.tab.chemistry_notice = Some("kept".into());
+    agent.app.status = "kept".into();
+    let revision = agent.app.tab.revision;
+    PANIC_AT.with(|at| at.set(2));
+    let edit = agent.delete(&shared, 3, "side effects");
+    assert_eq!(code(&agent.call("apply", edit.clone()).await), "failed");
+    assert_eq!(agent.app.tab.chemistry_notice.as_deref(), Some("kept"));
+    assert_eq!(agent.app.status, "kept");
+    assert_eq!(agent.app.tab.revision, revision);
+    // Nothing changed, so the same call lands once.
+    assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
+    assert_eq!(agent.frames(), 1);
 }

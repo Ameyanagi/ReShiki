@@ -284,8 +284,8 @@ where
         let versions = Versions::current(&identity.app_version);
         let cap = limits.max_result_bytes;
         Arc::new(move |key: &Key| {
-            let error = host.withheld(&principal, &request_id(key))?;
-            let result = content::to_mcp(ToolResult::error(&error, &versions), &versions, cap);
+            let result = host.withheld(&principal, &request_id(key))?;
+            let result = content::to_mcp(result, &versions, cap);
             serde_json::to_vec(&serde_json::json!({"jsonrpc": "2.0", "id": key, "result": result}))
                 .ok()
         }) as Withhold

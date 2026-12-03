@@ -18,8 +18,8 @@ use std::{
     collections::HashSet,
     hash::{BuildHasher, RandomState},
     sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -128,6 +128,14 @@ impl State {
         Ok(grant)
     }
 
+    /// The grant still holds as given, and so does any live source.
+    fn check(&self, req: &Req, grant: &LiveGrant) -> Result<Option<LiveGrant>, OpError> {
+        if self.resolve(&req.who, &grant.handle, req.access)? != grant {
+            return Err(unknown_document());
+        }
+        Ok(self.source(req)?.cloned())
+    }
+
     fn source(&self, req: &Req) -> Result<Option<&LiveGrant>, OpError> {
         req.source
             .as_ref()
@@ -189,6 +197,18 @@ pub struct CompositeStore {
     tabs: Arc<dyn LiveTabs>,
     state: Mutex<State>,
     budgets: Budgets,
+    /// Revocations from the UI thread that found `state` held; whoever
+    /// takes it next applies them before reading a grant.
+    revoked: Mutex<Vec<Revocation>>,
+    /// Set on disconnect; the UI thread reads it without the state lock.
+    disconnected: AtomicBool,
+}
+
+/// What the UI thread revokes.
+enum Revocation {
+    /// Every grant for this tab ID.
+    Tab(u64),
+    Connection,
 }
 
 impl CompositeStore {
@@ -205,11 +225,70 @@ impl CompositeStore {
                 scratch: Some(Arc::new(SessionStore::new(budgets.clone()))),
             }),
             budgets,
+            revoked: Mutex::default(),
+            disconnected: AtomicBool::new(false),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle(&mut state);
+        state
+    }
+
+    /// The state without waiting, for the UI thread: a scratch commit from a
+    /// live source holds it for its whole effect.
+    fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        self.settle(&mut state);
+        Some(state)
+    }
+
+    /// Applies the revocations the UI thread queued.
+    fn settle(&self, state: &mut State) {
+        let revoked =
+            std::mem::take(&mut *self.revoked.lock().unwrap_or_else(PoisonError::into_inner));
+        for revocation in revoked {
+            match revocation {
+                Revocation::Tab(id) => state.grants.retain(|grant| grant.tab.id != id),
+                Revocation::Connection => {
+                    state.consent = Consent::Disconnected;
+                    state.grants.clear();
+                    state.scratch = None;
+                }
+            }
+        }
+    }
+
+    /// Revokes from the UI thread, which never waits on a worker: at once
+    /// when the state is free, else as whoever holds it next takes it, and
+    /// always before any grant is read again.
+    fn revoke_soon(&self, revocation: Revocation) {
+        self.revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(revocation);
+        drop(self.try_lock());
+    }
+
+    /// [`CompositeStore::drop_tab`] for the UI thread.
+    pub fn drop_tab_soon(&self, id: u64) {
+        self.revoke_soon(Revocation::Tab(id));
+    }
+
+    /// [`CompositeStore::revoke_connection`] for the UI thread.
+    pub fn disconnect_soon(&self) {
+        self.disconnected.store(true, Ordering::Release);
+        self.revoke_soon(Revocation::Connection);
+    }
+
+    /// Whether the connection was disconnected, without the state lock.
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
     }
 
     /// The unique identity for this connection's requests and grants.
@@ -317,6 +396,7 @@ impl CompositeStore {
 
     /// Invalidates all handles and clears the connection's scratch store.
     pub fn revoke_connection(&self) -> Vec<LiveGrant> {
+        self.disconnected.store(true, Ordering::Release);
         let mut state = self.lock();
         state.consent = Consent::Disconnected;
         let scratch = state.scratch.take();
@@ -329,11 +409,24 @@ impl CompositeStore {
     /// Recheck a grant and the request's live source on the app thread, just
     /// before using the tab. The app also checks its actual tab epoch.
     pub fn check_grant(&self, req: &Req, grant: &LiveGrant) -> Result<Option<LiveGrant>, OpError> {
-        let state = self.lock();
-        if state.resolve(&req.who, &grant.handle, req.access)? != grant {
-            return Err(unknown_document());
-        }
-        Ok(state.source(req)?.cloned())
+        self.lock().check(req, grant)
+    }
+
+    /// [`CompositeStore::check_grant`] for the UI thread: Busy instead of
+    /// waiting while a worker holds the connection's state.
+    pub fn check_grant_now(
+        &self,
+        req: &Req,
+        grant: &LiveGrant,
+    ) -> Result<Option<LiveGrant>, OpError> {
+        let state = self.try_lock().ok_or_else(|| {
+            OpError::new(
+                ErrorKind::Busy,
+                "ReShiki is finishing another request from this agent; try again shortly",
+            )
+            .retry_after(Duration::from_millis(50))
+        })?;
+        state.check(req, grant)
     }
 
     fn grant(&self, req: &Req, handle: &DocHandle, access: Access) -> Result<LiveGrant, OpError> {

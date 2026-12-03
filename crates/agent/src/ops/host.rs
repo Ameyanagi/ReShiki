@@ -43,9 +43,9 @@ pub trait ToolHost: Send + Sync + 'static {
     fn call(&self, call: Call) -> impl Future<Output = Result<ToolResult, OpError>> + Send;
 
     /// Asked by the transport just before it writes the result of the
-    /// principal's request `id`: an error to send in its place, when the
-    /// caller may no longer see that result. Asked once per answer.
-    fn withheld(&self, _who: &Principal, _id: &RequestId) -> Option<OpError> {
+    /// principal's request `id`: the result to send in its place, when the
+    /// caller may no longer see all of it. Asked once per answer.
+    fn withheld(&self, _who: &Principal, _id: &RequestId) -> Option<ToolResult> {
         None
     }
 

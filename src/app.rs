@@ -1066,22 +1066,23 @@ impl App {
         }
     }
     fn commit_changed(&mut self, reconciled: reshiki::transaction::Reconciled, continuing: bool) {
-        self.tab.recent_molecules.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
-        self.tab.keyboard_drawing.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
+        let unit_cell_removed = self.observe_commit(reconciled.before(), continuing);
+        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.finish_commit(committed, unit_cell_removed);
+    }
+    /// What follows a change from `before` to the drawing now. Returns
+    /// whether the change removed a unit cell.
+    fn observe_commit(&mut self, before: &Document, continuing: bool) -> bool {
+        self.tab
+            .recent_molecules
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
+        self.tab
+            .keyboard_drawing
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
         self.tab
             .nmr
             .invalidate_if_changed(&self.tab.doc, self.tab.file_epoch);
-        let unit_cell_removed = reconciled.before().models.iter().any(|old| {
+        let unit_cell_removed = before.models.iter().any(|old| {
             old.cell.is_some()
                 && !self.tab.doc.models.iter().any(|m| {
                     m.cell.is_some()
@@ -1089,8 +1090,15 @@ impl App {
                         && old.atoms.iter().all(|atom| m.contains(atom.id))
                 })
         });
-        self.retain_transformed_profile_animation(reconciled.before());
-        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.retain_transformed_profile_animation(before);
+        unit_cell_removed
+    }
+    /// What every committed edit needs once history has recorded it.
+    fn finish_commit(
+        &mut self,
+        committed: reshiki::transaction::Committed,
+        unit_cell_removed: bool,
+    ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
             self.drawing_revised(committed.chemistry_changed);
