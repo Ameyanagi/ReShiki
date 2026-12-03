@@ -569,6 +569,8 @@ async fn manual_transitions_evidence() {
     for (name, inspector, size) in [
         ("inspector", true, iced::Size::new(1280., 1500.)),
         ("dock", false, iced::Size::new(1440., 900.)),
+        // A 1280 px window at 150%.
+        ("dock-narrow", false, iced::Size::new(853., 900.)),
     ] {
         let _ = app.update(Message::WindowSize(size));
         app.xtb.dock.inspector = inspector;
@@ -586,4 +588,98 @@ async fn manual_transitions_evidence() {
         );
     }
     println!("{} · {}", app.status, out.display());
+}
+
+/// Every rendered text with its bounds.
+async fn texts(app: &App, size: iced::Size) -> Vec<(String, iced::Rectangle)> {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation},
+    };
+    #[derive(Default)]
+    struct Texts(Vec<(String, iced::Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, value: &str) {
+            self.0.push((value.to_owned(), bounds));
+        }
+    }
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut texts = Texts::default();
+    ui.operate(&renderer, &mut texts);
+    texts.0
+}
+
+/// A 1280 px window at 150% (853 pt) and at 100%, docked at the bottom, and
+/// the narrowest inspector: pictures keep their size, the pairs keep their
+/// weights, and the list keeps its main pair on one header line.
+#[tokio::test]
+async fn narrow_windows_keep_pictures_weights_and_the_main_pair() {
+    let mut app = shaped();
+    act(&mut app, Action::Select(2)).await;
+    for (width, inspector) in [(853., false), (1280., false), (1440., true)] {
+        let size = iced::Size::new(width, 1600.);
+        let _ = app.update(Message::WindowSize(size));
+        app.xtb.dock.inspector = inspector;
+        if inspector {
+            app.inspector_open = true;
+            app.inspector_tab = crate::app::InspectorTab::Predict;
+            app.xtb.page = crate::app::xtb::Page::Xtb;
+            app.resize_inspector(260.);
+        }
+        let case = format!("{width} pt, inspector {inspector}");
+        let controls = bounds(&app, size).await;
+        let find = |id: &str| {
+            controls
+                .iter()
+                .find(|(i, _)| i == id)
+                .unwrap_or_else(|| panic!("{case}: no {id}"))
+                .1
+        };
+        for id in ["xtb-uv-picture-Alpha-2", "xtb-uv-picture-Alpha-4"] {
+            let picture = find(id);
+            assert_eq!(
+                (picture.width, picture.height),
+                (PICTURE, PICTURE),
+                "{case}: {id}"
+            );
+        }
+        let texts = texts(&app, size).await;
+        let text = |value: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == value)
+                .unwrap_or_else(|| panic!("{case}: no text {value:?}"))
+                .1
+        };
+        // The pair's label keeps room for its words and weight.
+        let label = text("HOMO−1 → LUMO · 80%");
+        assert!(label.width >= 60., "{case}: {label:?}");
+        // The header stays on one line; the main pair column keeps room.
+        let header = text("Main pair");
+        assert!(header.height <= 16., "{case}: {header:?}");
+        let pair = text("HOMO−1→LUMO 80%");
+        assert!(pair.width >= 60., "{case}: {pair:?}");
+    }
+}
+
+#[test]
+fn the_plot_note_drops_trailing_parts_to_stay_on_one_line() {
+    use super::super::view::fit;
+    let summary = "S7 · 10.30 eV · 120 nm · f 0.311 · HOMO→LUMO+3 79%";
+    assert_eq!(fit(summary, 1000.), summary);
+    let width = crate::app::workspace::text_width("S7 · 10.30 eV · 120 nm", 10.) + 1.;
+    assert_eq!(fit(summary, width), "S7 · 10.30 eV · 120 nm");
+    // The state's name always stays.
+    assert_eq!(fit(summary, 1.), "S7");
 }

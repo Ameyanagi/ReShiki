@@ -17,6 +17,15 @@ const CHART_HEIGHT: f32 = 190.;
 const DOCK_CHART_HEIGHT: f32 = 140.;
 const CHART_WIDTH: f32 = 520.;
 const CONTROLS_WIDTH: f32 = 280.;
+/// From this window width the dock keeps the chart, the chosen state, the
+/// list and the controls in one row. Narrower, the chosen state stays beside
+/// the chart and the list and controls go below, so nothing is squeezed.
+const DOCK_ROW_MIN_WIDTH: f32 = 1400.;
+/// The dock's padding and scroll bar, left and right.
+const DOCK_MARGIN: f32 = 48.;
+const GAP: f32 = 18.;
+/// The inspector page's padding, left and right.
+const INSPECTOR_MARGIN: f32 = 24.;
 const FONT_SIZE: f32 = 10.;
 /// A stick within this many pixels of the pointer is hovered or picked.
 const PICK_PX: f32 = 8.;
@@ -39,17 +48,29 @@ impl App {
         })
         .width(Length::Fill);
         let controls = self.xtb_uv_controls(&chart);
+        let window = self.window_size.width;
+        let one_row = !inspector && window >= DOCK_ROW_MIN_WIDTH;
+        // The width the chosen state's panel gets, as the layout below gives it.
+        let panel = if inspector {
+            self.inspector_width() - INSPECTOR_MARGIN
+        } else if one_row {
+            let free = window - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
+            (free - (free * 5. / 11.).min(CHART_WIDTH)) / 2.
+        } else {
+            (window - DOCK_MARGIN - GAP) / 2.
+        };
         let (chosen, list) = self.xtb_uv_panel(
             result,
             (&chart.rows, chart.widths),
             selected,
             self.xtb_uv_shape_hint(result),
+            panel,
         );
         if inspector {
             column![plot.height(CHART_HEIGHT), controls, chosen, list]
                 .spacing(8)
                 .into()
-        } else {
+        } else if one_row {
             row![
                 container(plot.height(DOCK_CHART_HEIGHT))
                     .width(Length::FillPortion(5))
@@ -58,8 +79,25 @@ impl App {
                 container(list).width(Length::FillPortion(3)),
                 container(controls).width(CONTROLS_WIDTH),
             ]
-            .spacing(18)
+            .spacing(GAP)
             .align_y(Alignment::Start)
+            .into()
+        } else {
+            column![
+                row![
+                    container(plot.height(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
+                    container(chosen).width(Length::FillPortion(1)),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Start),
+                row![
+                    container(list).width(Length::Fill),
+                    container(controls).width(CONTROLS_WIDTH),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Start),
+            ]
+            .spacing(8)
             .into()
         }
     }
@@ -616,7 +654,7 @@ impl canvas::Program<Message> for ChartView {
             frame.fill_text(canvas::Text {
                 max_width: (plot.width - 8.).max(1.),
                 ..small(
-                    summary.clone(),
+                    fit(summary, plot.width - 8.),
                     Point::new(plot.x + 4., plot.y + 8. + 12. * line as f32),
                     accent,
                     Align::Left,
@@ -625,6 +663,18 @@ impl canvas::Program<Message> for ChartView {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// `summary` on one line within `width`: its trailing " · " parts dropped
+/// until it fits, so it never wraps over the axis labels.
+pub(super) fn fit(summary: &str, width: f32) -> String {
+    let mut parts: Vec<&str> = summary.split(" · ").collect();
+    while parts.len() > 1
+        && crate::app::workspace::text_width(&parts.join(" · "), FONT_SIZE) > width
+    {
+        parts.pop();
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]

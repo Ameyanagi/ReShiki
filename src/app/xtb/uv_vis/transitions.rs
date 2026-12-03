@@ -22,6 +22,9 @@ pub(super) const PICTURE: f32 = 38.;
 pub(super) const LADDER: Size = Size::new(58., 104.);
 /// An open shell's α or β level diagram.
 const SPIN_LADDER_WIDTH: f32 = 46.;
+/// A pair row's least width: both pictures, the arrow and room for the
+/// label and weight. A narrower panel puts the level diagram below the pairs.
+pub(super) const PAIR_MIN_WIDTH: f32 = 2. * PICTURE + 120.;
 /// The list's height before it scrolls: about eight single-line rows.
 const LIST_HEIGHT: f32 = 152.;
 const LIST_SPACING: f32 = 3.;
@@ -414,9 +417,10 @@ impl App {
         (rows, widths): (&[Row], [f32; 4]),
         selected: Option<usize>,
         hint: String,
+        width: f32,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
         let chosen = match selected.and_then(|i| Some((i, result.excited_states.get(i)?))) {
-            Some((index, state)) => self.xtb_uv_state(result, index, state, hint),
+            Some((index, state)) => self.xtb_uv_state(result, index, state, hint, width),
             None => line("Click a stick or a state to see its orbitals.", Tone::Muted),
         };
         (chosen, list(rows, widths, selected))
@@ -428,6 +432,7 @@ impl App {
         index: usize,
         state: &'a ExcitedState,
         hint: String,
+        width: f32,
     ) -> Element<'a, Message> {
         let states = &result.excited_states;
         let columns = columns(result);
@@ -473,20 +478,30 @@ impl App {
             orbitals.into()
         } else {
             // α and β side by side, each a little narrower.
-            let width = if ladders.len() == 1 {
+            let count = ladders.len() as f32;
+            let ladder_width = if ladders.len() == 1 {
                 LADDER.width
             } else {
                 SPIN_LADDER_WIDTH
             };
-            let mut row = row![].spacing(4).align_y(Alignment::Start);
+            let mut diagrams = row![].spacing(4).align_y(Alignment::Start);
             for ladder in ladders {
                 // Room for each level, up to the full height.
                 let extra = if ladder.label.is_empty() { 0. } else { 10. };
                 let height =
                     (16. * ladder.levels.len() as f32 + 12. + extra).clamp(48., LADDER.height);
-                row = row.push(canvas(ladder).width(width).height(height));
+                diagrams = diagrams.push(canvas(ladder).width(ladder_width).height(height));
             }
-            row.push(orbitals.width(Length::Fill)).spacing(6).into()
+            let beside = ladder_width * count + 10.;
+            // The pictures and weights come first: a narrow panel puts the
+            // level diagram below the pairs rather than squeezing them.
+            if width >= PAIR_MIN_WIDTH + beside {
+                row![diagrams, orbitals.width(Length::Fill)]
+                    .spacing(6)
+                    .into()
+            } else {
+                column![orbitals, diagrams].spacing(6).into()
+            }
         };
         let ntos = ntos(state);
         let mut nto_rows = Column::new().spacing(5);
@@ -659,11 +674,18 @@ fn pair_row<'a>(
 /// Every state, the chosen one highlighted; weak ones muted. A click
 /// chooses the state, as a click on its stick does.
 fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<'a, Message> {
-    let cells = |values: [&str; 5], muted: bool, size: f32| {
+    let cells = |values: [&str; 5], muted: bool, size: f32, one_line: bool| {
         let mut cells = row![].spacing(LIST_SPACING).align_y(Alignment::Center);
         for (k, value) in values.into_iter().enumerate() {
             let width = widths.get(k).map_or(Length::Fill, |&w| Length::Fixed(w));
-            let cell = text(value.to_owned()).size(size).width(width);
+            let cell = text(value.to_owned())
+                .size(size)
+                .width(width)
+                .wrapping(if one_line {
+                    iced::widget::text::Wrapping::None
+                } else {
+                    iced::widget::text::Wrapping::Word
+                });
             cells = cells.push(if muted { cell.style(muted_text) } else { cell });
         }
         cells
@@ -683,6 +705,7 @@ fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<
                     [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
                     row.weak && !chosen,
                     LIST_SIZE,
+                    false,
                 ),
             )
             .padding([2, 4])
@@ -694,7 +717,10 @@ fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<
     }
     // As tall as its rows, which may wrap, up to the scrolling height.
     column![
-        container(cells(HEADER, true, HEADER_SIZE)).padding([0, 4]),
+        // The header stays on one line, clipped if the panel is very narrow.
+        container(cells(HEADER, true, HEADER_SIZE, true))
+            .padding([0, 4])
+            .clip(true),
         container(scrollable(list).id(LIST_ID)).max_height(LIST_HEIGHT),
     ]
     .spacing(2)
