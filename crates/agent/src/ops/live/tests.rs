@@ -27,6 +27,9 @@ const FIRST: TabKey = TabKey { id: 10, epoch: 2 };
 const SECOND: TabKey = TabKey { id: 11, epoch: 7 };
 const RESET: TabKey = TabKey { id: 10, epoch: 3 };
 
+/// The store whose prompt is answered, and the answer or why there is none.
+type Answer = (Weak<CompositeStore>, Result<Access, ErrorKind>);
+
 struct Tabs {
     doc: Arc<Document>,
     ids: Vec<u64>,
@@ -36,7 +39,7 @@ struct Tabs {
     receipt: Mutex<Option<(IdempotencyKey, Arc<ToolResult>)>>,
     /// The store whose consent prompt the user answers, and how: allow these
     /// tabs, deny, or leave it unanswered until the deadline.
-    answer: Mutex<Option<(Weak<CompositeStore>, Option<Access>)>>,
+    answer: Mutex<Option<Answer>>,
     /// Revokes this tab as the edit lands, before its result is sent.
     revoke_on_commit: Mutex<Option<(Weak<CompositeStore>, TabKey)>>,
 }
@@ -59,11 +62,12 @@ impl Tabs {
 impl LiveTabs for Tabs {
     fn consent(&self, req: &Req) -> Result<(), OpError> {
         let Some((store, access)) = self.answer.lock().unwrap().take() else {
-            return Err(OpError::new(ErrorKind::Rejected, "No prompt in this test"));
+            // The user leaves the prompt unanswered until the deadline.
+            return Err(OpError::new(ErrorKind::Timeout, "no answer"));
         };
         let store = store.upgrade().unwrap();
         assert!(req.deadline.is_some());
-        let access = access.ok_or_else(|| OpError::new(ErrorKind::Timeout, "no answer"))?;
+        let access = access.map_err(|kind| OpError::new(kind, "no answer"))?;
         store.allow(&[FIRST], access);
         Ok(())
     }
@@ -366,20 +370,45 @@ async fn catalogs_and_dispatch_are_distinct_and_consent_is_explicit() {
 async fn the_first_document_call_waits_for_the_answer_to_the_prompt() {
     let tabs = Arc::new(Tabs::new(chain()));
     let (who, store, host) = setup(tabs.clone());
-    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Some(Access::Read)));
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Ok(Access::Read)));
     let listed = list(&host, &who).await;
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(store.consent(), Consent::Allowed);
 
     // No answer before the deadline: refused, and the prompt stays.
     let (who, store, host) = setup(tabs.clone());
-    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), None));
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Err(ErrorKind::Timeout)));
     let result = invoke(&host, &who, "document_list", json!({})).await;
     error(&result, ErrorKind::Rejected);
     assert_eq!(result.value["error"]["message"], "No answer in ReShiki");
     assert_eq!(store.consent(), Consent::Pending);
     store.allow(&[FIRST], Access::Read);
     assert_eq!(list(&host, &who).await.len(), 1);
+
+    // A call cancelled while it waits gives up its place: the next document
+    // call asks again instead of finding the prompt stuck.
+    let (who, store, host) = setup(tabs.clone());
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Err(ErrorKind::Cancelled)));
+    assert!(
+        host.call(call(&who, "document_list", json!({})))
+            .await
+            .is_err()
+    );
+    assert_eq!(store.consent(), Consent::Unrequested);
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Ok(Access::Read)));
+    assert_eq!(list(&host, &who).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_idempotency_key_that_looks_like_a_handle_is_not_a_handle() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST], Access::Edit).await;
+    let shared = handle(&list(&host, &who).await[0]);
+    let edit = json!({"document": shared, "edit": "delete", "ids": ["3"],
+                      "base_revision": "3", "idempotency_key": "tab_local-edit"});
+    ok(invoke(&host, &who, "apply", edit).await);
+    assert_eq!(tabs.commits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -746,6 +775,26 @@ async fn a_result_for_a_tab_revoked_before_it_is_sent_is_withheld() {
 }
 
 #[tokio::test]
+async fn the_transport_withholds_a_result_whose_tab_is_revoked_before_it_is_sent() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST], Access::Read).await;
+    let shared = handle(&list(&host, &who).await[0]);
+    let read = json!({"document": shared, "ids": ["1"]});
+    ok(invoke(&host, &who, "inspect", read.clone()).await);
+    // Asked once per answer: still granted, so it is sent, and forgotten.
+    assert_eq!(host.withheld(&who, &RequestId::Int(1)), None);
+    ok(invoke(&host, &who, "inspect", read).await);
+    store.revoke_tab(FIRST).unwrap();
+    assert_eq!(
+        host.withheld(&who, &RequestId::Int(1))
+            .map(|error| error.kind),
+        Some(ErrorKind::UnknownDocument)
+    );
+    assert_eq!(host.withheld(&who, &RequestId::Int(1)), None);
+}
+
+#[tokio::test]
 async fn selection_includes_abbreviation_members_and_the_selected_bond() {
     let mut doc = chain();
     doc.contract(&[2, 3], "OMe", "").unwrap();
@@ -827,6 +876,7 @@ async fn attach_caps_requests_snapshots_and_commit_candidates() {
         Change {
             base: Revision(3),
             label_generation: 0,
+            deleted: Vec::new(),
             edit: Edit::Replace {
                 doc: (*tabs.doc).clone(),
                 reconciled,

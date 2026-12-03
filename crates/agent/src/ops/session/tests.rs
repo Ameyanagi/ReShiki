@@ -130,6 +130,7 @@ fn replace(
     Change {
         base: snapshot.revision,
         label_generation: 0,
+        deleted: Vec::new(),
         edit: Edit::Replace { doc, reconciled },
         key,
         labels: None,
@@ -151,6 +152,7 @@ fn step(base: u64, redo: bool, key: Option<IdempotencyKey>) -> Change {
     Change {
         base: Revision(base),
         label_generation: 0,
+        deleted: Vec::new(),
         edit: Edit::Step {
             redo,
             chemistry_changed: true,

@@ -499,6 +499,7 @@ impl Documents for SessionStore {
         let Change {
             base: _,
             label_generation: _,
+            deleted: _,
             edit,
             key,
             labels,

@@ -21,7 +21,10 @@ use super::{
     wire::{Principal, RequestId},
 };
 use crate::{access::Grants, engine::LocalEngine, envelope::Versions, tool_spec::ToolSpec};
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Serves the [`catalog`] tools over a document store, running every call
 /// on a bounded [`Executor`].
@@ -35,7 +38,12 @@ pub struct HeadlessHost {
     grants: Arc<Grants>,
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
+    /// The live handles of attached results not yet written, by request.
+    unsent: Mutex<HashMap<RequestId, Vec<String>>>,
 }
+
+/// The arguments that name a document.
+const HANDLE_FIELDS: [&str; 4] = ["document", "source", "handle", "style_document"];
 
 impl HeadlessHost {
     /// A host whose results report `app_version`; the app passes
@@ -62,6 +70,7 @@ impl HeadlessHost {
             grants: Arc::new(Grants::none()),
             naming: None,
             calculations: None,
+            unsent: Mutex::default(),
         }
     }
 
@@ -210,16 +219,15 @@ impl ToolHost for HeadlessHost {
                 return Ok(ToolResult::error(&error, &self.versions));
             }
         }
-        // The live handles this call names, to suppress its result if one
+        // The live handles this call names, to withhold its result if one
         // of them is revoked before it is sent.
-        let handles: Vec<String> = arguments
-            .as_object()
-            .into_iter()
-            .flat_map(|fields| fields.values())
-            .filter_map(|value| value.as_str())
+        let handles: Vec<String> = HANDLE_FIELDS
+            .iter()
+            .filter_map(|field| arguments.get(field)?.as_str())
             .filter(|value| live::is_tab_str(value))
             .map(str::to_owned)
             .collect();
+        let id = request.clone();
         let op = match catalog::decode(
             &tool,
             arguments,
@@ -242,7 +250,7 @@ impl ToolHost for HeadlessHost {
             }
         }
         let attach = self.attach.clone();
-        let consent = attach.clone().filter(|_| ask);
+        let consent = attach.as_ref().filter(|_| ask).map(CompositeStore::asking);
         let who = principal.clone();
         let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
@@ -266,9 +274,9 @@ impl ToolHost for HeadlessHost {
                 move |ctx| async move {
                     // The first document call waits here, under the executor's
                     // cancellation and deadline, for the user's answer.
-                    if let Some(store) = consent {
+                    if let Some(asking) = consent {
                         let req = ctx.request(who.clone(), Access::Read);
-                        ctx.blocking(move || store.ask(&req)).await?;
+                        ctx.blocking(move || asking.wait(&req)).await?;
                     }
                     run(
                         op,
@@ -291,13 +299,33 @@ impl ToolHost for HeadlessHost {
             Err(error) if error.kind == ErrorKind::Cancelled => Err(error),
             // Nothing derived from a tab revoked meanwhile reaches the agent.
             _ if attach
+                .as_ref()
                 .is_some_and(|store| store.suppressed(handles.iter().map(String::as_str))) =>
             {
                 Ok(ToolResult::error(&unknown_document(), &self.versions))
             }
-            Ok(result) => Ok(result),
-            Err(error) => Ok(ToolResult::error(&error, &self.versions)),
+            outcome => {
+                // The transport asks again just before it writes the result.
+                if attach.is_some() && !handles.is_empty() {
+                    self.unsent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id, handles);
+                }
+                outcome.or_else(|error| Ok(ToolResult::error(&error, &self.versions)))
+            }
         }
+    }
+
+    fn withheld(&self, who: &Principal, id: &RequestId) -> Option<OpError> {
+        let store = self.attach.as_ref()?;
+        let handles = self
+            .unsent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id)?;
+        (who == store.principal() && store.suppressed(handles.iter().map(String::as_str)))
+            .then(unknown_document)
     }
 
     fn cancel(&self, who: &Principal, id: &RequestId) {

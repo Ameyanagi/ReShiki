@@ -796,7 +796,71 @@ impl TubeBend {
     }
 }
 
+/// Whether a pointer button or finger is down on the drawing. The app reads
+/// it so an agent edit waits for the gesture, and for its edit, to land.
+#[derive(Default)]
+pub(crate) struct Pointer(std::cell::Cell<Held>);
+
+#[derive(Clone, Copy, Default)]
+enum Held {
+    #[default]
+    Up,
+    Down,
+    Released(iced::time::Instant),
+}
+
+/// After a release, how long its own edit may still be on the way to `update`.
+const RELEASE_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Pointer {
+    pub(crate) fn press(&self) {
+        self.0.set(Held::Down);
+    }
+
+    fn release(&self) {
+        if matches!(self.0.get(), Held::Down) {
+            self.0.set(Held::Released(iced::time::Instant::now()));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.0.set(Held::Up);
+    }
+
+    /// Down, or let go so recently that the release's edit may be queued.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "The browser editor has no agent attach")
+    )]
+    pub(crate) fn held(&self) -> bool {
+        match self.0.get() {
+            Held::Up => false,
+            Held::Down => true,
+            Held::Released(at) => at.elapsed() < RELEASE_GRACE,
+        }
+    }
+
+    fn observe(&self, event: &Event, over: bool) {
+        use iced::touch;
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if over =>
+            {
+                self.press();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(_))
+            | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+            | Event::Window(iced::window::Event::Unfocused) => self.release(),
+            _ => {}
+        }
+    }
+}
+
 pub struct MoleculeCanvas<'a> {
+    /// Where the app learns that a pointer gesture is in progress.
+    pub(crate) pointer: Option<&'a Pointer>,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
@@ -874,6 +938,7 @@ impl<'a> MoleculeCanvas<'a> {
         styles: PreviewStyles<'a>,
     ) -> Self {
         Self {
+            pointer: None,
             nmr: None,
             locant_highlight: &[],
             problem_atom: None,
@@ -972,6 +1037,9 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Edit>> {
+        if let Some(pointer) = self.pointer {
+            pointer.observe(event, cursor.is_over(bounds));
+        }
         self.handle_event(state, event, bounds, cursor)
     }
     fn draw(

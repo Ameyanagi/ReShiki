@@ -518,6 +518,8 @@ pub struct App {
     accessibility: accessibility::State,
     #[cfg(not(target_arch = "wasm32"))]
     agent: agent::State,
+    /// A pointer gesture on the drawing, which agent edits wait for.
+    canvas_pointer: canvas::Pointer,
     /// The active document; see `document_tab` for what is per document.
     tab: DocumentTab,
     tabs: tabs::State,
@@ -649,6 +651,8 @@ impl App {
         self.cancel_engine_job();
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.tab.xtb.stop_path_orbitals();
@@ -686,6 +690,7 @@ impl App {
             accessibility: accessibility::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agent: agent::State::default(),
+            canvas_pointer: canvas::Pointer::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),

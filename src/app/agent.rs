@@ -19,7 +19,11 @@ use super::{
     tagged,
 };
 use iced::{Subscription, Task};
-use reshiki::{atom_labels::refresh::Refresh, document::Document, transaction::Reconciled};
+use reshiki::{
+    atom_labels::refresh::Refresh,
+    document::{Document, History},
+    transaction::Reconciled,
+};
 use reshiki_agent::ops::{
     budget,
     error::{ErrorKind, OpError},
@@ -46,6 +50,10 @@ use tokio::sync::mpsc;
 const QUEUE: usize = 32;
 /// Receipts a tab keeps for each connection.
 const RECEIPTS: usize = 64;
+/// Receipts a tab keeps in all, and their total size; the newest is always
+/// kept, however large.
+const RECEIPTS_PER_TAB: usize = 256;
+const RECEIPT_BYTES: usize = 4 << 20;
 /// The Undo step's name for an agent edit.
 pub(super) const OPERATION: &str = "Agent edit";
 /// The first Busy wait; each Busy answer in a row doubles it up to the cap.
@@ -302,6 +310,8 @@ struct Stored {
     who: Principal,
     key: IdempotencyKey,
     result: Arc<ToolResult>,
+    /// The size of the result's JSON.
+    bytes: usize,
 }
 
 impl Receipts {
@@ -327,15 +337,33 @@ impl Receipts {
         {
             self.0.remove(oldest);
         }
-        self.0.push_back(Stored { who, key, result });
+        let bytes = serde_json::to_vec(&result.value).map_or(0, |json| json.len());
+        self.0.push_back(Stored {
+            who,
+            key,
+            result,
+            bytes,
+        });
+        while self.0.len() > 1 && (self.0.len() > RECEIPTS_PER_TAB || self.bytes() > RECEIPT_BYTES)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.0.iter().map(|stored| stored.bytes).sum()
+    }
+
+    /// A disconnected connection's requests never reach the app again.
+    fn forget(&mut self, who: &Principal) {
+        self.0.retain(|stored| stored.who != *who);
     }
 }
 
 /// What a failed landing restores: the tab as it was before the commit.
 struct Before {
     doc: Document,
-    undo: usize,
-    top_was_doc: bool,
+    history: History,
     selected: Vec<u64>,
     selected_bond: Option<((u64, u64), u64)>,
     selected_model_view: Option<(u64, u64)>,
@@ -413,6 +441,9 @@ impl App {
                 {
                     // Its waiting prompt goes too, so that call ends at once.
                     connections.remove(index).store.revoke_connection();
+                    for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+                        tab.agent_receipts.forget(&connection);
+                    }
                 }
                 Task::none()
             }
@@ -477,6 +508,14 @@ impl App {
             } => return self.agent_commit(&store, req, grant, change, ticket),
         }
         Task::none()
+    }
+
+    /// A tab closed or started a new drawing: its grants end at once, so no
+    /// result read from its old drawing reaches an agent.
+    pub(super) fn agent_forget_tab(&mut self, id: TabId) {
+        for connection in &self.agent.connections {
+            connection.store.drop_tab(id.0);
+        }
     }
 
     fn agent_tab(&self, id: TabId) -> Option<&DocumentTab> {
@@ -581,6 +620,7 @@ impl App {
             base,
             label_generation: _,
             edit,
+            deleted,
             key,
             labels,
             receipt,
@@ -626,7 +666,7 @@ impl App {
         };
         let who = req.who;
         let landed = self.in_tab(id, |app| {
-            let landed = app.agent_land(doc, reconciled, labels, outcome.recorded);
+            let landed = app.agent_land(doc, reconciled, labels, &deleted, outcome.recorded);
             if landed.is_ok()
                 && let Some(key) = key
             {
@@ -711,17 +751,22 @@ impl App {
 
     /// Step 6, with the tab in front: one Undo step against the true
     /// pre-commit drawing, named only when recorded, the precomputed labels,
-    /// and a selection of surviving objects. A panic restores the tab.
+    /// and a selection without the objects the edit removed, even where a
+    /// new object reuses an ID.
+    ///
+    /// The edit records its step in a history of its own, moved onto the
+    /// tab's only once it has landed, so a panic restores the tab's drawing,
+    /// selection and Undo and Redo exactly.
     fn agent_land(
         &mut self,
         doc: Document,
         reconciled: Reconciled,
         labels: Option<Result<Refresh, String>>,
+        deleted: &[u64],
         recorded: bool,
     ) -> Result<(), OpError> {
         let before = Before {
-            undo: self.tab.history.undo_frames().len(),
-            top_was_doc: self.tab.history.peek(false) == Some(&self.tab.doc),
+            history: std::mem::take(&mut self.tab.history),
             selected: self.tab.selected.clone(),
             selected_bond: self.tab.selected_bond,
             selected_model_view: self.tab.selected_model_view,
@@ -737,10 +782,13 @@ impl App {
             self.commit_changed(reconciled, false);
             #[cfg(test)]
             panic_at(2);
+            self.tab.selected.retain(|id| !deleted.contains(id));
+            let epoch = self.tab.file_epoch;
+            self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
+            self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));
             if !recorded {
                 return;
             }
-            self.tab.history.set_last_operation(OPERATION);
             match labels {
                 Some(Ok(refresh)) if self.tab.labels_dirty => {
                     refresh.apply(&mut self.tab.doc);
@@ -752,29 +800,31 @@ impl App {
                 }
                 _ => {}
             }
-            let epoch = self.tab.file_epoch;
-            self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
-            self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));
         }));
-        landed.map_err(|_| {
+        if landed.is_err() {
             self.agent_restore(before);
-            OpError::failed(
+            return Err(OpError::failed(
                 "ReShiki could not apply the edit and left the drawing unchanged; \
                  take a fresh snapshot and try again",
-            )
-        })
+            ));
+        }
+        // The step moves onto the tab's history like any edit: Redo goes and
+        // the oldest steps may give way.
+        let step = std::mem::replace(&mut self.tab.history, before.history).discard_last();
+        if let Some(step) = step
+            && self.tab.history.commit(step, &self.tab.doc)
+        {
+            self.tab.history.set_last_operation(OPERATION);
+            self.trim_histories(super::tabs::HISTORY_BYTES);
+        }
+        Ok(())
     }
 
     /// Puts the tab back as it was before a landing that panicked. Its
     /// revision still moves on, so nothing computed for the abandoned
     /// drawing applies and an old base_revision is stale.
     fn agent_restore(&mut self, before: Before) {
-        let history = &mut self.tab.history;
-        let pushed = history.undo_frames().len() != before.undo
-            || (!before.top_was_doc && history.peek(false) == Some(&before.doc));
-        if pushed {
-            history.discard_last();
-        }
+        self.tab.history = before.history;
         self.tab.doc = before.doc;
         self.tab.selected = before.selected;
         self.tab.selected_bond = before.selected_bond;

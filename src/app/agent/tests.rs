@@ -518,3 +518,140 @@ async fn a_panic_while_landing_restores_the_drawing_and_a_retry_applies_once() {
         assert_eq!(agent.app.tab.history.peek(false), Some(&before));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_after_the_step_is_recorded_keeps_the_users_undo_and_redo() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    human_edit(&mut agent.app);
+    human_edit(&mut agent.app);
+    let _ = agent.app.update(Message::Undo);
+    let history = |app: &App| {
+        let history = &app.tab.history;
+        let undo: Vec<_> = history.undo_frames().cloned().collect();
+        let redo: Vec<_> = history.redo_frames().cloned().collect();
+        (undo, redo)
+    };
+    let before = history(&agent.app);
+    assert_eq!(before.1.len(), 1);
+    PANIC_AT.with(|at| at.set(2));
+    let edit = agent.delete(&shared, 3, "panics");
+    assert_eq!(code(&agent.call("apply", edit).await), "failed");
+    assert_eq!(history(&agent.app), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_or_closed_tab_drops_its_grant_at_once() {
+    let mut agent = Agent::new(chain());
+    agent.app.add_tab();
+    agent.app.tab.doc = chain();
+    agent.allow(Some(Access::Edit), true).await;
+    let front = tab_key(&agent.app.tab);
+    let back = tab_key(&agent.app.tabs.background[0]);
+    agent.app.reset_tab();
+    assert!(
+        agent.store.revoke_tab(front).is_none(),
+        "reset keeps the grant"
+    );
+    // A saved tab behind the front closes where it is, without asking.
+    agent.app.tabs.background[0].edited = false;
+    let _ = agent
+        .app
+        .update(Message::Tabs(crate::app::tabs::Action::Close(Some(TabId(
+            back.id,
+        )))));
+    assert!(agent.app.tab_index(TabId(back.id)).is_none());
+    assert!(
+        agent.store.revoke_tab(back).is_none(),
+        "close keeps the grant"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_drops_the_connections_receipts() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    let edit = agent.delete(&shared, 3, "kept");
+    assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
+    assert_eq!(agent.app.tab.agent_receipts.0.len(), 1);
+    let _ = agent
+        .app
+        .update(Message::Agent(Action::Disconnect(agent.who())));
+    assert!(agent.app.tab.agent_receipts.0.is_empty());
+}
+
+#[test]
+fn receipts_stay_within_a_total_count_and_size_per_tab() {
+    let result = |bytes: usize| {
+        Arc::new(ToolResult::valid(
+            json!({"pad": "x".repeat(bytes)}),
+            vec![],
+            reshiki_agent::envelope::Versions::current("1.2.3"),
+        ))
+    };
+    let key = |n: usize| IdempotencyKey {
+        key: n.to_string(),
+        digest: 0,
+    };
+    let mut receipts = Receipts::default();
+    for n in 0..(RECEIPTS_PER_TAB + 10) {
+        receipts.store(Principal::new(&format!("c{}", n % 8)), key(n), result(10));
+    }
+    assert_eq!(receipts.0.len(), RECEIPTS_PER_TAB);
+    let mut receipts = Receipts::default();
+    for n in 0..8 {
+        receipts.store(Principal::new("c"), key(n), result(RECEIPT_BYTES / 3));
+    }
+    assert!(receipts.bytes() <= RECEIPT_BYTES, "{}", receipts.bytes());
+    // The newest receipt is always kept, however large.
+    receipts.store(Principal::new("c"), key(99), result(RECEIPT_BYTES * 2));
+    assert_eq!(receipts.0.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_object_leaves_the_selection_even_when_its_id_is_reused() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    let imported = agent
+        .call("import", json!({"format": "smiles", "text": "N"}))
+        .await;
+    let scratch = imported["value"]["document"].as_str().unwrap().to_owned();
+    agent.app.tab.selected = vec![3];
+    let insert = json!({
+        "document": shared, "edit": "insert", "source": scratch, "ids": ["3"],
+        "base_revision": agent.app.tab.revision.to_string(), "idempotency_key": "reuse",
+    });
+    let result = agent.call("apply", insert).await;
+    assert_eq!(result["value"]["recorded"], true, "{result}");
+    assert!(
+        agent.app.tab.selected.is_empty(),
+        "{:?} {result}",
+        agent.app.tab.selected
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_pointer_and_a_save_of_the_tab_are_busy() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    let gates: [fn(&mut App, bool); 2] = [
+        |app, on| {
+            if on {
+                app.canvas_pointer.press();
+            } else {
+                app.canvas_pointer.forget();
+            }
+        },
+        |app, on| {
+            app.file_io.saving = on;
+            app.file_io.saving_tab = on.then_some(app.tab.id);
+        },
+    ];
+    for gate in gates {
+        gate(&mut agent.app, true);
+        let edit = agent.delete(&shared, 3, "held");
+        assert_eq!(code(&agent.call("apply", edit).await), "busy");
+        gate(&mut agent.app, false);
+    }
+    assert!(agent.app.tab.doc.atom(3).is_some());
+}

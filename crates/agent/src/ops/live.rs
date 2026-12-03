@@ -137,6 +137,51 @@ impl State {
     }
 }
 
+/// The first document call while it waits for the user's answer. Dropped
+/// before the answer or the end of the wait (the call was cancelled, or never
+/// ran), it hands the prompt back, so the next document call asks again.
+pub(super) struct Asking {
+    store: Arc<CompositeStore>,
+    settled: bool,
+}
+
+impl Asking {
+    /// Waits at most [`CONSENT_WAIT`] for the answer. Without one the call is
+    /// refused, and the prompt stays until the user answers it or the
+    /// connection closes.
+    pub(super) fn wait(mut self, req: &Req) -> Result<(), OpError> {
+        let wait = Instant::now().checked_add(CONSENT_WAIT);
+        let deadline = match (req.deadline, wait) {
+            (Some(deadline), Some(wait)) => Some(deadline.min(wait)),
+            (deadline, wait) => deadline.or(wait),
+        };
+        let req = Req {
+            deadline,
+            ..req.clone()
+        };
+        match self.store.tabs.consent(&req) {
+            Ok(()) => {
+                self.settled = true;
+                self.store.check_call(true).map(drop)
+            }
+            Err(error) if error.kind == ErrorKind::Timeout => {
+                self.settled = true;
+                Err(OpError::new(ErrorKind::Rejected, "No answer in ReShiki"))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let mut state = self.store.lock();
+        if !self.settled && state.consent == Consent::Pending {
+            state.consent = Consent::Unrequested;
+        }
+    }
+}
+
 /// Routes live handles through their connection's tab grants and all other
 /// handles through a scratch store owned by that connection.
 pub struct CompositeStore {
@@ -195,27 +240,12 @@ impl CompositeStore {
         Err(OpError::new(ErrorKind::Rejected, message))
     }
 
-    /// Waits at most [`CONSENT_WAIT`] for the user's answer to the prompt
-    /// [`CompositeStore::check_call`] started. Without an answer the call is
-    /// refused, and the prompt stays until the user answers it or the
-    /// connection closes.
-    pub(super) fn ask(&self, req: &Req) -> Result<(), OpError> {
-        let wait = Instant::now().checked_add(CONSENT_WAIT);
-        let deadline = match (req.deadline, wait) {
-            (Some(deadline), Some(wait)) => Some(deadline.min(wait)),
-            (deadline, wait) => deadline.or(wait),
-        };
-        let req = Req {
-            deadline,
-            ..req.clone()
-        };
-        if let Err(error) = self.tabs.consent(&req) {
-            return Err(match error.kind {
-                ErrorKind::Timeout => OpError::new(ErrorKind::Rejected, "No answer in ReShiki"),
-                _ => error,
-            });
+    /// The call [`CompositeStore::check_call`] chose to wait for the answer.
+    pub(super) fn asking(self: &Arc<Self>) -> Asking {
+        Asking {
+            store: Arc::clone(self),
+            settled: false,
         }
-        self.check_call(true).map(drop)
     }
 
     /// Whether a result that used these handles must not reach the agent:

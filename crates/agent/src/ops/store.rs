@@ -168,6 +168,9 @@ pub struct Change {
     /// geometry it was prepared against.
     pub label_generation: u64,
     pub edit: Edit,
+    /// The objects the edit removed, by their IDs before it, including any
+    /// whose ID a new object now reuses.
+    pub deleted: Vec<u64>,
     /// When set, the commit stores its receipt under this key, and a repeated
     /// commit with the same key and digest returns it unchanged.
     pub key: Option<IdempotencyKey>,

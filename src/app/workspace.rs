@@ -306,6 +306,7 @@ impl App {
         let tube_bend = self.tube_bend_canvas();
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
         canvas(MoleculeCanvas {
+            pointer: Some(&self.canvas_pointer),
             nmr: self.nmr_canvas(),
             locant_highlight: self
                 .pulse_atoms()

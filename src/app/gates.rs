@@ -106,8 +106,15 @@ impl App {
             || self.updates.open
             || self.github.dialog_open()
             || self.frames_import.is_some()
+            || (self.gif_export.is_some() && id == self.tab.id)
         {
             return Some("A dialog is open in ReShiki");
+        }
+        if self.file_io.saving && self.file_io.saving_tab == Some(id) {
+            return Some("ReShiki is saving the drawing");
+        }
+        if id == self.tab.id && self.canvas_pointer.held() {
+            return Some("The drawing is being edited in ReShiki");
         }
         if self.tabs.opening.iter().any(|(tab, _)| *tab == id) {
             return Some("The drawing is still opening");

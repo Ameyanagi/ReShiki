@@ -36,7 +36,7 @@
 //! cancelled when its call starts never reaches the host.
 use crate::{
     content,
-    framing::{self, Connection, Key, Limits, OnCancel, Tracker, WriterDone},
+    framing::{self, Connection, Key, Limits, OnCancel, Tracker, Withhold, WriterDone},
     log::{Level, Log},
     tools::Catalog,
     transport::{ENVELOPE_BYTES, Stdio, key_of},
@@ -276,13 +276,34 @@ where
         let principal = principal.clone();
         Arc::new(move |key: &Key| host.cancel(&principal, &request_id(key)))
     };
+    // An attached host may withhold a result whose tab was revoked after
+    // the call ended: the writer sends this error result in its place.
+    let withhold: Option<Withhold> = attached.then(|| {
+        let host = Arc::clone(&host);
+        let principal = principal.clone();
+        let versions = Versions::current(&identity.app_version);
+        let cap = limits.max_result_bytes;
+        Arc::new(move |key: &Key| {
+            let error = host.withheld(&principal, &request_id(key))?;
+            let result = content::to_mcp(ToolResult::error(&error, &versions), &versions, cap);
+            serde_json::to_vec(&serde_json::json!({"jsonrpc": "2.0", "id": key, "result": result}))
+                .ok()
+        }) as Withhold
+    });
     let Connection {
         inbound,
         outbound,
         tracker,
         status,
         writer,
-    } = framing::start(reader, make_writer, limits, log.clone(), Some(on_cancel));
+    } = framing::start(
+        reader,
+        make_writer,
+        limits,
+        log.clone(),
+        Some(on_cancel),
+        withhold,
+    );
     let transport = Stdio {
         inbound,
         outbound,
