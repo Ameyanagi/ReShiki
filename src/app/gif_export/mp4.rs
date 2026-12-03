@@ -62,9 +62,12 @@ pub(super) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Exercise the smallest offered size, which the Windows H.264 probe negotiates.
+    const SIZE: u16 = 480;
+
     fn options() -> Options {
         Options {
-            size: 32,
+            size: SIZE,
             ..Options::default()
         }
     }
@@ -89,7 +92,7 @@ mod tests {
         assert!(
             !save(&path, options(), &[0], &work, |_, _| {
                 work.cancel();
-                Ok(vec![255; 32 * 32 * 4])
+                Ok(vec![255; usize::from(SIZE).pow(2) * 4])
             })
             .unwrap()
         );

@@ -192,6 +192,7 @@ mod tests {
 
     #[test]
     fn encodes_four_h264_samples_with_held_frames() {
+        const SIZE: u16 = 480;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("movie.mp4");
         let mut rendered = Vec::new();
@@ -200,7 +201,7 @@ mod tests {
             encode(
                 &path,
                 Settings {
-                    size: 64,
+                    size: SIZE,
                     fps: 20,
                     per_frame: false,
                     background: [22, 24, 27]
@@ -210,7 +211,7 @@ mod tests {
                 |n| completed = n,
                 |i, _| {
                     rendered.push(i);
-                    Ok(vec![128; 64 * 64 * 4])
+                    Ok(vec![128; usize::from(SIZE).pow(2) * 4])
                 }
             )
             .unwrap()
