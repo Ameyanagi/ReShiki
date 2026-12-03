@@ -289,6 +289,8 @@ pub enum Message {
     Help(help::Action),
     Commands(command_palette::Action),
     OpenShortcutExamples,
+    /// Help › Examples: a mapped reaction for the orbital-symmetry scan.
+    OpenScanExample(shortcut_examples::ScanExample),
     Viewport(iced::Size),
     ResizeInspector(f32),
     Canvas(Edit),

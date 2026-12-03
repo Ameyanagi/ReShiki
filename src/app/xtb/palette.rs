@@ -191,7 +191,7 @@ impl Palette {
             }
             self.result = vec![Arc::downgrade(result)];
         }
-        self.view = if ts::is_ts(result) {
+        self.view = if ts::is_ts(result) || ts::wh::is_scan(result) {
             View::Path
         } else if super::conformers::is_search(result) {
             View::Conformers

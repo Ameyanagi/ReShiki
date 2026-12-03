@@ -19,6 +19,7 @@ mod evidence;
 pub(crate) mod figure;
 mod localized;
 pub(in crate::app::xtb) mod surfaces;
+pub(crate) mod symmetry;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
@@ -58,6 +59,8 @@ pub(crate) enum Action {
     PlaceArrows(Shown),
     /// The reactant, TS and product thumbnail scenes are ready.
     Pictures(Result<surfaces::Pictures, String>),
+    /// A forming-bond scan in its ground state, or after one HOMO→LUMO promotion.
+    Light(bool),
 }
 
 /// The result a button was drawn for. The weak link keeps its address from
@@ -89,6 +92,8 @@ pub(crate) struct View {
     /// The selected localized track, by rank.
     pub(super) ibo: Option<usize>,
     pub(super) more: bool,
+    /// A scan shows its photoexcited configuration.
+    pub(super) light: bool,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
@@ -147,6 +152,10 @@ pub(crate) struct Plot {
     pub span: (f64, f64),
     /// "R", "P" or "End" at each branch.
     pub ends: [&'static str; 2],
+    /// A scan's named mirrors, by index into its mirrors, in label order.
+    pub mirrors: Vec<(usize, &'static str)>,
+    /// "C–C" when every forming bond of a scan joins the same two elements.
+    pub bond: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,11 +219,14 @@ impl Plot {
         }
     }
 
-    fn axis_labels(&self) -> [String; 3] {
+    pub(crate) fn axis_labels(&self) -> [String; 3] {
         if self.diagram.symmetry.is_some() {
             [
                 format!("{} · {:.2} Å", self.ends[0], self.coordinate(0)),
-                "Forming distance".into(),
+                match &self.bond {
+                    Some(bond) => format!("Forming {bond} distance (Å)"),
+                    None => "Forming distance (Å)".into(),
+                },
                 format!(
                     "{} · {:.2} Å",
                     self.ends[1],
@@ -258,11 +270,41 @@ impl Plot {
             .energies_hartree
             .len();
         (span.1 != span.0 && levels > 1).then_some(Self {
+            mirrors: diagram
+                .symmetry
+                .as_ref()
+                .map(|s| symmetry::named_mirrors(s, &[]))
+                .unwrap_or_default(),
             diagram,
             ts,
             span,
             ends,
+            bond: None,
         })
+    }
+
+    /// The plot of a result's path. A scan names its mirrors and bond from the forming pairs.
+    pub(crate) fn of(result: &CalcResult) -> Option<Self> {
+        let path = irc::saved(result)?;
+        let mut plot = Self::new(path)?;
+        if let (Some(sym), Some(search)) = (&plot.diagram.symmetry, super::saved_search(result)) {
+            let forming = &search.forming_bonds;
+            plot.mirrors = symmetry::named_mirrors(sym, forming);
+            let symbol = |i: usize| {
+                let z = usize::from(*path.trajectory.numbers.get(i)?);
+                Some(reshiki::chemistry::ELEMENTS.get(z)?.symbol)
+            };
+            let names: Vec<_> = forming
+                .iter()
+                .map(|&[a, b]| Some(format!("{}–{}", symbol(a)?, symbol(b)?)))
+                .collect();
+            plot.bond = names
+                .first()
+                .cloned()
+                .flatten()
+                .filter(|first| names.iter().all(|n| n.as_ref() == Some(first)));
+        }
+        Some(plot)
     }
 
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
@@ -316,13 +358,15 @@ impl Plot {
         (lo - pad, hi + pad)
     }
 
-    /// Crossings worth circling: sampled degeneracies are not encounters.
+    /// Crossings worth circling: sampled degeneracies are not encounters. A scan
+    /// circles only its verdict's crossing.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
+        let scan = self.is_scan();
         self.diagram
             .crossings
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.channel == 0 && c.kind != CrossingKind::Degenerate)
+            .filter(move |(_, c)| !scan && c.channel == 0 && c.kind != CrossingKind::Degenerate)
             .map(|(i, _)| i)
     }
 
@@ -553,6 +597,8 @@ pub(crate) struct Chart {
     pub stale: bool,
     /// Whether the window is HOMO−4 … LUMO+4.
     pub frontier: bool,
+    /// A scan shows its photoexcited configuration.
+    pub light: bool,
 }
 
 #[derive(Default)]
@@ -581,6 +627,7 @@ struct Key {
     /// Every palette colour, so a theme of the same darkness still redraws.
     palette: u64,
     stale: bool,
+    light: bool,
 }
 
 impl Chart {
@@ -651,11 +698,16 @@ impl Chart {
             Hit::Crossing(i) => self.plot.crossing_text(i),
             Hit::Track(id) => {
                 let track = &self.plot.track(id);
-                format!(
+                let mut text = format!(
                     "{} · {}",
                     self.plot.frontier_name(0, self.plot.level(track, 0)),
                     self.plot.track_name(id)
-                )
+                );
+                if let Some(label) = self.plot.label(id, 0) {
+                    text.push_str(" · ");
+                    text.push_str(&label);
+                }
+                text
             }
         })
     }
@@ -683,6 +735,7 @@ impl Chart {
             size: [size.width.to_bits(), size.height.to_bits()],
             palette: palette_key(theme),
             stale: self.stale,
+            light: self.light,
         }
     }
 
@@ -796,24 +849,6 @@ impl Chart {
                 });
                 frame.fill(&band, Color { a: 0.10, ..accent });
             }
-            for rank in 0..plot.levels() {
-                for k in 1..plot.samples() {
-                    let occupied = plot.occupied(k - 1, rank);
-                    frame.stroke(
-                        &Path::line(
-                            point(k - 1, plot.energy(k - 1, rank)),
-                            point(k, plot.energy(k, rank)),
-                        ),
-                        Stroke::default()
-                            .with_color(if occupied {
-                                ink
-                            } else {
-                                Color { a: 0.55, ..muted }
-                            })
-                            .with_width(if occupied { 1.2 } else { 1. }),
-                    );
-                }
-            }
             let dashed = |color: Color, width: f32| Stroke {
                 line_dash: canvas::LineDash {
                     segments: &[3., 2.],
@@ -821,16 +856,38 @@ impl Chart {
                 },
                 ..Stroke::default().with_color(color).with_width(width)
             };
-            for (_, track) in plot.tracks() {
-                for k in 1..plot.samples() {
-                    if plot.level(track, k - 1) != plot.level(track, k) {
+            if plot.is_scan() {
+                self.draw_scan(frame, theme, &axes, ink, muted);
+            } else {
+                for rank in 0..plot.levels() {
+                    for k in 1..plot.samples() {
+                        let occupied = plot.occupied(k - 1, rank);
                         frame.stroke(
                             &Path::line(
-                                point(k - 1, plot.track_energy(track, k - 1)),
-                                point(k, plot.track_energy(track, k)),
+                                point(k - 1, plot.energy(k - 1, rank)),
+                                point(k, plot.energy(k, rank)),
                             ),
-                            dashed(Color { a: 0.8, ..accent }, 0.9),
+                            Stroke::default()
+                                .with_color(if occupied {
+                                    ink
+                                } else {
+                                    Color { a: 0.55, ..muted }
+                                })
+                                .with_width(if occupied { 1.2 } else { 1. }),
                         );
+                    }
+                }
+                for (_, track) in plot.tracks() {
+                    for k in 1..plot.samples() {
+                        if plot.level(track, k - 1) != plot.level(track, k) {
+                            frame.stroke(
+                                &Path::line(
+                                    point(k - 1, plot.track_energy(track, k - 1)),
+                                    point(k, plot.track_energy(track, k)),
+                                ),
+                                dashed(Color { a: 0.8, ..accent }, 0.9),
+                            );
+                        }
                     }
                 }
             }
@@ -871,6 +928,9 @@ impl Chart {
                         }
                     },
                 );
+            }
+            if plot.is_scan() {
+                self.draw_mark(frame, &axes, amber);
             }
         });
     }
@@ -1080,7 +1140,7 @@ impl App {
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
-        let Some(plot) = Plot::new(path) else {
+        let Some(plot) = Plot::of(&result) else {
             return iced::Task::none();
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
@@ -1110,6 +1170,7 @@ impl App {
             }
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
+            Action::Light(on) => view.light = on,
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1168,7 +1229,7 @@ impl App {
         stale: bool,
     ) -> Option<(Chart, View)> {
         let path = irc::saved(result)?;
-        let plot = Plot::new(path)?;
+        let plot = Plot::of(result)?;
         let view = self.tab.xtb.orbital_diagram.of(path);
         let full = plot.all_range();
         let chart = Chart {
@@ -1184,6 +1245,7 @@ impl App {
             },
             stale,
             frontier: view.range == Some(plot.frontier_range()),
+            light: view.light && plot.is_scan(),
             plot,
         };
         Some((chart, view))
@@ -1246,8 +1308,11 @@ impl App {
                 .into(),
             );
         }
-        let header = column![
-            switch,
+        let mut header = column![switch].spacing(4);
+        if chart.plot.is_scan() {
+            header = header.push(symmetry::light_switch(chart.light));
+        }
+        let header = header.push(
             row![
                 accessible_command(
                     "xtb-orbitals-frontier",
@@ -1279,8 +1344,7 @@ impl App {
             ]
             .spacing(4)
             .wrap(),
-        ]
-        .spacing(4);
+        );
         let ends = chart.plot.ends;
         let reference = chart.plot.reference_label();
         let mut thumbnails = view.selected.and_then(|track| {
@@ -1294,11 +1358,23 @@ impl App {
             .into_iter()
             .filter_map(|(id, pinned)| Some((chart.plot.describe(id?), pinned)))
             .collect();
-        let name = format!(
-            "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
-            chart.plot.levels(),
-            chart.plot.crossings().count()
-        );
+        let scan = chart
+            .plot
+            .is_scan()
+            .then(|| symmetry::below(&chart.plot, chart.light, result));
+        let name = if chart.plot.is_scan() {
+            format!(
+                "Orbital correlation diagram · {} levels · coloured by mirror symmetry · {}",
+                chart.plot.levels(),
+                chart.plot.verdict_text(chart.light)
+            )
+        } else {
+            format!(
+                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
+                chart.plot.levels(),
+                chart.plot.crossings().count()
+            )
+        };
         let mut section = column![
             header,
             reshiki::accessibility::image(
@@ -1310,6 +1386,9 @@ impl App {
             )
         ]
         .spacing(4);
+        if let Some(scan) = scan {
+            section = section.push(scan);
+        }
         let hint = infos.is_empty();
         for (info, pinned) in infos {
             let (button, label) = if pinned {

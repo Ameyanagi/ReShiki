@@ -1,0 +1,522 @@
+//! The bundled examples through the app: open, scan from a fixture replay, read the
+//! verdict, switch on light, place and export. The replay stands in for the worker.
+use super::super::orbital_diagram::{self, Action as DiagramAction, Plot, symmetry};
+use super::super::{Action as TsAction, review};
+use super::*;
+use crate::app::shortcut_examples::ScanExample;
+use crate::app::xtb::Action as XtbAction;
+use reshiki::document::Document;
+use reshiki::qcdata::walsh::{CharacterTrack, OrbitalFrame, Spectrum, WalshDiagram};
+use reshiki::qcdata::{
+    BasisSet, IrcEndpoint, IrcPath, MappedAtom, RunSummary, Settings, Status, Trajectory,
+    TransitionStateMapping, TransitionStateRun, XtbMethod,
+};
+use reshiki_xtb_jobs::wh::Scan;
+use serde::Deserialize;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+struct Fixture {
+    numbers: Vec<u8>,
+    basis: BasisSet,
+    forming: Vec<[usize; 2]>,
+    start: Vec<[f64; 3]>,
+    end: Vec<[f64; 3]>,
+    frames: Vec<Sample>,
+    tracks: Vec<Vec<u32>>,
+}
+
+#[derive(Deserialize)]
+struct Sample {
+    r: f64,
+    energy: f64,
+    e: Vec<f64>,
+    q: Vec<f64>,
+    c: Vec<Vec<f32>>,
+}
+
+fn fixture(example: ScanExample) -> Fixture {
+    let bytes: &[u8] = match example {
+        ScanExample::Cycloaddition => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/qcdata/tests/fixtures/wh-ethylene-ethylene.json.zlib"
+        )),
+        ScanExample::DielsAlder => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/qcdata/tests/fixtures/wh-butadiene-ethylene.json.zlib"
+        )),
+    };
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(bytes).unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
+/// The example's scan as `wh::calculate` returns it, rebuilt from the recorded worker
+/// spectra: the drawing's product launch, the reference, reactant and product frames,
+/// and a path whose diagram carries the measured mirror labels.
+pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
+    let f = fixture(example);
+    let reaction = &doc.reactions[0];
+    let mut launch = reshiki::science::launch(doc, reaction.products[0].atoms[0], 0, 1).unwrap();
+    assert_eq!(
+        launch.frame.numbers, f.numbers,
+        "fixture order is the product launch"
+    );
+    let masses: Vec<f64> = f
+        .numbers
+        .iter()
+        .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].average_mass_amu())
+        .collect();
+    Arc::make_mut(&mut launch.frame)
+        .masses_amu
+        .clone_from(&masses);
+    let samples = f.frames.len();
+    let (mut positions, mut energies, mut distances, mut frames) = (vec![], vec![], vec![], vec![]);
+    for (k, s) in f.frames.into_iter().enumerate() {
+        let t = k as f64 / (samples - 1) as f64;
+        positions.extend(
+            f.start
+                .iter()
+                .zip(&f.end)
+                .flat_map(|(a, b)| (0..3).map(move |i| (1. - t) * a[i] + t * b[i])),
+        );
+        energies.push(s.energy);
+        distances.push(s.r);
+        frames.push(OrbitalFrame {
+            path_index: k,
+            coordinate: s.r,
+            basis: Some(f.basis.clone()),
+            channels: vec![Spectrum {
+                energies_hartree: s.e,
+                occupations: s.q,
+                coefficients: s.c.into_iter().flatten().collect(),
+                shared_beta: vec![],
+            }],
+        });
+    }
+    let trajectory = Trajectory {
+        numbers: f.numbers.clone(),
+        isotopes: vec![],
+        masses_amu: masses,
+        charge: 0,
+        multiplicity: 1,
+        positions_angstrom: positions,
+        energies_hartree: energies,
+        labels: vec![],
+        minimizer_energies_hartree: vec![],
+        cluster_sizes: vec![],
+        rmsd_to_best_angstrom: vec![],
+    };
+    let ts_index = samples / 2;
+    let path = IrcPath {
+        arc_lengths_sqrt_amu_bohr: IrcPath::geometric_arc_lengths(&trajectory, ts_index).unwrap(),
+        trajectory,
+        neb_arc_lengths_sqrt_amu_bohr: vec![],
+        forming_distances_angstrom: distances,
+        orbitals: Default::default(),
+        orbital_geometries: vec![],
+        ts_index,
+        reached: [IrcEndpoint::Reactant, IrcEndpoint::Product],
+        completed: [true; 2],
+        relaxed_ends: None,
+    };
+    let mut diagram = WalshDiagram::new(frames);
+    diagram.tracks = f
+        .tracks
+        .into_iter()
+        .map(|levels| CharacterTrack {
+            channel: 0,
+            levels,
+            character: None,
+            start_character: None,
+            end_character: None,
+        })
+        .collect();
+    diagram.label_scan(&path, || false).unwrap();
+    path.orbitals.publish(Arc::new(diagram));
+    let scan_frames: Vec<_> = [ts_index, 0, samples - 1]
+        .map(|k| path.frame(k).unwrap())
+        .into();
+    let mapped = |i: usize| {
+        let atom = doc.atom(launch.atoms[i].unwrap()).unwrap();
+        MappedAtom {
+            element: atom.element.clone(),
+            number: atom.map_num,
+        }
+    };
+    let energies = path.trajectory.energies_hartree.clone();
+    let metadata = TransitionStateRun {
+        method: XtbMethod::Gfn2Xtb,
+        arrow: Some(reaction.arrow),
+        refined_from: None,
+        context: None,
+        free_energy: false,
+        endpoint_energies_hartree: Some([energies[0], *energies.last().unwrap()]),
+        endpoint_thermo: None,
+        reached_positions_angstrom: vec![],
+        saddle_converged: false,
+        imaginary: 0,
+        imaginary_cm1: None,
+        climbing_image: 0,
+        mapping: TransitionStateMapping {
+            formed: f
+                .forming
+                .iter()
+                .map(|&[a, b]| [mapped(a), mapped(b)])
+                .collect(),
+            broken: vec![],
+            hydrogen_moves: vec![],
+            automatic: false,
+        },
+        forming_bonds: f.forming,
+        breaking_bonds: vec![],
+        diagnostics: vec![],
+        irc: Some(path),
+    };
+    let mut result = reshiki_xtb_jobs::run::example_computed(energies[ts_index], 1.)
+        .to_calc_result(
+            &scan_frames[0],
+            CalcTask::Energy,
+            &reshiki_xtb_jobs::run::example_engine(),
+            None,
+        )
+        .unwrap();
+    result.settings = Settings::Xtb(reshiki_xtb_jobs::wh::settings());
+    result.status = Status::Converged;
+    result.input_frame = Some(launch.frame.hash());
+    result.task = CalcTask::FormingBondScan;
+    result.endpoints = Some(reshiki::qcdata::Endpoints {
+        reactant: scan_frames[1].hash(),
+        product: scan_frames[2].hash(),
+    });
+    result.run = Some(RunSummary {
+        seconds: 1.,
+        scf_iterations: vec![],
+        finished: None,
+        search: None,
+        transition_state: Some(Box::new(metadata)),
+    });
+    result.validate(&scan_frames[0]).unwrap();
+    Scan {
+        launch,
+        frames: scan_frames,
+        result,
+    }
+}
+
+fn send(app: &mut App, action: TsAction) {
+    let _ = app.update(Message::Xtb(XtbAction::Ts(action)));
+}
+
+/// Open an example as Help does. It lands on the review with Scan enabled.
+pub(in crate::app) fn opened(example: ScanExample) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::OpenScanExample(example));
+    app
+}
+
+/// Open, click Scan forming bonds, and finish the scan from the fixture.
+pub(in crate::app) fn scanned(example: ScanExample) -> (App, Arc<reshiki::qcdata::CalcResult>) {
+    let mut app = opened(example);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
+    let scan = replay(&app.tab.doc, example);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    assert!(!app.error, "{}", app.status);
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    (app, result)
+}
+
+fn chart(app: &App, result: &reshiki::qcdata::CalcResult) -> orbital_diagram::Chart {
+    app.xtb_orbital_chart(result, None, true, false).unwrap().0
+}
+
+#[test]
+fn examples_open_at_the_review_one_click_from_the_scan() {
+    for example in ScanExample::ALL {
+        let mut app = opened(example);
+        assert_eq!(app.document_name(), example.name());
+        assert!(!app.dirty(), "pinning the bundled map is not an edit");
+        let dialog = app.tab.xtb.ts_review.as_ref().expect("review open");
+        assert!(app.ts_review_visible());
+        assert_eq!(dialog.scan_ready(), Some(Ok(())));
+        // One click: the sheet closes, the dock shows progress and Cancel.
+        send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+        assert!(app.tab.xtb.ts_review.is_none());
+        assert!(app.xtb_scan_running() && app.xtb_running());
+        assert!(app.xtb_scan_progress().is_some());
+        let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+        send(&mut app, TsAction::Scan(Action::Progress(serial, 12, 30)));
+        assert_eq!(app.tab.xtb.scan.as_ref().unwrap().progress, (12, 30));
+        let cancel = app.tab.xtb.scan.as_ref().unwrap().cancel.clone();
+        send(&mut app, TsAction::Scan(Action::Cancel));
+        assert!(cancel.is_cancelled() && !app.xtb_scan_running());
+        // A late answer from the canceled worker changes nothing.
+        let scan = replay(&app.tab.doc, example);
+        send(
+            &mut app,
+            TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+        );
+        assert!(app.tab.doc.science.results.is_empty());
+    }
+}
+
+#[test]
+fn a_finished_scan_opens_the_path_tab_with_the_verdict() {
+    for example in ScanExample::ALL {
+        let (app, result) = scanned(example);
+        assert!(is_scan(&result));
+        assert_eq!(
+            app.tab.xtb.palette.view,
+            crate::app::xtb::results::View::Path
+        );
+        assert!(
+            app.xtb_shown()
+                .is_some_and(|s| Arc::ptr_eq(&s.stored.result, &result))
+        );
+        let plot = Plot::of(&result).unwrap();
+        assert_eq!(app.status, plot.verdict_text(false));
+        assert_eq!(plot.bond.as_deref(), Some("C–C"));
+        assert_eq!(plot.axis_labels()[1], "Forming C–C distance (Å)");
+        assert!(plot.coordinate(0) > plot.coordinate(plot.samples() - 1));
+        assert_eq!(
+            app.tab.doc.file_version(),
+            reshiki::document::FORMING_DISTANCE_SCAN
+        );
+    }
+}
+
+#[test]
+fn the_engine_verdict_is_shown_with_its_mark() {
+    use reshiki::qcdata::walsh::symmetry::Verdict;
+    // Only what the fixtures assert: the [2+2] ground state is forbidden at
+    // about 2.27 Å; the [4+2] ground state is allowed with a 2.89 eV gap at 2.545 Å.
+    let (_, result) = scanned(ScanExample::Cycloaddition);
+    let plot = Plot::of(&result).unwrap();
+    let verdict = plot.verdict(false);
+    let Verdict::Forbidden {
+        distance_angstrom,
+        ref occupied_label,
+        ref virtual_label,
+        ..
+    } = verdict
+    else {
+        panic!("{verdict:?}")
+    };
+    assert!((distance_angstrom - 2.27).abs() < 0.01);
+    // Labels over the two named mirrors, as the legend reads them.
+    assert_eq!(
+        (occupied_label.as_str(), virtual_label.as_str()),
+        ("SA", "AS")
+    );
+    assert!(
+        plot.verdict_text(false)
+            .starts_with("Symmetry-forbidden (thermal)")
+    );
+    assert!(
+        plot.verdict_text(false)
+            .contains("occupied SA, crosses empty AS at 2.27 Å")
+    );
+    assert!(matches!(
+        plot.mark(&verdict, false),
+        Some(symmetry::Mark::Crossing { distance, .. }) if distance == distance_angstrom
+    ));
+
+    let (_, result) = scanned(ScanExample::DielsAlder);
+    let plot = Plot::of(&result).unwrap();
+    let verdict = plot.verdict(false);
+    assert!(
+        matches!(verdict, Verdict::Allowed { smallest_gap_ev, .. } if (smallest_gap_ev - 2.887).abs() < 0.001),
+        "{verdict:?}"
+    );
+    assert_eq!(
+        plot.verdict_text(false),
+        "Symmetry-allowed · every occupied orbital stays occupied (smallest gap 2.89 eV)"
+    );
+    let Some(symmetry::Mark::Gap { sample, ev }) = plot.mark(&verdict, false) else {
+        panic!("the smallest gap is marked")
+    };
+    assert!(
+        (plot.coordinate(sample) - 2.545).abs() < 0.001 && ev == 2.8868688760837196_f64.min(ev)
+    );
+}
+
+#[test]
+fn lines_are_coloured_by_mirror_label() {
+    let (_, result) = scanned(ScanExample::Cycloaddition);
+    let plot = Plot::of(&result).unwrap();
+    assert_eq!(
+        plot.mirrors.iter().map(|m| m.1).collect::<Vec<_>>(),
+        [symmetry::BETWEEN_BONDS, symmetry::BETWEEN_REACTANTS]
+    );
+    let (labels, meaning) = plot.legend().unwrap();
+    assert_eq!(labels, ["SS", "SA", "AS", "AA"]);
+    assert_eq!(
+        meaning,
+        "S · symmetric, A · antisymmetric — 1st letter: mirror between the forming bonds, 2nd: between the reactants"
+    );
+    let homo = plot.diagram.scan_homo().unwrap();
+    let track = plot.track_at(0, homo).unwrap();
+    assert_eq!(plot.segment_label(track, 1).as_deref(), Some("SA"));
+    assert_eq!(symmetry::hue("SA"), Some(reshiki::palette::Hue::Green));
+
+    let (_, result) = scanned(ScanExample::DielsAlder);
+    let plot = Plot::of(&result).unwrap();
+    let (labels, meaning) = plot.legend().unwrap();
+    assert_eq!(labels, ["S", "A"]);
+    assert_eq!(
+        meaning,
+        "S · symmetric, A · antisymmetric — mirror between the forming bonds"
+    );
+    // Every track carries S or A at every sample: no grey line in this scan.
+    for (id, _) in plot.tracks() {
+        for k in 1..plot.samples() {
+            let label = plot.segment_label(id, k).unwrap();
+            assert!(symmetry::hue(&label).is_some(), "{id} {k} {label}");
+        }
+    }
+}
+
+#[test]
+fn light_switch_redraws_occupations_and_the_verdict() {
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let ground = chart(&app, &result);
+    assert!(!ground.light);
+    let homo = ground.plot.diagram.scan_homo().unwrap();
+    let [h, l] = [homo, homo + 1].map(|r| ground.plot.track_at(0, r).unwrap());
+    assert_eq!(
+        (
+            ground.plot.electrons(false, h, 0),
+            ground.plot.electrons(false, l, 0)
+        ),
+        (2., 0.)
+    );
+    let before = ground.plot.verdict_text(false);
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    let light = chart(&app, &result);
+    assert!(light.light);
+    assert_eq!(
+        (
+            light.plot.electrons(true, h, 0),
+            light.plot.electrons(true, l, 0)
+        ),
+        (1., 1.)
+    );
+    let after = light.plot.verdict_text(true);
+    assert_ne!(before, after);
+    // The fixture asserts the promoted [2+2] configuration is allowed.
+    assert!(after.starts_with("Symmetry-allowed"), "{after}");
+    assert_eq!(light.plot.mark(&light.plot.verdict(true), true), None);
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(false)),
+    );
+    assert!(!chart(&app, &result).light);
+}
+
+#[test]
+fn scan_is_disabled_with_a_reason() {
+    use super::super::card::tests::{assign, claisen, diels_alder, molecule};
+    let reason = |(doc, arrow): (Document, u64)| {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = doc;
+        app.tab.selected = vec![arrow];
+        let _ = app.xtb_open_scan_review(arrow);
+        app.tab
+            .xtb
+            .ts_review
+            .as_ref()
+            .unwrap()
+            .scan_ready()
+            .unwrap()
+    };
+    assert_eq!(reason(claisen()), Ok(()));
+    assert_eq!(reason(diels_alder()), Ok(()));
+    // Retro-Diels–Alder: only breaks bonds.
+    let mut doc = Document::default();
+    let ring = molecule(
+        &mut doc,
+        &(1..=6).map(|n| ("C", n)).collect::<Vec<_>>(),
+        &[
+            (1, 2, 1),
+            (2, 3, 2),
+            (3, 4, 1),
+            (4, 5, 1),
+            (5, 6, 1),
+            (6, 1, 1),
+        ],
+    );
+    let diene = molecule(
+        &mut doc,
+        &[("C", 1), ("C", 2), ("C", 3), ("C", 4)],
+        &[(1, 2, 2), (2, 3, 1), (3, 4, 2)],
+    );
+    let ethylene = molecule(&mut doc, &[("C", 5), ("C", 6)], &[(5, 6, 2)]);
+    let arrow = assign(&mut doc, &[&ring], &[&diene, &ethylene]);
+    assert_eq!(reason((doc, arrow)), Err(review::SCAN_NO_FORMING.into()));
+    // Unmapped: the review is still matching atoms.
+    let (mut doc, arrow) = diels_alder();
+    doc.atoms.iter_mut().for_each(|a| a.map_num = 0);
+    assert_eq!(
+        reason((doc, arrow)),
+        Err("Finding atom correspondence…".into())
+    );
+}
+
+#[test]
+fn the_placed_figure_keeps_the_colours_and_the_verdict() {
+    use reshiki::graphics::LinePattern;
+    use reshiki::palette::{Color, Hue, Row};
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let before = app.tab.doc.graphics.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let doc = &app.tab.doc;
+    let placed = &doc.graphics[before..];
+    let strokes: Vec<_> = placed
+        .iter()
+        .map(|g| (g.style.stroke, g.style.pattern))
+        .collect();
+    for hue in [Hue::Blue, Hue::Green, Hue::Orange, Hue::Red] {
+        assert!(
+            strokes.contains(&(Color::Palette(hue, Row::Strong), LinePattern::Solid)),
+            "{hue:?} filled tracks are drawn"
+        );
+    }
+    assert!(
+        strokes.iter().any(|&(_, p)| p == LinePattern::Dashed),
+        "empty tracks are dashed"
+    );
+    let texts: Vec<_> = doc.annotations.iter().map(|a| a.text.as_str()).collect();
+    assert!(texts.contains(&"Symmetry-forbidden (thermal)"), "{texts:?}");
+    assert!(texts.contains(&"Forming C–C distance (Å)"), "{texts:?}");
+    for label in ["SS", "SA", "AS", "AA"] {
+        assert!(texts.contains(&label), "{label}: {texts:?}");
+    }
+    let link = placed[0].orbital_path.as_deref().unwrap();
+    assert_eq!(link.result, reshiki::science::result_key(&result));
+    assert!(app.outdated_orbital_diagrams().is_empty());
+    // Export renders the same figure: its SVG carries the verdict and the key.
+    let svg = reshiki::scene::svg(doc);
+    for text in ["Symmetry-forbidden (thermal)", "SA", "AS"] {
+        assert!(svg.contains(text), "{text}");
+    }
+    // Light changes the caption of the next placement.
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    let before = app.tab.doc.annotations.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    assert!(
+        app.tab.doc.annotations[before..]
+            .iter()
+            .any(|a| a.text.starts_with("Symmetry-allowed"))
+    );
+}

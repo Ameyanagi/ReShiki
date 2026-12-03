@@ -183,6 +183,20 @@ impl App {
                 column![header, body].spacing(8).into()
             });
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(progress) = self.xtb_scan_progress() {
+            let header = self.xtb_palette_header(
+                "Forming-bond scan".into(),
+                vec![View::Path],
+                View::Path,
+                inspector,
+            );
+            return Some(if collapsed {
+                header
+            } else {
+                column![header, progress].spacing(8).into()
+            });
+        }
         if let Some(live) = self.xtb_palette_live_ts() {
             let title = results::title(None, Some(&live.request.context.title));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
@@ -308,6 +322,9 @@ impl App {
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
             View::Path if self.xtb_single_path_for(&shown.stored.result) => {
                 self.xtb_discovered_path(PathSource::Single, inspector)
+            }
+            View::Path if super::ts::wh::is_scan(&shown.stored.result) => {
+                self.xtb_scan_path(&shown, inspector)
             }
             View::Path => self.xtb_ts_path(&shown, inspector),
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
@@ -815,7 +832,9 @@ impl App {
                     text::Wrapping::default(),
                 ));
             }
-            View::Path if !inspector => actions = actions.push(self.xtb_profile_controls(shown)),
+            View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
+                actions = actions.push(self.xtb_profile_controls(shown))
+            }
             View::Path => {}
             View::Log => {
                 actions = actions.push(

@@ -1,4 +1,5 @@
 //! The orbital correlation diagram as editable pen paths and text, linked to its path result.
+use super::symmetry::{self, Mark};
 use super::{Plot, View};
 use crate::app::xtb::vibrations::figure::annotation;
 use reshiki::document::{Annotation, Document, Point};
@@ -47,6 +48,35 @@ fn clip(a: (f32, f64), b: (f32, f64), (lo, hi): (f64, f64)) -> Option<[(f32, f64
     }
     let at = |t: f64| (a.0 + (b.0 - a.0) * t as f32, a.1 + d * t);
     (t0 <= t1).then(|| [at(t0), at(t1)])
+}
+
+/// A circle as four cubic quarter arcs.
+fn ring(cx: f32, cy: f32, r: f32) -> [PathCommand; 6] {
+    let p = Point::new;
+    let k = r * 0.552_284_8;
+    [
+        PathCommand::Move(p(cx + r, cy)),
+        PathCommand::Cubic(p(cx + r, cy + k), p(cx + k, cy + r), p(cx, cy + r)),
+        PathCommand::Cubic(p(cx - k, cy + r), p(cx - r, cy + k), p(cx - r, cy)),
+        PathCommand::Cubic(p(cx - r, cy - k), p(cx - k, cy - r), p(cx, cy - r)),
+        PathCommand::Cubic(p(cx + k, cy - r), p(cx + r, cy - k), p(cx + r, cy)),
+        PathCommand::Close,
+    ]
+}
+
+/// Greedy word wrap to a measured width.
+fn wrap(text: &str, format: &TextFormat, width: f32) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        match lines.last_mut() {
+            Some(line) if layout(&format!("{line} {word}"), format).width <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 /// The HOMO–LUMO band inside the energy window, as closed (x, energy) outlines.
@@ -144,12 +174,27 @@ pub(crate) fn build(
         .into_iter()
         .filter_map(|(id, hue)| Some((plot.track_name(id?), id?, hue)))
         .collect();
-    let (width, height, pad) = (pt(WIDTH_PT), pt(HEIGHT_PT), pt(PAD_PT));
+    let (width, pad) = (pt(WIDTH_PT), pt(PAD_PT));
     let left = pad + title_height + widest + pt(6.);
     let right = width - pad;
     let top = pad + pt(2.);
     let legend_row = tick_height * 1.3;
-    let bottom = height - pad - legend_row * legend.len() as f32 - tick_height - pt(3.);
+    // A scan adds its label key and verdict below the selection legend.
+    let scan = plot.is_scan();
+    let key = plot.legend().filter(|_| scan);
+    let mut caption = vec![];
+    if scan {
+        let verdict = plot.verdict_text(view.light);
+        let (head, rest) = verdict.split_once(" · ").unwrap_or((&verdict, ""));
+        caption.push(head.to_owned());
+        caption.extend(wrap(rest, &tick_format, right - left));
+        if let Some((_, meaning)) = &key {
+            caption.extend(wrap(meaning, &tick_format, right - left));
+        }
+    }
+    let extra = caption.len() + usize::from(key.is_some());
+    let height = pt(HEIGHT_PT) + legend_row * extra as f32;
+    let bottom = height - pad - legend_row * (legend.len() + extra) as f32 - tick_height - pt(3.);
     let x = |coordinate: f64| {
         left + ((coordinate - plot.span.0) / (plot.span.1 - plot.span.0)) as f32 * (right - left)
     };
@@ -250,11 +295,57 @@ pub(crate) fn build(
             ));
         }
     }
+    if scan {
+        // Each track along its character, one pen per label and occupancy.
+        let mut groups: Vec<((Option<String>, u8), Vec<Vec<(f32, f64)>>)> = vec![];
+        for (id, track) in plot.tracks() {
+            for k in 1..samples {
+                let key = (
+                    plot.segment_label(id, k),
+                    symmetry::electrons_class(plot.electrons(view.light, id, k - 1)),
+                );
+                let a = (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1));
+                let b = (x(plot.coordinate(k)), plot.track_energy(track, k));
+                let index = match groups.iter().position(|(g, _)| *g == key) {
+                    Some(index) => index,
+                    None => {
+                        groups.push((key, vec![]));
+                        groups.len() - 1
+                    }
+                };
+                let runs = &mut groups[index].1;
+                match runs.last_mut() {
+                    Some(run) if run.last() == Some(&a) => run.push(b),
+                    _ => runs.push(vec![a, b]),
+                }
+            }
+        }
+        for ((label, class), runs) in groups {
+            let commands = polylines(&mut runs.into_iter());
+            if commands.is_empty() {
+                continue;
+            }
+            let color = match label.as_deref().map(symmetry::hue) {
+                Some(Some(hue)) => Color::Palette(hue, Row::Strong),
+                None if class > 0 => Color::Ink,
+                _ => Color::Custom([150, 150, 150]),
+            };
+            let (width, pattern) = match class {
+                2 => (line_width, LinePattern::Solid),
+                1 => (line_width * 0.6, LinePattern::Solid),
+                _ => (line_width * 0.7, LinePattern::Dashed),
+            };
+            graphics.push(pen(id(), commands, style(color, width, pattern)));
+        }
+    }
     // Energy order, split where a level changes occupancy.
     for (occupied, color, width) in [
         (false, Color::Custom([150, 150, 150]), line_width * 0.7),
         (true, Color::Ink, line_width),
-    ] {
+    ]
+    .into_iter()
+    .filter(|_| !scan)
+    {
         let mut lines = (0..plot.levels()).flat_map(|rank| {
             let mut runs: Vec<Vec<_>> = vec![];
             for k in 1..samples {
@@ -281,7 +372,7 @@ pub(crate) fn build(
             .map(|k| (x(plot.coordinate(k)), plot.track_energy(track, k)))
             .collect()
     };
-    let mut character = plot.tracks().flat_map(|(_, track)| {
+    let mut character = plot.tracks().filter(|_| !scan).flat_map(|(_, track)| {
         (1..samples)
             .filter(|&k| plot.level(track, k - 1) != plot.level(track, k))
             .map(|k| {
@@ -338,17 +429,7 @@ pub(crate) fn build(
             if !(range.0..=range.1).contains(&e) {
                 continue;
             }
-            let (cx, cy) = (x(c), y(e));
-            // Four cubic quarter arcs.
-            let k = r * 0.552_284_8;
-            commands.extend([
-                PathCommand::Move(p(cx + r, cy)),
-                PathCommand::Cubic(p(cx + r, cy + k), p(cx + k, cy + r), p(cx, cy + r)),
-                PathCommand::Cubic(p(cx - k, cy + r), p(cx - r, cy + k), p(cx - r, cy)),
-                PathCommand::Cubic(p(cx - r, cy - k), p(cx - k, cy - r), p(cx, cy - r)),
-                PathCommand::Cubic(p(cx + k, cy - r), p(cx + r, cy - k), p(cx + r, cy)),
-                PathCommand::Close,
-            ]);
+            commands.extend(ring(x(c), y(e), r));
         }
         if !commands.is_empty() {
             graphics.push(pen(
@@ -357,6 +438,61 @@ pub(crate) fn build(
                 style(Color::Palette(Hue::Amber, Row::Strong), width, pattern),
             ));
         }
+    }
+    let mut annotations = vec![];
+    let amber = |width| {
+        style(
+            Color::Palette(Hue::Amber, Row::Strong),
+            width,
+            LinePattern::Solid,
+        )
+    };
+    match plot
+        .mark(&plot.verdict(view.light), view.light)
+        .filter(|_| scan)
+    {
+        Some(Mark::Crossing { distance, energy }) if (range.0..=range.1).contains(&energy) => {
+            graphics.push(pen(
+                id(),
+                ring(x(distance), y(energy), pt(4.5)).to_vec(),
+                amber(line_width * 1.3),
+            ));
+        }
+        Some(Mark::Gap { sample, ev }) => {
+            if let Some(homo) = plot.diagram.scan_homo() {
+                let cx = x(plot.coordinate(sample));
+                let [y0, y1] =
+                    [homo, homo + 1].map(|r| y(plot.energy(sample, r).clamp(range.0, range.1)));
+                let cap = pt(2.5);
+                graphics.push(pen(
+                    id(),
+                    vec![
+                        PathCommand::Move(p(cx - cap, y0)),
+                        PathCommand::Line(p(cx + cap, y0)),
+                        PathCommand::Move(p(cx, y0)),
+                        PathCommand::Line(p(cx, y1)),
+                        PathCommand::Move(p(cx - cap, y1)),
+                        PathCommand::Line(p(cx + cap, y1)),
+                    ],
+                    amber(line_width * 1.3),
+                ));
+                let text = format!("{ev:.2} eV");
+                let w = layout(&text, &tick_format).width;
+                let tx = if cx > (left + right) / 2. {
+                    cx - pt(3.) - w / 2.
+                } else {
+                    cx + pt(3.) + w / 2.
+                };
+                annotations.push(annotation(
+                    id(),
+                    text,
+                    tick_format.clone(),
+                    p(tx, (y0 + y1) / 2.),
+                    0.,
+                ));
+            }
+        }
+        _ => {}
     }
     let mut ticks_path = vec![];
     for (tick, _) in &ticks {
@@ -371,7 +507,6 @@ pub(crate) fn build(
         ));
     }
 
-    let mut annotations = vec![];
     for (tick, text) in ticks {
         let w = layout(&text, &tick_format).width;
         annotations.push(annotation(
@@ -406,6 +541,7 @@ pub(crate) fn build(
             0.,
         ));
     }
+    let mut row = legend.len();
     for (i, (name, track, hue)) in legend.into_iter().enumerate() {
         let cy = row_y + tick_height + legend_row * i as f32;
         graphics.push(pen(
@@ -429,6 +565,47 @@ pub(crate) fn build(
             p(left + pt(13.) + w / 2., cy),
             0.,
         ));
+    }
+    if let Some((labels, _)) = &key {
+        let cy = row_y + tick_height + legend_row * row as f32;
+        let mut cx = left;
+        for label in labels {
+            let hue = symmetry::hue(label).unwrap_or(Hue::Blue);
+            graphics.push(pen(
+                id(),
+                vec![
+                    PathCommand::Move(p(cx, cy)),
+                    PathCommand::Line(p(cx + pt(8.), cy)),
+                ],
+                style(
+                    Color::Palette(hue, Row::Strong),
+                    line_width * 2.,
+                    LinePattern::Solid,
+                ),
+            ));
+            let w = layout(label, &tick_format).width;
+            annotations.push(annotation(
+                id(),
+                (*label).into(),
+                tick_format.clone(),
+                p(cx + pt(10.) + w / 2., cy),
+                0.,
+            ));
+            cx += pt(16.) + w;
+        }
+        row += 1;
+    }
+    for line in caption {
+        let cy = row_y + tick_height + legend_row * row as f32;
+        let w = layout(&line, &tick_format).width;
+        annotations.push(annotation(
+            id(),
+            line,
+            tick_format.clone(),
+            p(left + w / 2., cy),
+            0.,
+        ));
+        row += 1;
     }
 
     for g in &mut graphics {

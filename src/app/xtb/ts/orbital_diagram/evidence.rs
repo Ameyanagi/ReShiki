@@ -127,6 +127,7 @@ async fn manual_claisen_orbital_diagram_png() {
         frames: vec![],
         stale: false,
         frontier: false,
+        light: false,
         plot: plot.clone(),
     };
     let size = Size::new(560., 300.);

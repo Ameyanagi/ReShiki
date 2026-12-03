@@ -52,7 +52,7 @@ impl View {
     /// The tabs `result` has, in display order.
     pub(crate) fn available(result: &CalcResult) -> Vec<Self> {
         let mut views = Vec::new();
-        if super::ts::is_ts(result) {
+        if super::ts::is_ts(result) || super::ts::wh::is_scan(result) {
             views.push(Self::Path);
         }
         views.push(Self::Summary);

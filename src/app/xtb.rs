@@ -162,6 +162,9 @@ pub(crate) struct State {
     ts_sessions: ts::Sessions,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     walsh: ts::walsh::Jobs,
+    /// The running forming-bond scan, canceled when dropped.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    scan: Option<ts::wh::Active>,
     orbital_diagram: ts::orbital_diagram::View,
     path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
@@ -419,6 +422,9 @@ pub(super) fn is_progress(message: &Message) -> bool {
             Action::TsEvent(..)
                 | Action::Ts(ts::Action::Walsh(
                     ts::walsh::Action::Progress(..) | ts::walsh::Action::Done(..)
+                ))
+                | Action::Ts(ts::Action::Scan(
+                    ts::wh::Action::Progress(..) | ts::wh::Action::Done(..)
                 ))
                 | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
         ) | Message::Models3d(super::models3d::Action::Refined(..))
@@ -704,6 +710,10 @@ impl App {
     }
 
     pub(super) fn xtb_running(&self) -> bool {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if self.xtb_scan_running() {
+            return true;
+        }
         self.tab.xtb.run.is_some() || self.xtb_scheme_running()
     }
 

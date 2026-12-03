@@ -1,5 +1,8 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
 use super::{Action, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species};
+
+/// Beside an enabled scan button.
+const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
 use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
@@ -357,14 +360,42 @@ impl App {
             .width(Length::Fill)
             .style(crate::appearance::primary)
             .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
+        // The second action: an orbital-symmetry scan of the same map.
+        let scan = dialog.scan_ready().map(|ready| {
+            let ready = ready.and_then(|()| {
+                if current {
+                    Ok(())
+                } else {
+                    Err("The reaction drawing changed. Close this review and try again.".into())
+                }
+            });
+            let button = accessible_command(
+                "ts.review.scan",
+                "Scan forming bonds (orbital symmetry)",
+                "Scan forming bonds",
+            )
+            .style(crate::appearance::secondary)
+            .on_press_maybe(ready.is_ok().then(|| send(Action::Scan)));
+            let mut actions = row![button].spacing(8).align_y(Alignment::Center);
+            actions = actions.push(
+                container(line(
+                    ready.err().unwrap_or_else(|| SCAN_HINT.into()),
+                    Tone::Muted,
+                ))
+                .width(Length::Fill),
+            );
+            actions
+        });
+        let mut actions = column![scrollable(content).height(Length::Fill), edit_row].spacing(12);
+        if let Some(scan) = scan {
+            actions = actions.push(scan);
+        }
         modal(
             base,
             // A fixed height, at most the window's, leaves the review the
             // space the actions do not use. A sheet that fits its content
             // would let the review take that space first.
-            column![scrollable(content).height(Length::Fill), edit_row, accept]
-                .spacing(12)
-                .into(),
+            actions.push(accept).into(),
             720.,
             700.,
             Placement::Center,

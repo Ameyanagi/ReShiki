@@ -924,6 +924,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Help(..)
         | Message::Commands(..)
         | Message::OpenShortcutExamples
+        | Message::OpenScanExample(_)
         | Message::Viewport(..)
         | Message::ResizeInspector(..)
         | Message::Canvas(..)

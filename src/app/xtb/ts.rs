@@ -35,6 +35,7 @@ pub(in crate::app) mod thumbnails;
 pub(super) mod view;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) mod walsh;
+pub(in crate::app) mod wh;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
@@ -43,6 +44,8 @@ pub(super) use job::Event;
 pub(crate) enum Action {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Walsh(walsh::Action),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    Scan(wh::Action),
     Card(card::Action),
     OrbitalDiagram(orbital_diagram::Action),
     Scheme(scheme::Action),
@@ -648,6 +651,8 @@ impl App {
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Walsh(action) => self.xtb_walsh_action(action),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::Scan(action) => self.xtb_scan_action(action),
             Action::Calculate(arrow) => self
                 .xtb_calculate_referenced_reaction(arrow)
                 .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),

@@ -120,6 +120,8 @@ fn labels_come_from_structured_character() {
         ts: 1,
         span: (-1., 1.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     assert_eq!(path_plot.track_name(HOMO), "π C1=C2 → σ C1–C6");
     assert_eq!(
@@ -272,6 +274,8 @@ fn export_snapshot() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let view = View {
         selected: Some(HOMO),
@@ -406,6 +410,8 @@ async fn an_unresolved_crossing_ring_exports_to_cdxml_and_back() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let mut doc = reshiki::document::Document::default();
     figure::build(
@@ -568,6 +574,8 @@ fn placed_figure_names_the_spin_channel_and_clips_the_gap_band_at_the_window() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     // The window's top edge passes between the LUMO energies of two samples.
     let lumo = |k| plot.energy(k, HOMO + 1);
@@ -707,6 +715,8 @@ async fn manual_orbital_scrub_timing() {
         ts: 15,
         span: (coordinates[0], coordinates[29]),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let full = plot.all_range();
     let renderer = <Renderer as Headless>::new(
@@ -730,6 +740,7 @@ async fn manual_orbital_scrub_timing() {
             frames: coordinates.clone(),
             stale: false,
             frontier: false,
+            light: false,
         };
         let started = std::time::Instant::now();
         std::hint::black_box(chart.draw(
@@ -1227,7 +1238,7 @@ fn scan_uses_decreasing_angstroms_for_the_axis_and_midpoint() {
     assert_eq!(plot.span, (3.6, 1.5));
     assert_eq!(
         plot.axis_labels(),
-        ["R · 3.60 Å", "Forming distance", "P · 1.50 Å"]
+        ["R · 3.60 Å", "Forming distance (Å)", "P · 1.50 Å"]
     );
     assert_eq!(plot.reference_label(), "Midpoint");
     let axes = Axes::new(Size::new(500., 200.), plot.span, (-10., 10.));
