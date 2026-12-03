@@ -558,6 +558,7 @@ MCP tool's `path` argument.
 ```text
 reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
     [--job JOB] [--template N|--method M --basis B]
+    [--refinement-method M] [--refinement-basis B]
     [--charge C] [--multiplicity M] [--cores N] [--memory-gb G] [--title T] [--extra TEXT]
     [--reactant R.xyz] [--product P.xyz] [--hessian H.hess] [--out PATH]
 ```
@@ -568,26 +569,33 @@ The command shares its XYZ parser and input writer with the MCP `export_input`
 tool. The command also supports XYZ output and transition-state jobs.
 `--title` defaults to the input file's stem.
 
-| Option              | Commands     | Meaning                                                                                              |
-| ------------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
-| `--program PROGRAM` | export-input | gaussian, orca, gamess or xyz                                                                        |
-| `--job JOB`         | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states   |
-| `--template N`      | export-input | Built-in template 1 to 3                                                                             |
-| `--method M`        | export-input | Method, with `--basis`                                                                               |
-| `--basis B`         | export-input | Basis, which can be empty for ORCA composites                                                        |
-| `--charge C`        | export-input | Total charge (0)                                                                                     |
-| `--multiplicity M`  | export-input | 2S + 1 (1)                                                                                           |
-| `--cores N`         | export-input | Cores (8)                                                                                            |
-| `--memory-gb G`     | export-input | Memory in GB (16)                                                                                    |
-| `--title T`         | export-input | Title                                                                                                |
-| `--extra TEXT`      | export-input | More keywords                                                                                        |
-| `--reactant R.xyz`  | export-input | First reactant XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                           |
-| `--product P.xyz`   | export-input | First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                            |
-| `--hessian H.hess`  | export-input | ORCA Cartesian Hessian for ORCA ts or irc.                                                           |
-| `--out PATH`        | export-input | Replaces the main file and writes new companions beside it. Required for ORCA neb-ts or `--hessian`. |
+| Option                  | Commands     | Meaning                                                                                                                                                          |
+| ----------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--program PROGRAM`     | export-input | gaussian, orca, gamess or xyz                                                                                                                                    |
+| `--job JOB`             | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level |
+| `--template N`          | export-input | Built-in template 1 to 3                                                                                                                                         |
+| `--method M`            | export-input | Method, with `--basis`                                                                                                                                           |
+| `--basis B`             | export-input | Basis, which can be empty for ORCA composites                                                                                                                    |
+| `--refinement-method M` | export-input | Method for the single-point step of `--job two-level`                                                                                                            |
+| `--refinement-basis B`  | export-input | Basis for the single-point step of `--job two-level`                                                                                                             |
+| `--charge C`            | export-input | Total charge (0)                                                                                                                                                 |
+| `--multiplicity M`      | export-input | 2S + 1 (1)                                                                                                                                                       |
+| `--cores N`             | export-input | Cores (8)                                                                                                                                                        |
+| `--memory-gb G`         | export-input | Memory in GB (16)                                                                                                                                                |
+| `--title T`             | export-input | Title                                                                                                                                                            |
+| `--extra TEXT`          | export-input | More keywords                                                                                                                                                    |
+| `--reactant R.xyz`      | export-input | First reactant XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                                                                                       |
+| `--product P.xyz`       | export-input | First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                                                                                        |
+| `--hessian H.hess`      | export-input | ORCA Cartesian Hessian for ORCA ts or irc.                                                                                                                       |
+| `--out PATH`            | export-input | Replaces the main file and writes new companions beside it. Required for ORCA neb-ts or `--hessian`.                                                             |
 
 For Gaussian and ORCA, `--job excited-states` requests ten TD-DFT roots and
-uses ωB97X-D/def2-TZVP by default. A template or an explicit method and basis can override it.
+uses CAM-B3LYP/def2-TZVP by default. A template or an explicit method and
+basis can override it.
+
+For Gaussian and ORCA, `--job two-level` writes optimization, frequencies,
+and a single-point refinement in one input. The two refinement flags
+override the program’s default method and basis for the single-point step.
 
 Endpoint flags are only for Gaussian `qst2` and `qst3` and ORCA `neb-ts`.
 All XYZ files are read in ångströms and must list the same elements in the
