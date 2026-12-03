@@ -57,7 +57,7 @@ impl Markers {
                 .into_iter()
                 .map(|group| group.members.clone())
                 .collect();
-            reshiki::scene::selections_ink_bounds(doc, &members)
+            reshiki::scene::drawing_selections_bounds(doc, &members, None)
         };
         let outlined = |id| selected.contains(&id) && !grouped.contains(&id);
         let text = doc.drawing_style.text_style();

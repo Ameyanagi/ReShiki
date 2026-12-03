@@ -395,3 +395,33 @@ fn review_grouped_figures_have_one_outline_each() {
         assert_eq!(outlines.artwork, expected, "figure {}", graphic.id);
     }
 }
+
+#[test]
+fn a_group_outline_includes_its_3d_only_model_and_caption() {
+    use reshiki::{document::Annotation, grouping::Group, models3d};
+    let (mut doc, molecule, _) = crate::canvas::tilt::shown(models3d::Display::ThreeD);
+    let caption = Annotation {
+        id: doc.next_id(),
+        position: World::new(100., 65.),
+        text: "3D structure".into(),
+        format: Default::default(),
+        angle: 0.,
+    };
+    let ids = [molecule[0], molecule[1], caption.id];
+    let mut corners = models3d::frame_corners(&doc, &doc.models[0])
+        .unwrap()
+        .to_vec();
+    corners.extend(caption.corners());
+    doc.annotations.push(caption);
+    doc.groups.push(Group {
+        id: doc.next_id(),
+        members: ids.to_vec(),
+        integral: false,
+        layout: None,
+    });
+
+    assert_eq!(
+        Markers::object_outlines(&doc, &ids).artwork,
+        [polygon_bounds(&corners)]
+    );
+}
