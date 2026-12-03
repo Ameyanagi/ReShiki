@@ -191,6 +191,10 @@ pub(crate) fn build(
         if let Some((_, meaning)) = &key {
             caption.extend(wrap(meaning, &tick_format, right - left));
         }
+        // A teaching figure keeps the caveat of the promoted configuration.
+        if view.light {
+            caption.extend(wrap(symmetry::LIGHT_NOTE, &tick_format, right - left));
+        }
     }
     let extra = caption.len() + usize::from(key.is_some());
     let height = pt(HEIGHT_PT) + legend_row * extra as f32;

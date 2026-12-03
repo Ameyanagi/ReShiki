@@ -525,11 +525,17 @@ fn the_placed_figure_keeps_the_colors_and_the_verdict() {
     );
     let before = app.tab.doc.annotations.len();
     send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let caption: Vec<_> = app.tab.doc.annotations[before..]
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(caption.iter().any(|t| t.starts_with("Symmetry-allowed")));
+    // A teaching figure keeps the caveat, wrapped to the caption width.
     assert!(
-        app.tab.doc.annotations[before..]
-            .iter()
-            .any(|a| a.text.starts_with("Symmetry-allowed"))
+        caption.join(" ").contains(symmetry::LIGHT_NOTE),
+        "{caption:?}"
     );
+    assert!(reshiki::scene::svg(&app.tab.doc).contains("no excited-state calculation"));
 }
 
 /// The Path tab in the default 320 pt inspector (288 pt of content): every text
@@ -1411,4 +1417,59 @@ fn closing_the_dock_takes_the_verdict_away_before_another_arrow() {
     let other = app.tab.doc.reactions.last().unwrap().arrow;
     let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![other])));
     assert_ne!(app.status, verdict, "the unscanned arrow has no verdict");
+}
+
+#[test]
+fn blank_space_between_swapped_tracks_selects_nothing() {
+    use iced::{Point, Size};
+    let (app, result) = scanned(ScanExample::Cycloaddition);
+    let chart = chart(&app, &result);
+    let plot = &chart.plot;
+    // Zoomed in on the forbidden crossing, where the swapped tracks spread apart.
+    let Some(symmetry::Mark::Crossing { energy, .. }) = plot.mark(&plot.verdict(false), false)
+    else {
+        panic!("the [2+2] scan is forbidden");
+    };
+    // A wide canvas: a sample step is ~130 px, as in a wide dock zoomed in.
+    let axes = orbital_diagram::Axes::new(
+        Size::new(4000., 400.),
+        plot.span,
+        (energy - 0.5, energy + 0.5),
+    );
+    let at = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
+    let distance = |p: Point, a: Point, b: Point| {
+        let (ab, ap) = (b - a, p - a);
+        let t = ((ap.x * ab.x + ap.y * ab.y) / (ab.x * ab.x + ab.y * ab.y)).clamp(0., 1.);
+        p.distance(Point::new(a.x + ab.x * t, a.y + ab.y * t))
+    };
+    // The drawn lines: every track along its character.
+    let drawn: Vec<_> = plot
+        .tracks()
+        .flat_map(|(_, track)| {
+            (1..plot.samples()).map(move |k| {
+                (
+                    at(k - 1, plot.track_energy(track, k - 1)),
+                    at(k, plot.track_energy(track, k)),
+                )
+            })
+        })
+        .collect();
+    // Midpoints of energy-order segments, beyond pick reach of every drawn line:
+    // empty space on the screen where two tracks swap rank.
+    let blank: Vec<_> = (1..plot.samples())
+        .flat_map(|k| (0..plot.levels()).map(move |rank| (k, rank)))
+        .map(|(k, rank)| {
+            let (a, b) = (
+                at(k - 1, plot.energy(k - 1, rank)),
+                at(k, plot.energy(k, rank)),
+            );
+            Point::new((a.x + b.x) / 2., (a.y + b.y) / 2.)
+        })
+        .filter(|&p| axes.plot.contains(p))
+        .filter(|&p| drawn.iter().all(|&(a, b)| distance(p, a, b) > 8.))
+        .collect();
+    assert!(!blank.is_empty(), "the [2+2] scan swaps ranks");
+    for p in blank {
+        assert_eq!(chart.pick(&axes, p), None, "{p:?}");
+    }
 }
