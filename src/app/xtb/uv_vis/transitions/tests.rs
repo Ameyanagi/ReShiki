@@ -260,6 +260,19 @@ fn a_companion_matched_only_by_name_says_so() {
     states[2].ntos = vec![pair(0.99843734)];
     states[1].ntos[0].coefficients.clear();
     assert_eq!(nto_twin_note(&states, 1), None);
+
+    // A threshold can print one pair for one state and two for the other
+    // (CO₂ at NTOThresh 0.4958: S2 prints 0.50414834, S6 prints 0.50413952
+    // and a second pair): the pairs both printed still match.
+    states[1].ntos = vec![nto(10, 11, 0.50414834, vec![0.5, 0.5])];
+    states[2].ntos = vec![nto(10, 11, 0.50413952, vec![]), nto(9, 12, 0.49584, vec![])];
+    assert_eq!(
+        nto_twin_note(&states, 1).as_deref(),
+        Some("Matched by file name only · S1 and S2 have the same NTO weights")
+    );
+    // A state without NTO pairs matches nothing.
+    states[2].ntos.clear();
+    assert_eq!(nto_twin_note(&states, 1), None);
 }
 
 #[test]

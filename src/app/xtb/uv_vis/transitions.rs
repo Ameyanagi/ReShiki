@@ -111,13 +111,15 @@ pub(super) fn nto_first(state: &ExcitedState) -> bool {
 /// When the state's NTO pictures came from a file and another state printed
 /// the same NTO weights, the note that the file was matched by its name
 /// alone: an ORCA NTO file holds no state label or energy to tell them apart.
+/// The print threshold can list more pairs for one state than the other, so
+/// only the pairs both printed are compared.
 pub(super) fn nto_twin_note(states: &[ExcitedState], index: usize) -> Option<String> {
     let state = states.get(index)?;
     if state.ntos.iter().all(|n| n.coefficients.is_empty()) {
         return None;
     }
     let same = |other: &ExcitedState| {
-        other.ntos.len() == state.ntos.len()
+        !other.ntos.is_empty()
             && other.ntos.iter().zip(&state.ntos).all(|(a, b)| {
                 (a.hole.index, a.hole.spin) == (b.hole.index, b.hole.spin)
                     && (a.weight - b.weight).abs() <= reshiki::qcdata::NTO_WEIGHT_TOLERANCE
