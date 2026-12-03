@@ -115,6 +115,78 @@ pub(super) fn improper_intersection(a: [V; 3], b: [V; 3], epsilon: f64) -> bool 
 /// Infer a shell only from a complete closed trivalent covalent component. Ordinary rings,
 /// open branches, ambiguous radial order and invalid meshes remain real ink.
 pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
+    let mut out = vec![];
+    for_each_component(doc, |ids, adjacent| {
+        if let Some(shell) = shell(doc, ids, adjacent, queries) {
+            out.extend(shell);
+        }
+    });
+    out
+}
+
+type Adjacency = BTreeMap<u64, BTreeSet<u64>>;
+
+pub(crate) struct CageFace {
+    pub(crate) atoms: Vec<u64>,
+    pub(crate) points: Vec<crate::document::Point>,
+    pub(crate) center: crate::document::Point,
+    /// Positive toward the viewer, relative to the atom centroid of the cage.
+    pub(crate) depth: f64,
+}
+
+/// The same closed cage faces used by rear opacity, before triangulation.
+pub(crate) fn cage_face_centroids(doc: &Document) -> Vec<Vec<CageFace>> {
+    let mut cages = Vec::new();
+    if doc.atoms.first().is_none_or(|first| {
+        doc.atoms
+            .iter()
+            .all(|a| (a.depth - first.depth).abs() <= 0.001)
+    }) {
+        return cages;
+    }
+    for_each_component(doc, |ids, adjacent| {
+        let Some((points, origin, epsilon)) = centered_points(doc, ids, adjacent) else {
+            return;
+        };
+        if !points.values().any(|p| p[2].abs() > epsilon) {
+            return;
+        }
+        let Some(faces) = closed_faces(ids, adjacent, &points) else {
+            return;
+        };
+        cages.extend(
+            faces
+                .into_iter()
+                .map(|atoms| {
+                    let mut center = [0.; 3];
+                    let mut projected = Vec::with_capacity(atoms.len());
+                    for atom in &atoms {
+                        let point = *points.get(atom)?;
+                        for (value, coordinate) in center.iter_mut().zip(point) {
+                            *value += coordinate / atoms.len() as f64;
+                        }
+                        projected.push(crate::document::Point::new(
+                            (point[0] + origin[0]) as f32,
+                            (point[1] + origin[1]) as f32,
+                        ));
+                    }
+                    Some(CageFace {
+                        center: crate::document::Point::new(
+                            (center[0] + origin[0]) as f32,
+                            (center[1] + origin[1]) as f32,
+                        ),
+                        depth: center[2],
+                        points: projected,
+                        atoms,
+                    })
+                })
+                .collect::<Option<Vec<_>>>(),
+        );
+    });
+    cages
+}
+
+fn for_each_component(doc: &Document, mut visit: impl FnMut(&[u64], &Adjacency)) {
     let real: BTreeSet<_> = doc
         .atoms
         .iter()
@@ -137,7 +209,6 @@ pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
         }
     }
     let mut remaining: BTreeSet<_> = adjacent.keys().copied().collect();
-    let mut out = vec![];
     while let Some(start) = remaining.first().copied() {
         let mut pending = vec![start];
         let mut ids = vec![];
@@ -151,11 +222,8 @@ pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
         if ids.iter().any(|id| duplicate.contains(id)) {
             continue;
         }
-        if let Some(shell) = shell(doc, &ids, &adjacent, queries) {
-            out.extend(shell);
-        }
+        visit(&ids, &adjacent);
     }
-    out
 }
 /// Each stage returns None for an input that must stay real ink, so any
 /// rejection falls back to no shell for this component.
@@ -167,17 +235,9 @@ fn shell(
 ) -> Option<Vec<Triangle>> {
     let (points, origin, epsilon) = centered_points(doc, ids, adjacent)?;
     let center = [0.; 3];
-    let order = radial_order(ids, adjacent, &points, center)?;
-    let (faces, seen_len) = trace_faces(ids, adjacent, &order)?;
+    let faces = closed_faces(ids, adjacent, &points)?;
     let edges = ids.len() * 3 / 2;
-    if seen_len != edges * 2 || ids.len() + faces.len() != edges + 2 {
-        return None;
-    }
-    let keys: BTreeSet<_> = faces.iter().map(|f| face_key(f)).collect();
-    if keys.len() != faces.len()
-        || edges * 2 > MAX_TRIANGLES
-        || (edges * 2).saturating_mul(queries) > MAX_LINE_QUERIES
-    {
+    if edges * 2 > MAX_TRIANGLES || (edges * 2).saturating_mul(queries) > MAX_LINE_QUERIES {
         return None;
     }
     let (mut triangles, counts, volume, mean) =
@@ -191,6 +251,19 @@ fn shell(
         }
     }
     Some(triangles)
+}
+
+fn closed_faces(
+    ids: &[u64],
+    adjacent: &Adjacency,
+    points: &BTreeMap<u64, V>,
+) -> Option<Vec<Vec<u64>>> {
+    let order = radial_order(ids, adjacent, points, [0.; 3])?;
+    let (faces, visited) = trace_faces(ids, adjacent, &order)?;
+    let edges = ids.len() * 3 / 2;
+    let keys: BTreeSet<_> = faces.iter().map(|f| face_key(f)).collect();
+    (visited == edges * 2 && ids.len() + faces.len() == edges + 2 && keys.len() == faces.len())
+        .then_some(faces)
 }
 
 /// Cage atoms moved so their centroid is the origin, plus that centroid and the

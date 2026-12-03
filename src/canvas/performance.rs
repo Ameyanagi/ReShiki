@@ -1936,36 +1936,47 @@ async fn manual_c60_rim_evidence() {
         "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
     ))
     .unwrap();
-    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
-    let (lo, hi) = doc.bounds();
-    let size = iced::Size::new(1166, 1251);
-    let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
-    canvas.camera = Camera {
-        center: lo.lerp(hi, 0.5),
-        zoom: ((bounds.width - 120.) / (hi.x - lo.x)).min((bounds.height - 120.) / (hi.y - lo.y)),
-    };
-    renderer.reset(bounds);
-    for layer in canvas.draw(
-        &State::default(),
-        &renderer,
-        &Theme::Light,
-        bounds,
-        mouse::Cursor::Unavailable,
-    ) {
-        renderer.draw_geometry(layer);
-    }
-    let pixels = Headless::screenshot(&mut renderer, size, 1., Color::WHITE);
-    image::save_buffer(
-        output.join("canvas.png"),
-        &pixels,
-        size.width,
-        size.height,
-        image::ColorType::Rgba8,
-    )
-    .unwrap();
-    for format in ["png", "svg"] {
-        let figure = reshiki::export::figure(&doc, format).unwrap();
-        std::fs::write(output.join(format!("export.{format}")), figure.bytes).unwrap();
+    for (name, tilt) in [("saved", None), ("rotated", Some((29., -17.)))] {
+        let output = output.join(name);
+        std::fs::create_dir_all(&output).unwrap();
+        let mut view = doc.clone();
+        if let Some((horizontal, vertical)) = tilt {
+            let ids = view.all_ids();
+            reshiki::projection::tilt(&mut view, &ids, horizontal, true);
+            reshiki::projection::tilt(&mut view, &ids, vertical, false);
+        }
+        let mut canvas = tests::chain_canvas(&view, ChainMode::Straight);
+        let (lo, hi) = view.bounds();
+        let size = iced::Size::new(1166, 1251);
+        let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
+        canvas.camera = Camera {
+            center: lo.lerp(hi, 0.5),
+            zoom: ((bounds.width - 120.) / (hi.x - lo.x))
+                .min((bounds.height - 120.) / (hi.y - lo.y)),
+        };
+        renderer.reset(bounds);
+        for layer in canvas.draw(
+            &State::default(),
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ) {
+            renderer.draw_geometry(layer);
+        }
+        let pixels = Headless::screenshot(&mut renderer, size, 1., Color::WHITE);
+        image::save_buffer(
+            output.join("canvas.png"),
+            &pixels,
+            size.width,
+            size.height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        for format in ["png", "svg"] {
+            let figure = reshiki::export::figure(&view, format).unwrap();
+            std::fs::write(output.join(format!("export.{format}")), figure.bytes).unwrap();
+        }
     }
 }
 

@@ -88,26 +88,13 @@ fn opacity_persists_freezes_copies_and_is_one_display_only_history_edit() {
     }
     let mut frozen = doc.clone();
     depth::freeze(&mut frozen, &ids);
-    let ink = |doc: &Document| {
-        let svg = crate::scene::svg(doc);
-        let parsed = roxmltree::Document::parse(&svg).unwrap();
-        let root = parsed.root_element();
-        let mut elements: Vec<_> = root
-            .children()
-            .filter(|node| node.is_element())
-            .map(|node| svg[node.range()].to_owned())
-            .collect();
-        elements.sort_unstable();
-        (root.attribute("viewBox").map(str::to_owned), elements)
-    };
-    let original_ink = ink(&frozen);
+    let svg = crate::scene::svg(&frozen);
     for atom in &mut frozen.atoms {
         atom.depth = -atom.depth;
     }
-    // Frozen colors and exposed chain ink stay solid. The element order
-    // changes with depth even though these strokes meet only at their atoms.
+    // RGB remains frozen; exposed chain ink stays solid after a view change.
     assert_eq!(Paint::new(&frozen).atom(ids[0]), 1.);
-    assert_eq!(ink(&frozen), original_ink);
+    assert_eq!(crate::scene::svg(&frozen), svg);
     let materialized = depth::materialize(&doc);
     assert_eq!(Paint::new(materialized.as_ref()).atom(ids[0]), 1.);
     assert_eq!(

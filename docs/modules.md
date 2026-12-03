@@ -172,7 +172,6 @@ explains how the crates and modules fit together.
 - `src/app/office.rs`: An Office save target belongs to its document tab, not to the whole window.
 - `src/app/optimization.rs`: Detached, single-flight 3D optimization sessions.
 - `src/app/optimization/bench.rs`: Opt-in comparison of the production live-relaxation schedule and fixed-20 requests, using the packaged geometry worker and identical seeded starts.
-- `src/app/optimization/legibility.rs`: Choose a legible starting projection before the optimizer shows its preview.
 - `src/app/pages.rs`
 - `src/app/palettes.rs`: Compact visual flyouts for toolbar families.
 - `src/app/performance.rs`: Opt-in, release-mode timings of editing work on the event-loop thread.
@@ -875,7 +874,6 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
 - `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
-- `crates/model/src/crossings/cage.rs`: Crossing and rim rules for closed, spatial, trivalent components.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.
 - `crates/model/src/cycles.rs`: Catalytic cycles.
@@ -1051,6 +1049,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/attachment_ink.rs`: New mechanism-arrow targets use the same opacity/crossing/rail clipping as the bond scene.
 - `crates/model/src/scene/bond_pass.rs`: Bond preparation has two stages
 - `crates/model/src/scene/bond_rails.rs`: Screen-space offsets and per-end setbacks shared by every rail consumer.
+- `crates/model/src/scene/cage_bonds.rs`: Projected closed-cage bonds use the visibility of their incident faces.
 - `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink and incident bonds.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.

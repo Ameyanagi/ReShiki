@@ -211,7 +211,7 @@ fn cage(source: &str) -> Document {
 }
 fn rim(doc: &Document) -> Vec<u64> {
     let mut points: Vec<_> = doc.atoms.iter().map(|a| (a.position, a.id)).collect();
-    crate::polygon::convex_hull(&mut points)
+    super::rims::convex_hull(&mut points)
         .into_iter()
         .map(|(_, id)| id)
         .collect()
@@ -1063,14 +1063,10 @@ fn view_visibility_svg_raster_keeps_full_rim_stroke_and_real_hidden_alpha_on_bot
                             i16::from(actual) >= i16::from(original) - 1,
                             "Rendered rim inner/outer/cap ink faded at {first}-{last}/{t}/{side}/{alpha}/{theme:?}: original {original}, actual {actual}, targetbounds={lo:?}/{hi:?}, originalbounds={ref_lo:?}/{ref_hi:?}"
                         );
-                        // Check the entire rim against its opaque reference.
-                        // The centerline is inside the solid stroke. The
-                        // side probes can sample a miter's antialiased edge
-                        // once nearby rear ink is cleared away.
-                        if t > 0. && t < 1. && side == 0. {
+                        if t > 0. && t < 1. {
                             assert!(
                                 original >= 250,
-                                "Rim body probe {first}-{last}/{t}/{alpha}/{theme:?} has original alpha {original}"
+                                "Rim body probe was not inside the original opaque stroke"
                             );
                         }
                     }

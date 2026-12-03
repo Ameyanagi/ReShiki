@@ -181,14 +181,19 @@ pub(super) fn rendered_bond_parts(
     // eligible. The one-time result is shared by all candidate bonds of this
     // pointer/commit query.
     let inputs = BondInputs::from_drawn(doc, opacity, Resolve::Scene);
-    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity);
+    let cage = cage_bonds::CageBonds::new(doc, opacity);
+    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage);
     let pass = BondPass::new(&inputs);
     let doc = pass.doc;
     let scene = pass.scene(&doc.drawing_style, &rings, opacity);
+    let cage_ink = cage.ink(scene);
     doc.bonds
         .iter()
         .enumerate()
         .map(|(index, bond)| {
+            if cage.contains(bond) {
+                return cage_ink.bond_parts(index);
+            }
             let mut parts = Vec::new();
             let mut joined = Default::default();
             if doc.bond_drawn(bond.a, bond.b) {

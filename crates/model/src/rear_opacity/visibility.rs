@@ -22,6 +22,7 @@ use budget::{
     estimated_queries, rear_ids,
 };
 use cage::cages;
+pub(crate) use cage::{CageFace, cage_face_centroids};
 use occluder_ink::Ink;
 use rims::{on_segment, rims};
 use triangle::Triangle;

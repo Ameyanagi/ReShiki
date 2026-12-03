@@ -498,9 +498,7 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Optimization(action) => {
             use super::optimization::Action;
             match action {
-                Action::WorkerDone(..) | Action::LegibleViewReady(..) => {
-                    Some(Completion::Optimization)
-                }
+                Action::WorkerDone(..) => Some(Completion::Optimization),
                 Action::Begin
                 | Action::Mode(..)
                 | Action::Field(..)

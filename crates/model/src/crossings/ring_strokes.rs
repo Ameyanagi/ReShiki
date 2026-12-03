@@ -332,8 +332,6 @@ pub(crate) fn ring_stroke_with(
                                 high,
                                 rail,
                                 min: line.width,
-                                #[cfg(test)]
-                                front: None,
                             },
                         ));
                     }

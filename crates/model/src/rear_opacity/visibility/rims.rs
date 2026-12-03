@@ -1,7 +1,7 @@
 use super::triangle::Triangle;
 use super::vector::cross2;
 use super::{Document, Point};
-use crate::polygon::{closed_edges, convex_hull};
+use crate::polygon::closed_edges;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn on_segment(p: Point, a: Point, b: Point, epsilon: f64) -> bool {
@@ -68,4 +68,31 @@ pub(super) fn rims(
         }
     }
     (atoms, bonds, memberships)
+}
+fn last_turn(stack: &[(Point, u64)], p: Point) -> Option<f64> {
+    let mut tail = stack.iter().rev();
+    let b = tail.next()?.0;
+    let a = tail.next()?.0;
+    Some(cross2(a, b, p))
+}
+pub(super) fn convex_hull(points: &mut [(Point, u64)]) -> Vec<(Point, u64)> {
+    points.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+    let mut low: Vec<(Point, u64)> = vec![];
+    let mut high: Vec<(Point, u64)> = vec![];
+    for &p in points.iter() {
+        while last_turn(&low, p.0).is_some_and(|turn| turn <= 0.) {
+            low.pop();
+        }
+        low.push(p);
+    }
+    for &p in points.iter().rev() {
+        while last_turn(&high, p.0).is_some_and(|turn| turn <= 0.) {
+            high.pop();
+        }
+        high.push(p);
+    }
+    low.pop();
+    high.pop();
+    low.extend(high);
+    low
 }
