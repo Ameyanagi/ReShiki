@@ -146,6 +146,22 @@ fn inks(primitives: &[Primitive]) -> Vec<Ink> {
                     }
                 }
             }
+            Primitive::Polyline {
+                points,
+                width,
+                color,
+                ..
+            } => {
+                out.extend(points.windows(2).filter_map(|pair| {
+                    let [a, b] = pair else { return None };
+                    Some(Ink {
+                        owner: owner(*color),
+                        order,
+                        faded,
+                        shape: Shape::Band(*a, *b, *width),
+                    })
+                }));
+            }
             Primitive::Line(a, b, w) => out.push(Ink {
                 owner: None,
                 order,
@@ -177,8 +193,8 @@ fn rear_touches(
     at: Point,
     radius: f32,
     skip: &[Point],
+    clearance: f32,
 ) -> Option<Point> {
-    let clearance = crate::style::DEFAULT.world(0.5);
     let step = 0.2;
     let steps = (radius / step) as i32;
     for ix in -steps..=steps {
@@ -189,13 +205,17 @@ fn rear_touches(
             }
             for back in rear.iter().filter(|ink| ink.shape.covers(p)) {
                 let touched = front.iter().any(|ink| {
-                    (ink.shape.covers(p)
-                        || (0..8).any(|k| {
-                            let angle = k as f32 * std::f32::consts::FRAC_PI_4;
-                            ink.shape
-                                .covers(p.offset(clearance * angle.cos(), clearance * angle.sin()))
-                        }))
-                        && !(back.faded && back.order < ink.order)
+                    (if clearance == 0. {
+                        crosses_ink(&ink.shape, p)
+                    } else {
+                        ink.shape.covers(p)
+                            || (0..8).any(|k| {
+                                let angle = k as f32 * std::f32::consts::FRAC_PI_4;
+                                ink.shape.covers(
+                                    p.offset(clearance * angle.cos(), clearance * angle.sin()),
+                                )
+                            })
+                    }) && !(back.faded && back.order < ink.order)
                 });
                 if touched {
                     return Some(p);
@@ -205,6 +225,18 @@ fn rear_touches(
     }
     None
 }
+fn crosses_ink(shape: &Shape, p: Point) -> bool {
+    const TOLERANCE: f32 = 0.025;
+    [
+        (0., -TOLERANCE),
+        (0., TOLERANCE),
+        (-TOLERANCE, 0.),
+        (TOLERANCE, 0.),
+    ]
+    .into_iter()
+    .all(|(x, y)| shape.covers(p.offset(x, y)))
+}
+
 /// Every rail of the front ink that runs on both sides of the crossing also
 /// runs through it, and at least one rail does.
 fn front_continuous(front: &[&Ink], a: Point, b: Point, at: Point) -> bool {
@@ -297,7 +329,7 @@ fn assert_whiteout(doc: &Document, label: &str) -> usize {
                 (j, i, c, d, u, [a, b])
             };
             let (front_ink, rear_ink) = (of(front), of(rear));
-            if let Some(p) = rear_touches(&front_ink, &rear_ink, at, 15., &rear_ends) {
+            if let Some(p) = rear_touches(&front_ink, &rear_ink, at, 15., &rear_ends, 0.) {
                 failures.push(format!(
                     "rear bond {rear} (order {}) touches front bond {front} (order {}) at {p:?}",
                     doc.bonds[rear].order, doc.bonds[front].order
@@ -374,7 +406,9 @@ fn assert_whiteout(doc: &Document, label: &str) -> usize {
                 } else {
                     (&ring, &bond_ink, vec![a, b])
                 };
-                if let Some(p) = rear_touches(front, rear, at, 6., &skip) {
+                if let Some(p) =
+                    rear_touches(front, rear, at, 6., &skip, crate::style::DEFAULT.world(0.5))
+                {
                     failures.push(format!("bond {index} and a ring circle touch at {p:?}"));
                 }
                 if z > depth && opaque(index, t) && !front_continuous(&bond_ink, a, b, at) {
@@ -402,10 +436,13 @@ fn depth_near(doc: &Document, bond: usize, p: Point) -> f32 {
 }
 
 /// Occlusion: wherever two bonds that share no atom come close, no opaque
-/// ink of the one behind (by XYZ depth there) lies within 0.5 pt of the ink
-/// of the one in front, at any angle and next to any atom. Faded rear ink
-/// painted beneath the front ink is allowed. Returns the close pairs checked.
+/// ink of the one behind (by XYZ depth there) overlaps front ink. Ordinary
+/// masks also leave a clearance. Faded rear ink painted underneath is allowed.
 fn assert_occluded(doc: &Document, label: &str) -> usize {
+    assert_bond_clearance(doc, label, crate::style::DEFAULT.world(0.5))
+}
+
+fn assert_bond_clearance(doc: &Document, label: &str, clearance: f32) -> usize {
     let mut inks = inks(&crate::scene::primitives(doc));
     // A multi-colored atom paints its underlay junction in one incident
     // bond's color; give each filled piece to the incident bond whose
@@ -432,7 +469,6 @@ fn assert_occluded(doc: &Document, label: &str) -> usize {
                 .map(|(i, _)| i);
         }
     }
-    let clearance = crate::style::DEFAULT.world(0.5);
     let style = &doc.drawing_style;
     let reach = 2. * style.bond_length_world * style.bond_spacing_ratio
         + style.world(style.bold_width_pt)
@@ -466,8 +502,12 @@ fn assert_occluded(doc: &Document, label: &str) -> usize {
                 back.shape.samples().into_iter().find(|p| {
                     depth_near(doc, r, *p) < depth_near(doc, f, *p) - 0.001
                         && front.iter().any(|ink| {
-                            ink.shape.distance(*p) < clearance
-                                && !(back.faded && back.order < ink.order)
+                            let overlap = if clearance == 0. {
+                                crosses_ink(&ink.shape, *p)
+                            } else {
+                                ink.shape.distance(*p) < clearance
+                            };
+                            overlap && !(back.faded && back.order < ink.order)
                         })
                 })
             });
@@ -544,7 +584,7 @@ fn c60_rear_ink_is_occluded_by_front_ink_in_every_view() {
         let checked: usize = views(edit)
             .map(|(doc, label)| {
                 let label = format!("{name} {label}");
-                let checked = assert_occluded(&doc, &label);
+                let checked = assert_bond_clearance(&doc, &label, 0.);
                 assert_no_fragments(&doc, &label);
                 checked
             })
@@ -811,9 +851,29 @@ fn a_ring_circle_cut_behind_keeps_the_same_bond_in_front_elsewhere() {
     // where it lies behind (x < 0) and stays whole where it is in front.
     let at = Point::new(8., 49.5);
     assert!(front_continuous(&bond, from, to, at));
-    assert_eq!(rear_touches(&bond, &circle, at, 6., &[]), None);
+    assert_eq!(
+        rear_touches(
+            &bond,
+            &circle,
+            at,
+            6.,
+            &[],
+            crate::style::DEFAULT.world(0.5)
+        ),
+        None
+    );
     let at = Point::new(-8., 49.5);
-    assert_eq!(rear_touches(&circle, &bond, at, 6., &[from, to]), None);
+    assert_eq!(
+        rear_touches(
+            &circle,
+            &bond,
+            at,
+            6.,
+            &[from, to],
+            crate::style::DEFAULT.world(0.5)
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1599,4 +1659,59 @@ fn bonds_far_apart_along_either_axis_are_never_paired() {
     assert_eq!(visited(&|i| Point::new(0., i as f32 * 1e6), 400), 0);
     // Bonds on top of one another are still all paired.
     assert_eq!(visited(&|_| Point::default(), 40), 40 * 39 / 2);
+}
+
+#[test]
+fn c60_crossing_clearance_keeps_all_ninety_bonds_on_canvas_and_in_export() {
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    assert_eq!((doc.atoms.len(), doc.bonds.len()), (60, 90));
+    // Remove the RGB fade only so each rendered primitive can carry its
+    // bond's identity color. This does not change the crossing depths.
+    doc.depth_appearance.clear();
+    tag(&mut doc);
+    for render in [crate::scene::primitives, crate::scene::vector_primitives] {
+        let painted = inks(&render(&doc));
+        let owners: std::collections::HashSet<_> =
+            painted.iter().filter_map(|ink| ink.owner).collect();
+        let missing: Vec<_> = doc
+            .bonds
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !owners.contains(i))
+            .map(|(_, bond)| (bond.a, bond.b))
+            .collect();
+        assert!(missing.is_empty(), "crossings erased bonds {missing:?}");
+        assert_eq!(owners.len(), 90);
+    }
+}
+
+#[test]
+fn a_shallow_crossing_uses_the_front_rails_without_cutting_through_them() {
+    use crate::bonds::DoublePosition;
+    let mut doc = Document::default();
+    let atoms = atoms_at(
+        &mut doc,
+        &[
+            (Point::new(-21., 0.), -20.),
+            (Point::new(21., 0.), -20.),
+            (Point::new(-23., -2.7), 20.),
+            (Point::new(23., 2.7), 20.),
+        ],
+    );
+    doc.add_bond(atoms[0], atoms[1], 1, "plain");
+    doc.add_bond(atoms[2], atoms[3], 2, "plain");
+    doc.bonds[1].double_position = DoublePosition::Center;
+    tag(&mut doc);
+    let painted = inks(&crate::scene::vector_primitives(&doc));
+    let rear: Vec<_> = painted.iter().filter(|ink| ink.owner == Some(0)).collect();
+    let front: Vec<_> = painted.iter().filter(|ink| ink.owner == Some(1)).collect();
+    assert!(rear.iter().any(|ink| ink.shape.covers(Point::default())));
+    assert!(rear.iter().flat_map(|ink| ink.shape.samples()).all(|p| {
+        // Ignore shared antialiased boundaries; a point in the interior of
+        // a rear stroke must never cover the front rail's interior.
+        !front.iter().any(|ink| crosses_ink(&ink.shape, p))
+    }));
 }

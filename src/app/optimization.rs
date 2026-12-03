@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod legibility;
+
 const BATCH_ITERATIONS: u32 = 20;
 const MAX_RELAXATION_ITERATIONS: u32 = 1000;
 const RELAXATION_BATCH_TARGET: Duration = Duration::from_millis(200);
@@ -247,6 +249,7 @@ pub(super) struct Session {
     pin_ids: Vec<u64>,
     conformer: Option<Conformer>,
     frame: Option<ViewFrame>,
+    view_changed: bool,
     preview: Document,
     original: bool,
     phase: Phase,
@@ -337,6 +340,7 @@ impl Session {
         self.pin_ids.clear();
         self.conformer = None;
         self.frame = None;
+        self.view_changed = false;
         self.original = false;
         self.running = false;
         self.pending = false;
@@ -454,6 +458,24 @@ impl Session {
         self.depth_scopes = preview.depth_appearance.clone();
         self.preview = preview;
         Ok(())
+    }
+
+    fn improve_apply_view(&mut self) {
+        if self.view_changed || !self.pins.is_empty() {
+            return;
+        }
+        let candidate = self
+            .frame
+            .as_ref()
+            .and_then(|frame| legibility::best_frame(&self.preview, self.prepared.ids(), frame));
+        if let Some(candidate) = candidate {
+            let original = self.frame.replace(candidate);
+            // Retain the already validated preview if a trial view falls
+            // outside the drawing's coordinate range.
+            if self.render().is_err() {
+                self.frame = original;
+            }
+        }
     }
 
     fn abort(&mut self) {
@@ -726,6 +748,7 @@ impl App {
                 pin_ids: vec![],
                 conformer: None,
                 frame: None,
+                view_changed: false,
                 original: false,
                 phase: Phase::Preparing,
                 running: false,
@@ -888,6 +911,7 @@ impl App {
                 return Task::none();
             }
             if flight.work == Work::Apply {
+                session.improve_apply_view();
                 let relaxed = session.mode == Mode::Relaxed;
                 let document = session.preview.clone();
                 self.cancel_optimization();
@@ -1059,11 +1083,14 @@ impl App {
             Action::Rotate(x, y) => {
                 if let Some(frame) = &mut session.frame {
                     frame.rotate(x, y);
+                    session.view_changed |=
+                        (x.is_finite() && y.is_finite()) && (x != 0. || y != 0.);
                 }
             }
             Action::Roll(degrees) => {
                 if let Some(frame) = &mut session.frame {
                     frame.roll(degrees);
+                    session.view_changed |= degrees.is_finite() && degrees != 0.;
                 }
             }
             Action::DepthEnhancement(enabled) => {
@@ -1172,6 +1199,8 @@ impl App {
             Edit::RelaxRotate { session: id, x, y } if id == session.id => {
                 if let Some(frame) = &mut session.frame {
                     frame.rotate(x, y);
+                    session.view_changed |=
+                        (x.is_finite() && y.is_finite()) && (x != 0. || y != 0.);
                 }
             }
             Edit::RelaxDragStart { .. }

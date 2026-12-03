@@ -1915,3 +1915,65 @@ async fn manual_grouped_outline_review() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "Projected C60 drag timing on a headless renderer"]
+async fn manual_c60_drag() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let ids = doc.all_ids();
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    let (lo, hi) = doc.bounds();
+    canvas.camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: 1.,
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(800., 600.));
+    let point = Point::new(400., 300.);
+    let start = canvas.camera.world(point, bounds);
+    println!("PERF,workload,iterations,median_ms,p95_ms,mean_ms");
+    for (name, selection, tilt) in [
+        ("c60_drag_all", &ids[..], false),
+        ("c60_drag_partial", &ids[..2], false),
+        ("c60_live_tilt", &ids[..], true),
+    ] {
+        canvas.tool = if tilt { Tool::Tilt } else { Tool::Select };
+        canvas.selected = selection;
+        let mut state = State {
+            cursor: Some(point),
+            gesture: Some(if tilt {
+                Gesture::Tilt(tilt::TiltDrag {
+                    ids: selection.to_vec(),
+                    start: point,
+                })
+            } else {
+                Gesture::Move {
+                    start,
+                    ids: selection.to_vec(),
+                    clicked: vec![selection[0]],
+                }
+            }),
+            ..Default::default()
+        };
+        measure(name, 100, |i| {
+            let at = point + Vector::new(16. + i as f32, 8.);
+            state.cursor = Some(at);
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+        });
+    }
+}
