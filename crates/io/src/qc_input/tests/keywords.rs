@@ -620,3 +620,36 @@ fn orca_moves_keywords_after_blocks_and_skips_simple_line_comments() {
         assert!(text.contains(&format!("{block}\n\n* xyz")), "{text}");
     }
 }
+
+#[test]
+fn orca_moves_keywords_after_global_directives_and_compact_pal() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    for (directive, emitted) in [
+        ("%base \"water run\"", "%base \"water run\""),
+        ("%cclib \"coefficients.dat\"", "%cclib \"coefficients.dat\""),
+        ("%id \"end\"", "%id \"end\""),
+        ("%ljcoefficients \"lj.dat\"", "%ljcoefficients \"lj.dat\""),
+        ("%maxcore 1000", "%maxcore 1000"),
+        ("%maxcore\n 1000", "%maxcore\n 1000"),
+        ("%moinp \"old molecule.gbw\"", "%moinp \"old molecule.gbw\""),
+        (
+            "%pointcharges \"charges.pc\"",
+            "%pointcharges \"charges.pc\"",
+        ),
+        (
+            "% pointcharges \"charges.pc\"",
+            "% pointcharges \"charges.pc\"",
+        ),
+        ("%PAL NPROCS 1 # resource", "%PAL NPROCS 1 end"),
+        ("%pal nprocs 1\nend", "%pal nprocs 1\nend"),
+    ] {
+        settings.extra = format!("{directive}\r\nTightSCF DefGrid3");
+        let text = write(&settings, &geometry(&frame), "water", "tests")
+            .unwrap()
+            .main
+            .text;
+        assert!(text.contains(" SP TightSCF DefGrid3\n"), "{text}");
+        assert!(text.contains(&format!("{emitted}\n\n* xyz")), "{text}");
+    }
+}
