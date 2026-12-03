@@ -92,6 +92,8 @@ pub(crate) struct Palette {
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     hovered_bond: Option<hover::Preview>,
+    /// The reaction path shown last for each arrow: its search or its scan.
+    path_shown: Vec<(u64, Weak<CalcResult>)>,
 }
 
 struct Step {
@@ -173,6 +175,13 @@ impl Palette {
         self.open = true;
         self.previous = false;
         self.live_ts = None;
+        if (ts::is_ts(result) || ts::wh::is_scan(result))
+            && let Some(arrow) = ts::saved_search(result).and_then(|s| s.arrow)
+        {
+            self.path_shown
+                .retain(|(a, weak)| *a != arrow && weak.strong_count() > 0);
+            self.path_shown.push((arrow, Arc::downgrade(result)));
+        }
         let same = self.follows(result);
         if same && ts::is_ts(result) {
             return false;
@@ -541,16 +550,17 @@ impl App {
         {
             return false;
         }
-        if let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) {
+        if let Some(result) = self.xtb_scan_preferred(arrow) {
+            if palette.follows(&result) {
+                return false;
+            }
+            self.xtb_follow_result(&result);
+        } else if let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow)
+        {
             if palette.follows(result) {
                 return false;
             }
             let result = Arc::clone(result);
-            self.xtb_follow_result(&result);
-        } else if let Some(result) = self.xtb_scan_for(arrow) {
-            if palette.follows(&result) {
-                return false;
-            }
             self.xtb_follow_result(&result);
         } else if showing_ts || failed {
             if palette.result.is_empty() {
@@ -618,11 +628,14 @@ impl App {
     /// every frame (no freshness or frame hashing).
     fn xtb_newest(&self) -> Option<(usize, &Stored)> {
         if let Some(arrow) = self.xtb_selected_reaction() {
-            let found = match self.xtb_ts_card_result(arrow) {
-                ts::card::ArrowResult::Found(result) => Some(result),
-                _ => None,
+            let wanted = match (
+                self.xtb_scan_preferred(arrow),
+                self.xtb_ts_card_result(arrow),
+            ) {
+                (Some(scan), _) => scan,
+                (None, ts::card::ArrowResult::Found(result)) => Arc::clone(result),
+                (None, _) => return None,
             };
-            let scan = self.xtb_scan_for(arrow);
             return self
                 .tab
                 .doc
@@ -630,14 +643,34 @@ impl App {
                 .results
                 .iter()
                 .enumerate()
-                .rfind(|(_, stored)| {
-                    found.is_some_and(|r| Arc::ptr_eq(&stored.result, r))
-                        || scan
-                            .as_ref()
-                            .is_some_and(|r| Arc::ptr_eq(&stored.result, r))
-                });
+                .rfind(|(_, stored)| Arc::ptr_eq(&stored.result, &wanted));
         }
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
+    }
+
+    /// The arrow's scan when it should open rather than its search: there is no
+    /// search, the scan was shown last, or neither was shown and the scan is newer.
+    fn xtb_scan_preferred(&self, arrow: u64) -> Option<Arc<CalcResult>> {
+        let scan = self.xtb_scan_for(arrow)?;
+        let ts::card::ArrowResult::Found(search) = self.xtb_ts_card_display_result(arrow) else {
+            return Some(scan);
+        };
+        let results = &self.tab.doc.science.results;
+        let index = |r: &Arc<CalcResult>| results.iter().position(|s| Arc::ptr_eq(&s.result, r));
+        let shown = self
+            .tab
+            .xtb
+            .palette
+            .path_shown
+            .iter()
+            .find(|(a, _)| *a == arrow)
+            .map(|(_, weak)| weak);
+        let prefer = match shown {
+            Some(weak) if is(weak, &scan) => true,
+            Some(weak) if is(weak, search) => false,
+            _ => index(&scan) > index(search),
+        };
+        prefer.then_some(scan)
     }
 
     fn xtb_newest_for(&self, target: &HashSet<u64>) -> Option<(usize, &Stored)> {

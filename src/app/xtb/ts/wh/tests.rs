@@ -945,3 +945,72 @@ fn selecting_another_arrow_without_a_result_leaves_the_scan() {
         "the dock still shows the other reaction's scan"
     );
 }
+
+/// The [2+2] example with a saved transition-state result on its arrow, then a
+/// finished scan of the same arrow.
+fn scanned_after_a_saved_search() -> (
+    App,
+    Arc<reshiki::qcdata::CalcResult>,
+    Arc<reshiki::qcdata::CalcResult>,
+) {
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Cancel));
+    // A stand-in search result on the same arrow and attachment: only its task differs.
+    let earlier = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    app.xtb_scan_store(&earlier, None);
+    let mut stored = app.tab.doc.science.results.pop().unwrap();
+    Arc::make_mut(&mut stored.result).task = CalcTask::TransitionState;
+    let search = stored.result.clone();
+    app.tab.doc.science.results.push(stored);
+    app.tab.xtb.palette.clear_result();
+    let _ = app.xtb_open_scan_review(app.tab.doc.reactions[0].arrow);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+    let scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(is_scan(&result) && super::super::is_ts(&search));
+    (app, search, result)
+}
+
+fn shows(app: &App, result: &Arc<reshiki::qcdata::CalcResult>) -> bool {
+    app.xtb_shown()
+        .is_some_and(|s| Arc::ptr_eq(&s.stored.result, result))
+}
+
+#[test]
+fn a_finished_scan_stays_shown_over_a_saved_search() {
+    let (app, _, scan) = scanned_after_a_saved_search();
+    assert!(shows(&app, &scan));
+}
+
+#[test]
+fn reselecting_the_arrow_opens_the_path_viewed_last() {
+    let (mut app, search, scan) = scanned_after_a_saved_search();
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let reselect = |app: &mut App| {
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![])));
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![arrow])));
+    };
+    reselect(&mut app);
+    assert!(shows(&app, &scan));
+    app.xtb_show_result(&search);
+    reselect(&mut app);
+    assert!(shows(&app, &search));
+}
+
+#[test]
+fn show_results_opens_the_path_viewed_last() {
+    use crate::app::xtb::palette::Action as PaletteAction;
+    let (mut app, _, scan) = scanned_after_a_saved_search();
+    let palette = |app: &mut App, action| {
+        let _ = app.update(Message::Xtb(XtbAction::Palette(action)));
+    };
+    palette(&mut app, PaletteAction::Close);
+    palette(&mut app, PaletteAction::Show);
+    assert!(app.tab.xtb.palette.open);
+    assert!(shows(&app, &scan));
+}
