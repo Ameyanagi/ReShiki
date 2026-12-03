@@ -424,6 +424,49 @@ fn a_full_queue_is_bounded_by_the_deadline_and_cancel() {
 }
 
 #[test]
+fn a_kept_clone_cannot_claim_after_an_early_timeout_or_cancel() {
+    let (sender, mut receiver) = mpsc::channel::<Message>(1);
+    let kept = std::sync::Mutex::new(None);
+    let keep = |ticket: Ticket<u32>| {
+        *kept.lock().unwrap() = Some(ticket.clone());
+        ticket
+    };
+    let cancel = CancelToken::default();
+    assert_eq!(
+        kind(call(&sender, &cancel, expired(), keep)),
+        ErrorKind::Timeout
+    );
+    assert!(kept.lock().unwrap().take().unwrap().claim().is_none());
+    cancel.cancel();
+    assert_eq!(
+        kind(call(&sender, &cancel, None, keep)),
+        ErrorKind::Cancelled
+    );
+    assert!(kept.lock().unwrap().take().unwrap().claim().is_none());
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
+fn a_full_queue_that_drains_before_the_deadline_still_takes_the_request() {
+    let (sender, mut receiver) = mpsc::channel::<Message>(1);
+    sender
+        .try_send(Ticket(Arc::new(Handle(Shared::new()))))
+        .unwrap();
+    let ui = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        drop(receiver.blocking_recv());
+        let ticket = receiver.blocking_recv().unwrap();
+        ticket.answer(Ok(7));
+    });
+    let deadline = Some(Instant::now() + Duration::from_secs(2));
+    assert_eq!(
+        call(&sender, &CancelToken::default(), deadline, |ticket| ticket).unwrap(),
+        7
+    );
+    ui.join().unwrap();
+}
+
+#[test]
 fn a_closed_queue_is_unknown_document() {
     let (sender, receiver) = mpsc::channel::<Message>(1);
     drop(receiver);

@@ -247,19 +247,30 @@ pub fn call<M, T>(
 ) -> Result<T, OpError> {
     let shared = Shared::new();
     let mut message = request(Ticket(Arc::new(Handle(Arc::clone(&shared)))));
-    // The UI cannot see the ticket yet. Returning drops it, which abandons it.
+    // Before the UI can see the ticket, a timeout or cancel settles it
+    // explicitly, so no clone the request kept can claim it afterwards. If one
+    // already claimed it, its reply is the answer.
+    let give_up = |shared: Arc<Shared<T>>, error: OpError| match shared.settle(ABANDONED) {
+        Ok(()) => Err(error),
+        Err(_) => Waiter::new(shared, deadline).wait(cancel),
+    };
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return give_up(shared, timeout());
+    }
     loop {
         if cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        let now = Instant::now();
-        if deadline.is_some_and(|deadline| now >= deadline) {
-            return Err(timeout());
+            return give_up(shared, cancelled());
         }
         match sender.try_send(message) {
             Ok(()) => break,
             Err(TrySendError::Full(back)) => {
                 message = back;
+                // Checked after a failed send, so the queue gets one more try
+                // after every sleep, including the last one before the deadline.
+                let now = Instant::now();
+                if deadline.is_some_and(|deadline| now >= deadline) {
+                    return give_up(shared, timeout());
+                }
                 let left = deadline.map_or(POLL, |at| at.saturating_duration_since(now));
                 thread::sleep(left.min(POLL));
             }
