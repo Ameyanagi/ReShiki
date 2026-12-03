@@ -698,7 +698,7 @@ fn table_cell_exports_the_saved_path_while_keeping_its_still() {
         app.tab.doc.next_id(),
         GraphicKind::Table,
         Point::new(lo.x - 10., lo.y - 10.),
-        Point::new(hi.x + 10., hi.y + 10.),
+        Point::new((center.x + hi.x) * 0.5, hi.y + 10.),
         Default::default(),
         Default::default(),
         false,
@@ -715,6 +715,10 @@ fn table_cell_exports_the_saved_path_while_keeping_its_still() {
     app.tab.doc.graphics.insert(0, table);
     let hit = crate::canvas::hit_object(&app.tab.doc, center, 1.).expect("cell member");
     assert_eq!(hit, id);
+    assert_ne!(
+        crate::canvas::hit_object(&app.tab.doc, Point::new(hi.x - 1., center.y), 1.),
+        Some(id)
+    );
     app.tab.selected = vec![hit];
     let (_, open, enabled) = app
         .path_animation_menu()

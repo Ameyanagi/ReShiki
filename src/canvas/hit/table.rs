@@ -126,6 +126,20 @@ impl<'a> CellClips<'a> {
         let Some(frame) = self.frame(graphic.id) else {
             return true;
         };
+        // A placed path draws its still through the scene and has no generic
+        // shape parts. Its clipped frame is the selection target inside a cell.
+        if graphic.path_animation.is_some() {
+            return reshiki::graphics::table::clip::path_hit(
+                frame,
+                &graphic.commands(),
+                0.,
+                true,
+                false,
+                p,
+                p,
+                radius,
+            );
+        }
         let style = doc.drawing_style.text_style();
         let boxes = |lo, hi| reshiki::graphics::table::clip::box_hit(frame, lo, hi, p, p, radius);
         if graphic.cycle.is_some() {
