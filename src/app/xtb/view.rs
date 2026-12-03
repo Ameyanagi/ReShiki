@@ -70,8 +70,11 @@ impl App {
                 content = match self.xtb_inspector_palette() {
                     // Keep the failed calculation's diagnosis above an older result.
                     Some(palette)
-                        if matches!(self.tab.xtb.outcome, Some(super::Outcome::Failed(_)))
-                            && self.xtb_palette_has_failure() =>
+                        if self.xtb_cycle_setup_error().is_some()
+                            || (matches!(
+                                self.tab.xtb.outcome,
+                                Some(super::Outcome::Failed(_))
+                            ) && self.xtb_palette_has_failure()) =>
                     {
                         content.push(calculation).push(palette)
                     }

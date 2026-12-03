@@ -1,6 +1,6 @@
 ---
 title: Gaussian, ORCA and GAMESS files
-description: Write input files for Gaussian, ORCA and GAMESS from a 3D model, and open Gaussian, ORCA, Molden and fchk outputs.
+description: Write input files for Gaussian, ORCA and GAMESS from a 3D model, and open calculation outputs, ORCA checkpoints, and cube surfaces.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
@@ -51,20 +51,32 @@ GAMESS runs one task per job and uses its built-in basis sets: `6-31G(d)` (or `6
 | Gaussian `.log`, `.out`                               | Every job: geometries, energies, frequencies, orbital energies, how it ended |
 | ORCA `.out`                                           | Geometries, energies, frequencies, orbital energies, and job status          |
 | Gaussian `.fchk`, Molden `.molden` or `.molden.input` | Geometry, orbitals, frequencies                                              |
+| ORCA `.gbw` (desktop)                                 | Geometry and orbitals, converted by the local ORCA installation              |
+| Gaussian cube `.cub` or `.cube`                       | Geometry and one or more sampled surfaces                                    |
 | XYZ, extended XYZ                                     | One frame, or up to 32 lowest-energy frames as an ensemble (below)           |
 | SDF                                                   | Conformers of one molecule as frames (below); other records side by side     |
 | Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp`        | The geometry in the input                                                    |
 
 For a Gaussian or ORCA output, ReShiki opens the final geometry of the last job that has a geometry and ended normally, as a 3D model in a new, unsaved drawing named after the file. If there is none, it opens the last job that has a geometry, even a failed or cut-off one. The status bar names the job, its method and how it ended, for example `Final geometry of job 3 of 3: Frequencies · RB3LYP/6-31G, Normal termination`, so you can tell which one you got.
 
-Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The results palette identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes need a Molden or fchk file. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
+Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The results palette identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes are available from Molden, fchk and ORCA GBW files. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
 
 <Screenshot
   src="/manual/qc-open-molden.webp"
   alt="A PySCF formaldehyde Molden file opened in ReShiki: the 3D model with its HOMO drawn, and the Calculation results palette showing PySCF · imported · charge 0 · multiplicity 1 with the Orbitals tab open."
 />
 
-For orbital images from an ORCA `.gbw` file, follow [ORCA HOMO and LUMO as a transparent PNG](/guide/calculation-orbitals/#orca-homo-and-lumo-as-a-transparent-png).
+### ORCA checkpoints
+
+Open or drop a `.gbw` file in the desktop app. ReShiki runs ORCA's `orca_2mkl` in a temporary folder and opens the **Orbitals** tab at the HOMO. Choose **LUMO** to show the next level, or **Place HOMO + LUMO figure** to add both to the drawing. The status bar has a **Cancel** button during conversion.
+
+ReShiki looks for `orca_2mkl` on PATH, beside the ORCA executable and in common installation folders. Set `RESHIKI_ORCA_PATH` to the ORCA executable or its installation folder to point ReShiki to a specific installation. You can also run `orca_2mkl name -molden` yourself and open the resulting `name.molden.input`, including in the browser.
+
+### Cube surfaces
+
+Open a `.cub` or `.cube` file to show its atoms and the positive and negative levels of its first field. In **Properties → 3D model → Cube surfaces**, choose a field and adjust **Isovalue**. Select several matching cubes in **Open** or open them one at a time to add each field to the same model. For large grids, the status bar gives the original and reduced dimensions used to draw the surface. The displayed surface is on the canvas and goes into figure exports. Choose **Place as panel** to keep a captioned copy below the model while you view another field. A ReShiki drawing keeps its cube fields so you can open it again and change the surface.
+
+To colour a density surface by electrostatic potential, open the density and ESP cubes over the same region. The ESP grid can use fewer samples. ReShiki recognizes labels in their filenames or comments, including ORCA's `.scfp.cube` and `.scfp.esp.cube`. If both files have generic names, select the density field first. Choose **Map ESP onto density** and adjust **ESP range (±)**. The initial range comes from the potential on the surface itself. The colour bar shows the range in atomic units, from red at negative potential to blue at positive potential.
 
 ## Open a file with several frames
 

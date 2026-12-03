@@ -225,6 +225,21 @@ fn complete_labeling_bounds_retained_graphs_and_selection_without_partial_edits(
     ));
     assert_eq!(serde_json::to_value(&state)?, before);
 
+    let optional = label::assign_for_display(&state)?;
+    assert_eq!(optional.warning, Some(label::BUDGET_WARNING));
+    assert!(
+        optional
+            .state
+            .properties
+            .atoms
+            .iter()
+            .all(|atom| atom.cip_code.is_none())
+    );
+    assert_eq!(
+        serde_json::to_value(&optional.state.metadata)?,
+        before["metadata"]
+    );
+
     let options = label::Options {
         atoms: Some(vec![1; 300_001]),
         ..Default::default()

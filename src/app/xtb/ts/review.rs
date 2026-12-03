@@ -6,14 +6,14 @@ use super::super::{
 use super::{Action as TsAction, Retry, energy::Species, scheme};
 use crate::app::reaction_mapping::{Preview, calculate, with_roles};
 use crate::app::{App, InspectorTab, Message};
-use crate::canvas::{BondChangeKind, BondChangeMark, MapChip};
+use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, MapChip};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 use reshiki::reactions::{
     self,
-    ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
+    ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
 };
 use std::sync::{
     Arc,
@@ -31,6 +31,12 @@ pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
 pub(super) const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
+/// Two different hydrogen transfers fit the drawing about equally well.
+pub(super) const HYDROGEN_CHOICE_NOTE: &str =
+    "Two ways fit. Click the amber H, then the atom that gets it.";
+pub(super) const TOO_MANY_ROUTES_NOTE: &str = "Too many ways to check. Pin the H that moves.";
+const MAP_CHANGED_NOTE: &str = "The atom map changed, so an H pin was removed.";
+const PIN_UNFIT_NOTE: &str = "An H pin no longer fits, so it was removed.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +50,14 @@ pub(crate) enum Action {
     Ready(u64, Result<Arc<Proposal>, String>),
     /// A reactant or product atom clicked in the review pictures.
     Pin(u64),
+    /// A moving-hydrogen chip clicked: its donor atom, or `None` for H₂
+    /// and mapped hydrogens, which have nothing to choose.
+    PinHydrogen(Option<u64>),
+    /// An H pin's remove button: its index.
+    UnpinHydrogen(usize),
+    /// A route button: pin one H from this donor to this acceptor, by
+    /// reactant atoms.
+    PinTransfer(u64, u64),
     Remapped(u64, u64, Result<Arc<Proposal>, RemapError>),
     ReplaceImported,
     KeepImported,
@@ -79,7 +93,34 @@ struct Changes {
     bonds: String,
     action: String,
     marks: Vec<BondChangeMark>,
-    hydrogens: Vec<String>,
+    /// "H moves: C2 → O1", "D moves: …", or empty.
+    hydrogens: String,
+    /// Hydrogens move: transfers, H₂ or mapped hydrogen atoms.
+    moves_hydrogen: bool,
+    /// Transfers in the arrow direction, one per hydrogen.
+    transfers: Vec<Transfer>,
+    /// H₂ hydrogens: their reactant atoms, and the map number of each atom
+    /// that gets one.
+    dihydrogen: Option<(Vec<u64>, Vec<u32>)>,
+}
+
+/// One hydrogen's move in the arrow direction, by map numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Transfer {
+    from: u32,
+    to: u32,
+    /// H, D or T.
+    label: &'static str,
+    /// A drawn, mapped hydrogen: its route is set by the map, not chosen here.
+    fixed: bool,
+}
+
+fn isotope_label(isotope: u32) -> &'static str {
+    match isotope {
+        2 => "D",
+        3 => "T",
+        _ => "H",
+    }
 }
 
 impl Changes {
@@ -98,6 +139,10 @@ impl Changes {
                 |atom| {
                     if atom.element == "H" && doc.atom(id).is_none_or(|drawn| drawn.map_num == 0) {
                         atom.element
+                    } else if atom.element == "H" {
+                        // A mapped D or T reads the same in every line.
+                        let isotope = doc.atom(id).map_or(0, |drawn| drawn.isotope);
+                        format!("{}{}", isotope_label(isotope), atom.number)
                     } else {
                         format!("{}{}", atom.element, atom.number)
                     }
@@ -111,30 +156,127 @@ impl Changes {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let is_hydrogen = |id| mapped(id).is_some_and(|atom| atom.element == "H");
         let mapped_hydrogens: BTreeSet<_> = changes
             .form
             .iter()
             .chain(&changes.break_)
             .flat_map(|&(a, b)| [a, b])
-            .filter(|id| mapped(*id).is_some_and(|atom| atom.element == "H"))
-            .map(atom_label)
+            .filter(|&id| is_hydrogen(id))
             .collect();
-        let hydrogens = changes
+        let number = |id| mapped(id).map(|atom| atom.number);
+        let mut transfers: Vec<_> = changes
             .hydrogen_moves
             .iter()
-            .map(|&(from, to)| {
-                format!(
-                    "H from {} to {} (least motion)",
-                    atom_label(from),
-                    atom_label(to)
+            .filter_map(|&(from, to)| {
+                Some(Transfer {
+                    from: number(from)?,
+                    to: number(to)?,
+                    label: "H",
+                    fixed: false,
+                })
+            })
+            .collect();
+        let mut moves: Vec<((u64, u64), usize)> = Vec::new();
+        for &pair in &changes.hydrogen_moves {
+            match moves.iter_mut().find(|(seen, _)| *seen == pair) {
+                Some((_, count)) => *count += 1,
+                None => moves.push((pair, 1)),
+            }
+        }
+        let mut summary: Vec<(&str, String)> = moves
+            .iter()
+            .map(|&((from, to), count)| {
+                let times = if count > 1 {
+                    format!(" ×{count}")
+                } else {
+                    String::new()
+                };
+                (
+                    "H",
+                    format!("{} → {}{times}", atom_label(from), atom_label(to)),
                 )
             })
-            .chain(
-                mapped_hydrogens
-                    .into_iter()
-                    .map(|atom| format!("{atom} (mapped)")),
-            )
             .collect();
+        // A drawn, mapped H, D or T that leaves one atom for another.
+        let from_dihydrogen = |id| {
+            changes.dihydrogen.as_ref().is_some_and(|mapping| {
+                mapping
+                    .assignments
+                    .iter()
+                    .any(|item| item.reactant_atom == id || item.product_atom == id)
+            })
+        };
+        for &hydrogen in mapped_hydrogens.iter().filter(|&&id| !from_dihydrogen(id)) {
+            let partner = |pairs: &[(u64, u64)]| {
+                pairs
+                    .iter()
+                    .find_map(|&(a, b)| match (a == hydrogen, b == hydrogen) {
+                        (true, _) => Some(b),
+                        (_, true) => Some(a),
+                        _ => None,
+                    })
+            };
+            if let (Some(from), Some(to)) = (partner(&changes.break_), partner(&changes.form)) {
+                let label = isotope_label(doc.atom(hydrogen).map_or(0, |atom| atom.isotope));
+                summary.push((label, format!("{} → {}", atom_label(from), atom_label(to))));
+                if let (Some(from), Some(to)) = (number(from), number(to)) {
+                    transfers.push(Transfer {
+                        from,
+                        to,
+                        label,
+                        fixed: true,
+                    });
+                }
+            }
+        }
+        let dihydrogen = changes.dihydrogen.as_ref().map(|mapping| {
+            let sites: Vec<_> = mapping
+                .assignments
+                .iter()
+                .map(|item| item.product_site)
+                .collect();
+            let molecules = mapping.assignments.len() / 2;
+            summary.push((
+                "H",
+                format!(
+                    "{}H₂ → {}",
+                    if molecules > 1 {
+                        molecules.to_string()
+                    } else {
+                        String::new()
+                    },
+                    sites
+                        .iter()
+                        .map(|&site| atom_label(site))
+                        .collect::<Vec<_>>()
+                        .join(" + ")
+                ),
+            ));
+            (
+                mapping
+                    .assignments
+                    .iter()
+                    .map(|item| item.reactant_atom)
+                    .collect(),
+                sites
+                    .iter()
+                    .filter_map(|&site| Some(doc.atom(site)?.map_num))
+                    .collect(),
+            )
+        });
+        let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+        for (label, entry) in summary {
+            match groups.iter_mut().find(|(seen, _)| *seen == label) {
+                Some((_, entries)) => entries.push(entry),
+                None => groups.push((label, vec![entry])),
+            }
+        }
+        let hydrogens = groups
+            .iter()
+            .map(|(label, entries)| format!("{label} moves: {}", entries.join(", ")))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let mut caption = Vec::new();
         let mut action = Vec::new();
         let mut marks = Vec::new();
@@ -171,6 +313,9 @@ impl Changes {
             action: action.join(", "),
             marks,
             hydrogens,
+            moves_hydrogen: !changes.hydrogen_moves.is_empty() || !mapped_hydrogens.is_empty(),
+            transfers,
+            dihydrogen,
         }
     }
 
@@ -229,6 +374,15 @@ struct Picture {
     preview: Preview,
     marks: Vec<BondChangeMark>,
     chips: Vec<MapChip>,
+    hydrogens: Vec<HydrogenChip>,
+}
+
+/// A pending click: an atom whose partner comes next, or a hydrogen chip's
+/// donor whose acceptor comes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Atom(u64),
+    Hydrogen(u64),
 }
 
 /// Map pairs the user fixes in the sheet. Each change re-solves a detached
@@ -241,8 +395,10 @@ struct Pins {
     released: Vec<u32>,
     /// Imported numbers the user agreed to replace.
     confirmed: Vec<u32>,
-    /// The first atom of a pair being made.
-    pick: Option<u64>,
+    /// Hydrogen transfers fixed by the user, one per hydrogen.
+    hydrogens: Vec<HydrogenPin>,
+    /// The first click of a pair being made.
+    pick: Option<Pick>,
     /// The pair whose re-solve is pending, removed again if refused.
     added: Option<(u64, u64)>,
     refused: Option<(Vec<u64>, String)>,
@@ -257,15 +413,17 @@ struct Pins {
 
 /// What a barrier run from the sheet accepted: each reactant atom's product
 /// partner, the hydrogen changes, and both sides' chemistry.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct MapKey {
     pairs: Vec<(u64, u64)>,
     transfers: Vec<(u64, u64)>,
+    /// Pinned transfers differ from the same transfers chosen automatically.
+    hydrogen_pins: Vec<HydrogenPin>,
     dihydrogen_sites: Vec<u64>,
     chemistry: [String; 2],
 }
 
-fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
+fn map_key(doc: &Document, arrow: u64, hydrogens: &[HydrogenPin]) -> Option<MapKey> {
     use sha2::{Digest, Sha256};
     let [left, right] = sides(doc, arrow);
     let partners: BTreeMap<u32, u64> = right
@@ -303,8 +461,10 @@ fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
         digest(&left, pairs.iter().map(|p| p.0).collect()),
         digest(&right, pairs.iter().map(|p| p.1).collect()),
     ];
+    let mut hydrogen_pins = hydrogens.to_vec();
     let (transfers, dihydrogen_sites) = current_plan(doc, arrow)
-        .map(|plan| {
+        .map(|mut plan| {
+            solve_hydrogens(doc, arrow, &mut plan, &mut hydrogen_pins);
             // The two H from H₂ can swap, and their calculation-only IDs
             // can change. The receiving drawing sites identify the change.
             let mut sites: Vec<_> = plan
@@ -314,12 +474,17 @@ fn map_key(doc: &Document, arrow: u64) -> Option<MapKey> {
                 .map(|assignment| assignment.product_site)
                 .collect();
             sites.sort_unstable();
-            (plan.hydrogen_moves, sites)
+            // By drawing IDs, so renumbering the same map keeps the key.
+            let mut transfers = plan.hydrogen_moves;
+            transfers.sort_unstable();
+            (transfers, sites)
         })
         .unwrap_or_default();
+    hydrogen_pins.sort_unstable();
     Some(MapKey {
         pairs,
         transfers,
+        hydrogen_pins,
         dihydrogen_sites,
         chemistry,
     })
@@ -364,6 +529,136 @@ fn refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
     }
 }
 
+/// One hydrogen pinned to go from a donor to an acceptor, by the atoms
+/// clicked on both sides. A pin holds only while the atom map still pairs
+/// each reactant atom with the same product atom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct HydrogenPin {
+    donor: u64,
+    donor_product: u64,
+    acceptor: u64,
+    acceptor_product: u64,
+}
+
+impl HydrogenPin {
+    /// From a donor and an acceptor clicked on either side.
+    fn new(doc: &Document, arrow: u64, donor: u64, acceptor: u64) -> Option<Self> {
+        let [left, right] = sides(doc, arrow);
+        let number = |id| doc.atom(id).map(|atom| atom.map_num).filter(|&n| n != 0);
+        let on = |side: &[u64], id| {
+            let wanted = number(id)?;
+            side.iter()
+                .copied()
+                .find(|&other| number(other) == Some(wanted))
+        };
+        Some(Self {
+            donor: on(&left, donor)?,
+            donor_product: on(&right, donor)?,
+            acceptor: on(&left, acceptor)?,
+            acceptor_product: on(&right, acceptor)?,
+        })
+    }
+
+    /// Both ends still map to the atoms pinned.
+    fn holds(&self, doc: &Document) -> bool {
+        let number = |id| doc.atom(id).map(|atom| atom.map_num).filter(|&n| n != 0);
+        number(self.donor).is_some_and(|n| number(self.donor_product) == Some(n))
+            && number(self.acceptor).is_some_and(|n| number(self.acceptor_product) == Some(n))
+    }
+}
+
+/// Why a hydrogen pin was refused or dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinProblem {
+    Fit(PinRefusal),
+    /// A heavy-atom pin changed which atoms the pin's ends pair with.
+    MapChanged,
+}
+
+/// Fix the pinned hydrogen transfers in `plan` and re-solve the rest by
+/// least motion. A refusal is in the arrow direction.
+fn pin_hydrogens(
+    doc: &Document,
+    arrow: u64,
+    plan: &mut TsPlan,
+    pins: &[HydrogenPin],
+) -> Result<Option<Ambiguity>, (usize, PinProblem)> {
+    // A search from the products runs the arrow backwards: a hydrogen given
+    // by D to A is given back by A's product atom to D's.
+    let backwards = plan.start == Side::Product;
+    let start = pins
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| {
+            if !pin.holds(doc) {
+                Err((index, PinProblem::MapChanged))
+            } else if backwards {
+                Ok((pin.acceptor_product, pin.donor_product))
+            } else {
+                Ok((pin.donor, pin.acceptor))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let transfers =
+        ts_plan::pin_transfers(doc, arrow, plan, &start).map_err(|(index, refusal)| {
+            (
+                index,
+                PinProblem::Fit(PinRefusal {
+                    donor: refusal.donor != backwards,
+                    ..refusal
+                }),
+            )
+        })?;
+    plan.hydrogen_moves = transfers.moves;
+    Ok(transfers.ambiguous)
+}
+
+/// Apply the hydrogen pins that still hold and drop the rest. Returns
+/// whether the unpinned transfers are a guess, and why a pin was dropped.
+fn solve_hydrogens(
+    doc: &Document,
+    arrow: u64,
+    plan: &mut TsPlan,
+    pins: &mut Vec<HydrogenPin>,
+) -> (Option<Ambiguity>, Option<PinProblem>) {
+    let mut dropped = None;
+    loop {
+        match pin_hydrogens(doc, arrow, plan, pins) {
+            Ok(ambiguous) => return (ambiguous, dropped),
+            Err((index, problem)) => {
+                pins.remove(index);
+                dropped = Some(problem);
+            }
+        }
+    }
+}
+
+/// Run waits on this while least motion cannot settle the hydrogens.
+fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
+    match ambiguity {
+        Ambiguity::NearTie => HYDROGEN_CHOICE_NOTE,
+        Ambiguity::TooMany => TOO_MANY_ROUTES_NOTE,
+    }
+}
+
+/// Why a hydrogen cannot go from `donor` to `acceptor`, shown at the pair.
+fn transfer_refusal(doc: &Document, donor: u64, acceptor: u64, refusal: PinRefusal) -> String {
+    let label = |id| {
+        doc.atom(id).map_or_else(
+            || "?".into(),
+            |atom| format!("{}{}", atom.element, atom.map_num),
+        )
+    };
+    let (d, a) = (label(donor), label(acceptor));
+    let reason = match (refusal.donor, refusal.pinned) {
+        (true, false) => format!("{d} keeps its H"),
+        (true, true) => format!("{d} has no other H to give"),
+        (false, false) => format!("{a} gains no H"),
+        (false, true) => format!("{a} gains no other H"),
+    };
+    format!("{d} → {a}: {reason}")
+}
+
 pub(in crate::app::xtb) struct Dialog {
     id: u64,
     scheme: Option<(usize, Arc<Document>)>,
@@ -390,6 +685,13 @@ pub(in crate::app::xtb) struct Dialog {
     changes: Result<Changes, TsPlanError>,
     plan: Result<TsPlan, TsPlanError>,
     pins: Pins,
+    /// Different hydrogen transfers fit equally well; Run waits for a pin.
+    hydrogen_choice: Option<Ambiguity>,
+    /// "C1 → O4" for each H pin, in pin order, for its unpin button.
+    pin_labels: Vec<String>,
+    /// While an H choice waits: each (donor, acceptor) reactant pair a pin
+    /// could take, with its label, for buttons the keyboard reaches.
+    routes: Vec<(u64, u64, String)>,
     /// The user already ran a barrier with this map, or pinned all of it.
     accepted: bool,
     /// The user already ran a barrier with this map from the sheet.
@@ -401,6 +703,8 @@ pub(in crate::app::xtb) struct Dialog {
 }
 
 struct ReviewOptions {
+    /// Hydrogen pins of the last run of this reaction.
+    hydrogens: Vec<HydrogenPin>,
     mode: Mode,
     explicit: bool,
     retry: Option<Retry>,
@@ -441,12 +745,18 @@ impl Dialog {
         if let Some((_, reason)) = &self.pins.refused {
             return Some(Notice::Refused(reason));
         }
-        self.pinnable()
-            .then_some(Notice::Hint(if self.pins.pick.is_some() {
-                "Now click its partner on the other side."
-            } else {
-                "Wrong pair? Click a reactant atom, then its product atom."
-            }))
+        let transfers = self
+            .changes
+            .as_ref()
+            .is_ok_and(|changes| !changes.transfers.is_empty());
+        self.pinnable().then_some(Notice::Hint(match self.pins.pick {
+            Some(Pick::Atom(_)) => "Now click its partner on the other side.",
+            Some(Pick::Hydrogen(_)) => "Now click the atom that gets this H.",
+            None if transfers => {
+                "Wrong pair? Click a reactant atom, then its product atom. Wrong H? Click its H, then where it goes."
+            }
+            None => "Wrong pair? Click a reactant atom, then its product atom.",
+        }))
     }
 
     /// A barrier was asked for, but the map keeps every bond, as in an E/Z
@@ -539,6 +849,41 @@ impl Dialog {
             .ok()
             .filter(|_| self.mode == Mode::TransitionState)
             .map(|plan| plan.start);
+        let changes = self.changes.as_ref().ok();
+        // Each transfer's look, the pinned ones first matched to the pins.
+        let mut pinned: Vec<_> = self
+            .pins
+            .hydrogens
+            .iter()
+            .filter_map(|pin| {
+                Some((
+                    source.atom(pin.donor)?.map_num,
+                    source.atom(pin.acceptor)?.map_num,
+                ))
+            })
+            .collect();
+        let transfers: Vec<_> = changes
+            .map(|changes| changes.transfers.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|&transfer| {
+                let pair = (transfer.from, transfer.to);
+                let tone = if let Some(index) = pinned
+                    .iter()
+                    .position(|&p| p == pair)
+                    .filter(|_| !transfer.fixed)
+                {
+                    pinned.swap_remove(index);
+                    HydrogenTone::Pinned
+                } else if self.hydrogen_choice.is_some() && !transfer.fixed {
+                    HydrogenTone::Ambiguous
+                } else {
+                    HydrogenTone::Automatic
+                };
+                (transfer, tone)
+            })
+            .collect();
+        let dihydrogen = changes.and_then(|changes| changes.dihydrogen.as_ref());
         // Reactants stay on the left so a pin never moves under the pointer.
         Some([Side::Reactant, Side::Product].map(|side| {
             let participants = match side {
@@ -572,6 +917,7 @@ impl Dialog {
                         })
                     })
                     .collect(),
+                hydrogens: hydrogen_chips(source, &atoms, &transfers, dihydrogen),
             }
         }))
     }
@@ -606,6 +952,31 @@ impl Dialog {
         } else {
             candidate
         };
+        self.hydrogen_choice = None;
+        if self.mode == Mode::TransitionState
+            && let Ok(plan) = &mut self.plan
+        {
+            let dropped;
+            (self.hydrogen_choice, dropped) =
+                solve_hydrogens(candidate, self.arrow, plan, &mut self.pins.hydrogens);
+            if let Some(problem) = dropped {
+                self.pins.refused = Some((
+                    Vec::new(),
+                    match problem {
+                        PinProblem::MapChanged => MAP_CHANGED_NOTE,
+                        PinProblem::Fit(_) => PIN_UNFIT_NOTE,
+                    }
+                    .into(),
+                ));
+            }
+        } else if self.mode == Mode::TransitionState
+            && self.plan == Err(TsPlanError::NoChange)
+            && !self.pins.hydrogens.is_empty()
+        {
+            // Nothing moves under the corrected map, so no H pin fits.
+            self.pins.hydrogens.clear();
+            self.pins.refused = Some((Vec::new(), PIN_UNFIT_NOTE.into()));
+        }
         let plan = self
             .plan
             .as_ref()
@@ -618,6 +989,79 @@ impl Dialog {
         };
         self.changes = Changes::read(changes_source, self.arrow, plan);
         self.pictures = self.pictures(source);
+        self.pin_labels = self.label_pins(source);
+        self.routes = self.list_routes(source);
+    }
+
+    /// While an H choice waits, every pin still open: each donor with an
+    /// unpinned H to each acceptor with room, in map order.
+    fn list_routes(&self, doc: &Document) -> Vec<(u64, u64, String)> {
+        let Some(changes) = self
+            .changes
+            .as_ref()
+            .ok()
+            .filter(|_| self.hydrogen_choice.is_some())
+        else {
+            return Vec::new();
+        };
+        let number = |id| doc.atom(id).map(|atom| atom.map_num);
+        let mut open = [BTreeMap::<u32, i32>::new(), BTreeMap::new()];
+        for transfer in changes.transfers.iter().filter(|t| !t.fixed) {
+            *open[0].entry(transfer.from).or_default() += 1;
+            *open[1].entry(transfer.to).or_default() += 1;
+        }
+        for pin in &self.pins.hydrogens {
+            for (counts, id) in open.iter_mut().zip([pin.donor, pin.acceptor]) {
+                if let Some(count) = number(id).and_then(|n| counts.get_mut(&n)) {
+                    *count -= 1;
+                }
+            }
+        }
+        let [left, _] = sides(doc, self.arrow);
+        let reactant = |map: u32| {
+            left.iter()
+                .copied()
+                .find(|&id| number(id) == Some(map))
+                .and_then(|id| Some((id, doc.atom(id)?)))
+        };
+        let [donors, acceptors] = open.map(|counts| {
+            counts
+                .into_iter()
+                .filter(|&(_, count)| count > 0)
+                .filter_map(|(map, _)| reactant(map))
+                .collect::<Vec<_>>()
+        });
+        donors
+            .iter()
+            .flat_map(|&(d, donor)| {
+                acceptors.iter().map(move |&(a, acceptor)| {
+                    let label = format!(
+                        "{}{} → {}{}",
+                        donor.element, donor.map_num, acceptor.element, acceptor.map_num
+                    );
+                    (d, a, label)
+                })
+            })
+            .collect()
+    }
+
+    fn label_pins(&self, doc: &Document) -> Vec<String> {
+        let label = |id| {
+            doc.atom(id).map_or_else(
+                || "?".into(),
+                |atom| format!("{}{}", atom.element, atom.map_num),
+            )
+        };
+        self.pins
+            .hydrogens
+            .iter()
+            .map(|pin| format!("{} → {}", label(pin.donor), label(pin.acceptor)))
+            .collect()
+    }
+
+    /// Run waits on this while least motion cannot settle the hydrogens.
+    fn hydrogen_note(&self) -> Option<&'static str> {
+        self.hydrogen_choice.map(hydrogen_note)
     }
 
     fn barrier_refusal(&self) -> Option<String> {
@@ -657,6 +1101,10 @@ impl Dialog {
             })?;
             self.images()?;
             species::ts_state(species, plan.start)?;
+            // Last, so a scheme step can tell this from reasons to skip it.
+            if let Some(note) = self.hydrogen_note() {
+                return Err(note.into());
+            }
         }
         Ok(())
     }
@@ -689,7 +1137,7 @@ impl Dialog {
             && !self
                 .changes
                 .as_ref()
-                .is_ok_and(|changes| changes.hydrogens.is_empty());
+                .is_ok_and(|changes| !changes.moves_hydrogen);
         // A wrong automatic map is caught before its first run; a map run
         // from this sheet before reruns without it.
         let first_run = self.mode == Mode::TransitionState && self.scheme.is_none();
@@ -733,7 +1181,7 @@ impl Dialog {
         let pins = &mut self.pins;
         pins.rings = pins
             .pick
-            .map(|atom| (atom, false))
+            .map(|(Pick::Atom(atom) | Pick::Hydrogen(atom))| (atom, false))
             .into_iter()
             .chain(
                 pins.refused
@@ -751,6 +1199,15 @@ impl Dialog {
             return Task::none();
         };
         let [left, right] = sides(&source, self.arrow);
+        // An H goes to an atom on the other side; a click on the same side
+        // is an ordinary atom click.
+        if let Some(Pick::Hydrogen(donor)) = self.pins.pick {
+            if left.contains(&donor) != left.contains(&atom) {
+                self.pin_transfer(donor, atom, doc);
+                return Task::none();
+            }
+            self.pins.pick = None;
+        }
         let reactant = left.contains(&atom);
         if !reactant && !right.contains(&atom) {
             return Task::none();
@@ -768,14 +1225,18 @@ impl Dialog {
                 .copied()
         };
         self.pins.refused = None;
-        let task = match self.pins.pick.take() {
+        let pick = match self.pins.pick.take() {
+            Some(Pick::Atom(first)) => Some(first),
+            _ => None,
+        };
+        let task = match pick {
             None => {
                 if let Some(pair) = pair_of(&self.pins, atom) {
                     self.pins.pairs.retain(|p| *p != pair);
                 } else if let Some(number) = user_number(atom) {
                     self.pins.released.push(number);
                 } else {
-                    self.pins.pick = Some(atom);
+                    self.pins.pick = Some(Pick::Atom(atom));
                     self.sync_rings();
                     return Task::none();
                 }
@@ -784,7 +1245,7 @@ impl Dialog {
             }
             Some(first) if first == atom => Task::none(),
             Some(first) if left.contains(&first) == reactant => {
-                self.pins.pick = Some(atom);
+                self.pins.pick = Some(Pick::Atom(atom));
                 Task::none()
             }
             Some(first) => {
@@ -808,6 +1269,120 @@ impl Dialog {
         };
         self.sync_rings();
         task
+    }
+
+    /// The step as the mapper sees it, and with the current map applied.
+    fn documents(&self, doc: &Document) -> Option<(Document, Document)> {
+        let source = self.detached(doc).ok()?.into_owned();
+        let candidate = match self.mapping.proposal() {
+            Some(proposal) => proposal.apply(&source, true).ok()?,
+            None => source.clone(),
+        };
+        Some((source, candidate))
+    }
+
+    /// A hydrogen chip clicked: start a pin from its donor while it still
+    /// gives unpinned H, otherwise remove the donor's pins.
+    fn pick_hydrogen(&mut self, donor: Option<u64>, doc: &Document) -> Task<Message> {
+        if !self.pinnable() {
+            return Task::none();
+        }
+        self.pins.refused = None;
+        let Some(donor) = donor else {
+            self.pins.pick = None;
+            self.pins.refused = Some((Vec::new(), "Nothing to choose for this H.".into()));
+            self.sync_rings();
+            return Task::none();
+        };
+        let Some((source, candidate)) = self.documents(doc) else {
+            return Task::none();
+        };
+        let number = candidate
+            .atom(donor)
+            .map(|atom| atom.map_num)
+            .filter(|&n| n != 0);
+        let gives = self.changes.as_ref().map_or(0, |changes| {
+            changes
+                .transfers
+                .iter()
+                .filter(|transfer| !transfer.fixed && Some(transfer.from) == number)
+                .count()
+        });
+        let donor_number = |pin: &HydrogenPin| candidate.atom(pin.donor).map(|atom| atom.map_num);
+        let pinned = self
+            .pins
+            .hydrogens
+            .iter()
+            .filter(|pin| donor_number(pin) == number)
+            .count();
+        if self.pins.pick == Some(Pick::Hydrogen(donor)) {
+            self.pins.pick = None;
+        } else if pinned > 0 && pinned >= gives {
+            self.pins.pick = None;
+            self.pins
+                .hydrogens
+                .retain(|pin| donor_number(pin) != number);
+            self.refresh(&source, &candidate);
+        } else {
+            self.pins.pick = Some(Pick::Hydrogen(donor));
+        }
+        self.sync_rings();
+        Task::none()
+    }
+
+    /// Pin one hydrogen from `donor` to `acceptor`, clicked on opposite
+    /// sides, and re-solve the other transfers. Nothing needs the mapper.
+    fn pin_transfer(&mut self, donor: u64, acceptor: u64, doc: &Document) {
+        self.pins.pick = None;
+        self.pins.refused = None;
+        if let Some((source, candidate)) = self.documents(doc)
+            && let Ok(plan) = &self.plan
+        {
+            let mut pins = self.pins.hydrogens.clone();
+            let refusal = match HydrogenPin::new(&candidate, self.arrow, donor, acceptor) {
+                Some(pin) => {
+                    pins.push(pin);
+                    pin_hydrogens(&candidate, self.arrow, &mut plan.clone(), &pins).err()
+                }
+                None => Some((
+                    0,
+                    PinProblem::Fit(PinRefusal {
+                        donor: true,
+                        pinned: false,
+                    }),
+                )),
+            };
+            match refusal {
+                None => {
+                    self.pins.hydrogens = pins;
+                    self.refresh(&source, &candidate);
+                }
+                Some((_, problem)) => {
+                    let reason = match problem {
+                        PinProblem::Fit(refusal) => {
+                            transfer_refusal(&candidate, donor, acceptor, refusal)
+                        }
+                        PinProblem::MapChanged => MAP_CHANGED_NOTE.into(),
+                    };
+                    self.pins.refused = Some((vec![donor, acceptor], reason));
+                }
+            }
+        }
+        self.sync_rings();
+    }
+
+    /// Remove one H pin, from its button under the pictures.
+    fn unpin_hydrogen(&mut self, index: usize, doc: &Document) -> Task<Message> {
+        if !self.pinnable() || index >= self.pins.hydrogens.len() {
+            return Task::none();
+        }
+        self.pins.refused = None;
+        if let Some((source, candidate)) = self.documents(doc) {
+            self.pins.hydrogens.remove(index);
+            self.refresh(&source, &candidate);
+        }
+        self.sync_rings();
+        Task::none()
     }
 
     /// Re-solve the step around the pins off the UI thread. A newer request
@@ -913,12 +1488,106 @@ impl Dialog {
         task
     }
 
+    /// Whether the line under the actions shows why Run waits. While an H
+    /// is picked, the hint already asks for the next click, so the line
+    /// does not repeat the first one.
+    fn shows_run_error(&self, error: &str) -> bool {
+        self.pins.confirm.is_none()
+            && !(matches!(self.pins.pick, Some(Pick::Hydrogen(_)))
+                && self.hydrogen_note() == Some(error))
+    }
+
+    /// The sheet asks for an isotope map only while the map lacks one;
+    /// once a proposal maps the isotope, its move shows like any other.
+    fn isotope_note(&self) -> bool {
+        self.unmapped_isotope_hydrogen
+            && matches!(self.changes, Err(TsPlanError::UnmappedIsotopeHydrogen))
+    }
+
     fn visible(&self) -> bool {
         self.explicit
             || self.unmapped_isotope_hydrogen
             || !matches!(self.mapping, Mapping::Finding)
             || species::validate(&self.inputs).is_err()
     }
+}
+
+/// One chip per donor and kind of hydrogen, and one for H₂, placed on
+/// this side's `atoms`. Mapped hydrogens follow their map: nothing to pick.
+fn hydrogen_chips(
+    doc: &Document,
+    atoms: &[u64],
+    transfers: &[(Transfer, HydrogenTone)],
+    dihydrogen: Option<&(Vec<u64>, Vec<u32>)>,
+) -> Vec<HydrogenChip> {
+    let by_map: BTreeMap<u32, u64> = atoms
+        .iter()
+        .filter_map(|&id| Some((doc.atom(id).filter(|a| a.map_num != 0)?.map_num, id)))
+        .collect();
+    let mut groups: Vec<((u64, &str, bool), HydrogenChip)> = Vec::new();
+    for &(transfer, tone) in transfers {
+        let (Some(&from), Some(&to)) = (by_map.get(&transfer.from), by_map.get(&transfer.to))
+        else {
+            continue;
+        };
+        let key = (from, transfer.label, transfer.fixed);
+        match groups.iter_mut().find(|(seen, _)| *seen == key) {
+            Some((_, chip)) => chip.to.push((to, tone)),
+            None => groups.push((
+                key,
+                HydrogenChip {
+                    from: vec![from],
+                    to: vec![(to, tone)],
+                    label: String::new(),
+                    tone,
+                    pick: (!transfer.fixed).then_some(from),
+                },
+            )),
+        }
+    }
+    let mut chips = Vec::with_capacity(groups.len() + 1);
+    for ((_, label, _), mut chip) in groups {
+        let count = chip.to.len();
+        chip.label = if count > 1 {
+            format!("{count}{label}")
+        } else {
+            label.into()
+        };
+        let tones = || chip.to.iter().map(|&(_, tone)| tone);
+        chip.tone = if tones().any(|tone| tone == HydrogenTone::Ambiguous) {
+            HydrogenTone::Ambiguous
+        } else if tones().all(|tone| tone == HydrogenTone::Pinned) {
+            HydrogenTone::Pinned
+        } else {
+            HydrogenTone::Automatic
+        };
+        chips.push(chip);
+    }
+    if let Some((hydrogens, sites)) = dihydrogen {
+        let to: Vec<_> = sites
+            .iter()
+            .filter_map(|site| Some((*by_map.get(site)?, HydrogenTone::Automatic)))
+            .collect();
+        let molecules = hydrogens.len() / 2;
+        if !to.is_empty() {
+            chips.push(HydrogenChip {
+                from: hydrogens
+                    .iter()
+                    .copied()
+                    .filter(|id| atoms.contains(id))
+                    .collect(),
+                to,
+                label: if molecules > 1 {
+                    format!("{molecules}H₂")
+                } else {
+                    "H₂".into()
+                },
+                tone: HydrogenTone::Automatic,
+                pick: None,
+            });
+        }
+    }
+    chips
 }
 
 pub(in crate::app) fn reaction_arrow(doc: &Document, id: u64) -> bool {
@@ -1081,8 +1750,14 @@ impl App {
         species::ignored(&self.tab.doc, &reaction, added).map(|text| line(text, Tone::Muted))
     }
 
-    fn xtb_map_reviewed(&self, doc: &Document, arrow: u64, energy_only: bool) -> bool {
-        map_key(doc, arrow).is_some_and(|key| {
+    fn xtb_map_reviewed(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        energy_only: bool,
+        hydrogens: &[HydrogenPin],
+    ) -> bool {
+        map_key(doc, arrow, hydrogens).is_some_and(|key| {
             self.tab
                 .xtb
                 .ts_card
@@ -1138,6 +1813,11 @@ impl App {
         self.xtb.page = Page::Xtb;
         let _ = self.show_inspector_tab(InspectorTab::Predict);
         let options = ReviewOptions {
+            hydrogens: self
+                .tab
+                .xtb
+                .ts_card
+                .hydrogen_pins((self.tab.file_epoch, arrow)),
             mode,
             explicit,
             retry,
@@ -1161,6 +1841,7 @@ impl App {
         detached_map: bool,
     ) -> Task<Message> {
         let options = ReviewOptions {
+            hydrogens: Vec::new(),
             mode: Mode::TransitionState,
             explicit: false,
             retry: None,
@@ -1184,6 +1865,7 @@ impl App {
         options: ReviewOptions,
     ) -> Result<(Dialog, Task<Message>), String> {
         let ReviewOptions {
+            mut hydrogens,
             mut mode,
             explicit,
             retry,
@@ -1197,7 +1879,7 @@ impl App {
         let source = with_roles(doc, arrow)?;
         let (inputs, shape) = species::inputs(&source, &reaction)?;
         let added_hydrogen = species::added_hydrogen(&inputs);
-        let plan = species::review_plan(&source, arrow, &inputs);
+        let mut plan = species::review_plan(&source, arrow, &inputs);
         let barrier_note = species::barrier_note(&source, &inputs, &plan);
         // A map with no bond changes keeps the barrier sheet, where a pin can set the reaction.
         if energy_fallback
@@ -1218,6 +1900,7 @@ impl App {
             && let Err(
                 error @ (TsPlanError::Shape { .. }
                 | TsPlanError::TooLarge { .. }
+                | TsPlanError::TooManyHydrogens { .. }
                 | TsPlanError::Unsupported(_)),
             ) = &plan
             && species::validate(&inputs).is_ok()
@@ -1227,6 +1910,12 @@ impl App {
                 _ => error.to_string(),
             });
         }
+        let hydrogen_choice = match &mut plan {
+            Ok(plan) if mode == Mode::TransitionState => {
+                solve_hydrogens(&source, arrow, plan, &mut hydrogens).0
+            }
+            _ => None,
+        };
         let changes = Changes::read(
             &source,
             arrow,
@@ -1267,8 +1956,8 @@ impl App {
         let edit_species = species::validate(&inputs).is_err();
         let [left, right] = sides(&source, arrow);
         // A map the user pinned in full needs no review.
-        let energy_accepted = self.xtb_map_reviewed(&source, arrow, true);
-        let reviewed = self.xtb_map_reviewed(&source, arrow, false);
+        let energy_accepted = self.xtb_map_reviewed(&source, arrow, true, &[]);
+        let reviewed = self.xtb_map_reviewed(&source, arrow, false, &hydrogens);
         let accepted = reviewed
             || left.iter().chain(&right).all(|id| {
                 source
@@ -1302,7 +1991,13 @@ impl App {
                 .then(|| self.xtb_target_stereo_note(&reaction, shape))
                 .flatten(),
             pictures: None,
-            pins: Pins::default(),
+            pins: Pins {
+                hydrogens,
+                ..Pins::default()
+            },
+            hydrogen_choice,
+            pin_labels: Vec::new(),
+            routes: Vec::new(),
             accepted,
             reviewed,
             energy_accepted,
@@ -1315,6 +2010,8 @@ impl App {
         let finding = matches!(dialog.mapping, Mapping::Finding);
         if dialog.needs_review() {
             dialog.pictures = dialog.pictures(&source);
+            dialog.pin_labels = dialog.label_pins(&source);
+            dialog.routes = dialog.list_routes(&source);
         }
         let map_task = finding.then(|| {
             Task::perform(calculate(source.into_owned(), arrow), move |result| {
@@ -1329,6 +2026,7 @@ impl App {
         if let Some((index, _)) = dialog.scheme
             && !finding
             && let Err(reason) = dialog.validate()
+            && dialog.hydrogen_note() != Some(reason.as_str())
         {
             return self.xtb_scheme_reviewed(index, Err(reason));
         }
@@ -1385,11 +2083,11 @@ impl App {
                     Ok((source, candidate, proposal)) => {
                         dialog.refresh(&source, &candidate);
                         let scope = (self.tab.file_epoch, dialog.arrow);
-                        let key = map_key(&candidate, dialog.arrow);
                         let card = &self.tab.xtb.ts_card;
                         [dialog.accepted, dialog.energy_accepted] = [false, true].map(|energy| {
-                            key.as_ref()
-                                .is_some_and(|key| card.reviewed_map(scope, key, energy))
+                            let pins: &[_] = if energy { &[] } else { &dialog.pins.hydrogens };
+                            map_key(&candidate, dialog.arrow, pins)
+                                .is_some_and(|key| card.reviewed_map(scope, &key, energy))
                         });
                         // A remembered automatic map counts as reviewed, so its
                         // silent rerun refreshes its place among the recent.
@@ -1409,6 +2107,7 @@ impl App {
                 };
                 if let Some((index, _)) = dialog.scheme
                     && let Err(reason) = dialog.validate()
+                    && dialog.hydrogen_note() != Some(reason.as_str())
                 {
                     self.tab.xtb.ts_review = None;
                     return self.xtb_scheme_reviewed(index, Err(reason));
@@ -1425,6 +2124,13 @@ impl App {
             }
             Action::Ready(..) => {}
             Action::Pin(atom) => return dialog.pin(atom, &self.tab.doc),
+            Action::PinHydrogen(donor) => return dialog.pick_hydrogen(donor, &self.tab.doc),
+            Action::UnpinHydrogen(index) => return dialog.unpin_hydrogen(index, &self.tab.doc),
+            Action::PinTransfer(donor, acceptor) => {
+                if dialog.pinnable() {
+                    dialog.pin_transfer(donor, acceptor, &self.tab.doc);
+                }
+            }
             Action::Remapped(id, seq, result) if id == dialog.id => {
                 return dialog.remapped(seq, result, &self.tab.doc);
             }
@@ -1534,7 +2240,12 @@ impl App {
                     Some(proposal) => proposal.apply(&source, true).ok()?,
                     None => source.into_owned(),
                 };
-                map_key(&doc, arrow)
+                let pins: &[_] = if energy_alone {
+                    &[]
+                } else {
+                    &dialog.pins.hydrogens
+                };
+                map_key(&doc, arrow, pins)
             })
             .flatten();
         // Energy alone adds only inferred roles, without any pin edits.
@@ -1584,6 +2295,11 @@ impl App {
         }
         match dialog.mode {
             Mode::TransitionState if !energy_only => {
+                // A rerun of this reaction starts from the same hydrogen pins.
+                self.tab
+                    .xtb
+                    .ts_card
+                    .keep_hydrogen_pins(scope, dialog.pins.hydrogens.clone());
                 let Ok(images) = dialog.images() else {
                     return Task::none();
                 };

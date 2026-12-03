@@ -47,6 +47,12 @@ impl ViewHarness {
         self
     }
 
+    #[cfg(feature = "xtb")]
+    pub fn at_size(mut self, size: Size) -> Self {
+        self.viewport = Rectangle::with_size(size);
+        self
+    }
+
     fn operate(&self, view: &mut Element<'_, Message>, operation: &mut dyn Operation) {
         let mut tree = Tree::new(view.as_widget());
         let node = view.as_widget_mut().layout(

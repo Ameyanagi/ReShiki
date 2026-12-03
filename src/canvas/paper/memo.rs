@@ -139,6 +139,7 @@ pub(in crate::canvas) struct Preview {
     pub(super) whole: OnceCell<Rc<[Primitive]>>,
     pub(super) geometry: RefCell<SceneGeometryCache>,
     pub(super) matches_document: OnceCell<bool>,
+    pub(super) resting_state_ink: OnceCell<Vec<crate::canvas::smart_guides::Bounds>>,
 }
 
 impl Preview {
@@ -156,6 +157,7 @@ impl Preview {
             whole: OnceCell::new(),
             geometry: RefCell::default(),
             matches_document: OnceCell::new(),
+            resting_state_ink: OnceCell::new(),
         })
     }
 

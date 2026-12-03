@@ -74,6 +74,7 @@ impl Row {
         arrows: &[&Arrow],
         parts: &[Vec<u64>],
         positions: &HashMap<u64, Point>,
+        resting: &HashSet<&[u64]>,
     ) -> Option<Self> {
         let sides = EndSides::new(arrow).ok()?;
         // Along and across the arrow from its midpoint, scaled by its squared length.
@@ -120,6 +121,12 @@ impl Row {
             if below > 0.5 || above < -0.5 || hi < first || lo > last {
                 continue;
             }
+            // A labelled minimum beside the scheme is a reference structure.
+            // A labelled molecule in the reaction row keeps its inferred role.
+            if resting.contains(members.as_slice()) && (below > 0.15 || above < -0.15) {
+                row.agents.push(index);
+                continue;
+            }
             if hi < -tolerance {
                 row.ends[0].push(index);
             } else if lo > tolerance {
@@ -138,6 +145,19 @@ impl Row {
 /// Chemistry molecules in its scheme row, before and after the arrow, with
 /// its condition text. Reference and Illustration objects never take part.
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
+    preview_with_resting_agents(doc, arrow, false)
+}
+
+/// Keep a marked molecule beside the scheme out of its calculation endpoints.
+pub fn calculation_preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
+    preview_with_resting_agents(doc, arrow, true)
+}
+
+fn preview_with_resting_agents(
+    doc: &Document,
+    arrow: u64,
+    calculation: bool,
+) -> Result<Reaction, &'static str> {
     let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
         return Err("Select a reaction arrow first.");
     };
@@ -184,7 +204,12 @@ pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
         .iter()
         .filter(|a| a.purpose.is_chemistry())
         .collect();
-    let row = Row::new(target, &arrows, &parts, &positions)
+    let resting = if calculation {
+        resting_states_in(doc, &parts)
+    } else {
+        HashSet::new()
+    };
+    let row = Row::new(target, &arrows, &parts, &positions, &resting)
         .ok_or("The reaction arrow needs distinct start and end points.")?;
     if row.ambiguous {
         return Err("A molecule crosses the arrow; assign roles instead.");
@@ -351,6 +376,109 @@ pub fn includes_text(doc: &Document, id: u64) -> bool {
     doc.reactions
         .iter()
         .any(|reaction| reaction.annotations.contains(&id))
+}
+
+/// Whether the molecule has an explicitly assigned resting-state role.
+pub fn resting_state_role(doc: &Document, atoms: &[u64]) -> bool {
+    atoms
+        .iter()
+        .any(|id| doc.atom(*id).is_some_and(|a| a.resting_state))
+}
+
+/// Set the role on a complete chemistry molecule.
+pub fn set_resting_state(doc: &mut Document, atoms: &[u64], marked: bool) {
+    if let [molecule] = molecules(doc, atoms).as_slice()
+        && molecule.iter().all(|id| {
+            doc.atom(*id)
+                .is_some_and(|atom| atom.purpose.is_chemistry())
+        })
+    {
+        for id in molecule {
+            if let Some(atom) = doc.atom_mut(*id) {
+                atom.resting_state = marked && Some(id) == molecule.first();
+            }
+        }
+    }
+}
+
+fn resting_caption(text: &str) -> bool {
+    let mut words = text
+        .trim()
+        .trim_end_matches('.')
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '‑'))
+        .filter(|word| !word.is_empty());
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("resting"))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("state"))
+        && words.next().is_none()
+}
+
+fn resting_states_in<'a>(doc: &Document, molecules: &'a [Vec<u64>]) -> HashSet<&'a [u64]> {
+    let captions: HashSet<_> = doc
+        .annotations
+        .iter()
+        .filter(|text| resting_caption(&text.text))
+        .map(|text| text.id)
+        .collect();
+    let linked: Vec<_> = doc
+        .molecule_names
+        .iter()
+        .filter(|name| captions.contains(&name.annotation))
+        .map(|name| &name.atoms)
+        .chain(
+            doc.property_captions
+                .iter()
+                .filter(|caption| caption.annotation.is_some_and(|id| captions.contains(&id)))
+                .map(|caption| &caption.atoms),
+        )
+        .collect();
+    let marked: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.resting_state)
+        .map(|atom| atom.id)
+        .collect();
+    molecules
+        .iter()
+        .filter(|atoms| {
+            atoms.iter().any(|id| marked.contains(id))
+                || linked.iter().any(|link| {
+                    link.len() == atoms.len()
+                        && link.iter().all(|id| atoms.binary_search(id).is_ok())
+                })
+        })
+        .map(Vec::as_slice)
+        .collect()
+}
+
+/// Marked free chemistry molecules in drawing order. A cycle's molecules
+/// become free when the cycle is materialized for calculation.
+pub fn resting_states(doc: &Document) -> Vec<Vec<u64>> {
+    if !doc.atoms.iter().any(|atom| atom.resting_state)
+        && !doc
+            .annotations
+            .iter()
+            .any(|text| resting_caption(&text.text))
+    {
+        return Vec::new();
+    }
+    let cycled = crate::cycles::part_ids(doc);
+    let ids: Vec<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.purpose.is_chemistry() && !cycled.contains(&atom.id))
+        .map(|atom| atom.id)
+        .collect();
+    let molecules = molecules(doc, &ids);
+    let marked = resting_states_in(doc, &molecules);
+    molecules
+        .iter()
+        .filter(|atoms| marked.contains(atoms.as_slice()))
+        .cloned()
+        .collect()
 }
 
 /// What holds a molecule together: bonds of nonzero order and the targets of

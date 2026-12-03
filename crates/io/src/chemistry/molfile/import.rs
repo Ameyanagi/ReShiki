@@ -18,6 +18,7 @@ impl Imported {
         let imported = self.for_display()?;
         let drawing = imported.drawing()?;
         let labels = drawing.labels()?;
+        let cip_warning = labels.warning;
         let mut document =
             drawing.finish_with(labels, |document| imported.restore_xyz(document))?;
         let restored = imported.restore_haworth(&mut document);
@@ -39,6 +40,11 @@ impl Imported {
             notices.push(notice);
         }
         notices.extend(imported.annotations.notices.iter().cloned());
+        if let Some(warning) = cip_warning
+            && !notices.iter().any(|s| s == warning)
+        {
+            notices.push(warning.to_owned());
+        }
         let molecule = if restored {
             document::prepare(&document)?
         } else {
@@ -95,14 +101,18 @@ impl Imported {
     /// The shared graph operation adjusts winding and double-bond controls;
     /// kept indices remap coordinates, stable IDs and file annotations together.
     /// Callers can retain the raw parser snapshot before moving it here.
-    pub(crate) fn for_display(self) -> Result<Self, ReadError> {
+    pub(crate) fn for_display(mut self) -> Result<Self, ReadError> {
         let Some(protected) = self.foldable_hydrogens()? else {
             return Ok(self);
         };
         let Some((removed, folded)) = self.fold(&protected)? else {
             return Ok(self);
         };
-        verify_folding(&self.molecule.state, &folded, &removed)?;
+        if !verify_folding(&self.molecule.state, &folded, &removed)? {
+            // Without verified descriptors retain the source's explicit H and parity.
+            self.annotations.notices.push("Explicit hydrogens were retained because CIP ranking reached its calculation limit.".into());
+            return Ok(self);
+        }
         self.remap(folded, &removed)
     }
 
@@ -429,18 +439,23 @@ fn verify_folding(
     before: &perception::State,
     after: &perception::State,
     removed: &hydrogens::Removal,
-) -> Result<(), ReadError> {
+) -> Result<bool, ReadError> {
     // Verify composition/charge/radical inventory and full CIP descriptors
     // independently of the removal operation's neighbor-parity updates.
     if inventory(before)? != inventory(after)? {
         return Err(invalid("MOL hydrogen folding changed chemical composition"));
     }
-    let before = label::assign(before, &Default::default())
-        .map_err(|error| ReadError::Chemistry(error.to_string()))?
-        .state;
-    let after = label::assign(after, &Default::default())
-        .map_err(|error| ReadError::Chemistry(error.to_string()))?
-        .state;
+    let checked = |state| match label::assign(state, &Default::default()) {
+        Ok(assignment) => Ok(Some(assignment.state)),
+        Err(error) if error.is_budget() => Ok(None),
+        Err(error) => Err(ReadError::Chemistry(error.to_string())),
+    };
+    let Some(before) = checked(before)? else {
+        return Ok(false);
+    };
+    let Some(after) = checked(after)? else {
+        return Ok(false);
+    };
     for (new, &old) in removed.kept_atoms.iter().enumerate() {
         if at(&before.properties.atoms, old)?.cip_code != at(&after.properties.atoms, new)?.cip_code
         {
@@ -452,7 +467,7 @@ fn verify_folding(
             return Err(invalid("MOL hydrogen folding changed bond stereochemistry"));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn invalid(message: &str) -> ReadError {

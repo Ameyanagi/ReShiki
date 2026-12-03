@@ -873,3 +873,104 @@ fn cached_card_names_keep_drawn_number_precedence_and_do_not_change_the_snapshot
     assert_eq!(plan.snapshot, snapshot);
     assert!(plan.current(&doc));
 }
+
+#[test]
+fn detached_adduct_uses_the_unused_level_terms() {
+    detached_complex(true);
+}
+
+#[test]
+fn detached_dimer_consumes_both_catalyst_copies() {
+    detached_complex(false);
+}
+
+#[test]
+fn an_ambiguous_detached_reference_names_the_isomeric_starting_species() {
+    let mut doc = Document::default();
+    let ethanol = molecule_at(&mut doc, &["C", "C", "O"], &[(0, 1, 1), (1, 2, 1)], 0.);
+    let ether = molecule_at(&mut doc, &["C", "O", "C"], &[(0, 1, 1), (1, 2, 1)], -120.);
+    let detached = molecule_at(&mut doc, &["C", "C", "O"], &[(0, 1, 1), (1, 2, 1)], 0.);
+    doc.translate(&detached, 0., 120.);
+    for (atoms, name) in [(&ethanol, "ethanol"), (&ether, "dimethyl ether")] {
+        let fragment = reshiki::editing::analysis_document(&doc, atoms);
+        let prepared = reshiki::chemistry::document::prepare(&fragment).unwrap();
+        let identity = reshiki::molecule_names::canonical_identity(&prepared.state).unwrap();
+        reshiki::molecule_names::show(
+            &mut doc,
+            atoms,
+            name.into(),
+            identity,
+            Default::default(),
+            false,
+        )
+        .unwrap();
+    }
+    let side = [one(&ethanol), one(&ether)];
+    let arrow = step(&mut doc, &side, &side, 130.);
+    reactions::set_resting_state(&mut doc, &detached, true);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    assert_eq!(plan.reference, None);
+    assert!(
+        plan.notes.iter().any(|note| {
+            ["ethanol", "dimethyl ether", "first reactants"]
+                .iter()
+                .all(|part| note.contains(part))
+        }),
+        "{:?}",
+        plan.notes
+    );
+}
+
+fn detached_complex(adduct: bool) {
+    let mut doc = Document::default();
+    let pd = molecule_at(&mut doc, &["Pd"], &[], 0.);
+    let h2 = molecule_at(&mut doc, &["H", "H"], &[(0, 1, 1)], -100.);
+    let solvent = molecule_at(&mut doc, &["O"], &[], -200.);
+    let complex = if adduct {
+        molecule_at(&mut doc, &["H", "Pd", "H"], &[(0, 1, 1), (1, 2, 1)], 0.)
+    } else {
+        molecule_at(&mut doc, &["Pd", "Pd"], &[(0, 1, 1)], 0.)
+    };
+    doc.translate(&complex, 0., 120.);
+    let mut side = vec![(pd, if adduct { 1 } else { 2 }), one(&solvent)];
+    if adduct {
+        side.push(one(&h2));
+    }
+    let arrow = step(&mut doc, &side, &side, 130.);
+    reactions::set_resting_state(&mut doc, &complex, true);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    let Some(RestingState::Detached { complement, .. }) = &plan.reference else {
+        panic!("{:?}", plan.notes);
+    };
+    assert_eq!(complement.len(), 1);
+    assert_eq!(plan.species[complement[0].species].formula, "H2O");
+    assert_eq!(complement[0].coefficient, 1);
+}
+
+#[test]
+fn a_resting_state_alone_never_produces_a_reagent_exclusion_note() {
+    let (mut doc, old) = two_step();
+    let resting = molecule_at(&mut doc, &["O"], &[], 190.);
+    doc.translate(&resting, 0., 28.);
+    reactions::set_resting_state(&mut doc, &resting, true);
+    doc.reactions[0].agents.push(Participant {
+        atoms: resting,
+        coefficient: 1,
+    });
+    let plan = Plan::read(&doc, &old.arrows).unwrap();
+    let note = "Reagents and conditions are excluded from step 1.";
+    assert!(!plan.notes.iter().any(|message| message == note));
+    let agent = molecule_at(&mut doc, &["N"], &[], 185.);
+    doc.translate(&agent, 0., -35.);
+    doc.reactions[0].agents.push(Participant {
+        atoms: agent,
+        coefficient: 1,
+    });
+    assert!(
+        Plan::read(&doc, &old.arrows)
+            .unwrap()
+            .notes
+            .iter()
+            .any(|message| message == note)
+    );
+}

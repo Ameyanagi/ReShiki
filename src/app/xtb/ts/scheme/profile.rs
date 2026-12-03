@@ -3,7 +3,7 @@
 use super::plan::preview;
 use super::{
     PathSource,
-    plan::{Level, Plan, Term, sum_energy},
+    plan::{Level, Plan, RestingState, Term, sum_energy},
     run::{Report, StepValue},
 };
 use crate::app::{
@@ -27,10 +27,28 @@ pub(super) fn build(
     gibbs: bool,
     unit: EnergyUnit,
 ) -> Option<EnergyProfile> {
+    let drawing = plan.source_document(doc).ok()?;
+    build_from_drawing(&drawing, plan, report, gibbs, unit)
+}
+
+fn build_from_drawing(
+    doc: &Document,
+    plan: &Plan,
+    report: &Report,
+    gibbs: bool,
+    unit: EnergyUnit,
+) -> Option<EnergyProfile> {
+    let reaction_at = |index: usize| {
+        if plan.cycle.is_some() {
+            doc.reactions.get(index).cloned()
+        } else {
+            preview(doc, plan.steps.get(index)?.arrow).ok()
+        }
+    };
     let levels = profile_levels(plan, report, gibbs)?;
     let ends = single_ends(plan, report);
     let first = plan.steps.first()?;
-    let reaction = preview(doc, first.arrow).ok()?;
+    let reaction = reaction_at(0)?;
     let (initial, _) = levels.first()?;
     let mut reactant = profile::state(Kind::Reactant, initial.label(), 0.);
     reactant.geometry = match ends {
@@ -39,6 +57,7 @@ pub(super) fn build(
     };
     let mut states = vec![reactant];
     let mut steps = Vec::new();
+    let mut cycle_steps = Vec::new();
     let mut rotation = None;
     for (index, step) in plan.steps.iter().enumerate() {
         let value = report.steps.get(index)?.as_ref()?;
@@ -66,7 +85,7 @@ pub(super) fn build(
                     })? - level / KCAL_PER_HARTREE
                 }
             };
-            let reaction = preview(doc, step.arrow).ok()?;
+            let reaction = reaction_at(index)?;
             let source_key = profile::source_key(doc, &reaction);
             let mut product = Some(state);
             for (leg, pair) in path.order.array_windows::<2>().enumerate() {
@@ -140,10 +159,13 @@ pub(super) fn build(
                     to: states.len() - 1,
                     transition,
                     unresolved: segment.is_none(),
-                    source: later.then_some(step.arrow),
+                    source: (later && plan.cycle.is_none()).then_some(step.arrow),
                     source_key: later.then(|| source_key.clone()),
                     irc: samples,
                 });
+                if plan.cycle.is_some() {
+                    cycle_steps.push(index);
+                }
             }
             continue;
         }
@@ -210,25 +232,30 @@ pub(super) fn build(
             }
         }
         states.push(state);
-        let current = preview(doc, step.arrow).ok()?;
+        let current = reaction_at(index)?;
         steps.push(EnergyProfileStep {
             unresolved,
             from,
             to: states.len() - 1,
             transition,
-            source: (index > 0).then_some(step.arrow),
+            source: (index > 0 && plan.cycle.is_none()).then_some(step.arrow),
             source_key: (index > 0).then(|| profile::source_key(doc, &current)),
             irc: samples,
         });
+        if plan.cycle.is_some() {
+            cycle_steps.push(index);
+        }
     }
     let method = report.steps.first()?.as_ref()?.method.label().into();
     let mut figure = EnergyProfile::new(
-        first.arrow,
+        plan.cycle.unwrap_or(first.arrow),
         profile::source_key(doc, &reaction),
         method,
         states,
         steps,
     );
+    figure.cycle_steps = cycle_steps;
+    figure.resting_source_key = plan.resting_source_key();
     figure.energy_kind = if gibbs {
         EnergyProfileKind::Gibbs
     } else {
@@ -237,6 +264,32 @@ pub(super) fn build(
     figure.unit = unit;
     if let Some(rotation) = rotation {
         figure.rotation = rotation;
+    }
+    let offset = match &plan.reference {
+        Some(RestingState::Level(index)) => levels.get(*index).map(|(_, energy)| *energy),
+        Some(RestingState::Detached {
+            species,
+            complement,
+        }) => {
+            let energy = |index| super::run::species_energy(report.species(index)?, gibbs);
+            let initial_energy = match ends {
+                Some([start, _]) => start.energy(gibbs),
+                None => sum_energy(initial.terms(), energy),
+            };
+            initial_energy
+                .zip(sum_energy(
+                    complement.iter().copied().chain([Term {
+                        species: *species,
+                        coefficient: 1,
+                    }]),
+                    energy,
+                ))
+                .map(|(initial, resting)| (resting - initial) * KCAL_PER_HARTREE)
+        }
+        None => None,
+    };
+    if let Some(offset) = offset {
+        figure.set_reference(offset, "Resting state".into(), None);
     }
     Some(figure)
 }
@@ -395,9 +448,10 @@ impl super::State {
         drawing: &Document,
         graphics: &mut [Graphic],
         unit: EnergyUnit,
-    ) {
+    ) -> bool {
         let electronic = std::cell::OnceCell::new();
         let gibbs = std::cell::OnceCell::new();
+        let mut reset = false;
         for figure in graphics
             .iter_mut()
             .filter_map(|g| g.energy_profile.as_deref_mut())
@@ -408,29 +462,75 @@ impl super::State {
             let free = figure.energy_kind == EnergyProfileKind::Gibbs;
             let cache = if free { &gibbs } else { &electronic };
             let fresh = cache.get_or_init(|| {
-                build(drawing, &self.plan, &self.work.report, free, unit)
-                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)
+                let mut profile = build(drawing, &self.plan, &self.work.report, free, unit)
+                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)?;
+                self.apply_live_zero(&mut profile);
+                Some(profile)
             });
             if let Some(fresh) = fresh {
-                figure.relink(fresh.clone());
+                reset |= figure.relink(fresh.clone());
             }
+        }
+        reset
+    }
+
+    fn apply_live_zero(&self, profile: &mut EnergyProfile) {
+        if let Some(index) = self
+            .work
+            .reference_state
+            .as_ref()
+            .and_then(|choice| choice.resolve(profile))
+        {
+            profile.set_zero(index);
         }
     }
 }
 
 impl App {
-    fn xtb_path_profile_for(&self, source: PathSource, gibbs: bool) -> Option<EnergyProfile> {
+    pub(super) fn xtb_path_profile_for(
+        &self,
+        source: PathSource,
+        gibbs: bool,
+    ) -> Option<EnergyProfile> {
         let state = source.state(&self.tab.xtb)?;
         if !self.xtb_path_current(source) {
             return None;
         }
-        build(
-            &self.tab.doc,
+        let cycle = match state.plan.cycle {
+            Some(id) => Some(self.xtb_cycle_drawing(id)?),
+            None => None,
+        };
+        let mut profile = build_from_drawing(
+            cycle.as_deref().unwrap_or(&self.tab.doc),
             &state.plan,
             &state.work.report,
             gibbs,
             self.appearance.energy_unit,
-        )
+        )?;
+        state.apply_live_zero(&mut profile);
+        Some(profile)
+    }
+
+    pub(super) fn xtb_set_path_zero(&mut self, source: PathSource, index: usize) {
+        if source.state(&self.tab.xtb).is_none_or(super::State::busy) {
+            return;
+        }
+        let Some(choice) = self.xtb_path_profile(source).and_then(|mut profile| {
+            profile
+                .set_zero(index)
+                .then(|| super::run::ZeroChoice::new(&profile, index))
+                .flatten()
+        }) else {
+            return;
+        };
+        let state = match source {
+            PathSource::Single => &mut self.tab.xtb.single_path,
+            PathSource::Scheme => &mut self.tab.xtb.scheme,
+        };
+        if let Some(state) = state {
+            state.work.reference_state = Some(choice);
+            state.work.reference_summary.get_mut().take();
+        }
     }
 
     pub(in crate::app::xtb) fn xtb_path_profile(
@@ -460,8 +560,12 @@ impl App {
             .into_iter()
             .filter_map(|source| {
                 let state = source.state(&self.tab.xtb)?;
-                (state.follows(&self.tab.doc, figure) && self.xtb_path_current(source))
-                    .then_some(state)
+                (state.can_follow(figure)
+                    && self.xtb_path_current(source)
+                    && self
+                        .xtb_profile_reactions(figure)
+                        .is_some_and(|steps| state.follows_steps(&steps)))
+                .then_some(state)
             })
             .flat_map(|state| &state.work.report.steps)
             .flatten()
@@ -513,7 +617,7 @@ impl App {
             return;
         };
         let mut updated = placed.clone();
-        updated.relink(fresh);
+        let reset = updated.relink(fresh);
         if updated != *placed {
             let before = self.tab.doc.clone();
             let Some(graphic) = self.tab.doc.graphics.get_mut(index) else {
@@ -527,6 +631,9 @@ impl App {
             }
         }
         self.select_energy_profile(id);
+        if reset {
+            self.note_profile_zero_reset();
+        }
     }
 
     pub(in crate::app) fn xtb_place_path_profile(&mut self, source: PathSource) {
@@ -557,13 +664,17 @@ impl App {
             self.xtb_relink_and_select_profile(index, fresh);
             return;
         }
-        let ids: Vec<_> = state
-            .plan
-            .arrows
-            .iter()
-            .filter_map(|arrow| preview(&self.tab.doc, *arrow).ok())
-            .flat_map(|reaction| reaction.ids())
-            .collect();
+        let ids: Vec<_> = if let Some(cycle) = state.plan.cycle {
+            vec![cycle]
+        } else {
+            state
+                .plan
+                .arrows
+                .iter()
+                .filter_map(|arrow| preview(&self.tab.doc, *arrow).ok())
+                .flat_map(|reaction| reaction.ids())
+                .collect()
+        };
         let (width, height) = fresh.natural_size(&self.tab.doc.drawing_style);
         let size = Point::new(width, height);
         let Some(origin) = profile::profile_origin_for_ids(&self.tab.doc, &ids, size) else {
@@ -582,29 +693,30 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.select_energy_profile(id);
-            self.status = "Placed the energy profile · ⌘Z removes it".into();
+            self.xtb_finish_energy_profile_placement(id);
         }
     }
 
     /// Call once after a run completes. Authored position, style, model layout,
     /// view rotation, and detached figures retain the single-step behavior.
     pub(in crate::app) fn xtb_refresh_scheme_profile(&mut self, before: Document) {
-        if self.xtb_scheme_current()
-            && let Some(state) = &self.tab.xtb.scheme
-        {
-            state.refresh_linked_profiles(
-                &before,
-                &mut self.tab.doc.graphics,
-                self.appearance.energy_unit,
-            );
-        }
+        let reset = self.xtb_scheme_current()
+            && self.tab.xtb.scheme.as_ref().is_some_and(|state| {
+                state.refresh_linked_profiles(
+                    &before,
+                    &mut self.tab.doc.graphics,
+                    self.appearance.energy_unit,
+                )
+            });
         if self.tab.doc != before {
             let status = self.status.clone();
             self.error = false;
             self.changed(before);
             if !self.error {
                 self.status = status;
+                if reset {
+                    self.note_profile_zero_reset();
+                }
             }
         }
     }

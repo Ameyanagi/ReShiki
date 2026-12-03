@@ -47,6 +47,9 @@ pub struct Snapshot {
     pub reach: f32,
     #[serde(deserialize_with = "bounded_shapes")]
     pub shapes: String,
+    /// Automatic potential range used by a saved cube surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_limit: Option<f32>,
 }
 
 fn positive_reach<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {

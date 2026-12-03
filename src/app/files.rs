@@ -4,6 +4,9 @@ use iced::Task;
 use reshiki::engine::Request;
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod orca;
+
 /// The name of Save As in Export, the toolbar and the palette. The browser
 /// saves .rsk only.
 pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
@@ -416,6 +419,11 @@ pub enum Prepared {
     },
     /// An SD file's records, read.
     Records(Box<super::import::Batch>),
+    /// A checkpoint awaiting ORCA's desktop converter.
+    #[cfg(not(target_arch = "wasm32"))]
+    Gbw(std::sync::Arc<Vec<u8>>),
+    /// A sampled field file and its 3D geometry.
+    Cube(Box<super::cube::Import>),
     /// A geometry and any results read from a calculation.
     Calculation(Box<super::import::Batch>),
     /// The import sheet asks which job or frame to open.
@@ -467,6 +475,9 @@ pub(super) fn native_drawing_name(name: &str) -> String {
     }
 }
 
+pub(super) const MAX_GBW_BYTES: usize = 512 * 1024 * 1024;
+const GBW_HELP: &str = "Set RESHIKI_ORCA_PATH to your ORCA installation, or run orca_2mkl name -molden and open name.molden.input";
+
 fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String> {
     let extension = path
         .extension()
@@ -497,6 +508,16 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             Box::new(doc),
             reshiki::document::View::read(&contents),
         ))
+    } else if extension == "gbw" {
+        if contents.len() > MAX_GBW_BYTES {
+            return Err("The GBW file exceeds 512 MB".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        return Ok(Prepared::Gbw(std::sync::Arc::new(contents)));
+        #[cfg(target_arch = "wasm32")]
+        return Err(GBW_HELP.into());
+    } else if matches!(extension.as_str(), "cub" | "cube") {
+        super::cube::prepare(path, &contents).map(|cube| Prepared::Cube(Box::new(cube)))
     } else if is_qc_file(path, &extension) {
         prepare_qc(path, &contents)
     } else if let Some(file) = super::frames_import::detect(path, &contents) {
@@ -526,8 +547,8 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
     }
 }
 
-const QC_EXTENSIONS: [&str; 10] = [
-    "log", "out", "fchk", "fch", "molden", "mold", "gjf", "com", "gau", "inp",
+const QC_EXTENSIONS: &[&str] = &[
+    "log", "out", "fchk", "fch", "molden", "mold", "gjf", "com", "gau", "inp", "gbw", "cub", "cube",
 ];
 
 /// Whether Open reads this name as a quantum chemistry program output or input.
@@ -543,6 +564,10 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
 fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, String> {
     let name = super::import::name(path);
     let file = reshiki::qcread::read(&name, contents).map_err(|e| e.to_string())?;
+    prepare_qc_file(name, file)
+}
+
+fn prepare_qc_file(name: String, file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
     let index = file.default_job().ok_or("The file has no geometry")?;
     let output = file.format.has_results();
     if output
@@ -753,7 +778,7 @@ pub(super) async fn read(path: PathBuf) -> Opened {
 }
 
 /// The Open dialog's title, which names what it opens: it has no filter.
-const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, or Gaussian/ORCA/GAMESS file";
+const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, GBW, cube, or Gaussian/ORCA/GAMESS file";
 
 /// Opens the files the user chooses, each in a tab.
 pub(super) fn open_dialog(
@@ -764,7 +789,7 @@ pub(super) fn open_dialog(
 ) -> Task<Message> {
     // Accept supported extensions without relying on macOS type
     // registration; the worker validates the content.
-    Task::future(pick(OPEN_TITLE, None, false, super::import::open_limit)).then(move |files| {
+    Task::future(pick(OPEN_TITLE, None, true, super::import::open_limit)).then(move |files| {
         open_picked(
             files,
             #[cfg(target_arch = "wasm32")]
@@ -801,6 +826,7 @@ pub(super) fn open_picked(
                                     | Prepared::Records(..)
                                     | Prepared::Calculation(..)
                                     | Prepared::Frames(..)
+                                    | Prepared::Cube(..)
                             ) =>
                         {
                             let mut duplicate = None;
@@ -1061,6 +1087,9 @@ impl super::App {
                 self.status = error;
                 self.error = true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(Prepared::Gbw(bytes)) => return self.start_gbw(path, bytes),
+            Ok(Prepared::Cube(cube)) => return self.open_cube(&path, *cube),
             // Side by side, as an unsaved drawing with the file's name: Save
             // cannot write an SD file back.
             Ok(Prepared::Records(batch) | Prepared::Calculation(batch)) => {
@@ -1077,6 +1106,15 @@ impl super::App {
                 {
                     let result = stored.result.clone();
                     self.xtb_show_result(&result);
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("gbw"))
+                        && result.orbitals.is_some()
+                    {
+                        let _ = self.xtb_action(super::xtb::Action::Palette(
+                            super::xtb::palette::Action::View(super::xtb::View::Orbitals),
+                        ));
+                    }
                 }
                 self.tab.untitled_name = Some(name);
                 self.tab.mark_saved(reshiki::document::Document::default());

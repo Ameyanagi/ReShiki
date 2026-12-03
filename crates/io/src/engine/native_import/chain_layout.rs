@@ -161,6 +161,7 @@ fn label_document(state: &State, positions: &[Point3]) -> Option<Document> {
     // calculation to the normal publishing pipeline; H/isotope/charge ink and
     // graph-derived wedges are already present in this detached drawing.
     let labels = molecular::Labels {
+        warning: None,
         rdkit_version: crate::chemistry::RDKIT_VERSION.into(),
         atoms: vec![None; positions.len()],
         bonds: state

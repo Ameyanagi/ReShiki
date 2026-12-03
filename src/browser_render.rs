@@ -8,6 +8,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
+#[cfg(target_arch = "wasm32")]
+pub mod cube;
 mod snapshot;
 pub use snapshot::Snapshot;
 

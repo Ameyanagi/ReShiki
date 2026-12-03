@@ -565,6 +565,9 @@ impl App {
             Some(stamp) => {
                 let mut doc = self.tab.doc.clone();
                 doc.models[stamp.model].surface = Some(stamp.figure.clone());
+                if let Some(volume) = &mut doc.models[stamp.model].volume {
+                    volume.placed = None;
+                }
                 // A model shown as 2D only appears beside the drawing.
                 if doc.models[stamp.model].display == reshiki::models3d::Display::TwoD {
                     reshiki::models3d::set_display(
@@ -613,6 +616,9 @@ impl App {
             let Some(figure) = &model.surface else {
                 continue;
             };
+            if surface::draw::volume_build(doc, model).is_some() {
+                continue;
+            }
             let Some(key) = surface::draw::key(doc, model) else {
                 continue;
             };
