@@ -593,3 +593,78 @@ fn transition_state_headers_use_provenance_and_the_most_negative_frequency() {
         assert!(!output.main.text.contains(GENERATOR));
     }
 }
+
+#[test]
+fn orca_moves_keywords_after_blocks_and_skips_simple_line_comments() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    for (extra, route, block) in [
+        (
+            "%scf MaxIter 100 end TightSCF",
+            " SP TightSCF",
+            "%scf MaxIter 100 end",
+        ),
+        (
+            "TightSCF # a comment\nDefGrid3 %scf MaxIter 100 end",
+            " SP TightSCF DefGrid3",
+            "%scf MaxIter 100 end",
+        ),
+        (
+            "%basis\n  NewGTO H \"def2-SVP\" end\nend TightSCF",
+            " SP TightSCF",
+            "%basis\n  NewGTO H \"def2-SVP\" end\nend",
+        ),
+    ] {
+        settings.extra = extra.into();
+        let text = write(&settings, &geometry(&frame), "water", "tests")
+            .unwrap()
+            .main
+            .text;
+        assert!(text.contains(&format!("{route}\n")), "{text}");
+        assert!(text.contains(&format!("{block}\n\n* xyz")), "{text}");
+    }
+}
+
+#[test]
+fn wb97x_d_keeps_its_identity_in_gaussian_and_gamess() {
+    let frame = water();
+    assert_eq!(
+        switch_method(Program::Gaussian, Program::Gamess, "ωB97X-D").unwrap(),
+        "ωB97X-D"
+    );
+    assert!(switch_method(Program::Gaussian, Program::Orca, "ωB97X-D").is_err());
+    for alias in ["ωB97X-D", "wB97XD"] {
+        let mut config = settings(Program::Gamess, Job::SinglePoint);
+        config.method = alias.into();
+        config.basis = "cc-pVDZ".into();
+        let text = write(&config, &geometry(&frame), "water", GENERATOR)
+            .unwrap()
+            .main
+            .text;
+        assert!(text.contains("DFTTYP=wB97X-D"));
+        assert!(!text.contains("IDCVER"));
+    }
+}
+
+#[test]
+fn warns_about_recognized_foreign_extra_syntax() {
+    let frame = water();
+    for (program, extra, foreign) in [
+        (Program::Orca, "Integral=UltraFine", "Integral=UltraFine"),
+        (Program::Gaussian, "def2/J RIJCOSX", "RIJCOSX"),
+        (Program::Gamess, "%scf MaxIter 100 end", "%scf"),
+    ] {
+        let mut config = settings(program, Job::SinglePoint);
+        config.extra = extra.into();
+        let result = write(&config, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(
+            result.warnings.iter().any(|note| note.contains(foreign)),
+            "{:?}",
+            result.warnings
+        );
+        assert!(result.main.text.contains(extra));
+    }
+
+    assert!(extra_syntax_warning(Program::Gamess, "$PCM SMD=.TRUE. $END").is_none());
+    assert!(extra_syntax_warning(Program::Orca, "%moinp \"$state.gbw\" # Opt=Tight").is_none());
+}

@@ -41,7 +41,7 @@ pub(crate) fn run(
         program: command.program,
         job: command.job,
         excited_states: Default::default(),
-        refinement: None,
+        refinement: command.refinement,
         method: command.method,
         basis: command.basis,
         metal_basis: String::new(),

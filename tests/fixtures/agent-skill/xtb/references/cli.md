@@ -264,6 +264,7 @@ Reads at most max_text_bytes (16777216 bytes).
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
                                   [--job JOB] [--template N|--method M --basis B]
+                                  [--refinement-method M] [--refinement-basis B]
                                   [--charge C] [--multiplicity M] [--cores N]
                                   [--memory-gb G] [--title T] [--extra TEXT]
                                   [--reactant R.xyz] [--product P.xyz] [--hessian H.hess]
@@ -284,6 +285,8 @@ Options:
   --template N        Built-in template, 1 to 3. The default depends on the program.
   --method M          Method, given with --basis.
   --basis B           Basis; empty for an ORCA composite method.
+  --refinement-method M Method for the single-point step in --job two-level.
+  --refinement-basis B Basis for the single-point step in --job two-level.
   --charge C          Total charge.
   --multiplicity M    2S + 1.
   --cores N           Cores (8).

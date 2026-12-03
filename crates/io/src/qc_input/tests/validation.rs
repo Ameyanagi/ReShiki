@@ -128,8 +128,7 @@ fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
                 .main
                 .text
                 .lines()
-                .any(|line| line.starts_with("! HF SP TightSCF ")
-                    || line.starts_with("! HF SP TightSCF#"))
+                .any(|line| line.starts_with("! HF SP TightSCF ") && !line.contains('#'))
         );
         assert!(output.warnings.is_empty(), "{extra}: {:?}", output.warnings);
     }

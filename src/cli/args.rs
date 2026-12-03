@@ -8,7 +8,7 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{Job, Program, builtin_templates, recommended_templates};
+use reshiki_io::qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -178,6 +178,7 @@ pub(crate) struct ExportInput {
     pub(crate) reactant: Option<PathBuf>,
     pub(crate) product: Option<PathBuf>,
     pub(crate) hessian: Option<PathBuf>,
+    pub(crate) refinement: Option<Refinement>,
     pub(crate) method: String,
     pub(crate) basis: String,
     pub(crate) charge: i32,
@@ -942,6 +943,8 @@ struct Options {
     refine: Option<OsString>,
     ts: Option<OsString>,
     basis: Option<OsString>,
+    refinement_method: Option<OsString>,
+    refinement_basis: Option<OsString>,
     charge: Option<OsString>,
     multiplicity: Option<OsString>,
     cores: Option<OsString>,
@@ -1047,6 +1050,8 @@ fn parse_options(
                 "--refine" => options.refine = Some(value),
                 "--ts" => options.ts = Some(value),
                 "--basis" => options.basis = Some(value),
+                "--refinement-method" => options.refinement_method = Some(value),
+                "--refinement-basis" => options.refinement_basis = Some(value),
                 "--charge" => options.charge = Some(value),
                 "--multiplicity" => options.multiplicity = Some(value),
                 "--cores" => options.cores = Some(value),
@@ -1390,6 +1395,29 @@ fn export_input(options: &Options) -> Result<Command, String> {
     } else {
         template
     };
+    let refinement_method =
+        option_text("--refinement-method", options.refinement_method.as_deref())?;
+    let refinement_basis = option_text("--refinement-basis", options.refinement_basis.as_deref())?;
+    let refinement = if refinement_method.is_some() || refinement_basis.is_some() {
+        if job != Job::TwoLevel {
+            return Err("Refinement options require --job two-level".into());
+        }
+        let defaults = Refinement::for_program(program);
+        let method = refinement_method.unwrap_or(&defaults.method);
+        let basis = refinement_basis.unwrap_or(&defaults.basis);
+        let extra = if method == defaults.method && basis == defaults.basis {
+            defaults.extra
+        } else {
+            String::new()
+        };
+        Some(Refinement {
+            method: method.into(),
+            basis: basis.into(),
+            extra,
+        })
+    } else {
+        None
+    };
     let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
     let basis = option_text("--basis", options.basis.as_deref())?.unwrap_or(&template.basis);
     Ok(Command::ExportInput(ExportInput {
@@ -1399,6 +1427,7 @@ fn export_input(options: &Options) -> Result<Command, String> {
         reactant,
         product,
         hessian,
+        refinement,
         method: method.into(),
         basis: basis.into(),
         charge: integer("--charge", options.charge.as_deref(), 0)?,

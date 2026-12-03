@@ -59,6 +59,7 @@ pub(super) fn write(
     match method.base.to_ascii_uppercase().as_str() {
         "HF" => {}
         "MP2" => text.push_str(" MPLEVL=2"),
+        "WB97XD" | "WB97X-D" => text.push_str(" DFTTYP=wB97X-D"),
         base => {
             let _ = write!(text, " DFTTYP={base}");
         }

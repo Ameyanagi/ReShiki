@@ -316,7 +316,7 @@ def test_write_gaussian(tmp_path: Path, water: qc.Geometry, extension: str) -> N
     assert qc.write_input(path, water) == [path]
     text = path.read_text()
     assert "%nprocshared=8\n%mem=16GB\n%chk=water.chk" in text
-    assert "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq" in text
+    assert "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=Tight Freq SCF=Tight" in text
     assert "water\n\n0 1" in text
     file = qc.read(path)
     assert file.default_job is not None and file.default_job.geometry is not None
@@ -327,7 +327,7 @@ def test_write_orca(tmp_path: Path, water: qc.Geometry) -> None:
     path = tmp_path / "water.inp"
     assert qc.write_input(path, water, program="ORCA") == [path]
     text = path.read_text()
-    assert "! B3LYP D3BJ def2-SVP Opt Freq" in text
+    assert "! B3LYP D3BJ def2-SVP TightOpt Freq TightSCF" in text
     assert "%pal nprocs 8 end" in text
     assert "%maxcore 1536" in text
     assert "* xyz 0 1" in text

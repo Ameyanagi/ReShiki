@@ -505,6 +505,8 @@ pub struct Output {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Choose a method for Gaussian. Its standard B3LYP uses VWN3.")]
+    GaussianB3lypVariant,
     #[error("{0}")]
     Invalid(String),
 }
@@ -514,8 +516,12 @@ pub fn validate_method_program(program: Program, method: &str) -> Result<(), Err
     let method = method.replace(['ω', 'Ω'], "w");
     let parsed = Method::parse(method.trim(), program);
     let base = parsed.base.to_ascii_uppercase();
+    if program == Program::Orca && matches!(base.as_str(), "WB97XD" | "WB97X-D") {
+        return Err(Error::Invalid(format!(
+            "{method} is available in Gaussian and GAMESS. Choose a method for ORCA."
+        )));
+    }
     let only = match base.as_str() {
-        "WB97XD" | "WB97X-D" => Some(Program::Gaussian),
         "WB97M-V" | "B3LYP/G" => Some(Program::Orca),
         "B3LYPV3" => Some(Program::Gamess),
         _ if is_orca_wb97x_d3(&method) || parsed.requires_single_point() || parsed.composite => {
@@ -553,11 +559,7 @@ pub fn switch_method(from: Program, to: Program, method: &str) -> Result<String,
         };
         let vwn3 = base != "B3LYP" || from == Program::Gaussian;
         let spelling = match (to, vwn3) {
-            (Program::Gaussian, false) => {
-                return Err(Error::Invalid(
-                    "Choose a method for Gaussian. Its standard B3LYP uses VWN3.".into(),
-                ));
-            }
+            (Program::Gaussian, false) => return Err(Error::GaussianB3lypVariant),
             (Program::Orca, true) => "B3LYP/G",
             (Program::Gamess, true) => "B3LYPV3",
             _ => "B3LYP",
@@ -569,11 +571,80 @@ pub fn switch_method(from: Program, to: Program, method: &str) -> Result<String,
 }
 
 /// Memory available per ORCA process with 25% headroom.
-pub fn orca_memory_per_core(settings: &Settings) -> u64 {
-    orca::maxcore(settings)
+pub fn orca_memory_per_core(cores: u32, memory_gb: u32) -> u64 {
+    u64::from(memory_gb) * 768 / u64::from(cores.max(1))
 }
 
-fn validate_model(settings: &Settings, method: &Method, frame: &Frame) -> Result<(), Error> {
+/// Flag recognizable syntax from a different program in an expert field.
+pub fn extra_syntax_warning(program: Program, extra: &str) -> Option<String> {
+    if program == Program::Xyz {
+        return None;
+    }
+    let mut foreign = Vec::new();
+    for (_, word) in orca::extra_tokens(extra) {
+        let upper = word.to_ascii_uppercase();
+        let prefix = upper.split(['(', '=']).next().unwrap_or_default();
+        let orca = word.starts_with('%')
+            || matches!(
+                prefix,
+                "RIJCOSX"
+                    | "RIJDX"
+                    | "RIJK"
+                    | "TIGHTSCF"
+                    | "TIGHTOPT"
+                    | "NUMFREQ"
+                    | "AUTOAUX"
+                    | "CPCM"
+                    | "NOSOSCF"
+                    | "DEFGRID1"
+                    | "DEFGRID2"
+                    | "DEFGRID3"
+            )
+            || upper
+                .rsplit_once('/')
+                .is_some_and(|(_, suffix)| matches!(suffix, "J" | "JK" | "C"));
+        let gaussian = (upper.contains('=') || upper.contains('('))
+            && matches!(
+                prefix,
+                "SCRF"
+                    | "EMPIRICALDISPERSION"
+                    | "SCF"
+                    | "OPT"
+                    | "FREQ"
+                    | "GEOM"
+                    | "POP"
+                    | "STABLE"
+                    | "TD"
+                    | "NMR"
+                    | "INTEGRAL"
+                    | "INT"
+                    | "IOP"
+            )
+            || upper == "NOSYMM";
+        let gamess = word.starts_with('$');
+        if ((program != Program::Orca && orca)
+            || (program != Program::Gaussian && gaussian)
+            || (program != Program::Gamess && gamess))
+            && !foreign.contains(&word)
+        {
+            foreign.push(word);
+        }
+    }
+    (!foreign.is_empty()).then(|| {
+        format!(
+            "Check {} in {} Extra keywords.",
+            foreign.join(", "),
+            program.label()
+        )
+    })
+}
+
+fn validate_model(
+    settings: &Settings,
+    method: &Method,
+    frame: &Frame,
+    warnings: &mut Vec<String>,
+) -> Result<(), Error> {
     let name = settings.method.trim();
     if name.is_empty() {
         return Err(Error::Invalid("Enter a method.".into()));
@@ -650,16 +721,18 @@ fn validate_model(settings: &Settings, method: &Method, frame: &Frame) -> Result
             &frame.numbers
         };
         if let Some(message) = metal_basis::main_basis_warning(settings, numbers) {
-            return Err(Error::Invalid(message));
+            warnings.push(message);
         }
     } else if method.composite && frame.numbers.iter().any(|&z| z > 86) {
-        return Err(Error::Invalid(format!(
-            "{name} needs a lighter element set. Choose a method and basis for these atoms."
-        )));
+        warnings.push(format!(
+            "{name} has no basis for elements beyond radon. Choose a method and basis for these atoms."
+        ));
     }
     settings
         .solvation
-        .validate(settings.program, &settings.extra)
+        .validate(settings.program, &settings.extra)?;
+    warnings.extend(extra_syntax_warning(settings.program, &settings.extra));
+    Ok(())
 }
 
 fn frequency_source_warning(settings: &Settings, result: Option<&CalcResult>) -> &'static str {
@@ -764,7 +837,7 @@ pub fn write(
     let basis = settings.basis.trim();
     let solvation = settings.solvation;
     check_atoms(frame)?;
-    validate_model(settings, &method, frame)?;
+    validate_model(settings, &method, frame, &mut warnings)?;
     let refinement = (job == Job::TwoLevel).then(|| {
         settings
             .refinement
@@ -780,8 +853,14 @@ pub fn write(
         .zip(refinement_name.as_deref())
         .map(|(high, name)| {
             let high_method = Method::parse(name, program);
-            validate_model(high, &high_method, frame)
+            let mut high_warnings = Vec::new();
+            validate_model(high, &high_method, frame, &mut high_warnings)
                 .map_err(|error| Error::Invalid(format!("Refine energy: {error}")))?;
+            warnings.extend(
+                high_warnings
+                    .into_iter()
+                    .map(|note| format!("Refine energy · {note}")),
+            );
             Ok::<_, Error>((high, high_method))
         })
         .transpose()?;
@@ -837,9 +916,7 @@ pub fn write(
         warnings.push(frequency_source_warning(settings, geometry.result).into());
     }
     if job == Job::TwoLevel {
-        warnings.push(
-            "G = E(high) + (G − E)(low). Use the same standard state for each species.".into(),
-        );
+        warnings.push("G = E(high) + (G − E)(low).".into());
     }
     match (program, job) {
         (Program::Orca, Job::Nbo) => warnings
@@ -876,7 +953,7 @@ pub fn write(
                 warnings
                     .push("Verify that the supplied IRC Hessian uses the selected level.".into());
             }
-            let maxcore = orca::maxcore(settings);
+            let maxcore = orca_memory_per_core(settings.cores, settings.memory_gb);
             if maxcore < 1000 {
                 warnings.push(format!(
                     "ORCA gets only {maxcore} MB per core; raise Memory or lower Cores."

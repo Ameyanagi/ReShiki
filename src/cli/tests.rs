@@ -4387,6 +4387,51 @@ async fn export_input_applies_custom_settings() {
 }
 
 #[tokio::test]
+async fn export_input_refinement_flags_change_only_the_second_level() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("water.xyz");
+    std::fs::write(&input, WATER_XYZ).unwrap();
+    for (program, method, basis) in [
+        ("gaussian", "#p B3LYP/Def2SVP", "#p HF/Def2TZVP"),
+        ("orca", "! r2SCAN-3c TightOpt Freq", "! HF def2-TZVP SP"),
+    ] {
+        let (code, out, err) = call(&[
+            "export-input",
+            input.to_str().unwrap(),
+            "--program",
+            program,
+            "--job",
+            "two-level",
+            "--refinement-method",
+            "HF",
+            "--refinement-basis",
+            "def2-TZVP",
+        ])
+        .await;
+        assert_eq!(code, SUCCESS, "{err}");
+        assert!(
+            out.find(method).unwrap() < out.find(basis).unwrap(),
+            "{out}"
+        );
+        assert!(!out.contains("RIJCOSX"));
+        assert!(err.contains("G = E(high) + (G − E)(low)."));
+    }
+    let (code, _, err) = call(&[
+        "export-input",
+        input.to_str().unwrap(),
+        "--program",
+        "orca",
+        "--job",
+        "single-point",
+        "--refinement-basis",
+        "def2-TZVP",
+    ])
+    .await;
+    assert_ne!(code, SUCCESS);
+    assert!(err.contains("require --job two-level"));
+}
+
+#[tokio::test]
 async fn export_input_uses_a_gamess_basis_when_omitted() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("water.xyz");

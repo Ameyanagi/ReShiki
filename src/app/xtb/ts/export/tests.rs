@@ -588,7 +588,6 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
         let _ = app.open_qc_export_source(source);
         send(&mut app, ExportAction::Program(Program::Orca));
         send(&mut app, ExportAction::Job(Job::NebTs));
-        send(&mut app, ExportAction::NebGuess(true));
         assert_eq!(app.qc_output().unwrap().main.name, "sample-a-neb-orca.inp");
         let path = directory.path().join(format!("{name}.inp"));
         app.qc_input().unwrap().write(&path).unwrap();
@@ -605,6 +604,10 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
         }
         assert!(!input.contains("sample-a-neb-orca_product_input.xyz"));
         assert!(!input.contains("sample-a-neb-orca_ts.xyz"));
+        send(&mut app, ExportAction::NebGuess(false));
+        let no_guess = app.qc_output().unwrap();
+        assert!(!no_guess.main.text.contains("NEB_TS_XYZFile"));
+        assert_eq!(no_guess.companions.len(), 1);
     }
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 9);
     let first = std::fs::read_to_string(directory.path().join("sample_a_ts.xyz")).unwrap();

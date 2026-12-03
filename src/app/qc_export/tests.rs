@@ -158,10 +158,15 @@ fn dialog_suggests_an_override_when_the_main_basis_lacks_a_heavy_atom() {
     };
     frame.numbers[0] = 46;
     let model = Model::Ready { frame, stale };
-    let error = app
+    let output = app
         .qc_output_for(dialog, source, model, app.appearance.energy_unit)
-        .unwrap_err();
-    assert_eq!(error, "6-31G(d) has no Pd. Pick a heavy-atom basis.");
+        .unwrap();
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|note| note == "6-31G(d) has no Pd. Pick a heavy-atom basis.")
+    );
 }
 
 #[test]
@@ -1289,5 +1294,142 @@ fn excited_states_task_applies_the_default_level_and_keeps_user_edits() {
             "{text}"
         );
         assert!(text.contains(roots), "{text}");
+    }
+}
+
+#[test]
+fn switching_programs_clears_template_extras_and_warns_on_typed_orca_syntax() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    let template = qc_input::recommended_templates(Program::Orca)
+        .into_iter()
+        .find(|template| template.job == Job::ExcitedStates)
+        .unwrap();
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(preview(&app).unwrap().contains("def2/J RIJCOSX"));
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(!preview(&app).unwrap().contains("RIJCOSX"));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("Extra"));
+
+    send(&mut app, Action::Program(Program::Orca));
+    send(
+        &mut app,
+        Action::Field(Field::Extra, "def2/J RIJCOSX".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert_eq!(app.qc_export.as_ref().unwrap().extra, "def2/J RIJCOSX");
+    assert!(
+        app.qc_output()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|note| note.contains("RIJCOSX"))
+    );
+}
+
+#[test]
+fn switching_programs_clears_orca_refinement_template_keywords() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    let template = qc_input::recommended_templates(Program::Orca)
+        .into_iter()
+        .find(|template| template.job == Job::TwoLevel)
+        .unwrap();
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(
+        app.qc_export
+            .as_ref()
+            .unwrap()
+            .refinement
+            .extra
+            .contains("RIJCOSX")
+    );
+    send(&mut app, Action::Field(Field::Method, "HF".into()));
+    send(&mut app, Action::Field(Field::Basis, "def2-SVP".into()));
+    send(
+        &mut app,
+        Action::Field(Field::RefinementMethod, "PBE0".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(!preview(&app).unwrap().contains("RIJCOSX"));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("Extra"));
+
+    send(&mut app, Action::Program(Program::Orca));
+    send(
+        &mut app,
+        Action::Field(Field::RefinementExtra, "def2/J RIJCOSX".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(
+        app.qc_output()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|note| note.starts_with("Refine energy ·") && note.contains("RIJCOSX"))
+    );
+}
+
+#[test]
+fn switching_b3lyp_explains_the_spelling_and_offers_a_gaussian_fix() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("B3LYP/G"));
+    assert!(preview(&app).unwrap().contains("B3LYP/G D3BJ"));
+    send(&mut app, Action::Field(Field::Method, "B3LYP".into()));
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(preview(&app).unwrap_err().contains("VWN3"));
+    let field = app
+        .qc_export
+        .as_ref()
+        .unwrap()
+        .gaussian_b3lyp_fix()
+        .unwrap();
+    send(&mut app, Action::Field(field, GAUSSIAN_B3LYP_D3BJ.into()));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("B3LYP/Def2SVP EmpiricalDispersion=GD3BJ")
+    );
+}
+
+#[test]
+fn only_flexible_or_ionizable_molecules_get_the_geometry_hint() {
+    for (atoms, bonds, expected) in [
+        (&["C", "C", "O"][..], &[(0, 1, 1), (1, 2, 1)][..], None),
+        (
+            &["C", "C", "C", "C"][..],
+            &[(0, 1, 1), (1, 2, 1), (2, 3, 1)][..],
+            Some("Compare conformers."),
+        ),
+        (
+            &["C", "C", "C", "C"][..],
+            &[(0, 1, 1), (1, 2, 1), (2, 3, 1), (3, 0, 1)][..],
+            None,
+        ),
+        (
+            &["C", "C", "O", "O"][..],
+            &[(0, 1, 1), (1, 2, 1), (1, 3, 2)][..],
+            Some("Compare plausible protonation states."),
+        ),
+        (
+            &["C", "C", "O", "N"][..],
+            &[(0, 1, 1), (1, 2, 2), (1, 3, 1)][..],
+            None,
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        let doc = &mut app.tab.doc;
+        let ids: Vec<_> = atoms
+            .iter()
+            .map(|element| doc.add_atom(element, Point::default()))
+            .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(ids[a], ids[b], order, "plain");
+        }
+        assert_eq!(
+            conformer_protomer_hint(doc, &ids),
+            expected,
+            "{atoms:?} {bonds:?}"
+        );
     }
 }

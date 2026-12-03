@@ -425,7 +425,7 @@ fn an_unknown_basis_on_iron_accepts_both_implicit_and_explicit_none() {
 }
 
 #[test]
-fn uncovered_main_basis_is_rejected_when_left_on_heavy_atoms() {
+fn uncovered_main_basis_warns_when_left_on_heavy_atoms() {
     let frame = tris_bipyridine_ruthenium();
     for program in [Program::Gaussian, Program::Orca, Program::Gamess] {
         for basis in ["6-31G(d)", "cc-pVTZ"] {
@@ -434,8 +434,8 @@ fn uncovered_main_basis_is_rejected_when_left_on_heavy_atoms() {
             for (selection, ending) in [("", "."), ("Same as main", ". Pick a heavy-atom basis.")] {
                 config.metal_basis = selection.into();
                 let warning = format!("{basis} has no Ru{ending}");
-                let error = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap_err();
-                assert_eq!(error.to_string(), warning);
+                let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR).unwrap();
+                assert!(output.warnings.contains(&warning));
             }
             config.metal_basis = "LANL2DZ".into();
             let output = write(&config, &geometry(&frame), "ruthenium", GENERATOR);

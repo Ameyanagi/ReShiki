@@ -3,7 +3,7 @@ section: Changes
 issues: []
 ---
 
-- Calculation input offers program-specific templates and asks you to choose compatible settings when switching programs.
+- Calculation input offers program-specific templates and groups additional tasks under More tasks. Program changes ask you to choose compatible settings.
 - Export standalone frequencies, SCF stability, NMR shieldings, and population analysis inputs.
-- Export optimization, frequencies, and a refined electronic energy as one Gaussian or ORCA input.
+- Export optimization, frequencies, and a refined electronic energy as one Gaussian or ORCA input. The CLI also accepts the refinement method and basis.
 - Transition-state inputs use tight convergence and start IRC at the selected level of theory.
