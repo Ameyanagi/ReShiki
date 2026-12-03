@@ -1754,7 +1754,7 @@ fn a_narrow_band_peaks_at_the_same_exact_height_in_the_tab_and_the_figure() {
 }
 
 #[test]
-fn every_transition_is_plotted_and_copied_and_a_placed_figure_keeps_the_strongest() {
+fn every_transition_is_plotted_copied_and_placed() {
     let mut app = opened();
     let many: Vec<_> = (0..1200u32)
         .map(|i| {
@@ -1768,27 +1768,33 @@ fn every_transition_is_plotted_and_copied_and_a_placed_figure_keeps_the_stronges
         .collect();
     with_states(&mut app, many, "CAM-B3LYP");
     let chart = chart_of(&app);
-    assert_eq!(
-        chart.figure.bands.len(),
-        1200,
-        "the chart keeps every transition"
-    );
+    assert_eq!(chart.figure.bands.len(), 1200);
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
     assert_eq!(table(&chart, &result.excited_states).lines().count(), 1201);
     let (_, figure) = placed(&mut app);
-    assert_eq!(figure.bands.len(), UvFigure::MAX_BANDS);
-    assert!(
-        figure.bands.iter().any(|b| b[1] == 0.9),
-        "the strongest transition is kept"
-    );
-    assert_eq!(
-        app.status,
-        "Shows the strongest 1000 of 1200 transitions in this range"
-    );
+    assert_eq!(figure.bands, chart.figure.bands);
+    assert_eq!(app.status, "Placed the UV-Vis spectrum · ⌘Z undoes");
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
         Link::Current(None)
     ));
+}
+
+#[test]
+fn past_the_stored_limit_a_figure_keeps_the_strongest_overall() {
+    let total = UvFigure::MAX_BANDS + 5;
+    let bands: Vec<_> = (0..total)
+        .map(|i| [2. + i as f64 * 1e-4, if i == 7 { 0.9 } else { 0.01 }])
+        .collect();
+    let (stored, note) = kept(bands.clone());
+    assert_eq!(stored.len(), UvFigure::MAX_BANDS);
+    assert!(stored.contains(&bands[7]), "the strongest is kept");
+    assert!(stored.is_sorted_by(|a, b| a[0] <= b[0]), "in their order");
+    assert_eq!(
+        note.map(kept_text).as_deref(),
+        Some("Shows the strongest 20000 of 20005 transitions")
+    );
+    assert_eq!(kept(bands[..10].to_vec()), (bands[..10].to_vec(), None));
 }
 
 /// The tallest ε the plot draws, the true peak from a dense evaluation,
@@ -1858,22 +1864,6 @@ fn overlapping_bands_peak_at_the_same_height_in_tab_and_image() {
 }
 
 #[test]
-fn a_picture_keeps_the_transitions_in_range_before_stronger_ones_outside_it() {
-    let mut app = opened();
-    let mut many = states();
-    // A thousand stronger transitions near 413 nm, outside 120–220 nm.
-    many.extend((0..1000u32).map(|i| state(10 + i, 1, 3. + f64::from(i) * 1e-4, Some(1.), &[])));
-    with_states(&mut app, many, "CAM-B3LYP");
-    uv(&mut app, Action::From("120".into()));
-    uv(&mut app, Action::To("220".into()));
-    let (_, figure, note) = app.xtb_uv_figure().unwrap();
-    assert_eq!(note, None, "only two transitions reach the range");
-    for visible in [[7.0, 0.05], [8.5, 0.2]] {
-        assert!(figure.bands.contains(&visible), "{visible:?} is drawn");
-    }
-}
-
-#[test]
 fn the_tab_and_a_picture_draw_the_same_plot() {
     let app = opened();
     let chart = chart_of(&app);
@@ -1888,9 +1878,15 @@ fn manual_broadening_cost() {
     let bands: Vec<_> = (0..10_000u32)
         .map(|i| [2. + f64::from(i) * 0.001, 0.001 + f64::from(i % 13) * 1e-3])
         .collect();
-    for (width, label) in [(0.4, "0.40 eV"), (0.1, "0.10 eV")] {
+    for (shape, width, label) in [
+        (LineShape::Gaussian, 0.4, "Gaussian 0.40 eV"),
+        (LineShape::Gaussian, 0.1, "Gaussian 0.10 eV"),
+        (LineShape::Lorentzian, 0.4, "Lorentzian 0.40 eV"),
+        (LineShape::Lorentzian, 0.1, "Lorentzian 0.10 eV"),
+    ] {
         let figure = UvFigure {
             bands: bands.clone(),
+            shape,
             width_ev: width,
             from_nm: 100.,
             to_nm: 700.,
@@ -1900,9 +1896,59 @@ fn manual_broadening_cost() {
         let started = std::time::Instant::now();
         let plot = Plot::new(&figure);
         println!(
-            "BROADEN 10000 transitions, width {label}: {:?} for {} samples",
+            "BROADEN 10000 transitions, {label}: {:?} for {} samples",
             started.elapsed(),
             plot.curve.len()
         );
     }
+}
+
+#[test]
+fn strong_bands_just_outside_the_range_never_crowd_out_visible_ones() {
+    let mut app = opened();
+    let mut many = states();
+    // A thousand stronger bands just past 220 nm, within a few widths of it.
+    many.extend((0..1000u32).map(|i| state(10 + i, 1, 5.4 + f64::from(i) * 1e-4, Some(1.), &[])));
+    with_states(&mut app, many, "CAM-B3LYP");
+    uv(&mut app, Action::From("120".into()));
+    uv(&mut app, Action::To("220".into()));
+    let (_, figure, note) = app.xtb_uv_figure().unwrap();
+    for visible in [[7.0, 0.05], [8.5, 0.2]] {
+        assert!(figure.bands.contains(&visible), "{visible:?} is drawn");
+    }
+    assert_eq!(note, None);
+}
+
+#[test]
+fn a_range_edit_on_a_large_placed_figure_keeps_its_bands_and_link() {
+    let mut app = opened();
+    let many: Vec<_> = (0..1200u32)
+        .map(|i| {
+            state(
+                i + 1,
+                1,
+                6. + f64::from(i) * 0.002,
+                Some(0.001 + f64::from(i % 7) * 1e-4),
+                &[],
+            )
+        })
+        .collect();
+    with_states(&mut app, many, "CAM-B3LYP");
+    let (curve, _) = placed(&mut app);
+    uv(
+        &mut app,
+        Action::Figure(curve, FigureEdit::From("150".into())),
+    );
+    uv(
+        &mut app,
+        Action::Figure(curve, FigureEdit::To("190".into())),
+    );
+    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
+    let (_, figure, _) = app.selected_uv_figure().unwrap();
+    assert_eq!((figure.from_nm, figure.to_nm), (150., 190.));
+    assert_eq!(figure.bands.len(), 1200, "every transition stays stored");
+    assert!(matches!(
+        link(&app.tab.doc, figure, &Keys::default()),
+        Link::Current(_)
+    ));
 }

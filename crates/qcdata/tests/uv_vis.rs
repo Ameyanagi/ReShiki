@@ -115,3 +115,27 @@ fn dark_states_are_omitted_from_the_sticks() {
     assert!(spectrum.sticks.is_empty());
     assert_eq!(spectrum.curve[0].molar_absorptivity, 0.0);
 }
+
+#[test]
+fn lorentzian_far_tails_sum_every_transition() {
+    // A thousand narrow bands from 5.8 to 6.2 eV, read far out at 450 nm.
+    let states: Vec<_> = (0..1000)
+        .map(|i| state(5.8 + 0.4 * f64::from(i) / 999., Some(0.1)))
+        .collect();
+    let options = Broadening {
+        shape: LineShape::Lorentzian,
+        width_ev: 0.05,
+    };
+    let spectrum = broaden(&states, &[450.], options).unwrap();
+    let energy = HC / 450.;
+    let width_cm = 0.05 * 1e7 / HC;
+    let exact: f64 = states
+        .iter()
+        .map(|s| {
+            let x = (energy - s.energy_ev) / 0.05;
+            1.306_297_4e8 / width_cm * 0.1 / (std::f64::consts::PI.sqrt() * (1. + x * x))
+        })
+        .sum();
+    let curve = spectrum.curve[0].molar_absorptivity;
+    assert!((curve - exact).abs() <= 1e-9 * exact, "{curve} vs {exact}");
+}

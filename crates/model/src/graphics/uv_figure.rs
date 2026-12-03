@@ -66,7 +66,9 @@ impl Default for UvFigure {
 impl UvFigure {
     pub const WIDTH_RANGE: std::ops::RangeInclusive<f64> = 0.05..=2.;
     pub const NM_RANGE: std::ops::RangeInclusive<f64> = 50.0..=2000.;
-    pub const MAX_BANDS: usize = 1000;
+    /// TD-DFT jobs report up to a few thousand states; 20,000 bands cover
+    /// them at about 0.9 MB of drawing JSON (two numbers each).
+    pub const MAX_BANDS: usize = 20_000;
 
     /// An ascending wavelength range of at least 20 nm within 50–2000 nm.
     pub fn valid_range(from_nm: f64, to_nm: f64) -> bool {

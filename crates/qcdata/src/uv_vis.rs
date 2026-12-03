@@ -116,9 +116,10 @@ impl Spectrum {
 /// Its wavelength is computed from the energy, independently of the printing
 /// precision of the wavelength in the original output.
 ///
-/// Each point sums only the bands within [`reach_ev`] of it: a Gaussian band
-/// farther away is below e⁻²⁵ of its height, and a Lorentzian below 1/2501.
-/// The bands are sorted once, so a point costs the bands near it, not all.
+/// A Gaussian point sums only the bands within 5 widths of it, found in the
+/// once-sorted bands; a band farther away is below e⁻²⁵ of its height.
+/// Lorentzian tails fall off slowly and add up over many bands, so a
+/// Lorentzian point sums every band.
 pub fn broaden(
     states: &[ExcitedState],
     wavelengths_nm: &[f64],
@@ -147,16 +148,6 @@ pub fn broaden_curve(
     options: Broadening,
 ) -> Result<Vec<SpectrumPoint>, Error> {
     Lines::new(states, options)?.curve(wavelengths_nm)
-}
-
-/// How far from a band, in eV, [`broaden`] still adds it: 5 widths for
-/// Gaussian bands, 50 for Lorentzian bands.
-pub fn reach_ev(options: Broadening) -> f64 {
-    options.width_ev
-        * match options.shape {
-            LineShape::Gaussian => 5.,
-            LineShape::Lorentzian => 50.,
-        }
 }
 
 struct Lines {
@@ -201,15 +192,18 @@ impl Lines {
 
     fn point(&self, wavelength_nm: f64, energy_ev: f64) -> Result<SpectrumPoint, Error> {
         let width = self.options.width_ev;
-        let reach = reach_ev(self.options);
-        let first = self.sorted.partition_point(|&(e, _)| e < energy_ev - reach);
-        let last = self
-            .sorted
-            .partition_point(|&(e, _)| e <= energy_ev + reach);
-        let sum: f64 = self
-            .sorted
-            .get(first..last)
-            .unwrap_or_default()
+        let near = match self.options.shape {
+            LineShape::Gaussian => {
+                let reach = 5. * width;
+                let first = self.sorted.partition_point(|&(e, _)| e < energy_ev - reach);
+                let last = self
+                    .sorted
+                    .partition_point(|&(e, _)| e <= energy_ev + reach);
+                self.sorted.get(first..last).unwrap_or_default()
+            }
+            LineShape::Lorentzian => &self.sorted,
+        };
+        let sum: f64 = near
             .iter()
             .map(|&(center, f)| {
                 let x2 = ((energy_ev - center) / width).powi(2);

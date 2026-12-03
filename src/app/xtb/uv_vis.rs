@@ -240,41 +240,29 @@ fn bands(result: &CalcResult) -> (UvFigure, Vec<usize>) {
     (figure, states)
 }
 
-/// The bands a picture keeps: all of them up to [`UvFigure::MAX_BANDS`];
-/// beyond that, the strongest of those that reach the figure's range, in
-/// their original order, with how many reach it when even those are too many.
-fn kept(bands: Vec<[f64; 2]>, figure: &UvFigure) -> (Vec<[f64; 2]>, Option<usize>) {
-    if bands.len() <= UvFigure::MAX_BANDS {
+/// The bands a figure stores: all of them up to [`UvFigure::MAX_BANDS`],
+/// else the strongest that many, in their original order, with the total.
+/// The shown range never decides, so editing it keeps every band.
+fn kept(bands: Vec<[f64; 2]>) -> (Vec<[f64; 2]>, Option<usize>) {
+    let total = bands.len();
+    if total <= UvFigure::MAX_BANDS {
         return (bands, None);
     }
-    let reach = reshiki::qcdata::uv_vis::reach_ev(Broadening {
-        shape: figure.shape,
-        width_ev: figure.width_ev,
-    });
-    let shown = HC_EV_NM / figure.to_nm - reach..=HC_EV_NM / figure.from_nm + reach;
-    let mut ranked: Vec<_> = bands
-        .into_iter()
-        .enumerate()
-        .filter(|(_, band)| shown.contains(&band[0]))
-        .collect();
-    let reaching = ranked.len();
-    if reaching <= UvFigure::MAX_BANDS {
-        return (ranked.into_iter().map(|(_, band)| band).collect(), None);
-    }
+    let mut ranked: Vec<_> = bands.into_iter().enumerate().collect();
     ranked.sort_by(|(_, a), (_, b)| b[1].total_cmp(&a[1]));
     ranked.truncate(UvFigure::MAX_BANDS);
     ranked.sort_unstable_by_key(|&(i, _)| i);
     (
         ranked.into_iter().map(|(_, band)| band).collect(),
-        Some(reaching),
+        Some(total),
     )
 }
 
-/// What Place, Copy, Export and Properties say when a picture keeps only
+/// What Place, Copy, Export and Properties say when a figure keeps only
 /// the strongest transitions.
-fn kept_text(reaching: usize) -> String {
+fn kept_text(total: usize) -> String {
     format!(
-        "Shows the strongest {} of {reaching} transitions in this range",
+        "Shows the strongest {} of {total} transitions",
         UvFigure::MAX_BANDS
     )
 }
@@ -282,7 +270,7 @@ fn kept_text(reaching: usize) -> String {
 /// The capped-picture note for a placed figure, from its calculation.
 pub(crate) fn kept_note(doc: &Document, figure: &UvFigure) -> Option<String> {
     let (_, stored) = own(doc, figure)?;
-    kept(bands(&stored.result).0.bands, figure).1.map(kept_text)
+    kept(bands(&stored.result).0.bands).1.map(kept_text)
 }
 
 /// The visible bands and three widths around them, to the nearest 10 nm
@@ -594,7 +582,7 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure, keys: &Keys) -> Link {
             None,
         );
     }
-    if kept(bands(&stored.result).0.bands, figure).0 != figure.bands {
+    if kept(bands(&stored.result).0.bands).0 != figure.bands {
         return Link::Outdated("Outdated · the calculation changed", Some(update(stored)));
     }
     Link::Current(range_warning(figure))
@@ -787,7 +775,7 @@ impl App {
             return None;
         }
         let mut figure = chart.figure.clone();
-        let (bands, reaching) = kept(std::mem::take(&mut figure.bands), &figure);
+        let (bands, reaching) = kept(std::mem::take(&mut figure.bands));
         figure.bands = bands;
         figure.name = self.export_stem().unwrap_or_else(|| {
             let name = self.document_name();
@@ -1138,7 +1126,7 @@ impl App {
                 if figure.auto_range {
                     (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
                 }
-                figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
+                figure.bands = kept(std::mem::take(&mut figure.bands)).0;
                 from = Some(describe(&newer.result));
             }
         }
@@ -1242,7 +1230,7 @@ impl App {
             if figure.auto_range {
                 (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
             }
-            figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
+            figure.bands = kept(std::mem::take(&mut figure.bands)).0;
             self.rebuild_uv_figure_from(before, &members, &figure);
             if !self.error {
                 self.status = format!(
@@ -1286,7 +1274,7 @@ impl App {
         if figure.auto_range {
             (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
         }
-        figure.bands = kept(std::mem::take(&mut figure.bands), &figure).0;
+        figure.bands = kept(std::mem::take(&mut figure.bands)).0;
         self.rebuild_uv_figure_from(before, &members, &figure);
         if !self.error {
             self.status = format!(
