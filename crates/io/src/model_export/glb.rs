@@ -365,27 +365,37 @@ fn append(
     let Some(batch) = batches.last_mut() else {
         return Err("Could not prepare the GLB mesh.".into());
     };
-    let base = u16::try_from(batch.vertices.len())
-        .map_err(|_| "The GLB mesh has too many vertices.".to_string())?;
-    for vertex in &template.vertices {
-        let vertex = transform(vertex);
-        if !vertex
-            .position
-            .into_iter()
-            .chain(vertex.normal)
-            .all(f32::is_finite)
-        {
-            return Err("The 3D model contains invalid mesh coordinates.".into());
+    batch.append_vertices(template, transform)
+}
+
+impl Mesh {
+    fn append_vertices(
+        &mut self,
+        template: &Mesh,
+        transform: impl Fn(&Vertex) -> Vertex,
+    ) -> Result<(), String> {
+        let base = u16::try_from(self.vertices.len())
+            .map_err(|_| "The GLB mesh has too many vertices.".to_string())?;
+        for vertex in &template.vertices {
+            let vertex = transform(vertex);
+            if !vertex
+                .position
+                .into_iter()
+                .chain(vertex.normal)
+                .all(f32::is_finite)
+            {
+                return Err("The 3D model contains invalid mesh coordinates.".into());
+            }
+            self.vertices.push(vertex);
         }
-        batch.vertices.push(vertex);
+        for index in &template.indices {
+            self.indices.push(
+                base.checked_add(*index)
+                    .ok_or_else(|| "The GLB mesh has too many vertices.".to_string())?,
+            );
+        }
+        Ok(())
     }
-    for index in &template.indices {
-        batch.indices.push(
-            base.checked_add(*index)
-                .ok_or_else(|| "The GLB mesh has too many vertices.".to_string())?,
-        );
-    }
-    Ok(())
 }
 
 fn outline_offset(radius: f64) -> f64 {

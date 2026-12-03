@@ -196,7 +196,9 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
     };
     rows = rows.push(text(summary).size(12).style(muted_text));
     let note = match dialog.format {
-        Format::Glb => "3D molecule only. Animated GLB is not yet checked in PowerPoint.",
+        Format::Glb => {
+            "Molecule only. PowerPoint: Insert → 3D Models, then 3D Model → Scenes → Scene 1."
+        }
         #[cfg(any(target_os = "macos", windows))]
         Format::Mp4 => "H.264 video.",
         Format::Gif if o.background == Background::Transparent && o.orbital => {
@@ -411,31 +413,30 @@ fn save_glb(
     destination: &Path,
 ) -> Result<bool, String> {
     let mut movie = reshiki::model_export::AnimatedGlb::default();
-    let mut previous = None;
-    let mut key_count = 0;
+    let mut frame = 0;
     let mut poster = 0;
-    for (i, &index) in sequence.iter().enumerate() {
+    for run in sequence.chunk_by(|a, b| a == b) {
         if work.state.load(Relaxed) == CANCELED {
             return Ok(false);
         }
-        if previous != Some(index) {
-            let geometry = path.geometry(index)?;
-            movie.frame(
-                i as f32 / FPS as f32,
-                frame_solids(
-                    &geometry,
-                    doc,
-                    path.animation.style,
-                    path.animation.rotation,
-                )?,
-            )?;
-            if index == path.animation.ts {
-                poster = key_count;
-            }
-            key_count += 1;
-            previous = Some(index);
+        let &index = run.first().ok_or("Empty GLB frame group.")?;
+        let solids = frame_solids(
+            &path.geometry(index)?,
+            doc,
+            path.animation.style,
+            path.animation.rotation,
+        )?;
+        let next = frame + run.len();
+        let key = movie.frame(
+            frame as f32 / FPS as f32,
+            (next - 1) as f32 / FPS as f32,
+            solids,
+        )?;
+        if index == path.animation.ts {
+            poster = key;
         }
-        work.completed.store(i + 1, Relaxed);
+        frame = next;
+        work.completed.store(frame, Relaxed);
     }
     let Some(bytes) = movie.finish(sequence.len() as f32 / FPS as f32, spin, poster, || {
         work.state.load(Relaxed) == CANCELED

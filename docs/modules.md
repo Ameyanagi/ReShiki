@@ -784,7 +784,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/lib.rs`
 - `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
 - `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
-- `crates/io/src/model_export/glb/animation.rs`: Animated path geometry with instanced spheres and cylinders and core glTF keyframes.
+- `crates/io/src/model_export/glb/animation.rs`: Animated reaction paths with rigidly skinned atoms and bonds in core glTF.
+- `crates/io/src/model_export/glb/animation/skin.rs`: A single glTF skin with one rigid joint per atom sphere or bond half.
 - `crates/io/src/model_export/stl.rs`: A single union boundary for slicers, rather than intersecting primitive shells.
 - `crates/io/src/native_windows.rs`: Windows print geometry is passed to the isolated Rust platform crate.
 - `crates/io/src/nmr.rs`: Complete drawing graph adapter and separately licensed offline NMR index.

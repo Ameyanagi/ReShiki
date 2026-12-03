@@ -1,5 +1,6 @@
-//! Animated path geometry with instanced spheres and cylinders and core glTF keyframes.
-use super::{MAX_BINARY_BYTES, Material, Mesh, cylinder, material_value, package, sphere};
+//! Animated reaction paths with rigidly skinned atoms and bonds in core glTF.
+mod skin;
+use super::{MAX_BINARY_BYTES, Mesh, cylinder, package, sphere};
 use reshiki_model::models3d::export_geometry::Geometry;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -51,7 +52,7 @@ fn metres(p: [f32; 3]) -> [f32; 3] {
 }
 
 /// Frames arrive in presentation order. Geometry can change bond count or element
-/// colors between steps. Tracks sharing a primitive and color share one mesh.
+/// colors between steps. Atoms and bond halves each move with a single joint.
 #[derive(Default)]
 pub struct AnimatedGlb {
     times: Vec<f32>,
@@ -60,21 +61,30 @@ pub struct AnimatedGlb {
 }
 
 impl AnimatedGlb {
-    /// Add a changed geometry at its time in seconds (the first starts at zero).
-    pub fn frame(&mut self, time: f32, geometry: Geometry) -> Result<(), String> {
-        if !time.is_finite() || self.times.last().map_or(time != 0., |&t| time <= t) {
+    /// Add one run of identical display frames, including its last held sample.
+    /// Returns the first key index, which can be used as the poster.
+    pub fn frame(&mut self, time: f32, last: f32, geometry: Geometry) -> Result<usize, String> {
+        if !time.is_finite()
+            || !last.is_finite()
+            || last < time
+            || self.times.last().map_or(time != 0., |&t| time <= t)
+        {
             return Err("Invalid GLB animation time.".into());
         }
         let frame = self.times.len();
         self.times.push(time);
+        if last > time {
+            self.times.push(last);
+        }
         self.glossy = geometry.glossy;
         let mut counts = BTreeMap::new();
         let mut add = |shape, color, pose| {
             let ordinal = counts.entry((shape, color)).or_insert(0);
-            self.tracks
-                .entry((shape, color, *ordinal))
-                .or_default()
-                .push((frame, pose));
+            let track = self.tracks.entry((shape, color, *ordinal)).or_default();
+            track.push((frame, pose));
+            if last > time {
+                track.push((frame + 1, pose));
+            }
             *ordinal += 1;
         };
         for ball in geometry.balls {
@@ -107,7 +117,7 @@ impl AnimatedGlb {
         {
             return Err("The animation exceeds the GLB mesh limit.".into());
         }
-        Ok(())
+        Ok(frame)
     }
 
     /// Finish the timed clip, with optional rotation around screen Y. The scene's
@@ -131,38 +141,21 @@ impl AnimatedGlb {
         // A terminal key includes the final frame's full display interval.
         self.times.push(duration);
 
-        let mut meshes = BTreeMap::new();
-        let mut shapes = BTreeMap::new();
-        let mut colors = BTreeMap::new();
-        let mut materials = vec![];
-        let mut definitions = vec![];
+        let sphere = sphere();
+        let cylinder = cylinder();
+        let mut skin = skin::Skin::new();
+        let tracks_bytes = self
+            .tracks
+            .len()
+            .saturating_mul(self.times.len())
+            .saturating_mul(40);
         let mut nodes = vec![json!({})];
         let mut clip = Clip::default();
         for ((shape, color, _), keys) in self.tracks {
             if canceled() {
                 return Ok(None);
             }
-            let mesh = *meshes.entry((shape, color)).or_insert_with(|| {
-                let (position, normal, indices) = *shapes.entry(shape).or_insert_with(|| {
-                    let template = match shape {
-                        Shape::Ball => sphere(),
-                        Shape::Bond => cylinder(),
-                    };
-                    data.template(template)
-                });
-                let material = *colors.entry(color).or_insert_with(|| {
-                    materials.push(material_value(Material::Fill(color), !self.glossy));
-                    materials.len() - 1
-                });
-                definitions.push(json!({
-                    "primitives": [{
-                        "attributes": { "POSITION": position, "NORMAL": normal },
-                        "indices": indices,
-                        "material": material
-                    }]
-                }));
-                definitions.len() - 1
-            });
+            let first = keys.first().ok_or("Empty GLB joint track.")?.1;
             let mut poses = vec![Pose::HIDDEN; self.times.len()];
             for (frame, pose) in keys {
                 if let Some(slot) = poses.get_mut(frame) {
@@ -175,7 +168,21 @@ impl AnimatedGlb {
             }
             let static_pose = poses.get(poster).ok_or("Missing poster frame")?;
             let node = nodes.len();
-            nodes.push(json!({"mesh":mesh,"translation":static_pose.translation,"rotation":static_pose.rotation,"scale":static_pose.scale}));
+            let (kind, template) = match shape {
+                Shape::Ball => ("Atom", &sphere),
+                Shape::Bond => ("Bond", &cylinder),
+            };
+            // A bond absent from the poster still needs an invertible bind matrix.
+            let bind = if static_pose.scale == [0.; 3] {
+                first
+            } else {
+                *static_pose
+            };
+            skin.add(template, color, bind, tracks_bytes)?;
+            nodes.push(json!({
+                "name": format!("{kind} {node}"), "translation":static_pose.translation,
+                "rotation":static_pose.rotation, "scale":static_pose.scale
+            }));
             clip.changed(
                 &mut data,
                 &self.times,
@@ -213,17 +220,25 @@ impl AnimatedGlb {
                 let (s, c) = (0.5 * (t * degrees_per_second).to_radians()).sin_cos();
                 [0., s, 0., c]
             });
-            let output = data.floats(rotations);
-            clip.channel(input, output, 0, "rotation", "LINEAR");
+            let output = data.floats("VEC4", rotations);
+            clip.channel(input, output, 0, "rotation");
         }
         let children: Vec<_> = (1..nodes.len()).collect();
         if let Some(root) = nodes.first_mut() {
             *root = json!({"name":"Reaction path","children":children});
         }
+        let Some((mesh, materials, matrices)) = skin.write(&mut data, self.glossy, &canceled)
+        else {
+            return Ok(None);
+        };
+        let mesh_node = nodes.len();
+        let joints: Vec<_> = (0..mesh_node).collect();
+        nodes.push(json!({"name": "Molecule", "mesh": 0, "skin": 0}));
         let document = json!({
             "asset": { "version": "2.0", "generator": "ReShiki" },
-            "scene": 0, "scenes": [{ "nodes": [0] }],
-            "nodes": nodes, "meshes": definitions, "materials": materials,
+            "scene": 0, "scenes": [{ "nodes": [0, mesh_node] }],
+            "nodes": nodes, "meshes": [mesh], "materials": materials,
+            "skins": [{"skeleton": 0, "joints": joints, "inverseBindMatrices": matrices}],
             "animations": [{
                 "name": "Reaction path", "channels": clip.channels, "samplers": clip.samplers
             }],
@@ -244,18 +259,11 @@ struct Clip {
     geometry_time: Option<usize>,
 }
 impl Clip {
-    fn channel(
-        &mut self,
-        input: usize,
-        output: usize,
-        node: usize,
-        path: &str,
-        interpolation: &str,
-    ) {
+    fn channel(&mut self, input: usize, output: usize, node: usize, path: &str) {
         self.channels
             .push(json!({"sampler":self.samplers.len(),"target":{"node":node,"path":path}}));
         self.samplers
-            .push(json!({"input":input,"output":output,"interpolation":interpolation}));
+            .push(json!({"input":input,"output":output,"interpolation":"LINEAR"}));
     }
     fn changed<const N: usize>(
         &mut self,
@@ -268,7 +276,8 @@ impl Clip {
     ) {
         if values.clone().any(|v| v != poster) {
             let input = *self.geometry_time.get_or_insert_with(|| data.times(times));
-            self.channel(input, data.floats(values), node, path, "STEP");
+            let kind = if N == 4 { "VEC4" } else { "VEC3" };
+            self.channel(input, data.floats(kind, values), node, path);
         }
     }
 }
@@ -292,22 +301,21 @@ impl Buffers {
         }
         self.accessors.len() - 1
     }
-    fn floats<const N: usize>(&mut self, values: impl IntoIterator<Item = [f32; N]>) -> usize {
+    fn floats<const N: usize>(
+        &mut self,
+        kind: &str,
+        values: impl IntoIterator<Item = [f32; N]>,
+    ) -> usize {
         let start = self.binary.len();
         for row in values {
             for v in row {
                 self.binary.extend_from_slice(&v.to_le_bytes());
             }
         }
-        let kind = match N {
-            1 => "SCALAR",
-            3 => "VEC3",
-            _ => "VEC4",
-        };
         self.accessor(start, 5126, kind, (self.binary.len() - start) / (4 * N))
     }
     fn times(&mut self, times: &[f32]) -> usize {
-        let i = self.floats(times.iter().map(|&t| [t]));
+        let i = self.floats("SCALAR", times.iter().map(|&t| [t]));
         if let Some(a) = self.accessors.get_mut(i) {
             a["min"] = json!([times.first()]);
             a["max"] = json!([times.last()]);
@@ -315,7 +323,7 @@ impl Buffers {
         i
     }
     fn template(&mut self, mesh: Mesh) -> (usize, usize, usize) {
-        let position = self.floats(mesh.vertices.iter().map(|v| v.position));
+        let position = self.floats("VEC3", mesh.vertices.iter().map(|v| v.position));
         if let Some(a) = self.accessors.get_mut(position) {
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
@@ -329,7 +337,7 @@ impl Buffers {
         if let Some(v) = self.views.last_mut() {
             v["target"] = json!(34962);
         }
-        let normal = self.floats(mesh.vertices.iter().map(|v| v.normal));
+        let normal = self.floats("VEC3", mesh.vertices.iter().map(|v| v.normal));
         if let Some(v) = self.views.last_mut() {
             v["target"] = json!(34962);
         }
@@ -351,12 +359,13 @@ mod tests {
     use reshiki_model::models3d::export_geometry::{Ball, Stick};
 
     #[test]
-    fn shared_geometry_with_step_keyframes_hides_broken_bonds_and_stores_the_ts_poster() {
+    fn rigid_skin_animates_the_path_and_turn_and_keeps_the_ts_poster() {
         let mut movie = AnimatedGlb::default();
         for i in 0..3 {
             movie
                 .frame(
                     i as f32,
+                    i as f32 + 0.75,
                     Geometry {
                         balls: vec![
                             Ball {
@@ -384,14 +393,77 @@ mod tests {
                 )
                 .unwrap();
         }
-        let glb = movie.finish(3., 120., 1, || false).unwrap().unwrap();
+        let glb = movie.finish(3., 120., 2, || false).unwrap().unwrap();
         let (gltf, bin) = super::super::tests::unpack(&glb);
-        assert_eq!(gltf["meshes"].as_array().unwrap().len(), 2);
+        let skin = &gltf["skins"][0];
+        assert_eq!(skin["skeleton"], 0);
+        assert_eq!(gltf["meshes"].as_array().unwrap().len(), 1);
+        let joints = skin["joints"].as_array().unwrap();
+        assert_eq!(skin["joints"], json!([0, 1, 2, 3, 4]));
+        let bytes = |accessor: &Value| {
+            let a = &gltf["accessors"][accessor.as_u64().unwrap() as usize];
+            let view = &gltf["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+            let offset = view["byteOffset"].as_u64().unwrap() as usize;
+            &bin[offset..offset + view["byteLength"].as_u64().unwrap() as usize]
+        };
+        let matrices = bytes(&skin["inverseBindMatrices"]);
+        assert_eq!(matrices.len(), joints.len() * 64);
+        let primitives = gltf["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 1);
+        let attr = &primitives[0]["attributes"];
+        let mut ids = std::collections::BTreeSet::new();
+        let joint_data = bytes(&attr["JOINTS_0"]);
+        let weights = bytes(&attr["WEIGHTS_0"]);
+        assert_eq!(joint_data.len() * 2, weights.len());
+        for (joint, weight) in joint_data
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(weights.as_chunks::<16>().0)
+        {
+            ids.insert(u16::from_le_bytes(joint[..2].try_into().unwrap()));
+            assert_eq!(&joint[2..], &[0; 6]);
+            assert_eq!(f32::from_le_bytes(weight[..4].try_into().unwrap()), 1.);
+            assert_eq!(&weight[4..], &[0; 12]);
+        }
+        assert_eq!(ids.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(gltf["nodes"][5]["skin"], 0);
         assert_eq!(gltf["materials"].as_array().unwrap().len(), 1);
         assert_eq!(gltf["nodes"][1]["translation"], json!([0.01_f32, 0., 0.]));
         assert_eq!(gltf["nodes"][3]["scale"], json!([0., 0., 0.]));
         let animation = &gltf["animations"][0];
+        assert_eq!(animation["name"], "Reaction path");
+        for channel in animation["channels"].as_array().unwrap() {
+            assert!(joints.contains(&channel["target"]["node"]));
+        }
+        let translation = animation["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["target"]["node"] == 1 && c["target"]["path"] == "translation")
+            .unwrap();
+        let sampler = &animation["samplers"][translation["sampler"].as_u64().unwrap() as usize];
+        let read_floats = |a: &Value| {
+            bytes(a)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|n| f32::from_le_bytes(*n))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read_floats(&sampler["input"]),
+            [0., 0.75, 1., 1.75, 2., 2.75, 3.]
+        );
+        let x: Vec<_> = read_floats(&sampler["output"])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .collect();
+        assert_eq!(x, [0., 0., 0.01, 0.01, 0.02, 0.02, 0.02]);
         for sampler in animation["samplers"].as_array().unwrap() {
+            assert_eq!(sampler["interpolation"], "LINEAR");
             let t = &gltf["accessors"][sampler["input"].as_u64().unwrap() as usize];
             assert_eq!(t["max"], json!([3.0]));
             let view = &gltf["bufferViews"][t["bufferView"].as_u64().unwrap() as usize];
