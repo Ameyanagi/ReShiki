@@ -255,17 +255,30 @@ fn copy_edits<T: Clone + PartialEq>(
 
 /// Follow edits from a target to its dependents. The two ends of a drawn
 /// attachment can touch its ink and need their original paint order. Include
-/// those ends at the end of the walk, without following unrelated attachments
-/// of a stationary target. Extraction rejects a cut through a larger molecule.
+/// each target's whole molecule and any explicit reaction that spans the cut.
+/// Stationary targets do not seed another walk through their dependents.
 fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
+    // Extraction requires intact bonds, centroid links and explicit reaction
+    // records. A reaction includes its arrow, participants and annotations.
+    let mut connected = HashMap::<u64, Vec<u64>>::new();
+    let mut join = |a, b| {
+        connected.entry(a).or_default().push(b);
+        connected.entry(b).or_default().push(a);
+    };
+    for (a, b) in reshiki::attachments::edges(doc) {
+        join(a, b);
+    }
+    for reaction in &doc.reactions {
+        for member in reaction.ids() {
+            if member != reaction.arrow {
+                join(reaction.arrow, member);
+            }
+        }
+    }
     let mut dependents = HashMap::<u64, Vec<u64>>::new();
     let mut follows = |owner, dependent| {
         dependents.entry(owner).or_default().push(dependent);
     };
-    for (a, b) in reshiki::attachments::edges(doc) {
-        follows(a, b);
-        follows(b, a);
-    }
     for arrow in &doc.arrows {
         for anchor in arrow.start_anchor.iter().chain(&arrow.end_anchor) {
             for atom in anchor.target.atoms() {
@@ -312,7 +325,11 @@ fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
     let mut pending = vec![id];
     let mut ids = HashSet::from([id]);
     while let Some(current) = pending.pop() {
-        for &dependent in dependents.get(&current).into_iter().flatten() {
+        let next = connected
+            .get(&current)
+            .into_iter()
+            .chain(dependents.get(&current));
+        for &dependent in next.flatten() {
             if ids.insert(dependent) {
                 pending.push(dependent);
             }
@@ -334,6 +351,12 @@ fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
             ends.extend(target.ids());
         }
     }
-    ids.extend(ends);
+    while let Some(end) = ends.pop() {
+        if ids.insert(end)
+            && let Some(neighbors) = connected.get(&end)
+        {
+            ends.extend(neighbors);
+        }
+    }
     ids
 }

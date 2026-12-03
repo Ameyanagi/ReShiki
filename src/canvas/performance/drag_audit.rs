@@ -24,6 +24,10 @@ enum AuditKind {
     Arrow,
     Curly,
     PairArrow,
+    BondedLonePair,
+    BondedIntermolecular,
+    BondedLeader,
+    BondedReaction,
     Multi,
     Text,
     Shape,
@@ -60,6 +64,7 @@ enum Mode {
     ArrowControl,
     PathNode,
     AnchorAtom,
+    Caption,
     SourceAtom,
     Member,
     ModelView,
@@ -148,6 +153,72 @@ fn caption(doc: &mut Document, position: World, text: &str) -> u64 {
         angle: 0.,
         format: Default::default(),
     });
+    id
+}
+
+fn carbonyl(doc: &mut Document, at: World) -> [u64; 3] {
+    let c = doc.add_atom("C", at);
+    let o = doc.add_atom("O", at.offset(20., -52.));
+    let methyl = doc.add_atom("C", at.offset(46., 24.));
+    doc.add_bond(c, o, 2, "plain");
+    doc.add_bond(c, methyl, 1, "plain");
+    [c, o, methyl]
+}
+
+fn bonded_arrow(doc: &mut Document, at: World, same_molecule: bool) -> (u64, u64) {
+    use reshiki::arrow_anchors::{self, Pick};
+    use reshiki::scientific::{self, SymbolKind};
+    let donor = doc.add_atom("O", at);
+    let neighbor = doc.add_atom("C", at.offset(30., 54.));
+    doc.add_bond(donor, neighbor, 1, "plain");
+    let [c, o, _] = carbonyl(doc, at.offset(132., 20.));
+    if same_molecule {
+        doc.add_bond(neighbor, c, 1, "plain");
+    }
+    let atom = doc.atom_mut(donor).unwrap();
+    scientific::attach(atom, SymbolKind::LonePair, World::new(14., -17.)).unwrap();
+    let source = Pick::LonePair {
+        atom: donor,
+        mark: atom.marks.last().unwrap().clone(),
+    };
+    let target = Pick::Bond {
+        a: c,
+        b: o,
+        fraction: 0.5,
+    };
+    let arrow = arrow_anchors::create(
+        doc,
+        &source,
+        &target,
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    (arrow, donor)
+}
+
+fn listed_arrow(doc: &mut Document, at: World) -> u64 {
+    use reshiki::reactions::{Participant, Reaction};
+    let reactant = carbonyl(doc, at.offset(-130., 0.));
+    let product = carbonyl(doc, at.offset(265., 0.));
+    let conditions = caption(doc, at.offset(48., -54.), "heat");
+    let id = doc.next_id();
+    doc.arrows.push(DocumentArrow::new(
+        id,
+        at,
+        at.offset(170., 10.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+    let mut reaction = Reaction::new(id);
+    let participant = |atoms: [u64; 3]| Participant {
+        atoms: atoms.to_vec(),
+        coefficient: 1,
+    };
+    reaction.reactants.push(participant(reactant));
+    reaction.products.push(participant(product));
+    reaction.annotations.push(conditions);
+    doc.reactions.push(reaction);
     id
 }
 
@@ -339,8 +410,13 @@ fn setup(
             probe.free_atoms = matches!(kind, AtomByIr | AtomAgainstIr);
             probe
         }
-        Arrow | Curly | PairArrow => {
-            let (id, anchor) = if matches!(kind, PairArrow) {
+        Arrow | Curly | PairArrow | BondedLonePair | BondedIntermolecular | BondedReaction => {
+            let (id, anchor) = if matches!(kind, BondedLonePair | BondedIntermolecular) {
+                let (id, atom) = bonded_arrow(&mut doc, at, matches!(kind, BondedLonePair));
+                (id, Some(atom))
+            } else if matches!(kind, BondedReaction) {
+                (listed_arrow(&mut doc, at), None)
+            } else if matches!(kind, PairArrow) {
                 use reshiki::arrow_anchors::{self, Pick};
                 let source = doc.add_atom("O", at);
                 let a = doc.add_atom("N", at.offset(125., 10.));
@@ -479,15 +555,22 @@ fn setup(
             doc.graphics.push(g);
             Probe::new(vec![id], at.offset(54., 0.), mode)
         }
-        Leader => {
+        Leader | BondedLeader => {
             use reshiki::leaders::{self, Target};
-            let atom = doc.add_atom("O", at);
+            let atom = if matches!(kind, BondedLeader) {
+                carbonyl(&mut doc, at)[1]
+            } else {
+                doc.add_atom("O", at)
+            };
             let text = caption(&mut doc, at.offset(160., 65.), "Callout");
             leaders::attach(&mut doc, text, Target::Atom { atom }).unwrap();
             let g = doc.graphics.last().unwrap();
             let point = g.origin.offset(g.axis_x.x * 0.3, g.axis_x.y * 0.3);
-            if mode == Mode::AnchorAtom {
-                Probe::new(vec![atom], at, mode)
+            if mode == Mode::Caption {
+                let corners = doc.annotations.last().unwrap().corners();
+                Probe::new(vec![text], corners[0].lerp(corners[2], 0.4), mode)
+            } else if mode == Mode::AnchorAtom {
+                Probe::new(vec![atom], doc.atom(atom).unwrap().position, mode)
             } else {
                 Probe::new(vec![g.id], point, mode)
             }
@@ -871,6 +954,11 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
         (Correlation, Mode::Member, 1),
         (PairArrow, Mode::ArrowEnd, 5),
         (PairArrow, Mode::AnchorAtom, 5),
+        (BondedLonePair, Mode::ArrowEnd, 7),
+        (BondedLonePair, Mode::ArrowControl, 7),
+        (BondedIntermolecular, Mode::AnchorAtom, 10),
+        (BondedLeader, Mode::Caption, 7),
+        (BondedReaction, Mode::ArrowEnd, 10),
         (Large, Mode::Atom, 46),
     ] {
         let (doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, true, false);
@@ -931,13 +1019,14 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
 #[tokio::test]
 async fn dependent_edit_paint_matches_full_preview_and_release() {
     use AuditKind::*;
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
     let mut renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
         iced::Pixels(16.),
-        Some("tiny-skia"),
+        Some(backend.as_deref().unwrap_or("tiny-skia")),
     )
     .await
-    .expect("software renderer");
+    .expect("headless renderer");
     let fixture = placed_figures();
     let orbital = placed_orbital_diagram();
     let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
@@ -945,6 +1034,11 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         (Arrow, Mode::ArrowEnd),
         (Curly, Mode::ArrowControl),
         (PairArrow, Mode::AnchorAtom),
+        (BondedLonePair, Mode::ArrowEnd),
+        (BondedLonePair, Mode::ArrowControl),
+        (BondedIntermolecular, Mode::AnchorAtom),
+        (BondedLeader, Mode::Caption),
+        (BondedReaction, Mode::ArrowEnd),
         (Leader, Mode::AnchorAtom),
         (PenPath, Mode::PathNode),
         (Group, Mode::Member),
@@ -1002,7 +1096,7 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
             DRAG_ROUTES.set([0; 5]);
             let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
             let routes = DRAG_ROUTES.get();
-            if mode == Mode::ArrowEnd {
+            if matches!(kind, Arrow | BondedReaction) {
                 assert_eq!(
                     routes[if dx == 360. { 4 } else { 3 }],
                     1,
@@ -1048,7 +1142,7 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         }
         reshiki::arrow_anchors::reconcile(&mut committed);
         reshiki::arrow_labels::reconcile(&mut committed, &doc);
-        if matches!(kind, Leader) {
+        if matches!(kind, Leader | BondedLeader) {
             assert_ne!(
                 doc.graphics[0].line_ends(),
                 committed.graphics[0].line_ends()
@@ -1063,6 +1157,18 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         if matches!(kind, PairArrow) {
             assert_ne!(doc.arrows[0].end, committed.arrows[0].end);
             assert_ne!(doc.arrows[0].cubic, committed.arrows[0].cubic);
+        }
+        if matches!(kind, BondedIntermolecular) {
+            let (before, after) = (&doc.arrows[0], &committed.arrows[0]);
+            assert_ne!(before.start, after.start);
+            assert_eq!(
+                before.end_anchor.as_ref().unwrap().target,
+                after.end_anchor.as_ref().unwrap().target
+            );
+        }
+        if matches!(kind, BondedReaction) {
+            assert_ne!(doc.arrows[0].end, committed.arrows[0].end);
+            assert_eq!(doc.reactions, committed.reactions);
         }
         canvas.doc = &committed;
         let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
@@ -1382,6 +1488,10 @@ async fn manual_drag_audit() {
         (Arrow, &[Whole, ArrowEnd]),
         (Curly, &[Whole, ArrowEnd, ArrowControl]),
         (PairArrow, &[Whole, ArrowEnd, AnchorAtom]),
+        (BondedLonePair, &[ArrowEnd, ArrowControl]),
+        (BondedIntermolecular, &[AnchorAtom]),
+        (BondedLeader, &[Caption]),
+        (BondedReaction, &[ArrowEnd]),
         (Text, &[Whole]),
         (Multi, &[Whole]),
         (Shape, &[Whole]),

@@ -3,4 +3,4 @@ section: Fixes
 issues: []
 ---
 
-- Dragging an arrow handle, editing a path node or pulling artwork out of a group stays responsive in busy drawings by reusing the surrounding artwork.
+- Busy drawings reuse the surrounding artwork when you drag an arrow handle or a callout attached to a molecule, edit a path node, or pull artwork out of a group.
