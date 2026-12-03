@@ -2,9 +2,7 @@
 //! oscillator strength on the right, its controls and the chosen state's
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
-use super::{
-    Action, Chart, FigureEdit, Link, columns, pair_text, pairs, send, state_name, strength,
-};
+use super::{Action, Chart, FigureEdit, Link, send};
 use crate::app::workspace::{accessible_command, control, muted_text, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
@@ -19,6 +17,15 @@ const CHART_HEIGHT: f32 = 190.;
 const DOCK_CHART_HEIGHT: f32 = 140.;
 const CHART_WIDTH: f32 = 520.;
 const CONTROLS_WIDTH: f32 = 280.;
+/// From this window width the dock keeps the chart, the chosen state, the
+/// list and the controls in one row. Narrower, the chosen state stays beside
+/// the chart and the list and controls go below, so nothing is squeezed.
+const DOCK_ROW_MIN_WIDTH: f32 = 1400.;
+/// The dock's padding and scroll bar, left and right.
+const DOCK_MARGIN: f32 = 48.;
+const GAP: f32 = 18.;
+/// The inspector page's padding, left and right.
+const INSPECTOR_MARGIN: f32 = 24.;
 const FONT_SIZE: f32 = 10.;
 /// A stick within this many pixels of the pointer is hovered or picked.
 const PICK_PX: f32 = 8.;
@@ -41,21 +48,56 @@ impl App {
         })
         .width(Length::Fill);
         let controls = self.xtb_uv_controls(&chart);
-        let transitions = transitions(result, selected, self.xtb_uv_shape_hint(result));
+        let window = self.window_size.width;
+        let one_row = !inspector && window >= DOCK_ROW_MIN_WIDTH;
+        // The width the chosen state's panel gets, as the layout below gives it.
+        let panel = if inspector {
+            self.inspector_width() - INSPECTOR_MARGIN
+        } else if one_row {
+            let free = window - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
+            (free - (free * 5. / 11.).min(CHART_WIDTH)) / 2.
+        } else {
+            (window - DOCK_MARGIN - GAP) / 2.
+        };
+        let (chosen, list) = self.xtb_uv_panel(
+            result,
+            (&chart.rows, chart.widths),
+            selected,
+            self.xtb_uv_shape_hint(result),
+            panel,
+        );
         if inspector {
-            column![plot.height(CHART_HEIGHT), controls, transitions]
+            column![plot.height(CHART_HEIGHT), controls, chosen, list]
                 .spacing(8)
                 .into()
-        } else {
+        } else if one_row {
             row![
                 container(plot.height(DOCK_CHART_HEIGHT))
                     .width(Length::FillPortion(5))
                     .max_width(CHART_WIDTH),
-                container(transitions).width(Length::FillPortion(3)),
+                container(chosen).width(Length::FillPortion(3)),
+                container(list).width(Length::FillPortion(3)),
                 container(controls).width(CONTROLS_WIDTH),
             ]
-            .spacing(18)
+            .spacing(GAP)
             .align_y(Alignment::Start)
+            .into()
+        } else {
+            column![
+                row![
+                    container(plot.height(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
+                    container(chosen).width(Length::FillPortion(1)),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Start),
+                row![
+                    container(list).width(Length::Fill),
+                    container(controls).width(CONTROLS_WIDTH),
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Start),
+            ]
+            .spacing(8)
             .into()
         }
     }
@@ -328,72 +370,6 @@ impl App {
     }
 }
 
-/// The chosen state's orbital pairs, with Show buttons when the result has
-/// orbital shapes, and a hint naming the file that would add them.
-fn transitions(result: &CalcResult, selected: Option<usize>, hint: String) -> Element<'_, Message> {
-    let states = &result.excited_states;
-    let Some((index, state)) = selected.and_then(|i| Some((i, states.get(i)?))) else {
-        return line("Click a stick to see its orbital pairs.", Tone::Muted);
-    };
-    let columns = columns(result);
-    let mut body = Column::new().spacing(4);
-    let mut heading = format!(
-        "{} · {:.2} eV · {:.0} nm",
-        state_name(states, index),
-        state.energy_ev,
-        reshiki::qcdata::uv_vis::HC_EV_NM / state.energy_ev
-    );
-    if let Some(f) = state.oscillator_strength {
-        heading.push_str(&format!(" · f {}", strength(f)));
-    }
-    body = body.push(text(heading).size(12));
-    let shapes = result
-        .orbitals
-        .as_ref()
-        .is_some_and(|orbitals| orbitals.basis.is_some());
-    let pairs = pairs(state);
-    if pairs.is_empty() {
-        body = body.push(line(
-            "No orbital pairs printed for this state.",
-            Tone::Muted,
-        ));
-    }
-    for (config, weight) in pairs {
-        let mut pair = row![
-            text(pair_text(&columns, config, weight))
-                .size(12)
-                .width(Length::Fill)
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-        if shapes {
-            for (orbital, end) in [(config.from, "from"), (config.to, "to")] {
-                let name = super::orbital_name(&columns, orbital);
-                pair = pair.push(
-                    accessible_command(
-                        format!("xtb-uv-orbital-{end}-{}", orbital.row_index()),
-                        format!("Show {name}"),
-                        name,
-                    )
-                    .padding([2, 6])
-                    .on_press(send(Action::ShowOrbital(orbital))),
-                );
-            }
-        }
-        body = body.push(pair);
-    }
-    if state.has_nto {
-        body = body.push(line(
-            "NTOs: convert the state's .nto file to Molden and open it to see the hole and electron.",
-            Tone::Muted,
-        ));
-    }
-    if !hint.is_empty() {
-        body = body.push(line(hint, Tone::Muted));
-    }
-    body.into()
-}
-
 /// One line naming the file that adds orbital shapes for this program.
 pub(super) fn shape_hint(result: &CalcResult) -> &'static str {
     let program = result.provenance.program.to_ascii_lowercase();
@@ -511,7 +487,7 @@ impl canvas::Program<Message> for ChartView {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let state = self.clicked(band?)?;
-                Some(canvas::Action::publish(send(Action::Select(state))).and_capture())
+                Some(canvas::Action::publish(send(Action::Pick(state))).and_capture())
             }
             _ => None,
         }
@@ -678,7 +654,7 @@ impl canvas::Program<Message> for ChartView {
             frame.fill_text(canvas::Text {
                 max_width: (plot.width - 8.).max(1.),
                 ..small(
-                    summary.clone(),
+                    fit(summary, plot.width - 8.),
                     Point::new(plot.x + 4., plot.y + 8. + 12. * line as f32),
                     accent,
                     Align::Left,
@@ -687,6 +663,18 @@ impl canvas::Program<Message> for ChartView {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// `summary` on one line within `width`: its trailing " · " parts dropped
+/// until it fits, so it never wraps over the axis labels.
+pub(super) fn fit(summary: &str, width: f32) -> String {
+    let mut parts: Vec<&str> = summary.split(" · ").collect();
+    while parts.len() > 1
+        && crate::app::workspace::text_width(&parts.join(" · "), FONT_SIZE) > width
+    {
+        parts.pop();
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]

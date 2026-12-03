@@ -1,4 +1,6 @@
 //! Per-connection live tab grants and scratch document routing.
+pub mod ticket;
+
 use super::{
     apply,
     budget::Budgets,

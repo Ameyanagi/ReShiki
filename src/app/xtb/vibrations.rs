@@ -10,6 +10,7 @@ use super::results::View;
 use super::state::FailureDetails;
 use super::{Request, Start, is, state};
 use crate::app::figure_export::{Kind, Prepared};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use reshiki::document::{Document, Point};
@@ -1076,7 +1077,7 @@ impl App {
         if !self.error {
             self.xtb_set_palette_status(
                 StatusKind::Palette,
-                format!("Added {count} displacement arrows · ⌘Z undoes"),
+                format!("Added {count} displacement arrows · {} undoes", undo_key()),
                 false,
             );
             // The drawing has them now at equilibrium: stop there, so the
@@ -1203,7 +1204,7 @@ impl App {
             self.tool = crate::canvas::Tool::Select;
             self.xtb_set_palette_status(
                 StatusKind::Palette,
-                "Placed the IR spectrum · ⌘Z undoes",
+                format!("Placed the IR spectrum · {} undoes", undo_key()),
                 false,
             );
         }

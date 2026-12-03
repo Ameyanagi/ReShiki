@@ -154,7 +154,11 @@ impl<'a> CellClips<'a> {
                 .iter()
                 .chain(graphic.parts().iter())
                 .any(|part| {
-                    if graphic.kind == reshiki::graphics::GraphicKind::Picture {
+                    if matches!(
+                        graphic.kind,
+                        reshiki::graphics::GraphicKind::Picture
+                            | reshiki::graphics::GraphicKind::MoDiagram
+                    ) {
                         reshiki::graphics::table::clip::path_hit(
                             frame,
                             &part.commands,

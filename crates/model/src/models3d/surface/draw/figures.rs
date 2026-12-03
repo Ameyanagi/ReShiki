@@ -139,6 +139,52 @@ fn mo_surfaces(doc: &Document) -> usize {
         .count()
 }
 
+#[test]
+fn legacy_conversion_resigns_only_matching_orbital_views() {
+    let _guard = lock_registry();
+    let original = Document::from_json(include_bytes!(
+        "../../../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    assert!(original.models[0].generated.is_none());
+    assert_eq!(mo_surfaces(&original), 4);
+    for rotated in [false, true] {
+        let mut edited = original.clone();
+        edited.canvas_theme = CanvasTheme::Dark;
+        if rotated {
+            let model = &mut edited.models[0];
+            model.rotation = crate::models3d::turn(model.rotation, 50., 30., false);
+        }
+        let diagram = edited.graphics.iter().find(|g| g.mo.is_some()).unwrap().id;
+        edited.translate(&[diagram], 24., 8.);
+        let _ = crate::transaction::reconcile(&mut edited, original.clone()).unwrap();
+        assert!(edited.models[0].generated.is_some());
+        assert_eq!(mo_surfaces(&edited), if rotated { 0 } else { 4 });
+        for (before, after) in original.graphics.iter().zip(&edited.graphics) {
+            let Some(before) = before.mo.as_ref() else {
+                continue;
+            };
+            for (before, after) in before.pictures.iter().zip(after.mo_picture_models(&edited)) {
+                let saved = before.figure.snapshot.as_ref().unwrap();
+                let converted = after.surface.as_ref().unwrap().snapshot.as_ref().unwrap();
+                assert_eq!(converted.shapes, saved.shapes);
+                if rotated {
+                    assert_eq!(
+                        converted.view, saved.view,
+                        "stale snapshots keep their original key"
+                    );
+                } else {
+                    assert_ne!(converted.view, saved.view);
+                    assert_eq!(
+                        converted.view,
+                        view_signature_on(&edited, &after, CanvasTheme::Light)
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn register_mo_picture(doc: &Document, index: usize) {
     let small = doc.graphics[0].mo_picture_models(doc).nth(index).unwrap();
     register(key(doc, &small).unwrap(), two_lobes());
@@ -663,6 +709,9 @@ fn placed_orbital_uses_live_meshes_or_a_matching_current_snapshot() {
     assert_eq!(snapshot.view, view_signature(&doc, &doc.models[0]));
     assert!(doc.models[0].surface.as_ref().unwrap().snapshot.is_none());
     let bytes = doc.file_json().unwrap();
+    let mut dark_doc = doc.clone();
+    dark_doc.canvas_theme = CanvasTheme::Dark;
+    let mut dark_saved = dark_doc.current();
 
     let mut stale = saved.clone();
     stale.atom_mut(atom).unwrap().isotope = 13;
@@ -719,8 +768,12 @@ fn placed_orbital_uses_live_meshes_or_a_matching_current_snapshot() {
     let after = anchor(&groups(&reopened).unwrap());
     assert!(after.distance(before.offset(12., -8.)) < 0.001);
     reopened.canvas_theme = CanvasTheme::Dark;
-    assert!(groups(&reopened).is_none());
-    reopened.canvas_theme = CanvasTheme::Light;
+    let dark = groups(&reopened).unwrap();
+    assert_eq!(anchor(&dark), after);
+    assert_ne!(dark[0].fills[0].color, fallback[0].fills[0].color);
+    let dark_color = groups(&dark_saved).unwrap()[0].fills[0].color;
+    dark_saved.canvas_theme = CanvasTheme::Light;
+    assert_ne!(groups(&dark_saved).unwrap()[0].fills[0].color, dark_color);
     let half_turn = std::f32::consts::FRAC_1_SQRT_2;
     reopened.models[0].rotation = [half_turn, half_turn, 0., 0.];
     assert!(groups(&reopened).is_none());

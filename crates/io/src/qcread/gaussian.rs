@@ -816,6 +816,7 @@ fn td_state(text: &str) -> Option<ExcitedState> {
         rotatory_strength_velocity_1e40_cgs: None,
         configurations: Vec::new(),
         has_nto: false,
+        ntos: Vec::new(),
     })
 }
 

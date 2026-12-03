@@ -83,6 +83,8 @@ struct SelectionPreview<'a> {
     ids: &'a [u64],
     translation: Option<World>,
     figure_camera: Option<Camera>,
+    artwork_offset: Option<World>,
+    memo: Option<&'a PreviewMemo>,
     ink: &'a [(World, World)],
 }
 
@@ -515,6 +517,25 @@ impl MoleculeCanvas<'_> {
                 translation: cached_camera.map(|_| translation.unwrap_or_default()),
                 figure_camera: shifted_camera
                     .filter(|_| fragment.is_some_and(|f| f.figure.is_some())),
+                artwork_offset: cached_camera
+                    .map(|_| translation.unwrap_or_default())
+                    .or_else(|| {
+                        let delta = (*move_delta)?;
+                        let retained_figure = fragment.is_some_and(|f| f.figure.is_some());
+                        let rigid_artwork = seat_hint.is_none()
+                            && cycle_drop.is_none()
+                            && self.doc.graphics.iter().all(|g| {
+                                (g.piece.is_none() && g.cycle.is_none() && g.leader.is_none())
+                                    || !selected.contains(&g.id)
+                            })
+                            && self
+                                .doc
+                                .arrows
+                                .iter()
+                                .all(|a| !a.is_attached() || !selected.contains(&a.id));
+                        (retained_figure || rigid_artwork).then_some(delta)
+                    }),
+                memo: memo.as_deref(),
                 ink: &rotation_ink,
             },
         );

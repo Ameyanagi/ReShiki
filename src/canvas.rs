@@ -66,7 +66,9 @@ pub(crate) mod label_click_tests;
 #[cfg(test)]
 mod performance;
 #[cfg(test)]
-pub(crate) use performance::{placed_figure_releases, placed_figures};
+pub(crate) use performance::{
+    linked_mo_release, mo_thumbnail_pixels, placed_figure_releases, placed_figures,
+};
 #[cfg(test)]
 mod render_parity_tests;
 #[cfg(test)]
@@ -450,6 +452,7 @@ impl Camera {
 pub struct State {
     scene: std::cell::RefCell<cache::SceneCache>,
     geometry: std::cell::RefCell<paper::SceneGeometryCache>,
+    object_outlines: std::cell::RefCell<paper::SceneGeometryCache>,
     /// What a preview keeps of the drawing, retained apart from `geometry`.
     fragment: std::cell::RefCell<paper::SceneGeometryCache>,
     /// The last frame's panned layers, for [`layered::LayeredCanvas::shifted`].
@@ -984,6 +987,7 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
         if state.fonts.replace(fonts) != fonts {
             state.scene.take();
             state.geometry.take();
+            state.object_outlines.take();
             state.fragment.take();
             state.text.take();
         }

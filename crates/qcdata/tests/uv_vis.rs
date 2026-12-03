@@ -18,6 +18,7 @@ fn state(energy_ev: f64, oscillator_strength: Option<f64>) -> ExcitedState {
         rotatory_strength_velocity_1e40_cgs: None,
         configurations: vec![],
         has_nto: false,
+        ntos: Vec::new(),
     }
 }
 

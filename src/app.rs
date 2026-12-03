@@ -151,6 +151,7 @@ mod xtb;
 pub(crate) use files::Picked;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
+pub(crate) use shortcuts::keys as shortcut_keys;
 pub(crate) use workspace::text_width;
 #[cfg(test)]
 pub(crate) use xtb::uv_vis::figure::spectrum as uv_vis_figure;
@@ -1349,6 +1350,7 @@ impl App {
             self.render_png_preview(),
             self.xtb_orbitals_sync(),
             self.xtb_path_orbitals_sync(),
+            self.xtb_uv_sync(),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background

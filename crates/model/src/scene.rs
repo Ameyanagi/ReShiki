@@ -1581,15 +1581,24 @@ pub fn drawing_selection_bounds(
     ids: &[u64],
     axes: Option<(Point, f32)>,
 ) -> Option<(Point, Point)> {
+    drawing_selections_bounds(doc, &[ids.to_vec()], axes)
+        .pop()
+        .flatten()
+}
+
+/// Measure several disjoint drawing selections in a single pass.
+pub fn drawing_selections_bounds(
+    doc: &Document,
+    selections: &[Vec<u64>],
+    axes: Option<(Point, f32)>,
+) -> Vec<Option<(Point, Point)>> {
     selections_bounds_with_indicators(
         doc,
-        &[ids.to_vec()],
+        selections,
         axes,
         true,
         &[crate::models3d::Display::ThreeD],
     )
-    .pop()
-    .flatten()
 }
 
 pub(crate) fn selections_bounds_in_axes(

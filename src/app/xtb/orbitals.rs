@@ -10,6 +10,7 @@
 // level indices from a choice made for the same result's columns.
 #![allow(clippy::indexing_slicing)]
 use super::results::View;
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use levels::Column;
@@ -28,7 +29,7 @@ pub(crate) use diagram::DiagramEdit;
 use diagram::PendingPicture;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::app::xtb) mod tests;
 
 /// The isovalue a new preview starts at, and the slider's range (a.u.).
 pub(crate) const ISO: f32 = 0.05;
@@ -300,7 +301,7 @@ impl Drop for Computing {
 }
 
 /// What the tab shows for the palette's result.
-struct Target {
+pub(in crate::app::xtb) struct Target {
     pub key: String,
     pub columns: Vec<Column>,
     /// The result's current 3D model, by index, when it shows the
@@ -318,9 +319,14 @@ impl App {
     /// The Orbitals tab is on screen: the palette shows it docked at the
     /// bottom and expanded, or in the inspector's xTB page.
     fn xtb_orbitals_visible(&self) -> bool {
+        self.xtb_view_visible(View::Orbitals)
+    }
+
+    /// The palette's `view` tab is on screen.
+    pub(in crate::app::xtb) fn xtb_view_visible(&self, view: View) -> bool {
         self.xtb_palette_visible()
             && self.xtb_failed().is_none()
-            && self.tab.xtb.palette.view == View::Orbitals
+            && self.tab.xtb.palette.view == view
             && if self.xtb.dock.inspector {
                 self.inspector_open
                     && self.inspector_tab == crate::app::InspectorTab::Predict
@@ -331,7 +337,7 @@ impl App {
     }
 
     /// The tab's result, its levels and where its surface would go.
-    fn xtb_orbital_target(&self) -> Option<Target> {
+    pub(in crate::app::xtb) fn xtb_orbital_target(&self) -> Option<Target> {
         let shown = self.xtb_shown()?;
         let result = &shown.stored.result;
         let orbitals = result.orbitals.as_ref()?;
@@ -930,7 +936,10 @@ impl App {
                 doc.models[model].panels.clear();
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the HOMO and LUMO figure · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the HOMO and LUMO figure · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
             Action::Appearance(open) => self.tab.xtb.orbitals.appearance = open,
@@ -945,7 +954,10 @@ impl App {
                 doc.models[model].surface = None;
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the orbital from the canvas · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the orbital from the canvas · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
         }
@@ -1109,7 +1121,7 @@ impl App {
         if self.xtb_orbital_pin(&target, figure.orbital.spin, choice.index, |placed| {
             *placed = figure;
         }) {
-            self.status = format!("Placed {name} on the canvas · ⌘Z removes it");
+            self.status = format!("Placed {name} on the canvas · {} removes it", undo_key());
             self.error = false;
         }
     }
@@ -1229,7 +1241,10 @@ impl App {
         self.xtb_follow_results(&doc);
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
-        self.status = "Placed HOMO and LUMO under the molecule · ⌘Z removes them".into();
+        self.status = format!(
+            "Placed HOMO and LUMO under the molecule · {} removes them",
+            undo_key()
+        );
         self.error = false;
     }
 

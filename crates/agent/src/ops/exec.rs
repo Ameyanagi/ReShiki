@@ -72,7 +72,7 @@ struct TokenState {
 }
 
 impl CancelToken {
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
         self.0.notify.notify_waiters();
     }
