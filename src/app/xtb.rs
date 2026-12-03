@@ -8,6 +8,7 @@
 // The browser editor shows only a note: runs, previews and results are desktop-only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
 use super::{App, Message};
+use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
 use reshiki::document::Document;
@@ -1548,7 +1549,7 @@ impl App {
         if applied {
             let energy = pending.line.split(" · ").next().unwrap_or_default();
             self.xtb_set_molecule_status(
-                format!("Applied xTB geometry · {energy} · ⌘Z undoes"),
+                format!("Applied xTB geometry · {energy} · {} undoes", undo_key()),
                 &pending.launch.atoms,
             );
         } else if let Some(arrow) = reaction_arrow {

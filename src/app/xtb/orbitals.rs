@@ -10,6 +10,7 @@
 // level indices from a choice made for the same result's columns.
 #![allow(clippy::indexing_slicing)]
 use super::results::View;
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use levels::Column;
@@ -930,7 +931,10 @@ impl App {
                 doc.models[model].panels.clear();
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the HOMO and LUMO figure · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the HOMO and LUMO figure · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
             Action::Appearance(open) => self.tab.xtb.orbitals.appearance = open,
@@ -945,7 +949,10 @@ impl App {
                 doc.models[model].surface = None;
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the orbital from the canvas · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the orbital from the canvas · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
         }
@@ -1109,7 +1116,7 @@ impl App {
         if self.xtb_orbital_pin(&target, figure.orbital.spin, choice.index, |placed| {
             *placed = figure;
         }) {
-            self.status = format!("Placed {name} on the canvas · ⌘Z removes it");
+            self.status = format!("Placed {name} on the canvas · {} removes it", undo_key());
             self.error = false;
         }
     }
@@ -1229,7 +1236,10 @@ impl App {
         self.xtb_follow_results(&doc);
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
-        self.status = "Placed HOMO and LUMO under the molecule · ⌘Z removes them".into();
+        self.status = format!(
+            "Placed HOMO and LUMO under the molecule · {} removes them",
+            undo_key()
+        );
         self.error = false;
     }
 

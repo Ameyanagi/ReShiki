@@ -303,7 +303,10 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let mut app = opened();
     let before = app.tab.doc.clone();
     let (id, figure) = placed(&mut app);
-    assert_eq!(app.status, "Placed the UV-Vis spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the UV-Vis spectrum · {} undoes", undo_key())
+    );
     assert_eq!(figure.method, "CAM-B3LYP");
     assert_eq!(figure.name, "water");
     let texts: Vec<_> = app
@@ -1773,7 +1776,10 @@ fn every_transition_is_plotted_copied_and_placed() {
     assert_eq!(table(&chart, &result.excited_states).lines().count(), 1201);
     let (_, figure) = placed(&mut app);
     assert_eq!(figure.bands, chart.figure.bands);
-    assert_eq!(app.status, "Placed the UV-Vis spectrum · ⌘Z undoes");
+    assert_eq!(
+        app.status,
+        format!("Placed the UV-Vis spectrum · {} undoes", undo_key())
+    );
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
         Link::Current(None)

@@ -3,10 +3,12 @@
 //! follow orbital character where it differs.
 use super::{Action as TsAction, irc};
 use crate::app::energy_plot::profile::{LEFT, RIGHT};
+use crate::app::shortcuts::{keys, spans, undo_key};
 use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
+use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
-use iced::widget::{column, row, text};
+use iced::widget::{column, rich_text, row, text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use reshiki::qcdata::walsh::{
     CharacterTrack, CrossingKind, OrbitalKind, OrbitalLabel, WalshDiagram,
@@ -1314,14 +1316,13 @@ impl App {
             }
         }
         if hint {
+            let zoom = keys(Modifiers::COMMAND, "");
+            let hint =
+                format!("Click a line to see its orbital. Drag to pan, {zoom}-scroll to zoom.");
             section = section.push(
-                text(if cfg!(target_os = "macos") {
-                    "Click a line to see its orbital. Drag to pan, ⌘-scroll to zoom."
-                } else {
-                    "Click a line to see its orbital. Drag to pan, Ctrl-scroll to zoom."
-                })
-                .size(11)
-                .style(crate::app::workspace::muted_text),
+                rich_text(spans(&hint))
+                    .size(11)
+                    .style(crate::app::workspace::muted_text),
             );
         }
         Some(section.into())
@@ -1368,7 +1369,7 @@ impl App {
         self.tool = crate::canvas::Tool::Select;
         self.xtb_set_palette_status(
             crate::app::xtb::palette::StatusKind::Palette,
-            "Placed the orbital diagram · ⌘Z undoes",
+            format!("Placed the orbital diagram · {} undoes", undo_key()),
             false,
         );
     }

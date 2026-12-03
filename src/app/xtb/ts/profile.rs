@@ -1,6 +1,7 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
 use super::scheme::PathSource;
 use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::{
     Element, Length,
@@ -572,7 +573,7 @@ impl App {
     pub(in crate::app::xtb) fn xtb_finish_energy_profile_placement(&mut self, id: u64) {
         self.xtb_end_preview();
         self.select_placed_figure(vec![id]);
-        self.status = "Placed the energy profile · ⌘Z removes it".into();
+        self.status = format!("Placed the energy profile · {} removes it", undo_key());
     }
 
     pub(in crate::app::xtb) fn select_energy_profile(&mut self, id: u64) {

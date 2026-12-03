@@ -1,6 +1,7 @@
 //! Detached, editable copies of the minima and confirmed connections in a search.
 use super::PathSource;
 use super::run::{DiscoveredPath, Report};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Request, frames_import};
 use reshiki::{
     arrow_labels::{ArrowLabel, Side},
@@ -443,7 +444,10 @@ impl App {
             {
                 self.pan_to_show(lo, hi);
             }
-            self.status = "Placed editable scheme · Inferred bonds · ⌘Z to undo".into();
+            self.status = format!(
+                "Placed editable scheme · Inferred bonds · {} to undo",
+                undo_key()
+            );
             if !placed.warnings.is_empty() {
                 self.status
                     .push_str(&format!(" · {}", placed.warnings.join(" · ")));
