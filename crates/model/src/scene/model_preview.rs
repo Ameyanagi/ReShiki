@@ -46,14 +46,46 @@ impl FigureTarget<'_> {
                 }
             }
         };
-        let flat = crate::models3d::drawn(raw);
-        let paint = crate::rear_opacity::Paint::new(&flat);
-        let mut rest =
-            primitives_with_tables(raw, raw, &flat, &paint, options, Resolve::Scene, false);
+        let mut rest = drag_primitives(raw, raw, options);
         let (start, end) = range.get();
         let mut moving = moving.into_inner();
         moving.extend(rest.drain(start..end));
         (!moving.is_empty()).then_some((rest, moving))
+    }
+}
+
+/// Paint a complete selected component with its original plot sources and the
+/// drawing-wide shading budget. The canvas checks independence and clearance.
+pub fn drag_component(source: &Document, part: &Document) -> Option<Vec<Primitive>> {
+    // Cells have their own shading budgets, independent of the outer scene.
+    let cells = crate::graphics::table::Membership::new(source).ok()?;
+    let shaded = super::shading_count(
+        source
+            .graphics
+            .iter()
+            .filter(|g| cells.cell_of(g.id).is_none()),
+    );
+    Some(drag_primitives(
+        source,
+        part,
+        SceneGraphics {
+            shaded: Some(shaded),
+            ..Default::default()
+        },
+    ))
+}
+
+fn drag_primitives(
+    source: &Document,
+    raw: &Document,
+    options: SceneGraphics<'_>,
+) -> Vec<Primitive> {
+    if raw.graphics.iter().any(|g| g.table.is_some()) {
+        super::table::primitives_with_options(source, raw, false, options)
+    } else {
+        let flat = crate::models3d::drawn(raw);
+        let paint = crate::rear_opacity::Paint::new(&flat);
+        primitives_with_tables(source, raw, &flat, &paint, options, Resolve::Scene, false)
     }
 }
 

@@ -17,7 +17,7 @@ pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::{FigureTarget, ModelScene};
+pub use model_preview::{FigureTarget, ModelScene, drag_component};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;
@@ -2531,7 +2531,15 @@ fn primitives_with_profile_view(
     hidden_picture: Option<(u64, usize)>,
 ) -> Vec<Primitive> {
     if raw.graphics.iter().any(|g| g.table.is_some()) {
-        return table::primitives_with_profile_view(raw, false, hidden_picture);
+        return table::primitives_with_options(
+            raw,
+            raw,
+            false,
+            SceneGraphics {
+                hidden_picture,
+                ..Default::default()
+            },
+        );
     }
     primitives_with_tables(
         raw,
@@ -2575,6 +2583,7 @@ struct SceneGraphics<'a> {
     tables: Option<&'a std::collections::HashMap<u64, Vec<Primitive>>>,
     hidden_picture: Option<(u64, usize)>,
     figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
+    shaded: Option<usize>,
     model_range: Option<&'a std::cell::Cell<(usize, usize)>>,
 }
 
@@ -2587,6 +2596,19 @@ impl SceneGraphics<'_> {
             draw(out);
         }
     }
+}
+
+fn shading_count<'a>(graphics: impl Iterator<Item = &'a crate::graphics::Graphic>) -> usize {
+    graphics
+        .map(|g| match g.kind {
+            crate::graphics::GraphicKind::Orbital(_) => g
+                .parts()
+                .iter()
+                .filter(|part| part.style.effects.shaded)
+                .count(),
+            _ => usize::from(g.style.effects.shaded),
+        })
+        .sum()
 }
 
 fn primitives_with_tables(
@@ -2608,17 +2630,9 @@ fn primitives_with_tables(
     let mut graphics: Vec<_> = doc.graphics.iter().collect();
     graphics.sort_by_key(|g| g.layer);
     // All shadings of the drawing share one band budget.
-    let shaded = graphics
-        .iter()
-        .map(|g| match g.kind {
-            crate::graphics::GraphicKind::Orbital(_) => g
-                .parts()
-                .iter()
-                .filter(|part| part.style.effects.shaded)
-                .count(),
-            _ => usize::from(g.style.effects.shaded),
-        })
-        .sum();
+    let shaded = options
+        .shaded
+        .unwrap_or_else(|| shading_count(graphics.iter().copied()));
     let mut halos = orbital_halos(doc, &graphics, &inputs.labels().runs, opacity);
     let cells = crate::models3d::flat_cells(&raw.models, doc);
     for id in cells.haloed {
@@ -2686,7 +2700,9 @@ fn primitives_with_tables(
             ));
         });
         if let Some(text) = graphic.text.and_then(|t| held.get(&t)) {
-            push_annotation(&mut out, text, cell_text);
+            options.paint(text.id, &mut out, |out| {
+                push_annotation(out, text, cell_text)
+            });
         }
         if halos.front.contains(&graphic.id) {
             push_label_halo(&mut out, doc, runs, opacity, &halos.above(Some(graphic.id)));
@@ -3522,20 +3538,22 @@ fn push_arrows_and_annotations(
         }
     }
     for a in &doc.arrows {
-        for mut p in a.paths() {
-            // A gradient body fills exactly as a gradient shape does.
-            if let Some(gradient) = &mut p.style.effects.gradient {
-                gradient.from = drawn_paper(doc, a.id);
-                let shape = crate::arrows::shape(a.id, p.commands, &p.style, p.filled);
-                out.extend(graphic_primitive(&&shape, doc, doc, 1, None));
-            } else {
-                out.push(Primitive::Path {
-                    commands: p.commands,
-                    style: p.style,
-                    filled: p.filled,
-                });
+        options.paint(a.id, out, |out| {
+            for mut p in a.paths() {
+                // A gradient body fills exactly as a gradient shape does.
+                if let Some(gradient) = &mut p.style.effects.gradient {
+                    gradient.from = drawn_paper(doc, a.id);
+                    let shape = crate::arrows::shape(a.id, p.commands, &p.style, p.filled);
+                    out.extend(graphic_primitive(&&shape, doc, doc, 1, None));
+                } else {
+                    out.push(Primitive::Path {
+                        commands: p.commands,
+                        style: p.style,
+                        filled: p.filled,
+                    });
+                }
             }
-        }
+        });
     }
     // Text in a shape in front of the drawing is drawn right after its shape.
     let front: std::collections::HashSet<_> = doc

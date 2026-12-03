@@ -41,6 +41,10 @@ impl CaptionOutline {
 }
 
 impl Markers {
+    pub fn has_atom_markers(&self) -> bool {
+        !self.atoms.is_empty()
+    }
+
     /// In a multi-selection, outline each selected group and standalone arrow or graphic.
     /// The extents stay in drawing coordinates so the layer can pan or drag as a unit.
     pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {

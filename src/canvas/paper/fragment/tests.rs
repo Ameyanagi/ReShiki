@@ -165,7 +165,8 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     preview.translate(&ids, delta.x, delta.y);
     assert!(plan.at(&target, &doc, &preview, camera, delta).is_some());
     preview.annotations[0].position.x += 1.;
-    assert!(plan.at(&target, &doc, &preview, camera, delta).is_none());
+    let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    assert!(fresh.at(&target, &doc, &preview, camera, delta).is_none());
     let mut overlapping = doc.clone();
     let delta = World::new(-740., 100.);
     overlapping.translate(&ids, delta.x, delta.y);
@@ -175,8 +176,8 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     );
 
     let members = &doc.groups[0].members;
-    assert!(free_artwork(&doc, members));
-    assert!(!free_artwork(&doc, &members[..members.len() - 1]));
+    assert!(independent_artwork(&doc, members).is_some());
+    assert!(independent_artwork(&doc, &members[..members.len() - 1]).is_none());
     doc.page_layout = Some(Default::default());
     assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
 }
@@ -217,8 +218,9 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
         moved.translate(&selection, delta.x, delta.y);
         assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
         moved.translate(&[source], delta.x, delta.y);
-        assert!(plan.at(&target, &doc, &moved, camera, delta).is_none());
-        assert!(!free_artwork(&doc, &[id, source]));
+        let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        assert!(fresh.at(&target, &doc, &moved, camera, delta).is_none());
+        assert!(independent_artwork(&doc, &[id, source]).is_none());
         let mut connected = doc.clone();
         let anchor = doc
             .atom(source)
@@ -381,4 +383,44 @@ fn molecule_beside_a_model_keeps_its_frame_unless_the_links_or_ink_cross() {
         fragment(&doc).is_none(),
         "a stationary model reaches into the edited component"
     );
+}
+
+#[test]
+fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
+    use reshiki::{
+        arrows::Preset,
+        document::{Annotation, Arrow},
+    };
+    let mut doc = Document::default();
+    let caption = doc.next_id();
+    doc.annotations.push(Annotation {
+        id: caption,
+        position: World::new(40., -240.),
+        text: "reagent".into(),
+        angle: 0.,
+        format: Default::default(),
+    });
+    doc.arrows.push(Arrow::new(
+        doc.next_id(),
+        World::default(),
+        World::new(120., 0.),
+        Preset::Forward,
+        Default::default(),
+    ));
+    let ids = [caption];
+    let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(iced::Size::new(720., 400.));
+    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    for (dy, attaches) in [(20., false), (208., true), (40., false)] {
+        let delta = World::new(0., dy);
+        let mut preview = doc.clone();
+        preview.translate(&ids, delta.x, delta.y);
+        super::super::reconcile_preview(&mut preview, &doc);
+        assert_eq!(!preview.arrow_labels.is_empty(), attaches);
+        assert_eq!(
+            plan.at(&target, &doc, &preview, camera, delta).is_none(),
+            attaches
+        );
+    }
 }

@@ -608,7 +608,6 @@ impl MoleculeCanvas<'_> {
                 *ring_selection = Some(snapped);
             } else {
                 preview.to_mut().translate(ids, delta.x, delta.y);
-                *move_delta = Some(delta);
                 *ring_selection = Some(ids.clone());
                 let reach = self.camera.world_len(reshiki::equipment::solve::REACH_PX);
                 // The snapped pose shows what releasing makes; guides would mislead.
@@ -618,6 +617,8 @@ impl MoleculeCanvas<'_> {
                         *smart = guides;
                         if preview.seats.len() < self.doc.seats.len() {
                             *chain_badge = Some((p, "Release to take it off".into(), true));
+                        } else {
+                            *move_delta = Some(delta);
                         }
                     }
                 }
@@ -625,11 +626,13 @@ impl MoleculeCanvas<'_> {
                 // The drawing shows what releasing here takes the piece out of.
                 let left = preview.to_mut().take_out(ids, delta);
                 if let Some(names) = reshiki::grouping::Container::names(&left) {
+                    *move_delta = None;
                     *chain_badge = Some((p, format!("Release to take it out of {names}"), true));
                 }
                 // Show the complete candidate, including its refitted cycle.
                 if let Some(proposal) = reshiki::cycles::propose_drop_from(self.doc, preview, ids) {
                     *preview = Cow::Owned(proposal.doc);
+                    *move_delta = None;
                     *chain_badge = Some((p, proposal.target.tag.clone(), true));
                     *cycle_drop = Some(proposal.target);
                 }

@@ -166,6 +166,23 @@ fn selection_part(doc: &Document, ids: &[u64]) -> Document {
 /// the caller has already charged the work and validated `doc`. Canvas
 /// previews use it to redraw only the components they change.
 pub fn preserved_expansion_selection(doc: &Document, selected: &[u64]) -> Result<Document, String> {
+    expansion_selection(doc, selected, false)
+}
+
+/// A retained paint band still resolves thumbnails and linked plots against
+/// the source drawing. Keep their references even if they cross the split.
+pub fn drag_selection(doc: &Document, selected: &[u64]) -> Option<Document> {
+    let part = expansion_selection(doc, selected, true).ok()?;
+    let ids: HashSet<_> = selected.iter().copied().collect();
+    (part.object_ids().count() == ids.len() && part.object_ids().all(|id| ids.contains(&id)))
+        .then_some(part)
+}
+
+fn expansion_selection(
+    doc: &Document,
+    selected: &[u64],
+    keep_plot_sources: bool,
+) -> Result<Document, String> {
     let chosen = crate::generic::selection(doc, selected);
     let chosen = crate::attachments::selection(doc, &chosen);
     let mut ids: HashSet<_> = doc
@@ -324,19 +341,21 @@ pub fn preserved_expansion_selection(doc: &Document, selected: &[u64]) -> Result
         seats: doc.seats.clone(),
         science: doc.science.clone(),
     };
-    for mo in part.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
-        if mo.molecule.is_some_and(|id| !ids.contains(&id)) {
-            mo.molecule = None;
-            mo.linked = false;
+    if !keep_plot_sources {
+        for mo in part.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
+            if mo.molecule.is_some_and(|id| !ids.contains(&id)) {
+                mo.molecule = None;
+                mo.linked = false;
+            }
         }
-    }
-    for profile in part
-        .graphics
-        .iter_mut()
-        .filter_map(|g| g.energy_profile.as_deref_mut())
-    {
-        if profile.source_ids().any(|id| !ids.contains(&id)) {
-            profile.unlink();
+        for profile in part
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.energy_profile.as_deref_mut())
+        {
+            if profile.source_ids().any(|id| !ids.contains(&id)) {
+                profile.unlink();
+            }
         }
     }
     crate::science::prune(&mut part);
