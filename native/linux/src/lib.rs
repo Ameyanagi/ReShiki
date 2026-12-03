@@ -16,6 +16,7 @@
 
 pub mod desktop;
 mod gui;
+pub mod mp4;
 mod protocol;
 #[cfg(feature = "wayland-qa")]
 mod wayland_qa;

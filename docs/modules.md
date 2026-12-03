@@ -1250,6 +1250,9 @@ explains how the crates and modules fit together.
 - `native/linux/src/desktop.rs`: User/session-scoped local desktop IPC, with OS file locks and peer UID checks.
 - `native/linux/src/gui.rs`: A safe command bridge to the clipboard instance Iced already owns.
 - `native/linux/src/lib.rs`: Bounded Linux clipboard transport on the GUI's actual display backend.
+- `native/linux/src/mp4.rs`: Optional H.264 MP4 export through a supervised FFmpeg subprocess.
+- `native/linux/src/mp4/ffmpeg.rs`: Optional FFmpeg discovery, codec negotiation, and H.264 command settings.
+- `native/linux/src/mp4/process.rs`: Bounded, nonblocking FFmpeg diagnostic and capability transport.
 - `native/linux/src/protocol.rs`
 - `native/linux/src/wayland_qa.rs`: Test-only cancellation of an actual GUI-owner request.
 - `native/linux/src/x11.rs`

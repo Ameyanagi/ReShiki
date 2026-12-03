@@ -25,7 +25,7 @@ mod frame_cache;
 mod placed;
 use super::xtb::ts::path_animation::export::PathSource;
 use placed::Background;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod mp4;
 
 const ACTION_ID: &str = "gif-export-save";
@@ -107,7 +107,7 @@ impl Default for Options {
 pub enum Format {
     #[default]
     Gif,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Mp4,
     Glb,
 }
@@ -124,7 +124,7 @@ impl Format {
     fn title(self) -> &'static str {
         match self {
             Self::Gif => "GIF",
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Mp4 => "MP4",
             Self::Glb => "GLB (3D)",
         }
@@ -133,7 +133,7 @@ impl Format {
     fn extension(self) -> &'static str {
         match self {
             Self::Gif => "gif",
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Mp4 => "mp4",
             Self::Glb => "glb",
         }
@@ -147,7 +147,11 @@ pub enum Action {
     OpenProfile,
     OpenPath(u64),
     Background(Background),
-    #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        all(test, feature = "xtb", target_os = "macos")
+    ))]
     Mp4Available(u64, bool),
     Turntable(bool),
     Orbital(bool),
@@ -243,7 +247,7 @@ impl Drop for PreparedExport {
 
 impl Dialog {
     fn can_save(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self.format == Format::Mp4 {
             return self.mp4_available == Some(true);
         }
@@ -382,41 +386,43 @@ impl App {
             };
             if let Some(source) = source {
                 self.context_menu = None;
+                #[cfg(windows)]
+                let mp4_available = None;
+                #[cfg(target_os = "linux")]
+                let mp4_available = mp4::cached_available();
+                #[cfg(not(any(windows, target_os = "linux")))]
+                let mp4_available = Some(cfg!(target_os = "macos"));
                 let (options, format) = match &source.motion {
                     Motion::Path(_) => (
                         Options {
                             size: 720,
                             ..Options::default()
                         },
-                        Background::White.preferred(),
+                        if mp4_available == Some(false) {
+                            Format::Gif
+                        } else {
+                            Background::White.preferred()
+                        },
                     ),
                     _ => (Options::default(), Format::Gif),
                 };
                 let id = NEXT_DIALOG.fetch_add(1, Relaxed);
-                #[cfg(windows)]
-                let probe = matches!(source.motion, Motion::Path(_));
+                #[cfg(any(windows, target_os = "linux"))]
+                let probe = matches!(source.motion, Motion::Path(_)) && mp4_available.is_none();
                 self.gif_export = Some(Dialog {
                     id,
                     source: Arc::new(source),
                     options,
                     format,
-                    mp4_available: if cfg!(windows) {
-                        None
-                    } else {
-                        Some(cfg!(target_os = "macos"))
-                    },
+                    mp4_available,
                     stage: Stage::Options,
                     waiting_for_close: false,
                 });
                 let focus = iced::widget::operation::focus(ACTION_ID);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if probe {
                     let available = Task::perform(
-                        async {
-                            export_thread(reshiki_windows::mp4::available)
-                                .await
-                                .unwrap_or(false)
-                        },
+                        async { export_thread(mp4::available).await.unwrap_or(false) },
                         move |ready| Message::GifExport(Action::Mp4Available(id, ready)),
                     );
                     return Task::batch([focus, available]);
@@ -447,7 +453,11 @@ impl App {
             return Task::none();
         }
         match action {
-            #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
+            #[cfg(any(
+                windows,
+                target_os = "linux",
+                all(test, feature = "xtb", target_os = "macos")
+            ))]
             Action::Mp4Available(id, ready) if id == dialog.id => {
                 dialog.mp4_available = Some(ready);
                 if !ready && dialog.format == Format::Mp4 {
@@ -824,6 +834,8 @@ fn render(
                 Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
                 #[cfg(any(target_os = "macos", windows))]
                 Format::Mp4 => mp4::save(path, options, sequence, work, render),
+                #[cfg(target_os = "linux")]
+                Format::Mp4 => Err("Select a reaction-path animation for MP4 export.".into()),
             }
         }
         Motion::Mode(frames) => {
