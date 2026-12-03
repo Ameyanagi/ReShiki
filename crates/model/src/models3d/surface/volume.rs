@@ -78,21 +78,26 @@ impl Lattice {
         (padded <= mesh::MAX_FIXED_SAMPLES).then_some(())
     }
 
-    /// Stride over large input lattices before allocating any voxel values.
-    /// Keep at least two samples on each axis and retain the original origin.
-    pub fn for_import(self, value_budget: usize) -> Option<(Self, [usize; 3])> {
+    /// Fit large input lattices to the import budgets while preserving their bounds.
+    pub fn for_import(self, value_budget: usize) -> Option<Self> {
+        if self.size.into_iter().any(|n| n < 2) {
+            return None;
+        }
+        let intervals = self.size.map(|n| n - 1);
         let mut spacing = 1;
         loop {
-            let strides = self.size.map(|n| spacing.min(n.saturating_sub(1)).max(1));
-            let size = std::array::from_fn(|i| 1 + self.size[i].saturating_sub(1) / strides[i]);
-            let axes = std::array::from_fn(|i| self.axes[i].map(|v| v * strides[i] as f64));
-            let lattice = Self { size, axes, ..self };
+            let size = intervals.map(|n| 1 + (n / spacing).max(1));
+            let mut lattice = Self { size, ..self };
             if lattice.within_mesh_budget().is_some()
                 && size.into_iter().product::<usize>() <= value_budget
             {
-                return lattice.sample_count().map(|_| (lattice, strides));
+                lattice.axes = std::array::from_fn(|i| {
+                    let scale = intervals[i] as f64 / (size[i] - 1) as f64;
+                    self.axes[i].map(|v| v * scale)
+                });
+                return lattice.sample_count().map(|_| lattice);
             }
-            if size == [2; 3] || size.contains(&1) {
+            if size == [2; 3] {
                 return None;
             }
             spacing = spacing.checked_mul(2)?;

@@ -179,3 +179,33 @@ fn coarser_esp_lattice_covers_a_finer_density_lattice() {
     assert_eq!(volume.mapping(0), Some((0, 1)));
     assert_eq!(volume.placement(0).unwrap().iso, 0.001);
 }
+
+#[test]
+fn import_reduction_preserves_density_and_esp_pairing() {
+    let imported = |label, kind, n: usize| {
+        let step = 16. / (n - 1) as f64;
+        let grid = Lattice {
+            origin: [-8.; 3],
+            axes: [[step, 0., 0.], [0., step, 0.], [0., 0., step]],
+            size: [n; 3],
+        };
+        let reduced = grid.for_import(MAX_VALUES).unwrap();
+        assert!(reduced.size.into_iter().all(|size| size < n));
+        field(label, kind, reduced, |_| 1.)
+    };
+    let volume = volume(vec![
+        imported("Density", Kind::Density, 161),
+        imported("ESP", Kind::Potential, 160),
+    ]);
+    assert_eq!(volume.mapping(0), Some((0, 1)));
+}
+
+#[test]
+fn import_keeps_a_lattice_within_budget() {
+    let grid = Lattice {
+        origin: [-2., -1., 3.],
+        axes: [[0.25, 0.05, 0.], [0., 0.22, 0.], [0.01, 0., 0.2]],
+        size: [3, 4, 5],
+    };
+    assert_eq!(grid.for_import(3 * 4 * 5), Some(grid));
+}
