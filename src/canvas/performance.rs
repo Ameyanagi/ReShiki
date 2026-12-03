@@ -1294,6 +1294,111 @@ fn take_figure_work() -> [usize; 6] {
     ]
 }
 
+pub(crate) fn linked_mo_release(doc: &Document, renderer: &Renderer) -> Edit {
+    let (canvas, bounds) = figure_canvas(doc, FigureTarget::LinkedMo);
+    let mut state = State::default();
+    drop(canvas.draw(
+        &state,
+        renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    let start = FigureTarget::LinkedMo.press(&canvas, &mut state, bounds);
+    let mut at = start;
+    for dx in [12., 15., 24., 36.] {
+        at = start + Vector::new(dx, 8.);
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        drop(canvas.draw(
+            &state,
+            renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+        let work = take_figure_work();
+        if dx >= 24. {
+            assert_eq!(work, [0; 6], "warm MO drag rebuilt canvas ink");
+        }
+    }
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        at,
+    )
+    .expect("Linked MO drag must release a move");
+    assert!(state.gesture.is_none());
+    edit
+}
+
+/// Count blue orbital pixels in the same four world regions on the canvas and
+/// in the PNG export. These regions come from the intact Light fixture.
+pub(crate) fn mo_thumbnail_pixels(
+    doc: &Document,
+    renderer: &mut Renderer,
+    thumbnails: &[(World, World)],
+) -> [Vec<usize>; 2] {
+    let size = iced::Size::new(2280_u32, 1540_u32);
+    let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
+    let (mut canvas, _) = figure_canvas(doc, FigureTarget::LinkedMo);
+    canvas.camera.center = World::new(75., -65.);
+    let state = State {
+        cursor: Some(Point::ORIGIN),
+        ..State::default()
+    };
+    let rgba = drag_pixels(&canvas, &state, renderer, bounds, true);
+    let canvas_pixels = image::RgbaImage::from_raw(size.width, size.height, rgba).unwrap();
+    let export = reshiki::export::figure_with_budget(
+        doc,
+        "png",
+        u64::from(size.width) * u64::from(size.height),
+    )
+    .unwrap();
+    let pixels = image::load_from_memory_with_format(&export.bytes, image::ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    let (lo, hi) = reshiki::scene::bounds(&reshiki::scene::primitives(doc));
+    let export_scale =
+        (pixels.width() as f32 / (hi.x - lo.x)).min(pixels.height() as f32 / (hi.y - lo.y));
+    let export_point =
+        |p: World| Point::new((p.x - lo.x) * export_scale, (p.y - lo.y) * export_scale);
+    let blue = |image: &image::RgbaImage, lo: Point, hi: Point| {
+        (lo.y.floor() as u32..(hi.y.ceil() as u32).min(image.height()))
+            .flat_map(|y| {
+                (lo.x.floor() as u32..(hi.x.ceil() as u32).min(image.width())).map(move |x| (x, y))
+            })
+            .filter(|&(x, y)| {
+                let [r, g, b, _] = image.get_pixel(x, y).0;
+                i16::from(b) - i16::from(r) > 35 && i16::from(b) - i16::from(g) > 12
+            })
+            .count()
+    };
+    [
+        thumbnails
+            .iter()
+            .map(|&(lo, hi)| {
+                blue(
+                    &canvas_pixels,
+                    canvas.camera.screen(lo, bounds),
+                    canvas.camera.screen(hi, bounds),
+                )
+            })
+            .collect(),
+        thumbnails
+            .iter()
+            .map(|&(lo, hi)| blue(&pixels, export_point(lo), export_point(hi)))
+            .collect(),
+    ]
+}
+
 /// CPU time through pointer update and canvas geometry preparation. Readback and
 /// presentation are separate from this measurement, as in manual_orbital_drag.
 #[tokio::test]

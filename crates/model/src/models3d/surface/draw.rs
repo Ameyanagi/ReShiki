@@ -455,10 +455,58 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     if saved.view == view_signature(doc, model) {
         return Some((saved, canvas));
     }
+    if cube {
+        return None;
+    }
     // A saved orbital's signature identifies its original paint as well as
     // its geometry. Reuse that geometry when only its canvas changed.
     let other = canvas.toggled();
-    (!cube && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
+    if saved.view == view_signature_on(doc, model, other) {
+        return Some((saved, other));
+    }
+    legacy_snapshot_canvas(doc, model, saved).map(|canvas| (saved, canvas))
+}
+
+/// Legacy conformers acquire frozen chemistry and local geometry indices at
+/// their first edit. Recognize the signed view from before that conversion
+/// when today's drawing still represents the same model geometry.
+fn legacy_snapshot_canvas(
+    doc: &Document,
+    model: &Model3d,
+    saved: &super::Snapshot,
+) -> Option<CanvasTheme> {
+    if model.fingerprint.is_none() && model.generated.is_none() {
+        return None;
+    }
+    let match_canvas = |view: &Model3d| {
+        [doc.canvas_theme, doc.canvas_theme.toggled()]
+            .into_iter()
+            .find(|&canvas| saved.view == view_signature_on(doc, view, canvas))
+    };
+    let mut legacy = model.clone();
+    if legacy.fingerprint.take().is_some()
+        && let Some(canvas) = match_canvas(&legacy)
+    {
+        return Some(canvas);
+    }
+    let generated = legacy.generated.take()?;
+    let sources: Vec<_> = generated.sources.into_iter().collect::<Option<_>>()?;
+    if legacy.atoms.len() != sources.len() {
+        return None;
+    }
+    for (atom, &source) in legacy.atoms.iter_mut().zip(&sources) {
+        atom.id = source;
+    }
+    for hydrogen in &mut legacy.hydrogens {
+        hydrogen.parent = *sources.get(usize::try_from(hydrogen.parent).ok()?)?;
+    }
+    if legacy.points(doc) != model.points(doc) || legacy.geometry_bonds(doc) != generated.bonds {
+        return None;
+    }
+    match_canvas(&legacy).or_else(|| {
+        legacy.fingerprint = Some(model.fingerprint.clone()?);
+        match_canvas(&legacy)
+    })
 }
 
 /// The manual range, or the range measured on the cached isosurface.

@@ -66,7 +66,9 @@ pub(crate) mod label_click_tests;
 #[cfg(test)]
 mod performance;
 #[cfg(test)]
-pub(crate) use performance::{placed_figure_releases, placed_figures};
+pub(crate) use performance::{
+    linked_mo_release, mo_thumbnail_pixels, placed_figure_releases, placed_figures,
+};
 #[cfg(test)]
 mod render_parity_tests;
 #[cfg(test)]
