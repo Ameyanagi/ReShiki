@@ -297,15 +297,11 @@ impl SelectionBox {
 /// its step. Shift snaps to 15°; the Alt/Option arrow keys turn the selection
 /// by 1° or 15° without the mouse.
 pub fn rotation_readout(angle: f32) -> [String; 2] {
-    let keys = if crate::platform::mac() {
-        "⌥←/→ 1° · ⌥↑/↓ 15°"
-    } else {
-        "Alt+←/→ 1° · Alt+↑/↓ 15°"
-    };
+    let alt = |arrows| crate::app::shortcut_keys(iced::keyboard::Modifiers::ALT, arrows);
     // Adding zero turns a rounded −0 into 0.
     [
         format!("Rotate {}°", angle.round() + 0.),
-        format!("Shift: 15° steps · {keys}"),
+        format!("Shift: 15° steps · {} 1° · {} 15°", alt("←/→"), alt("↑/↓")),
     ]
 }
 

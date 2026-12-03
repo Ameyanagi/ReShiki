@@ -5,6 +5,7 @@
 use super::palette::{Shown, StatusKind};
 use super::results::View;
 use crate::app::figure_export::{Kind, Prepared};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use reshiki::document::{Document, Point};
@@ -1111,7 +1112,8 @@ impl App {
         }
         self.tool = crate::canvas::Tool::Select;
         // A figure that keeps only the strongest transitions says so plainly.
-        let text = note.unwrap_or_else(|| "Placed the UV-Vis spectrum · ⌘Z undoes".into());
+        let text =
+            note.unwrap_or_else(|| format!("Placed the UV-Vis spectrum · {} undoes", undo_key()));
         self.xtb_set_palette_status(StatusKind::Palette, text, false);
     }
 
@@ -1229,7 +1231,10 @@ impl App {
             return;
         }
         if let Some(from) = from {
-            self.status = format!("Updated the UV-Vis spectrum from {from} · ⌘Z undoes");
+            self.status = format!(
+                "Updated the UV-Vis spectrum from {from} · {} undoes",
+                undo_key()
+            );
         }
         if let Some(warning) = range_warning(&figure) {
             self.status = format!("{} · {warning}", self.status);
@@ -1368,8 +1373,9 @@ impl App {
         self.rebuild_uv_figure_from(before, &members, &figure);
         if !self.error {
             self.status = format!(
-                "Updated the UV-Vis spectrum from {} · ⌘Z undoes",
-                describe(&newer)
+                "Updated the UV-Vis spectrum from {} · {} undoes",
+                describe(&newer),
+                undo_key()
             );
             if let Some(warning) = range_warning(&figure) {
                 self.status = format!("{} · {warning}", self.status);
