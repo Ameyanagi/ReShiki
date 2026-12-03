@@ -345,7 +345,7 @@ fn the_engine_verdict_is_shown_with_its_mark() {
 }
 
 #[test]
-fn lines_are_coloured_by_mirror_label() {
+fn lines_are_colored_by_mirror_label() {
     let (_, result) = scanned(ScanExample::Cycloaddition);
     let plot = Plot::of(&result).unwrap();
     assert_eq!(
@@ -471,7 +471,7 @@ fn scan_is_disabled_with_a_reason() {
 }
 
 #[test]
-fn the_placed_figure_keeps_the_colours_and_the_verdict() {
+fn the_placed_figure_keeps_the_colors_and_the_verdict() {
     use reshiki::graphics::LinePattern;
     use reshiki::palette::{Color, Hue, Row};
     let (mut app, result) = scanned(ScanExample::Cycloaddition);
@@ -574,6 +574,13 @@ async fn the_path_tab_fits_the_inspector() {
             std::fs::write(
                 dir.join(format!("{name}-figure.svg")),
                 reshiki::scene::svg(&figure),
+            )
+            .unwrap();
+            // The drag-timing fixture: the figure alone, as one group.
+            figure.groups = vec![app.tab.doc.groups.last().unwrap().clone()];
+            std::fs::write(
+                dir.join(format!("{name}-figure.rsk")),
+                figure.file_json().unwrap(),
             )
             .unwrap();
             app.tab.doc = before;

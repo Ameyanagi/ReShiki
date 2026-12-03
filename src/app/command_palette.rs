@@ -1317,10 +1317,7 @@ impl App {
             ]
             .extend(super::shortcut_examples::ScanExample::ALL.map(|example| {
                 reshiki::accessibility::button(
-                    format!(
-                        "help-example-{}",
-                        example.label().replace(['[', ']', '+'], "")
-                    ),
+                    example.id(),
                     format!("Open the {} orbital-symmetry example", example.name()),
                     text(example.label()).size(12),
                 )

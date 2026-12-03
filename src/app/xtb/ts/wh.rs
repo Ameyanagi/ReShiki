@@ -1,6 +1,4 @@
-//! Woodward–Hoffmann forming-bond scans: started from the reaction review, run in the
-//! background like the other xTB jobs, and shown on the Path tab as a symmetry-coloured
-//! orbital correlation diagram with its verdict.
+//! Woodward–Hoffmann forming-bond scans from the reaction review, shown on the Path tab.
 use crate::app::xtb::palette::Shown;
 use crate::app::{App, Message};
 use iced::widget::{column, text};
@@ -22,7 +20,7 @@ pub(in crate::app) fn is_scan(result: &CalcResult) -> bool {
 }
 
 impl App {
-    /// The Path tab of a scan: the coloured diagram, its light switch and verdict.
+    /// The Path tab of a scan: the colored diagram, its light switch and verdict.
     pub(in crate::app::xtb) fn xtb_scan_path<'a>(
         &'a self,
         shown: &Shown<'a>,

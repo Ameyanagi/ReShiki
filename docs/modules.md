@@ -198,7 +198,7 @@ explains how the crates and modules fit together.
 - `src/app/ring_edits.rs`: Ring tool settings and the selected ring's aromaticity.
 - `src/app/selection_edits.rs`: Selection, grouping, framing and arrangement commands.
 - `src/app/settings_page.rs`: Settings
-- `src/app/shortcut_examples.rs`: An editable, unbound copy of the bundled reference in a document tab.
+- `src/app/shortcut_examples.rs`: Bundled drawings as editable, unbound copies in a document tab, including mapped scan examples.
 - `src/app/shortcuts.rs`
 - `src/app/star_prompt.rs`: The "Like ReShiki?" toast, which asks for a GitHub star after use or the first GitHub sign-in.
 - `src/app/startup.rs`
@@ -271,6 +271,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
+- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
 - `src/app/xtb/ts/review.rs`: Review reaction participants, atom correspondence and electronic state before xTB.
@@ -290,6 +291,8 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
 - `src/app/xtb/ts/walsh.rs`: Independent, cancelable orbital jobs.
+- `src/app/xtb/ts/wh.rs`: Woodward–Hoffmann forming-bond scans from the reaction review, shown on the Path tab.
+- `src/app/xtb/ts/wh/job.rs`: The scan's background job, one per document, canceled when dropped.
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.
 - `src/app/xtb/vibrations/mode_list.rs`

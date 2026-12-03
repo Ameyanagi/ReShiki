@@ -1382,7 +1382,7 @@ impl App {
             .then(|| symmetry::below(&chart.plot, chart.light, result));
         let name = if chart.plot.is_scan() {
             format!(
-                "Orbital correlation diagram · {} levels · coloured by mirror symmetry · {}",
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
                 chart.plot.levels(),
                 chart.plot.verdict_text(chart.light)
             )

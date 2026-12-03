@@ -1,5 +1,4 @@
-//! Forming-bond scans: mirror labels, line colours, the followed configuration and the
-//! Woodward–Hoffmann verdict, shared by the Path tab and the placed figure.
+//! Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
 use super::{Axes, Chart, Plot};
 use crate::app::Message;
 use crate::app::workspace::accessible_command;
@@ -65,7 +64,7 @@ pub(crate) fn hue(label: &str) -> Option<Hue> {
     })
 }
 
-/// Line and legend colour of a hue on the panel, readable on its background.
+/// Line and legend color of a hue on the panel, readable on its background.
 pub(crate) fn color(hue: Option<Hue>, theme: &iced::Theme) -> Color {
     let seed = match hue {
         Some(Hue::Blue) => Color::from_rgb8(47, 111, 219),
@@ -254,7 +253,7 @@ impl Plot {
 }
 
 impl Chart {
-    /// Every track along its character: coloured by label, solid while it holds two
+    /// Every track along its character: colored by label, solid while it holds two
     /// electrons, thin with one and dashed when empty. One path per style.
     pub(super) fn draw_scan(
         &self,
@@ -399,7 +398,7 @@ pub(super) fn light_switch(light: bool) -> Element<'static, Message> {
     .into()
 }
 
-/// Under a scan diagram: the verdict, what the colours and lines mean, the light
+/// Under a scan diagram: the verdict, what the colors and lines mean, the light
 /// caveat and any note the scan saved.
 pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'static, Message> {
     let muted = crate::app::workspace::muted_text;

@@ -1,4 +1,4 @@
-//! The scan's background job: one at a time per document, canceled when dropped.
+//! The scan's background job, one per document, canceled when dropped.
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::results::View;
 use crate::app::{App, Message};

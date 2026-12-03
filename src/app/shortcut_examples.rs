@@ -1,5 +1,4 @@
-//! Editable, unbound copies of bundled drawings in a document tab: the shortcut
-//! reference, and mapped reactions ready for a Woodward–Hoffmann scan.
+//! Bundled drawings as editable, unbound copies in a document tab, including mapped scan examples.
 use super::{App, InspectorTab, Message};
 use iced::Task;
 use reshiki::{
@@ -33,6 +32,13 @@ impl ScanExample {
         match self {
             Self::Cycloaddition => "[2+2] ethylene dimerization",
             Self::DielsAlder => "[4+2] Diels–Alder",
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Cycloaddition => "help-example-cycloaddition",
+            Self::DielsAlder => "help-example-diels-alder",
         }
     }
 
