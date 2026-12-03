@@ -297,7 +297,8 @@ pub(crate) fn build(
     }
     if scan {
         // Each track along its character, one pen per label and occupancy.
-        let mut groups: Vec<((Option<String>, u8), Vec<Vec<(f32, f64)>>)> = vec![];
+        type Runs = Vec<Vec<(f32, f64)>>;
+        let mut groups: Vec<(symmetry::LineStyle, Runs)> = vec![];
         for (id, track) in plot.tracks() {
             for k in 1..samples {
                 let key = (
@@ -306,14 +307,12 @@ pub(crate) fn build(
                 );
                 let a = (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1));
                 let b = (x(plot.coordinate(k)), plot.track_energy(track, k));
-                let index = match groups.iter().position(|(g, _)| *g == key) {
-                    Some(index) => index,
-                    None => {
-                        groups.push((key, vec![]));
-                        groups.len() - 1
-                    }
+                if !groups.iter().any(|(g, _)| *g == key) {
+                    groups.push((key.clone(), vec![]));
+                }
+                let Some((_, runs)) = groups.iter_mut().find(|(g, _)| *g == key) else {
+                    continue;
                 };
-                let runs = &mut groups[index].1;
                 match runs.last_mut() {
                     Some(run) if run.last() == Some(&a) => run.push(b),
                     _ => runs.push(vec![a, b]),

@@ -44,8 +44,8 @@ pub(super) fn named_mirrors(
         })
         .collect();
     if named.is_empty() {
-        return (0..symmetry.mirrors.len().min(2))
-            .map(|i| (i, ["first mirror", "second mirror"][i]))
+        return (0..symmetry.mirrors.len())
+            .zip(["first mirror", "second mirror"])
             .collect();
     }
     named.sort_unstable();
@@ -265,7 +265,7 @@ impl Chart {
     ) {
         let plot = &self.plot;
         let point = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
-        let mut groups: Vec<((Option<String>, u8), Vec<(Point, Point)>)> = vec![];
+        let mut groups: Vec<(LineStyle, Vec<(Point, Point)>)> = vec![];
         for (id, track) in plot.tracks() {
             for k in 1..plot.samples() {
                 let key = (
@@ -431,6 +431,9 @@ pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'s
     }
     rows.into()
 }
+
+/// How a track segment is drawn: its label, then its electrons class.
+pub(super) type LineStyle = (Option<String>, u8);
 
 /// 2 for a filled track, 1 for one electron, 0 when empty.
 pub(crate) fn electrons_class(electrons: f64) -> u8 {
