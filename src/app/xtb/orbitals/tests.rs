@@ -29,7 +29,7 @@ fn levels() -> qcdata::Orbitals {
 
 /// A minimal basis on water (O: s, p; H: s) and all six orbitals, as the
 /// worker would send them.
-fn worker_orbitals() -> qcdata::Orbitals {
+pub(in crate::app::xtb) fn worker_orbitals() -> qcdata::Orbitals {
     let s = |atom, exponent| Shell {
         atom,
         l: 0,
@@ -117,7 +117,7 @@ fn tab() -> App {
     tab_with_orbitals(levels())
 }
 
-fn tab_with_orbitals(orbitals: qcdata::Orbitals) -> App {
+pub(in crate::app::xtb) fn tab_with_orbitals(orbitals: qcdata::Orbitals) -> App {
     let (mut app, _) = water(CalcTask::Energy);
     finish_energy(&mut app, Method::Gfn2, -5.070176, orbitals);
     let _ = app.update(Message::Xtb(XtbAction::Palette(

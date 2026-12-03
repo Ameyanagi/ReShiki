@@ -444,6 +444,28 @@ impl MoleculeCanvas<'_> {
             let target = hit.drawing_target();
             (hit.ids, target)
         };
+        // Empty space in a spectrum is a click target. A region drag
+        // can start there until the entire figure is selected.
+        let spectrum = target.and_then(|target| match target {
+            SelectionTarget::Spectrum { group, .. } => {
+                self.doc.groups.iter().find(|g| g.id == group)
+            }
+            _ => None,
+        });
+        if self.tool.selects()
+            && let Some(group) = spectrum
+            && !group.members.iter().all(|id| selected.contains(id))
+        {
+            state.selection_press =
+                target.map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
+            state.gesture = Some(if self.tool == Tool::Lasso {
+                Gesture::Lasso { points: vec![p] }
+            } else {
+                Gesture::Select { start: p }
+            });
+            state.last_click = None;
+            return Some(self.profile_animation_gesture(Action::request_redraw().and_capture()));
+        }
         if self.tool.selects()
             && hit.is_empty()
             && let Some(ring) = ring_at(self.doc, p)
@@ -520,7 +542,9 @@ impl MoleculeCanvas<'_> {
                     .map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
                 // A click picks the whole object first, then the piece
                 // under the pointer inside it.
-                let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+                let clicked = if let Some(group) = spectrum {
+                    group.members.clone()
+                } else if state.modifiers.shift() || state.modifiers.alt() {
                     hit.clone()
                 } else {
                     self.doc.click_selection(selected, &picked)

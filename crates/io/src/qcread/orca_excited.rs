@@ -1,6 +1,6 @@
 //! ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.
 
-use reshiki_qcdata::{ExcitationConfiguration, ExcitationDirection, ExcitedState};
+use reshiki_qcdata::{ExcitationConfiguration, ExcitationDirection, ExcitedState, NtoPair};
 
 use super::excited::{finite, orbital};
 
@@ -18,6 +18,8 @@ enum Section {
     Absorption,
     CdLength,
     CdVelocity,
+    /// The NTO pairs of the state at this position.
+    Nto(usize),
     Other,
 }
 
@@ -57,12 +59,15 @@ pub(super) fn read(lines: &[&str]) -> Vec<ExcitedState> {
             // ORCA 6 prints NTOs after both manifolds. When a legacy or
             // restarted section repeats a root number, prefer the singlet.
             if let Ok(index) = root.trim().parse::<u32>()
-                && let Some(state) = states
+                && let Some((at, state)) = states
                     .iter_mut()
-                    .filter(|state| state.index == index)
-                    .min_by_key(|state| state.multiplicity != Some(1))
+                    .enumerate()
+                    .filter(|(_, state)| state.index == index)
+                    .min_by_key(|(_, state)| state.multiplicity != Some(1))
             {
                 state.has_nto = true;
+                state.ntos.clear();
+                section = Section::Nto(at);
             }
         } else {
             match section {
@@ -83,6 +88,13 @@ pub(super) fn read(lines: &[&str]) -> Vec<ExcitedState> {
                         row.apply(&mut states, section);
                     } else if table_has_rows || line.contains(" SPECTRUM VIA ") {
                         section = Section::Other;
+                    }
+                }
+                Section::Nto(at) => {
+                    if let Some(pair) = nto(line)
+                        && let Some(state) = states.get_mut(at)
+                    {
+                        state.ntos.push(pair);
                     }
                 }
                 Section::Other => {}
@@ -139,6 +151,7 @@ fn state(line: &str, manifold: Option<u32>) -> Option<ExcitedState> {
         rotatory_strength_velocity_1e40_cgs: None,
         configurations: Vec::new(),
         has_nto: false,
+        ntos: Vec::new(),
     })
 }
 
@@ -167,6 +180,24 @@ fn configuration(line: &str) -> Option<ExcitationConfiguration> {
         direction,
         coefficient,
         weight: Some(weight),
+    })
+}
+
+/// An NTO pair line such as `7a ->   8a  : n=  0.99843734`.
+fn nto(line: &str) -> Option<NtoPair> {
+    let (pair, weight) = line.split_once(':')?;
+    let mut pair = pair.split_whitespace();
+    let hole = orbital(pair.next()?, false)?;
+    if pair.next()? != "->" {
+        return None;
+    }
+    let electron = orbital(pair.next()?, false)?;
+    let weight = finite(weight.trim().strip_prefix("n=")?.trim())?;
+    Some(NtoPair {
+        hole,
+        electron,
+        weight,
+        coefficients: Vec::new(),
     })
 }
 

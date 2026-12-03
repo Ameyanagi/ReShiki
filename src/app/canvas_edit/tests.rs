@@ -65,6 +65,120 @@ fn selecting_a_linked_mo_diagram_preserves_the_document_and_orbital_thumbnails()
     assert!(!app.tab.dirty());
 }
 
+#[tokio::test]
+async fn linked_mo_drag_release_keeps_both_diagrams_visible() {
+    use crate::{app::Message, canvas::linked_mo_release};
+    use iced::advanced::renderer::Headless;
+    use reshiki::{canvas_theme::CanvasTheme, scene};
+
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").unwrap_or_else(|_| "tiny-skia".into());
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some(&backend))
+            .await
+            .expect("Headless renderer");
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    let linked = doc
+        .graphics
+        .iter()
+        .find(|g| g.mo.as_deref().is_some_and(|mo| mo.linked))
+        .unwrap();
+    let thumbnails: Vec<_> = scene::primitives(&doc)
+        .iter()
+        .filter(|p| matches!(p, scene::Primitive::Surface { .. }))
+        .map(|p| scene::bounds(std::slice::from_ref(p)))
+        .collect();
+    assert_eq!(thumbnails.len(), 4);
+    let (linked_lo, linked_hi) = linked.bounds();
+
+    let mut cases = vec![];
+    for theme in CanvasTheme::ALL {
+        let mut app = app();
+        app.show_opened(doc.clone(), None);
+        app.tab.doc.canvas_theme = theme;
+        app.tool = Tool::Select;
+        let before = crate::canvas::mo_thumbnail_pixels(&app.tab.doc, &mut renderer, &thumbnails);
+        let edit = linked_mo_release(&app.tab.doc, &renderer);
+        let Edit::Move(ids, dx, dy) = &edit else {
+            panic!("Expected a released diagram move, got {edit:?}");
+        };
+        assert_eq!(*ids, [linked.id]);
+        let destination = linked.origin.offset(*dx, *dy);
+        let moved: Vec<_> = thumbnails
+            .iter()
+            .map(|&(lo, hi)| {
+                let center = lo.lerp(hi, 0.5);
+                if (linked_lo.x..=linked_hi.x).contains(&center.x)
+                    && (linked_lo.y..=linked_hi.y).contains(&center.y)
+                {
+                    (lo.offset(*dx, *dy), hi.offset(*dx, *dy))
+                } else {
+                    (lo, hi)
+                }
+            })
+            .collect();
+        assert_eq!(
+            thumbnails
+                .iter()
+                .zip(&moved)
+                .filter(|(a, b)| a != b)
+                .count(),
+            2
+        );
+        let _ = app.update(Message::Canvas(edit));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.history.undo_frames().len(), 1);
+        assert!(
+            app.tab
+                .doc
+                .graphics
+                .iter()
+                .any(|g| g.id == linked.id && g.origin == destination),
+            "release must commit the diagram's new position"
+        );
+        let source = linked.mo.as_ref().unwrap().molecule.unwrap();
+        let model = reshiki::models3d::model_of(&app.tab.doc, source).unwrap();
+        assert!(
+            model.generated.is_some(),
+            "the release upgraded the legacy model"
+        );
+        let after = crate::canvas::mo_thumbnail_pixels(&app.tab.doc, &mut renderer, &moved);
+        eprintln!("{backend} {theme}: canvas and PNG pixels before {before:?}, after {after:?}");
+        cases.push((theme, before, after));
+
+        // Exercise the retained drag path with the upgraded model too.
+        let _ = linked_mo_release(&app.tab.doc, &renderer);
+        let rotation = reshiki::models3d::turn(model.rotation, 50., 30., false);
+        assert!(reshiki::models3d::set_rotation(
+            &mut app.tab.doc,
+            source,
+            rotation
+        ));
+        assert!(
+            scene::primitives(&app.tab.doc)
+                .iter()
+                .all(|p| !matches!(p, scene::Primitive::Surface { .. })),
+            "a changed orbital view must still invalidate the saved picture"
+        );
+    }
+    for (theme, before, after) in cases {
+        for (target, counts) in ["canvas", "PNG"].into_iter().zip(before) {
+            assert!(
+                counts.iter().all(|&n| n > 40),
+                "{theme} {target} before: {counts:?}"
+            );
+        }
+        for (target, counts) in ["canvas", "PNG"].into_iter().zip(after) {
+            assert!(
+                counts.iter().all(|&n| n > 40),
+                "{theme} {target} after: {counts:?}"
+            );
+        }
+    }
+}
+
 fn caption(doc: &mut Document, text: &str, position: Point) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {

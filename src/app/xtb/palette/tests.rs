@@ -166,7 +166,10 @@ fn placing_charges_labels_drawn_atoms_in_one_undo_step() {
     palette(&mut app, Action::PlaceCharges);
     assert_eq!(
         app.status,
-        "Placed 4 CM5 charges as atom labels · ⌘Z undoes"
+        format!(
+            "Placed 4 CM5 charges as atom labels · {} undoes",
+            undo_key()
+        )
     );
     let style = shift_label_style(&app.tab.doc);
     let drawing = primitives(&app.tab.doc);
@@ -240,7 +243,10 @@ fn placing_charges_preserves_other_labels() {
         palette(&mut app, Action::PlaceCharges);
         assert_eq!(
             app.status,
-            "Placed 3 CM5 charges as atom labels · ⌘Z undoes · 1 atom kept its own label"
+            format!(
+                "Placed 3 CM5 charges as atom labels · {} undoes · 1 atom kept its own label",
+                undo_key()
+            )
         );
         assert_eq!(app.tab.doc.atom(carbon).unwrap().display.number, Some(own));
         let placed = app.tab.doc.atoms.clone();
@@ -273,7 +279,10 @@ fn placing_charges_refreshes_previous_charges() {
     palette(&mut app, Action::PlaceCharges);
     assert_eq!(
         app.status,
-        "Placed 4 CM5 charges as atom labels · ⌘Z undoes"
+        format!(
+            "Placed 4 CM5 charges as atom labels · {} undoes",
+            undo_key()
+        )
     );
     for (id, text) in ids.into_iter().zip(["−0.56", "+0.28", "+0.00", "+0.00"]) {
         assert_eq!(
@@ -425,7 +434,10 @@ fn hidden_abbreviation_members_wait_for_expansion_to_get_charges() {
     palette(&mut app, Action::PlaceCharges);
     assert_eq!(
         app.status,
-        "Placed 3 CM5 charges as atom labels · ⌘Z undoes"
+        format!(
+            "Placed 3 CM5 charges as atom labels · {} undoes",
+            undo_key()
+        )
     );
     assert!(app.tab.doc.atom(hidden).unwrap().display.number.is_none());
 
@@ -436,7 +448,10 @@ fn hidden_abbreviation_members_wait_for_expansion_to_get_charges() {
     palette(&mut app, Action::PlaceCharges);
     assert_eq!(
         app.status,
-        "Placed 4 CM5 charges as atom labels · ⌘Z undoes"
+        format!(
+            "Placed 4 CM5 charges as atom labels · {} undoes",
+            undo_key()
+        )
     );
     assert!(app.tab.doc.atom(hidden).unwrap().display.number.is_some());
 }

@@ -2,6 +2,7 @@
 //! Each changing track has a sparkline on the shared path axis; the selected
 //! one is shown in 3D.
 use super::{Action, Axes, Chart, Plot, View, send, surfaces};
+use crate::app::shortcuts::undo_key;
 use crate::app::workspace::{accessible_command, control, muted_text};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
@@ -709,7 +710,7 @@ impl App {
         if !skipped.is_empty() {
             status.push_str(&format!(" · {} skipped", skipped.len()));
         }
-        status.push_str(" · ⌘Z undoes");
+        status.push_str(&format!(" · {} undoes", undo_key()));
         if !skipped.is_empty() {
             status.push('\n');
             status.push_str(&details);

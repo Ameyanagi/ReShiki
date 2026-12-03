@@ -848,9 +848,12 @@ fn completion(message: &Message) -> Option<Completion> {
                     Some(Completion::Xtb)
                 }
                 Action::Vibrations(..) => None,
+                // Like path orbitals, pictures finish in the drawing that asked.
                 Action::UvVis(
                     super::xtb::uv_vis::Action::Copied(..)
-                    | super::xtb::uv_vis::Action::FileChosen(..),
+                    | super::xtb::uv_vis::Action::FileChosen(..)
+                    | super::xtb::uv_vis::Action::Surface(..)
+                    | super::xtb::uv_vis::Action::Drawn(..),
                 ) => Some(Completion::Xtb),
                 Action::UvVis(..) => None,
             }

@@ -17,10 +17,12 @@ use crate::app::{
     App, Message,
     document_tab::TabId,
     import::{self, Batch},
+    shortcuts,
     workspace::muted_text,
 };
 use chrono::{DateTime, Local};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::keyboard::Modifiers;
+use iced::widget::{Space, button, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Length, Task, Theme};
 use reshiki::document::Document;
 use reshiki::github::{
@@ -2567,17 +2569,22 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        footer = footer.push(
-            text(match picker.mode {
-                _ if picker.new_item.is_some() => "Enter Create · Esc Cancel",
-                Mode::Open if picker.tree => {
-                    "↑↓ Move · → Open folder · Enter Open · ⇧Enter Insert · Esc Close"
+        let hint = match picker.mode {
+            _ if picker.new_item.is_some() => "Enter Create · Esc Cancel".to_owned(),
+            Mode::Open => {
+                let insert = shortcuts::keys(Modifiers::SHIFT, "Enter");
+                if picker.tree {
+                    format!("↑↓ Move · → Open folder · Enter Open · {insert} Insert · Esc Close")
+                } else {
+                    format!("Enter Open · {insert} Insert · Backspace Up · Esc Close")
                 }
-                Mode::Open => "Enter Open · ⇧Enter Insert · Backspace Up · Esc Close",
-                Mode::SendTo => "Enter Send · Backspace Up · Esc Close",
-            })
-            .size(11)
-            .style(muted_text),
+            }
+            Mode::SendTo => "Enter Send · Backspace Up · Esc Close".to_owned(),
+        };
+        footer = footer.push(
+            rich_text(shortcuts::spans(&hint))
+                .size(11)
+                .style(muted_text),
         );
         footer = footer.push(Space::new().width(Length::Fill));
         if picker.copy {

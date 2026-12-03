@@ -140,12 +140,15 @@ fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
     ] {
         settings.extra = extra.into();
         let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
+        let keywords = extra
+            .split_once('#')
+            .map_or(extra, |(code, _)| code.trim_end());
         assert!(
             output
                 .main
                 .text
                 .lines()
-                .any(|line| line == format!("! HF SP {extra}"))
+                .any(|line| line == format!("! HF SP {keywords}"))
         );
         assert!(output.warnings.is_empty(), "{extra}: {:?}", output.warnings);
     }
