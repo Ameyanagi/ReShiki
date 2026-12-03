@@ -181,22 +181,19 @@ impl App {
         else {
             return;
         };
-        self.status = super::super::orbital_diagram::Plot::of(&result)
-            .map_or_else(|| "Scan complete".into(), |plot| plot.verdict_text(false));
-        self.error = false;
         // The dock shows what the arrow opens on now: the scan, unless the reaction
         // changed while it ran and another path is current.
         let arrow = super::super::saved_search(&result).and_then(|s| s.arrow);
         if !(self.tab.xtb.palette.open || arrow.is_some() && self.xtb_selected_reaction() == arrow)
         {
+            self.status = super::super::orbital_diagram::Plot::of(&result)
+                .map_or_else(|| "Scan complete".into(), |plot| plot.verdict_text(false));
+            self.error = false;
             return;
         }
         let shown = arrow
             .and_then(|arrow| self.xtb_arrow_result(arrow))
             .unwrap_or_else(|| result.clone());
-        if !Arc::ptr_eq(&shown, &result) {
-            self.status = "Scan finished, but the reaction changed while it ran".into();
-        }
         if self.tabs.temporary_depth == 0 {
             self.tab.xtb.palette.collapsed = false;
         }
@@ -204,6 +201,12 @@ impl App {
         self.tab.xtb.orbital_diagram = Default::default();
         self.xtb_show_result(&shown);
         self.tab.xtb.palette.view = View::Path;
+        if Arc::ptr_eq(&shown, &result) {
+            self.xtb_path_headline(true);
+        } else {
+            self.status = "Scan finished, but the reaction changed while it ran".into();
+            self.error = false;
+        }
     }
 
     /// The dock while a scan runs: what it is doing, and Cancel.

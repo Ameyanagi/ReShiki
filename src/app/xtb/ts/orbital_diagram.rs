@@ -1195,6 +1195,8 @@ impl App {
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
         // Only a click on a line or row opens the 3D path, not a view switch.
+        // Light changes the scan's verdict: the status line follows.
+        let light = matches!(action, Action::Light(_));
         let reveal = matches!(
             action,
             Action::Select(Some(_)) | Action::SelectLocalized(Some(_))
@@ -1229,14 +1231,7 @@ impl App {
             }
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
-            Action::Light(on) => {
-                view.light = on;
-                // The status line repeats the verdict the panel now shows.
-                if plot.is_scan() {
-                    self.status = plot.verdict_text(on);
-                    self.error = false;
-                }
-            }
+            Action::Light(on) => view.light = on,
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1269,6 +1264,9 @@ impl App {
             }
         }
         self.tab.xtb.orbital_diagram = view;
+        if light && plot.is_scan() {
+            self.xtb_path_headline(true);
+        }
         // A chosen orbital appears at once: open the 3D path at the scrubber's frame.
         // Without coefficients (a light save) there is no surface, and the
         // endpoint preview stays.

@@ -115,6 +115,9 @@ pub(crate) struct Palette {
     size_asked: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
+    /// The path headline this palette last wrote to the status line: the tag that
+    /// lets it replace its own message and nothing else.
+    headline: Option<String>,
     /// Arrow path choices for one drawing revision; freshness is too slow per frame.
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
@@ -519,7 +522,13 @@ impl App {
         }
     }
 
+    /// Every change of the dock's shown result passes here, and so does its headline.
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
+        self.xtb_follow_result_inner(result);
+        self.xtb_path_headline(false);
+    }
+
+    fn xtb_follow_result_inner(&mut self, result: &Arc<CalcResult>) {
         self.xtb_restore_single_path(result);
         self.xtb_clear_palette_status(Some(StatusKind::Mode));
         if self.tab.xtb.palette.show(result)
@@ -585,15 +594,12 @@ impl App {
                 return false;
             }
             self.xtb_follow_result(&result);
-            // With a scan on the arrow, the status names whichever path now shows.
-            if self.xtb_scan_for(arrow).is_some() {
-                self.xtb_path_status(&result);
-            }
         } else if showing_ts || failed {
             if palette.result.is_empty() {
                 return false;
             }
             self.tab.xtb.palette.clear_result();
+            self.xtb_path_headline(false);
         } else {
             return false;
         }
@@ -668,10 +674,10 @@ impl App {
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
     }
 
-    /// Repeat a shown reaction path's headline in the status line: a scan's verdict
-    /// in its shown configuration, a search's barrier line.
-    pub(in crate::app::xtb) fn xtb_path_status(&mut self, result: &Arc<CalcResult>) {
-        let line = if ts::wh::is_scan(result) {
+    /// The shown result's headline: a scan's verdict in its shown configuration, a
+    /// search's barrier line. None for any other result.
+    fn xtb_headline_of(&self, result: &Arc<CalcResult>) -> Option<String> {
+        if ts::wh::is_scan(result) {
             self.xtb_scan_status(result)
         } else if ts::is_ts(result) {
             Some(
@@ -680,10 +686,33 @@ impl App {
             )
         } else {
             None
-        };
-        if let Some(line) = line {
-            self.status = line;
-            self.error = false;
+        }
+    }
+
+    /// The status line's path headline, tagged so only it is ever replaced: it follows
+    /// the result the dock shows, or clears when that has none. Any other status (an
+    /// error, job progress, a save) stays, unless `claim`, an explicit action on the
+    /// shown path such as the switch, Light or a finished scan.
+    pub(in crate::app::xtb) fn xtb_path_headline(&mut self, claim: bool) {
+        let wanted = self
+            .xtb_shown()
+            .and_then(|shown| self.xtb_headline_of(&shown.stored.result));
+        let palette = &mut self.tab.xtb.palette;
+        let ours = !self.error && palette.headline.as_deref() == Some(self.status.as_str());
+        if !(claim || ours) {
+            return;
+        }
+        match wanted {
+            Some(text) => {
+                self.status.clone_from(&text);
+                self.error = false;
+                palette.headline = Some(text);
+            }
+            None if ours => {
+                self.status.clear();
+                palette.headline = None;
+            }
+            None => {}
         }
     }
 
@@ -1008,7 +1037,7 @@ impl App {
                     self.xtb_show_result(&result);
                     self.tab.xtb.palette.view = View::Path;
                     self.tab.xtb.palette.collapsed = false;
-                    self.xtb_path_status(&result);
+                    self.xtb_path_headline(true);
                 }
             }
             Action::Show => {

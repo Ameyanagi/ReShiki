@@ -1268,3 +1268,81 @@ async fn the_progress_row_fits_the_inspector() {
         );
     }
 }
+
+fn reselect_arrow(app: &mut App) {
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![])));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![arrow])));
+}
+
+fn open_path(app: &mut App, result: &Arc<reshiki::qcdata::CalcResult>) {
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Path(result.clone()),
+    )));
+}
+
+#[test]
+fn the_cards_show_path_brings_the_headline_of_what_it_shows() {
+    let (mut app, search, scan) = scanned_after_a_saved_search();
+    open_path(&mut app, &search);
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Close,
+    )));
+    send(
+        &mut app,
+        TsAction::Card(super::super::card::Action::ShowPath),
+    );
+    assert!(shows(&app, &scan));
+    assert_eq!(app.status, Plot::of(&scan).unwrap().verdict_text(false));
+}
+
+#[test]
+fn a_verdict_leaves_with_its_scan() {
+    let (mut app, _, scan) = scanned_after_a_saved_search();
+    let verdict = Plot::of(&scan).unwrap().verdict_text(false);
+    assert_eq!(app.status, verdict);
+    let (claisen, _) = super::super::card::tests::claisen();
+    let before = app.tab.doc.clone();
+    reshiki::editing::append(
+        &mut app.tab.doc,
+        &claisen,
+        reshiki::document::Point::new(0., 600.),
+    );
+    app.changed(before);
+    open_path(&mut app, &scan);
+    assert_eq!(app.status, verdict);
+    let other = app.tab.doc.reactions.last().unwrap().arrow;
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![other])));
+    assert!(!shows(&app, &scan));
+    assert_ne!(
+        app.status, verdict,
+        "no other path is shown: its verdict goes"
+    );
+}
+
+#[test]
+fn a_save_error_survives_returning_to_the_drawing() {
+    let (mut app, search, _) = scanned_after_a_saved_search();
+    open_path(&mut app, &search);
+    app.status = "Could not save: the disk is full".into();
+    app.error = true;
+    reselect_arrow(&mut app);
+    let origin = app.tab.id;
+    app.add_tab();
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(origin)));
+    assert_eq!(app.status, "Could not save: the disk is full");
+    assert!(app.error);
+}
+
+#[test]
+fn scan_progress_survives_reselecting_the_arrow() {
+    let (mut app, search, _) = scanned_after_a_saved_search();
+    open_path(&mut app, &search);
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let _ = app.xtb_open_scan_review(arrow);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    assert!(app.xtb_scan_running());
+    assert_eq!(app.status, "Scanning forming bonds…");
+    reselect_arrow(&mut app);
+    assert_eq!(app.status, "Scanning forming bonds…");
+}
