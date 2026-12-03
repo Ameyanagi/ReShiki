@@ -2631,32 +2631,11 @@ fn primitives_with_tables(
     let rings = push_ring_strokes(&mut out, doc, opacity);
     let pass = BondPass::new(&inputs);
     let doc = pass.doc;
-    let mut joined = Joined::default();
     let scene = BondScene {
         lines,
         ..pass.scene(style, &rings, opacity)
     };
-    let bond_paint_start = out.len();
-    for (bond_index, b) in doc
-        .bonds
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| pass.graph().bond_visible(b.a, b.b))
-    {
-        push_bond(scene, &mut out, &mut joined, bond_index, b, None);
-    }
-    push_junctions(
-        &mut out,
-        &mut joined,
-        &pass.joins,
-        &rings.crossing_gaps,
-        doc,
-        opacity,
-    );
-    push_joined_outlines(&mut out, joined);
-    if opacity.has_visibility() {
-        paint_rear_before_front(&mut out, bond_paint_start);
-    }
+    push_scene_bonds(&mut out, scene, &rings.bond_order);
     out.extend(cells.front);
     let runs = &pass.labels.runs;
     push_atom_labels(&mut out, doc, runs, opacity, &halos);
@@ -3157,6 +3136,7 @@ struct RingStrokes {
     arcs: crate::ring_arcs::Arcs,
     circles: Vec<crate::aromatic::Circle>,
     crossing_gaps: Vec<Vec<crate::crossings::Gap>>,
+    bond_order: Vec<Vec<usize>>,
 }
 impl RingStrokes {
     /// Occlusion uses stored ring geometry without ring ink or crossing gaps,
@@ -3166,6 +3146,7 @@ impl RingStrokes {
             arcs: crate::ring_arcs::render(doc),
             circles: crate::aromatic::circles(doc),
             crossing_gaps: vec![vec![]; doc.bonds.len()],
+            bond_order: Vec::new(),
         }
     }
 }
@@ -3185,7 +3166,7 @@ fn push_ring_strokes(
     // A partial curve replaces the ring's circle, not its aromatic membership.
     // Retain every ring here so its other edges do not gain fallback dashes.
     let circles = crate::aromatic::circles(doc);
-    let (mut crossing_gaps, cages) = crate::crossings::gaps_with_opacity(doc, opacity);
+    let (mut crossing_gaps, bond_order) = crate::crossings::scene_crossings(doc, opacity);
     let sides = crate::crossings::Sides::new(doc);
     for circle in circles.iter().filter(|c| !arcs.intersects(c)) {
         for part in circle.graphic().parts() {
@@ -3198,9 +3179,7 @@ fn push_ring_strokes(
                 crate::crossings::ring_stroke_with(doc, circle, stroke, ring_opacity(), &sides);
             out.extend(opacity.owned_parts(doc, &circle.atoms, vec![stroke]));
             for (index, gap) in gaps {
-                if !cages.on_rim(index)
-                    && let Some(gaps) = crossing_gaps.get_mut(index)
-                {
+                if let Some(gaps) = crossing_gaps.get_mut(index) {
                     gaps.push(gap);
                 }
             }
@@ -3255,6 +3234,7 @@ fn push_ring_strokes(
         arcs,
         circles,
         crossing_gaps,
+        bond_order,
     }
 }
 /// Label runs per atom and the ink boxes that trim its bonds.
@@ -3292,27 +3272,109 @@ fn collect_atom_labels(doc: &Document, opacity: &crate::rear_opacity::Paint) -> 
         bounds: label_bounds,
     }
 }
+fn push_scene_bonds(out: &mut Vec<Primitive>, scene: BondScene<'_, '_>, order: &[Vec<usize>]) {
+    let graph = scene.faces.graph();
+    if order.is_empty() {
+        let start = out.len();
+        let mut joined = Joined::default();
+        for (i, bond) in scene.doc.bonds.iter().enumerate() {
+            if graph.bond_visible(bond.a, bond.b) {
+                push_bond(scene, out, &mut joined, i, bond, None);
+            }
+        }
+        push_junctions(scene, |_| 0, |_, junction| junction.paint(out, &mut joined));
+        push_joined_outlines(out, joined);
+        if scene.opacity.has_visibility() {
+            paint_rear_before_front(out, start);
+        }
+        return;
+    }
+
+    // A bond and its rails and joins share a layer. Merging different
+    // layers by stroke color would undo the ordering at overlaps.
+    let mut layers = Vec::with_capacity(order.len());
+    let mut ranks = vec![None; scene.doc.bonds.len()];
+    for bonds in order {
+        let mut parts = Vec::new();
+        let mut joined = Joined::default();
+        for &i in bonds {
+            let (Some(bond), Some(rank)) = (scene.doc.bonds.get(i), ranks.get_mut(i)) else {
+                continue;
+            };
+            if graph.bond_visible(bond.a, bond.b) {
+                *rank = Some(layers.len());
+                push_bond(scene, &mut parts, &mut joined, i, bond, None);
+            }
+        }
+        layers.push((parts, joined));
+    }
+    push_junctions(
+        scene,
+        |bond| ranks.get(bond).copied().flatten().unwrap_or(usize::MAX),
+        |layer, junction| {
+            if let Some((parts, joined)) = layers.get_mut(layer) {
+                junction.paint(parts, joined);
+            }
+        },
+    );
+    for (parts, joined) in layers {
+        out.extend(parts);
+        push_joined_outlines(out, joined);
+    }
+}
+
+struct JunctionInk {
+    color: crate::palette::Color,
+    alpha: u32,
+    commands: Vec<crate::graphics::PathCommand>,
+    underlay: bool,
+}
+impl JunctionInk {
+    fn paint(self, out: &mut Vec<Primitive>, joined: &mut Joined) {
+        if self.underlay {
+            if f32::from_bits(self.alpha) >= 1. {
+                out.push(Primitive::Path {
+                    commands: self.commands,
+                    style: crate::graphics::GraphicStyle {
+                        stroke: self.color,
+                        fill: Some(self.color),
+                        width_pt: 0.,
+                        ..Default::default()
+                    },
+                    filled: true,
+                });
+            }
+        } else {
+            joined
+                .fills
+                .entry((self.color, self.alpha))
+                .or_default()
+                .extend(self.commands);
+        }
+    }
+}
+
 fn push_junctions(
-    out: &mut Vec<Primitive>,
-    joined: &mut Joined,
-    joins: &crate::bond_joins::Joins<'_>,
-    crossing_gaps: &[Vec<crate::crossings::Gap>],
-    doc: &Document,
-    opacity: &crate::rear_opacity::Paint,
+    scene: BondScene<'_, '_>,
+    layer: impl Fn(usize) -> usize,
+    mut paint: impl FnMut(usize, JunctionInk),
 ) {
-    for junction in joins.junctions() {
-        use crate::graphics::PathCommand;
-        let mut batches: std::collections::BTreeMap<u32, Vec<PathCommand>> = Default::default();
+    use crate::graphics::PathCommand;
+
+    for junction in scene.joins.junctions() {
+        let mut batches: std::collections::BTreeMap<(usize, u32), Vec<PathCommand>> =
+            Default::default();
         for (bond_index, points) in junction.parts {
             let parts = crate::crossings::cut(
                 vec![Primitive::Polygon(points)],
-                crossing_gaps
+                scene
+                    .crossing_gaps
                     .get(bond_index)
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
             );
-            let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                opacity.bond_parts(doc, bond, parts)
+            let parts = if let Some(bond) = scene.doc.bonds.get(bond_index) {
+                scene.opacity.bond_parts(scene.doc, bond, parts)
             } else {
                 parts
             };
@@ -3321,36 +3383,24 @@ fn push_junctions(
                 if let Primitive::Polygon(points) = part
                     && let Some(first) = points.first()
                 {
-                    let commands = batches.entry(alpha.to_bits()).or_default();
+                    let key = (layer(bond_index), alpha.to_bits());
+                    let commands = batches.entry(key).or_default();
                     commands.push(PathCommand::Move(*first));
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
                 }
             }
         }
-        for (alpha, commands) in batches {
-            let alpha = f32::from_bits(alpha);
-            if junction.underlay && alpha < 1. {
-                continue;
-            }
-            if junction.underlay {
-                out.push(Primitive::Path {
+        for ((layer, alpha), commands) in batches {
+            paint(
+                layer,
+                JunctionInk {
+                    color: junction.color,
+                    alpha,
                     commands,
-                    style: crate::graphics::GraphicStyle {
-                        stroke: junction.color,
-                        fill: Some(junction.color),
-                        width_pt: 0.,
-                        ..Default::default()
-                    },
-                    filled: true,
-                });
-            } else {
-                joined
-                    .fills
-                    .entry((junction.color, alpha.to_bits()))
-                    .or_default()
-                    .extend(commands);
-            }
+                    underlay: junction.underlay,
+                },
+            );
         }
     }
 }
