@@ -72,8 +72,8 @@ fn front_contacts_clear_circles_and_partial_curves_in_flat_and_tilted_rings() ->
                 let paths = curves(&doc);
                 assert!(!paths.is_empty());
                 let points: Vec<_> = paths.iter().flat_map(|p| flattened(p)).flatten().collect();
-                let clearance =
-                    doc.drawing_style.line_width() * 0.5 + reshiki::style::DEFAULT.world(1.1);
+                let style = &doc.drawing_style;
+                let clearance = style.line_width() * 0.5 + style.world(style.crossing_clearance_pt);
                 assert!(
                     points
                         .iter()
@@ -187,10 +187,11 @@ fn filled_rings_and_wide_contacts_keep_transparent_clearance() -> Result<(), Str
             ),
             1
         );
+        let style = &doc.drawing_style;
         let stroke = if matches!(display, "bold" | "wedge" | "hashed") {
-            doc.drawing_style.world(doc.drawing_style.bold_width_pt)
+            style.world(style.bold_width_pt)
         } else {
-            doc.drawing_style.line_width()
+            style.line_width()
         };
         let center = doc
             .atoms
@@ -198,7 +199,7 @@ fn filled_rings_and_wide_contacts_keep_transparent_clearance() -> Result<(), Str
             .find(|a| a.attachment.is_some())
             .ok_or("center")?
             .position;
-        let clearance = stroke / 2. + reshiki::style::DEFAULT.world(1.1);
+        let clearance = stroke / 2. + style.world(style.crossing_clearance_pt);
         assert!(
             curves(&doc)
                 .iter()
