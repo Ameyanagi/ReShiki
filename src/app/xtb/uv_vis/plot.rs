@@ -102,9 +102,22 @@ impl Plot {
             eps_power: 0,
             f: Axis::up_to(0.),
         };
-        let xs: Vec<_> = (0..samples.max(2))
+        // An even grid can step over a band narrower than its spacing. Each
+        // band's centre and half-width points are sampled too, so peak heights
+        // are exact and the same at every grid density.
+        let mut xs: Vec<_> = (0..samples.max(2))
             .map(|i| lo + (hi - lo) * i as f64 / (samples.max(2) - 1) as f64)
+            .chain(figure.bands.iter().flat_map(|&[energy, _]| {
+                [-1., 0., 1.]
+                    .map(|side| energy + side * figure.width_ev)
+                    .into_iter()
+                    .filter(|&e| e > 0.)
+                    .map(|e| plot.x_of_energy(e))
+            }))
+            .filter(|x| (lo..=hi).contains(x))
             .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
         let wavelengths: Vec<_> = xs.iter().map(|&x| plot.nm(x)).collect();
         if let Ok(spectrum) = broaden(figure, &wavelengths) {
             plot.curve = xs

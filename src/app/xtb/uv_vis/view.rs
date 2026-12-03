@@ -217,6 +217,9 @@ impl App {
                 if let Some(warning) = warning {
                     link = link.push(line(warning, Tone::Warning));
                 }
+                if let Some(note) = super::kept_note(&self.tab.doc, figure) {
+                    link = link.push(line(note, Tone::Warning));
+                }
             }
             Link::Outdated(why, newer) => {
                 link = link.push(

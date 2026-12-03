@@ -1736,3 +1736,74 @@ async fn a_file_read_while_another_drawing_is_in_front_updates_its_own_figure() 
         .unwrap();
     assert_eq!(figure.bands, [[7.0, 0.06], [8.5, 0.25]]);
 }
+
+#[test]
+fn a_narrow_band_peaks_at_the_same_exact_height_in_the_tab_and_the_figure() {
+    // 0.1 eV wide at 100 nm on a 50–2000 nm axis: narrower than the grid step.
+    let figure = UvFigure {
+        bands: vec![[HC_EV_NM / 100.3, 0.5]],
+        width_ev: 0.1,
+        from_nm: 50.,
+        to_nm: 2000.,
+        auto_range: false,
+        ..UvFigure::default()
+    };
+    let exact = Plot::new(&figure, 2).spectrum(&figure).unwrap().sticks[0]
+        .point
+        .molar_absorptivity;
+    let top = |samples| {
+        Plot::new(&figure, samples)
+            .curve
+            .iter()
+            .map(|p| p[1])
+            .fold(0., f64::max)
+    };
+    assert!(
+        (top(CHART_SAMPLES) - exact).abs() < 1e-6 * exact,
+        "{} vs {exact}",
+        top(CHART_SAMPLES)
+    );
+    assert!(
+        (top(FIGURE_SAMPLES) - exact).abs() < 1e-6 * exact,
+        "{} vs {exact}",
+        top(FIGURE_SAMPLES)
+    );
+}
+
+#[test]
+fn every_transition_is_plotted_and_copied_and_a_placed_figure_keeps_the_strongest() {
+    let mut app = opened();
+    let many: Vec<_> = (0..1200u32)
+        .map(|i| {
+            let f = if i == 1100 {
+                0.9
+            } else {
+                0.001 + f64::from(i % 7) * 1e-4
+            };
+            state(i + 1, 1, 6. + f64::from(i) * 0.002, Some(f), &[])
+        })
+        .collect();
+    with_states(&mut app, many, "CAM-B3LYP");
+    let chart = chart_of(&app);
+    assert_eq!(
+        chart.figure.bands.len(),
+        1200,
+        "the chart keeps every transition"
+    );
+    let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
+    assert_eq!(table(&chart, &result.excited_states).lines().count(), 1201);
+    let (_, figure) = placed(&mut app);
+    assert_eq!(figure.bands.len(), UvFigure::MAX_BANDS);
+    assert!(
+        figure.bands.iter().any(|b| b[1] == 0.9),
+        "the strongest transition is kept"
+    );
+    assert_eq!(
+        app.status,
+        "Placed the strongest 1000 of 1200 transitions · ⌘Z undoes"
+    );
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &Keys::default()),
+        Link::Current(None)
+    ));
+}
