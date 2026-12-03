@@ -1,7 +1,7 @@
 //! The chosen state's panel and the states list, on water with three
 //! excited states; pictures and the on-model preview on a water result
 //! with a small basis.
-use super::super::tests::{chart_of, opened, states, uv};
+use super::super::tests::{chart_of, opened, state, states, uv, with_states};
 use super::*;
 use crate::app::xtb::Action as XtbAction;
 use crate::app::xtb::orbitals::tests::{tab_with_orbitals, worker_orbitals};
@@ -157,11 +157,6 @@ fn the_list_and_the_plot_choose_the_same_state() {
     assert_eq!(app.tab.xtb.uv_vis.selected, Some(0));
     assert!(app.status.starts_with("T1 · 6.50 eV"), "{}", app.status);
     let _ = app.view();
-    // The list scrolls to the row's own place, however short the list.
-    assert_eq!(reveal(0, 1), 0.);
-    assert!((reveal(5, 8) - 5. / 7.).abs() < 1e-6);
-    assert_eq!(reveal(19, 20), 1.);
-    assert!((reveal(10, 21) - 0.5).abs() < 1e-6);
 }
 
 #[test]
@@ -682,4 +677,113 @@ fn the_plot_note_drops_trailing_parts_to_stay_on_one_line() {
     assert_eq!(fit(summary, width), "S7 · 10.30 eV · 120 nm");
     // The state's name always stays.
     assert_eq!(fit(summary, 1.), "S7");
+}
+
+/// Run `task`'s widget operations on a fresh headless UI of `app`, then the
+/// rendered controls' visible and laid-out bounds, by ID.
+async fn operated(
+    app: &App,
+    task: Task<Message>,
+    size: iced::Size,
+) -> Vec<(String, Option<iced::Rectangle>, iced::Rectangle)> {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::{Operation, Outcome, black_box};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Widget(operation) = action {
+                let mut operation: Box<dyn Operation> = operation;
+                loop {
+                    ui.operate(&renderer, operation.as_mut());
+                    match operation.finish() {
+                        Outcome::Chain(next) => operation = next,
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+    let mut controls = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+    ui.operate(&renderer, &mut black_box(&mut controls));
+    controls
+        .snapshot()
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.visible_bounds, n.bounds))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stick_click_scrolls_its_row_into_view_however_rows_wrap() {
+    let mut app = opened();
+    // Ten states whose main pair wraps in the narrowest inspector, then ten
+    // with no printed pair on one line: rows of mixed heights.
+    let many: Vec<_> = (0..20_u32)
+        .map(|i| {
+            let pair: &[(u32, u32, f64)] = if i < 10 { &[(2, 5, 0.9)] } else { &[] };
+            state(i + 1, 1, 4. + f64::from(i) * 0.2, Some(0.05), pair)
+        })
+        .collect();
+    with_states(&mut app, many, "CAM-B3LYP");
+    let size = iced::Size::new(1280., 1600.);
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = crate::app::xtb::Page::Xtb;
+    app.resize_inspector(260.);
+    for target in [10, 12, 14, 17] {
+        let task = app.update(send(Action::Pick(target)));
+        let controls = operated(&app, task, size).await;
+        let id = format!("xtb-uv-state-{target}");
+        let (_, visible, bounds) = controls
+            .iter()
+            .find(|(i, ..)| *i == id)
+            .unwrap_or_else(|| panic!("no {id}"));
+        let visible = visible.unwrap_or_else(|| panic!("{id} is off screen"));
+        assert!(
+            visible.height >= bounds.height - 0.5,
+            "{id} is cut: {visible:?} of {bounds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_orbital_without_coefficients_is_named_not_pictured() {
+    // A light save keeps only some rows: LUMO+1 has none.
+    let mut app = shaped();
+    edit_result(&mut app, |result| {
+        let orbitals = result.orbitals.as_mut().unwrap();
+        let n = orbitals.alpha.coefficients.len() / orbitals.alpha.rows.len();
+        orbitals.alpha.rows.truncate(5);
+        orbitals.alpha.coefficients.truncate(5 * n);
+    });
+    act(&mut app, Action::Select(2)).await;
+    let result = result(&app);
+    let pictures = &app.tab.xtb.uv_vis.pictures;
+    let lumo1 = End::Mo(Spin::Alpha, 5);
+    assert!(pictures.key(&result, 2, lumo1).is_none());
+    assert_eq!(pictures.building(), None);
+    let size = iced::Size::new(1440., 1600.);
+    let _ = app.update(Message::WindowSize(size));
+    let controls = bounds(&app, size).await;
+    // HOMO−1 is pictured; LUMO+1 is its name, with nothing to click.
+    assert!(
+        controls
+            .iter()
+            .any(|(id, _)| id == "xtb-uv-picture-Alpha-2")
+    );
+    assert!(
+        !controls
+            .iter()
+            .any(|(id, _)| id == "xtb-uv-picture-Alpha-5")
+    );
+    assert!(texts(&app, size).await.iter().any(|(t, _)| t == "LUMO+1"));
 }

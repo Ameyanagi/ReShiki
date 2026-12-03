@@ -67,7 +67,7 @@ pub(super) fn states() -> Vec<ExcitedState> {
     ]
 }
 
-fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
+pub(super) fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
     let stored = app.tab.doc.science.results.last_mut().unwrap();
     let mut result = (*stored.result).clone();
     result.excited_states = excited;

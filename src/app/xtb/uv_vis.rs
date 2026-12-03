@@ -854,18 +854,14 @@ impl App {
                 }
             }
             Action::Pick(index) => {
-                let count = self
-                    .xtb_shown()
-                    .map_or(0, |s| s.stored.result.excited_states.len());
                 let task = self.xtb_uv_action(Action::Select(index));
-                let offset = iced::widget::operation::RelativeOffset {
-                    x: 0.,
-                    y: transitions::reveal(index, count),
-                };
-                return Task::batch([
-                    task,
-                    iced::widget::operation::snap_to(transitions::LIST_ID, offset),
-                ]);
+                // Scrolls to the row's laid-out bounds, however the rows
+                // above it wrap, and the page too when the list is off it.
+                let reveal = iced::advanced::widget::operate(
+                    reshiki::accessibility::FocusControl::reveal(transitions::row_id(index)),
+                )
+                .discard();
+                return Task::batch([task, reveal]);
             }
             Action::ShowOrbital(orbital) => return self.xtb_uv_show_orbital(orbital),
             Action::Show(end) => return self.xtb_uv_show(end),

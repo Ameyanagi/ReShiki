@@ -35,7 +35,6 @@ const HEADER: [&str; 5] = ["State", "nm", "eV", "f", "Main pair"];
 const WEAK: f64 = 0.01;
 /// Below this weight for the strongest orbital pair, NTOs come first.
 pub(super) const NTO_FIRST: f64 = 0.7;
-pub(super) const LIST_ID: &str = "xtb-uv-states";
 
 #[cfg(test)]
 mod tests;
@@ -613,7 +612,17 @@ impl App {
             End::Mo(spin, row) => format!("xtb-uv-picture-{spin:?}-{row}"),
             End::Nto(pair, electron) => format!("xtb-uv-picture-nto-{pair}-{electron}"),
         };
+        // A light save can keep a basis but not this orbital's row: its name
+        // stands in, with nothing to load or click.
+        let missing = result
+            .excited_states
+            .get(state)
+            .is_none_or(|s| super::pictures::row(result, s, end).is_none());
         match mode {
+            Pictures::Drawn if missing => container(text(name).size(10).style(muted_text))
+                .width(PICTURE)
+                .center_x(PICTURE)
+                .into(),
             Pictures::Drawn => reshiki::accessibility::button(
                 id,
                 format!("Show {name} on the model"),
@@ -699,7 +708,7 @@ fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<
         }
         list = list.push(
             reshiki::accessibility::button(
-                format!("xtb-uv-state-{}", row.state),
+                row_id(row.state),
                 name,
                 cells(
                     [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
@@ -721,19 +730,13 @@ fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<
         container(cells(HEADER, true, HEADER_SIZE, true))
             .padding([0, 4])
             .clip(true),
-        container(scrollable(list).id(LIST_ID)).max_height(LIST_HEIGHT),
+        container(scrollable(list)).max_height(LIST_HEIGHT),
     ]
     .spacing(2)
     .into()
 }
 
-/// The scroll position that brings the `state`th of `count` states into
-/// view: the row's own place in the list, so it is on screen however tall
-/// the rows above it wrap.
-pub(super) fn reveal(state: usize, count: usize) -> f32 {
-    if count <= 1 {
-        0.
-    } else {
-        state as f32 / (count - 1) as f32
-    }
+/// The list row's accessible ID, which a stick click scrolls into view.
+pub(super) fn row_id(state: usize) -> String {
+    format!("xtb-uv-state-{state}")
 }
