@@ -276,7 +276,7 @@ mod review_tests {
         );
         assert!(matches!(
             send(&canvas, &mut state, release, end),
-            Some(Edit::Move(_, ..))
+            Some(Edit::Move(..))
         ));
     }
 }
