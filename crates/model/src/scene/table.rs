@@ -5,6 +5,12 @@ use crate::graphics::table::{CellRef, Frame, Membership};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+#[cfg(any(test, feature = "canvas-metrics"))]
+thread_local! {
+    #[doc(hidden)]
+    pub static PAINT_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Derived cell geometry shared by painting and pointer/region picking.
 /// No stored position, text width, or ownership is changed by this view.
 pub struct Layout {
@@ -344,6 +350,8 @@ pub(super) fn primitives_with_profile_view(
     lines: bool,
     hidden_picture: Option<(u64, usize)>,
 ) -> Vec<Primitive> {
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    PAINT_LAYOUTS.update(|n| n + 1);
     // Malformed ownership must never paint the same child outside its clip.
     // Stored drawings are validated; an invalid transient view paints no ink.
     let Ok(owners) = Membership::new(doc) else {

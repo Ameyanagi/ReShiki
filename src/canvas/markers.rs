@@ -202,6 +202,25 @@ impl Markers {
         self.draw_with_nmr(frame, camera, bounds, selected, &[]);
     }
 
+    /// Resolve selection coverage before painting document ink. Retained and
+    /// freshly tessellated selections must blend identically where bonds overlap.
+    pub fn draw_selection(
+        &self,
+        frame: &mut layered::Frame<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+        nmr_ids: &[u64],
+    ) {
+        if !self.bonds.is_empty()
+            || !self.atoms.is_empty()
+            || !self.captions.is_empty()
+            || !self.artwork.is_empty()
+        {
+            self.draw_with_nmr(frame, camera, bounds, true, nmr_ids);
+            frame.split();
+        }
+    }
+
     /// Only selected, supported NMR owners use the filled assignment halo.
     /// Ordinary selection and hover retain their existing outlined markers.
     /// `nmr_ids` is the sorted supported-owner slice from the NMR context.
