@@ -814,3 +814,33 @@ async fn reopened_stills_explain_why_animation_export_is_disabled() {
         assert_eq!(app.status, animation::NOT_LINKED);
     }
 }
+
+#[test]
+fn a_legacy_animation_without_a_fingerprint_can_still_open_the_export_dialog() {
+    let mut app = dialog(false);
+    let id = app.selected_path_animation().unwrap().0.id;
+    let _ = app.gif_export_action(Action::Cancel);
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&app.tab.doc.file_json().unwrap()).unwrap();
+    let graphic = file["graphics"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|g| g["id"] == id)
+        .unwrap();
+    graphic["path_animation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    app.tab.doc = Document::from_native_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let (_, open, enabled) = app
+        .path_animation_menu()
+        .unwrap()
+        .into_iter()
+        .find(|(label, _, _)| *label == "Export animation…")
+        .unwrap();
+    assert!(enabled);
+    let _ = app.update(open);
+    let dialog = app.gif_export.as_ref().unwrap();
+    assert!(dialog.source.sequence(dialog.options).contains(&1));
+}

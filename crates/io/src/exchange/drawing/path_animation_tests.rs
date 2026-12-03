@@ -108,3 +108,36 @@ fn a_turned_object_travels_as_the_upright_box_the_canvas_draws() {
     let (width, height, _) = decode(picture.picture.as_ref().unwrap().png());
     assert_eq!((width, height), (1244, 1600));
 }
+
+#[test]
+fn a_repaired_animation_exports_its_selected_still_with_no_path_frames() {
+    let (mut doc, _) = drawing(false);
+    let animation = doc.graphics[0].path_animation.as_deref_mut().unwrap();
+    animation.still = StillFrame::Frame(2);
+    animation.still_geometry.frame = animation.path.frame(2).unwrap();
+    let mut file: serde_json::Value = serde_json::from_slice(&doc.file_json().unwrap()).unwrap();
+    let intact = Document::from_native_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+    file["graphics"][0]["path_animation"]["path"]["positions"] = "invalid*base64".into();
+    let repaired = Document::from_native_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let still = repaired.graphics[0].path_animation.as_deref().unwrap();
+    assert!(still.still_only && still.repaired);
+    assert_eq!(
+        (still.ts, still.still, still.frames()),
+        (1, StillFrame::Frame(2), 0)
+    );
+    assert!(still.orbital.is_none() && still.surface.is_none());
+
+    let picture = |doc: &Document| {
+        let out = path_animation_pictures(doc).unwrap();
+        out.graphics[0].picture.as_ref().unwrap().png().to_vec()
+    };
+    assert!(
+        picture(&repaired) == picture(&intact),
+        "CDXML picture changed after repair"
+    );
+    assert!(
+        crate::export::drawing(&repaired, "png").unwrap()
+            == crate::export::drawing(&intact, "png").unwrap(),
+        "PNG export changed after repair"
+    );
+}
