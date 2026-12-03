@@ -14,7 +14,7 @@ impl App {
         &mut self,
         result: Result<Option<PathBuf>, String>,
         details: &[String],
-        ir: bool,
+        spectrum: Option<&str>,
     ) {
         if !self.tab.xtb.palette.open || self.tabs.temporary_depth != 0 {
             return;
@@ -29,17 +29,16 @@ impl App {
                 for detail in details {
                     text.push_str(&format!(" · {detail}"));
                 }
-                if ir {
+                if spectrum.is_some() {
                     text = format!("{text}\n{}", path.display());
                 }
                 self.xtb_set_palette_status(StatusKind::Palette, text, false);
             }
             Ok(None) => {}
             Err(error) => {
-                let text = if ir {
-                    format!("Could not export the IR spectrum\n{error}")
-                } else {
-                    error
+                let text = match spectrum {
+                    Some(what) => format!("Could not export the {what}\n{error}"),
+                    None => error,
                 };
                 self.xtb_set_palette_status(StatusKind::Palette, text, true);
             }

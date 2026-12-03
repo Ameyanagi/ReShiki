@@ -644,10 +644,7 @@ fn symbol_placements_repeat_until_escape_and_undo_individually() {
 
 #[test]
 fn placed_figures_release_one_constrained_move_and_undo() {
-    let doc = Document::from_json(include_bytes!(
-        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
-    ))
-    .unwrap();
+    let doc = crate::canvas::placed_figures();
     let profile = doc
         .graphics
         .iter()

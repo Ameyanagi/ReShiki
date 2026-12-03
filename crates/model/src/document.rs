@@ -392,6 +392,8 @@ pub const MAP_PINS: u32 = 46;
 pub const PROFILE_REFERENCES: u32 = 47;
 /// Sampled cube fields stored on 3D models (same release as `PROFILE_REFERENCES`).
 pub const CUBE_SURFACES: u32 = 47;
+/// UV–visible spectrum figures linked to their calculation (same release).
+pub const UV_FIGURES: u32 = 47;
 /// Mechanism-arrow ends between two atoms, where a bond forms (same release).
 pub const ARROW_ATOM_PAIRS: u32 = 47;
 
@@ -458,7 +460,7 @@ pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms. |
+/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures. |
 pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -844,7 +846,9 @@ impl Document {
     /// Use the newest feature floor needed by the drawing's saved fields.
     pub fn file_version(&self) -> u32 {
         use crate::graphics::{GraphicKind, LinePattern};
-        let pin_floor = if self
+        let pin_floor = if self.graphics.iter().any(|g| g.uv.is_some()) {
+            UV_FIGURES
+        } else if self
             .atoms
             .iter()
             .any(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
@@ -1164,6 +1168,13 @@ impl Document {
         crate::models3d::prune(self);
         self.arrows.retain(|a| !ids.contains(&a.id));
         self.graphics.retain(|a| !ids.contains(&a.id));
+        // A spectrum missing any of its objects owns none: a later object
+        // could reuse a deleted ID, and rebuilding would delete it.
+        for uv in self.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+            if uv.members.iter().any(|id| ids.contains(id)) {
+                uv.members.clear();
+            }
+        }
         for mo in self.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
             if mo.molecule.is_some_and(|id| ids.contains(&id)) {
                 mo.molecule = None;
@@ -1852,6 +1863,20 @@ fn frame_bytes(doc: &Document) -> usize {
                 + bytes(&figure.hidden_labels[..])
         })
         .sum();
+    let uv: usize = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.uv.as_deref())
+        .map(|figure| {
+            size_of::<crate::graphics::UvFigure>()
+                + figure.name.len()
+                + figure.method.len()
+                + figure.result.len()
+                + figure.molecule.len()
+                + bytes(&figure.members[..])
+                + bytes(&figure.bands[..])
+        })
+        .sum();
     let tables: usize = doc
         .graphics
         .iter()
@@ -1909,6 +1934,7 @@ fn frame_bytes(doc: &Document) -> usize {
         + text
         + paths
         + ir
+        + uv
         + mos
         + energy_profiles
         + tables

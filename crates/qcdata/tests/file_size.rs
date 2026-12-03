@@ -123,6 +123,7 @@ fn fixture(n_atoms: u32) -> (Frame, CalcResult) {
             },
             beta: Beta::Restricted,
         }),
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: (0..width as u32 - 6)
                 .map(|i| f64::from(i) * 5.527_106 + 22.331)

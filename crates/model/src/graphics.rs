@@ -10,6 +10,7 @@ mod path;
 mod superscript;
 pub mod table;
 mod tlc;
+mod uv_figure;
 use crate::{document::Point, style};
 pub use arc::ArcGeometry;
 pub(crate) use effects::bounding_frame;
@@ -29,6 +30,7 @@ pub use path::{MIN_CLOSED_NODES, MIN_OPEN_NODES, PathHandle, PathNodeType, PathS
 use serde::{Deserialize, Serialize};
 pub use superscript::GraphicLabel;
 pub use tlc::{MAX_TLC_LANES, MAX_TLC_SPOTS, TlcLane, TlcPlate, TlcRfLabel, TlcSpot};
+pub use uv_figure::{LineShape, UvFigure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +400,9 @@ pub struct Graphic {
     /// Original IR bands and presentation parameters for a spectrum pen path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir: Option<Box<IrFigure>>,
+    /// Transitions, presentation and source result for a UV–vis spectrum pen path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<Box<UvFigure>>,
     /// The reaction path result of a placed orbital correlation diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbital_path: Option<Box<OrbitalPathLink>>,
@@ -551,6 +556,7 @@ impl Graphic {
                 mo: None,
                 energy_profile: None,
                 ir: None,
+                uv: None,
                 orbital_path: None,
                 id,
                 kind,
@@ -611,6 +617,7 @@ impl Graphic {
             mo: None,
             energy_profile: None,
             ir: None,
+            uv: None,
             orbital_path: None,
             id,
             kind,
@@ -1026,6 +1033,9 @@ impl Graphic {
         }
         if self.ir.is_some() && self.kind != GraphicKind::Path {
             return Err("IR figure parameters require a pen path".into());
+        }
+        if self.uv.is_some() && (self.kind != GraphicKind::Path || self.ir.is_some()) {
+            return Err("UV–vis figure parameters require a pen path".into());
         }
         if self.orbital_path.as_ref().is_some_and(|link| {
             self.kind != GraphicKind::Path || link.result.is_empty() || link.result.len() > 64

@@ -637,6 +637,7 @@ impl<'de> Deserialize<'de> for Science {
 /// reused IDs never link again; data no attachment needs goes with them.
 pub fn prune(doc: &mut Document) {
     if doc.science.is_empty() {
+        unlink_spectra(doc);
         return;
     }
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
@@ -668,6 +669,18 @@ pub fn prune(doc: &mut Document) {
     }
     science.collect_garbage();
     doc.science = science;
+    unlink_spectra(doc);
+}
+
+/// A spectrum whose attachment is gone is not linked: a later calculation
+/// may reuse the freed ID for another molecule.
+fn unlink_spectra(doc: &mut Document) {
+    let kept: HashSet<u64> = doc.science.attachments.iter().map(|a| a.id).collect();
+    for uv in doc.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        if uv.attachment.is_some_and(|id| !kept.contains(&id)) {
+            uv.attachment = None;
+        }
+    }
 }
 
 /// The chemistry digest 3D models use, plus each linked atom's singlet
@@ -1274,6 +1287,18 @@ pub(crate) fn figure_result_for<'a>(
 /// Clipboard calculation data needed by the document's placed orbital figures.
 /// Only their linked molecules' referenced results survive, in light form with
 /// the figures' coefficient rows and basis. Other calculation data stays behind.
+/// A short key for the exact chemical identity of whole molecules `atoms`
+/// (canonical isomeric graph with charges and isotopes), independent of
+/// atom IDs and order; `None` when the chemistry has no canonical identity.
+pub fn molecule_key(doc: &Document, atoms: &[u64]) -> Option<String> {
+    let identity = crate::molecule_names::identity(doc, atoms).ok()?;
+    let digest = Sha256::digest(identity.as_bytes());
+    Some(format!(
+        "{:016x}",
+        u64::from_be_bytes(digest.first_chunk::<8>().copied().unwrap_or_default())
+    ))
+}
+
 pub fn for_figures(doc: &Document) -> Science {
     for_figures_from(doc, &doc.science, &[])
 }

@@ -8,7 +8,9 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{Job, Program, builtin_templates, nearest_gamess_basis};
+use reshiki_io::qc_input::{
+    Job, Program, builtin_templates, excited_states_template, nearest_gamess_basis,
+};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -1325,7 +1327,7 @@ fn export_input(options: &Options) -> Result<Command, String> {
     }
     let job = match option_text("--job", options.job.as_deref())? {
         Some(text) => Job::parse(text).ok_or(
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts",
+            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states",
         )?,
         None => template.job,
     };
@@ -1375,6 +1377,13 @@ fn export_input(options: &Options) -> Result<Command, String> {
     {
         return Err("use --out PATH to write the main input and its companion files".into());
     }
+    let td_template;
+    let template = if job == Job::ExcitedStates && options.template.is_none() {
+        td_template = excited_states_template();
+        &td_template
+    } else {
+        template
+    };
     let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
     let basis = match option_text("--basis", options.basis.as_deref())? {
         Some(basis) => basis,

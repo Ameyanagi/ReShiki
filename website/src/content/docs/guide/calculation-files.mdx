@@ -46,16 +46,16 @@ GAMESS runs one task per job and uses its built-in basis sets: `6-31G(d)` (or `6
 
 **Open** reads these files:
 
-| File                                                  | What ReShiki reads                                                           |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Gaussian `.log`, `.out`                               | Every job: geometries, energies, frequencies, orbital energies, how it ended |
-| ORCA `.out`                                           | Geometries, energies, frequencies, orbital energies, and job status          |
-| Gaussian `.fchk`, Molden `.molden` or `.molden.input` | Geometry, orbitals, frequencies                                              |
-| ORCA `.gbw` (desktop)                                 | Geometry and orbitals, converted by the local ORCA installation              |
-| Gaussian cube `.cub` or `.cube`                       | Geometry and one or more sampled surfaces                                    |
-| XYZ, extended XYZ                                     | One frame, or up to 32 lowest-energy frames as an ensemble (below)           |
-| SDF                                                   | Conformers of one molecule as frames (below); other records side by side     |
-| Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp`        | The geometry in the input                                                    |
+| File                                                  | What ReShiki reads                                                                           |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Gaussian `.log`, `.out`                               | Every job: geometries, energies, frequencies, orbital energies, excited states, how it ended |
+| ORCA `.out`                                           | Geometries, energies, frequencies, orbital energies, excited states, and job status          |
+| Gaussian `.fchk`, Molden `.molden` or `.molden.input` | Geometry, orbitals, frequencies                                                              |
+| ORCA `.gbw` (desktop)                                 | Geometry and orbitals, converted by the local ORCA installation                              |
+| Gaussian cube `.cub` or `.cube`                       | Geometry and one or more sampled surfaces                                                    |
+| XYZ, extended XYZ                                     | One frame, or up to 32 lowest-energy frames as an ensemble (below)                           |
+| SDF                                                   | Conformers of one molecule as frames (below); other records side by side                     |
+| Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp`        | The geometry in the input                                                                    |
 
 For a Gaussian or ORCA output, ReShiki opens the final geometry of the last job that has a geometry and ended normally, as a 3D model in a new, unsaved drawing named after the file. If there is none, it opens the last job that has a geometry, even a failed or cut-off one. The status bar names the job, its method and how it ended, for example `Final geometry of job 3 of 3: Frequencies · RB3LYP/6-31G, Normal termination`, so you can tell which one you got.
 
@@ -77,6 +77,17 @@ ReShiki looks for `orca_2mkl` on PATH, beside the ORCA executable and in common 
 Open a `.cub` or `.cube` file to show its atoms and the positive and negative levels of its first field. In **Properties → 3D model → Cube surfaces**, choose a field and adjust **Isovalue**. Select several matching cubes in **Open** or open them one at a time to add each field to the same model. For large grids, the status bar gives the original and reduced dimensions used to draw the surface. The displayed surface is on the canvas and goes into figure exports. Choose **Place as panel** to keep a captioned copy below the model while you view another field. A ReShiki drawing keeps its cube fields so you can open it again and change the surface.
 
 To colour a density surface by electrostatic potential, open the density and ESP cubes over the same region. The ESP grid can use fewer samples. ReShiki recognizes labels in their filenames or comments, including ORCA's `.scfp.cube` and `.scfp.esp.cube`. If both files have generic names, select the density field first. Choose **Map ESP onto density** and adjust **ESP range (±)**. The initial range comes from the potential on the surface itself. The colour bar shows the range in atomic units, from red at negative potential to blue at positive potential.
+
+## UV-Vis spectrum from TD-DFT
+
+A Gaussian or ORCA output with TD-DFT or TDA excited states gets a **UV-Vis** tab in the results palette.
+
+- The black curve is the calculated spectrum, ε in M⁻¹ cm⁻¹ on the left axis. Each stick is one excited state, its oscillator strength f on the right axis. Dark states (f = 0), such as triplets, have no stick.
+- **nm** or **eV** sets the x axis. **Gaussian** or **Lorentzian** sets the band shape and **Width** its half-width (0.4 eV to start). Leave **From** and **To** blank to fit the plotted states, or type a range in nm. A note says how many states fall outside the range; **Copy** still lists them.
+- Point at a stick to read its state, for example `S2 · 8.34 eV · 149 nm · f 0.079 · HOMO→LUMO+1 96%`; states at the same energy are listed together. Click it to list its orbital pairs with their weights, and click again to step through states at the same energy. When the output has orbital shapes, **HOMO** and **LUMO** buttons show each orbital on the 3D model. Otherwise put the `.molden` file (ORCA, from `orca_2mkl name -molden`) or the `.fchk` file (Gaussian, from `formchk`) next to the output, with the same name, and open the output again.
+- **Copy** puts the plot (PNG and SVG) and a table of the states (λ, E, ε, f) on the clipboard: paste the picture into a document and the table into a spreadsheet.
+- **SVG…**, **PNG…** and **PDF…** export the plot. **CSV…** exports the curve every 1 nm (0.01 eV) with a row per state.
+- **Place in drawing** adds the plot next to the molecule as editable lines and text. Select it to switch nm/eV or the band shape, or type a range and choose **Apply** (**Fit** fits it to the states again), in Properties. It stays linked to its calculation: after a new calculation of the same molecule, Properties says **Outdated** and **Update** redraws it from the new states and names the result it used. For a rerun you opened elsewhere, **Update from file…** reads the Gaussian or ORCA output and uses it when it is for the same molecule with its atoms in the same order, and says why not otherwise. A pasted spectrum is not linked to a molecule; only **Update from file…** updates it. **Duplicate** keeps the link. Properties warns when the strongest state is outside the range. Saving as CDXML or CDX keeps the plot as lines and text without these settings.
 
 ## Open a file with several frames
 

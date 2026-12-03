@@ -479,6 +479,26 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
 /// inserted part's [`Document::all_ids`], the source `all_ids()` order
 /// remapped, so the remap is `zip(source.all_ids(), returned)`. On failure
 /// nothing is inserted and the result is empty.
+/// Copy `ids` within the same drawing (Duplicate, or a Command-drag): unlike
+/// a paste, copied spectra keep their molecule links.
+pub fn duplicate(doc: &mut Document, ids: &[u64], offset: Point) -> Vec<u64> {
+    let part = selection(doc, ids);
+    let copy = append(doc, &part, offset);
+    let links = part
+        .graphics
+        .iter()
+        .filter_map(|g| Some(g.uv.as_deref()?.attachment));
+    let copies = doc
+        .graphics
+        .iter_mut()
+        .filter(|g| copy.contains(&g.id))
+        .filter_map(|g| g.uv.as_deref_mut());
+    for (copied, link) in copies.zip(links) {
+        copied.attachment = link;
+    }
+    copy
+}
+
 pub fn append(doc: &mut Document, source: &Document, offset: Point) -> Vec<u64> {
     append_in_mode(doc, source, offset, AppendMode::Ordinary)
 }
@@ -763,6 +783,14 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
         if let Some(text) = &mut g.text {
             map(text)?;
         }
+        // A partial copy loses members, so the copy is no longer rebuilt.
+        if let Some(uv) = &mut g.uv {
+            uv.members = uv
+                .members
+                .iter()
+                .filter_map(|id| mapping.get(id).copied())
+                .collect();
+        }
     }
     for seat in seats {
         map(&mut seat.a.piece)?;
@@ -823,7 +851,12 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
     *depth_appearance = crate::depth_appearance::remap(depth_appearance, mapping);
     Some(())
 }
-pub(crate) fn extend_append_part(doc: &mut Document, part: Document) {
+pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
+    // A pasted spectrum is detached: in another drawing its attachment ID
+    // means another molecule. Duplicate restores the link it copied.
+    for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        uv.attachment = None;
+    }
     doc.atoms.extend(part.atoms);
     doc.bonds.extend(part.bonds);
     doc.annotations.extend(part.annotations);

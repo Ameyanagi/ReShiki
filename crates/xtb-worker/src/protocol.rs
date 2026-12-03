@@ -806,6 +806,7 @@ impl Computed {
             dipole_e_bohr: self.dipole_e_bohr,
             bond_orders: self.bond_orders.clone().unwrap_or_default(),
             orbitals: self.orbitals.clone(),
+            excited_states: Vec::new(),
             vibrations: self.vibrations.as_ref().map(|v| Vibrations {
                 frequencies_cm1: v.frequencies_cm1.clone(),
                 ir_intensities_km_mol: v.ir_intensities_km_mol.clone().unwrap_or_default(),

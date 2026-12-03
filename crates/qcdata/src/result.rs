@@ -11,9 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Beta, Error, Frame, FrameHash, LIGHT_BOND_ORDER_MIN, MAX_COMPACT_VALUES, MAX_HESSIAN_ATOMS,
-    MAX_RUN_EVALUATIONS, MAX_SAVED_CONFORMERS, OrbitalRequest, OrbitalSet, Orbitals, Spin,
-    Trajectory, XtbMethod, check_calculation, compact::Q16_SCALE,
+    Beta, Error, ExcitedState, Frame, FrameHash, LIGHT_BOND_ORDER_MIN, MAX_COMPACT_VALUES,
+    MAX_HESSIAN_ATOMS, MAX_RUN_EVALUATIONS, MAX_SAVED_CONFORMERS, OrbitalRequest, OrbitalSet,
+    Orbitals, Spin, Trajectory, XtbMethod, check_calculation, compact::Q16_SCALE,
 };
 
 /// One calculation or imported job step tied to an exact frame.
@@ -68,6 +68,9 @@ pub struct CalcResult {
     /// Molecular orbital data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbitals: Option<Orbitals>,
+    /// Electronic excitations at this geometry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excited_states: Vec<ExcitedState>,
     /// Harmonic vibrational analysis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vibrations: Option<Vibrations>,
@@ -837,6 +840,9 @@ impl CalcResult {
                 ts.validate(self, frame)?;
             }
         }
+        for state in &self.excited_states {
+            state.validate()?;
+        }
         let n_atoms = frame.numbers.len();
         let axes = n_atoms * 3;
         if (self.task == Task::Hessian
@@ -1095,6 +1101,7 @@ impl CalcResult {
                 .cloned()
                 .collect(),
             orbitals,
+            excited_states: self.excited_states.clone(),
             vibrations: self.vibrations.as_ref().map(|v| Vibrations {
                 frequencies_cm1: v.frequencies_cm1.clone(),
                 ir_intensities_km_mol: v.ir_intensities_km_mol.clone(),
@@ -1265,6 +1272,12 @@ impl CalcResult {
                     .map_or(0, TransitionStateRun::heap_bytes);
         }
         bytes
+            + size_of_val(self.excited_states.as_slice())
+            + self
+                .excited_states
+                .iter()
+                .map(ExcitedState::heap_bytes)
+                .sum::<usize>()
             + self.orbitals.as_ref().map_or(0, Orbitals::heap_bytes)
             + self.trajectory.as_ref().map_or(0, Trajectory::heap_bytes)
             + self
@@ -1278,6 +1291,55 @@ impl CalcResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excited_states_round_trip_and_survive_light_saves() {
+        let (frame, mut result) = result();
+        let legacy = serde_json::to_value(&result).unwrap();
+        assert!(legacy.get("excited_states").is_none());
+        assert!(
+            serde_json::from_value::<CalcResult>(legacy)
+                .unwrap()
+                .excited_states
+                .is_empty()
+        );
+
+        let state = crate::ExcitedState {
+            index: 1,
+            label: Some("Singlet-A".into()),
+            multiplicity: Some(1),
+            energy_ev: 4.0,
+            wavelength_nm: Some(309.96),
+            oscillator_strength: Some(0.12),
+            transition_dipole_e_bohr: Some([0.5, 0.2, -0.1]),
+            rotatory_strength_1e40_cgs: Some(-0.4),
+            rotatory_strength_velocity_1e40_cgs: Some(-0.3),
+            configurations: vec![crate::ExcitationConfiguration {
+                from: crate::OrbitalRef {
+                    index: 4,
+                    spin: Some(Spin::Alpha),
+                    row: None,
+                },
+                to: crate::OrbitalRef {
+                    index: 5,
+                    spin: Some(Spin::Alpha),
+                    row: None,
+                },
+                direction: crate::ExcitationDirection::Excitation,
+                coefficient: Some(0.7),
+                weight: None,
+            }],
+            has_nto: true,
+        };
+        result.excited_states.push(state.clone());
+        result.validate(&frame).unwrap();
+        let restored: CalcResult =
+            serde_json::from_str(&serde_json::to_string(&result.light(&[])).unwrap()).unwrap();
+        assert_eq!(restored.excited_states, vec![state]);
+
+        result.excited_states[0].oscillator_strength = Some(f64::NAN);
+        assert!(result.validate(&frame).is_err());
+    }
 
     fn result() -> (Frame, CalcResult) {
         let frame = Frame {
@@ -1323,6 +1385,7 @@ mod tests {
                 order: 1.0,
             }],
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: Some(Vibrations {
                 frequencies_cm1: vec![-1e-9, 0.0, 1600.0],
                 ir_intensities_km_mol: vec![0.0; 3],
