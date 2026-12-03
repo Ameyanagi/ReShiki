@@ -155,3 +155,67 @@ fn a_search_and_its_refinement_count_as_one_result() {
     show_path(&mut app);
     assert!(shows(&app, &parent));
 }
+
+/// Store a copy of the arrow's first search again, as a later run.
+fn add_search(app: &mut App, edit: impl FnOnce(&mut CalcResult)) -> Arc<CalcResult> {
+    let mut stored = app.tab.doc.science.results[0].clone();
+    let result = Arc::make_mut(&mut stored.result);
+    result.task = CalcTask::TransitionState;
+    edit(result);
+    let search = stored.result.clone();
+    app.tab.doc.science.results.push(stored);
+    search
+}
+
+fn outdate(result: &mut CalcResult) {
+    result
+        .run
+        .as_mut()
+        .and_then(|r| r.transition_state.as_mut())
+        .and_then(|s| s.context.as_mut())
+        .unwrap()
+        .reactant_chemistry = "another map".into();
+}
+
+#[test]
+fn a_newer_outdated_search_does_not_hide_an_older_current_scan_or_search() {
+    // Scan, then a search, then a search of a map that was changed and restored.
+    let (mut app, arrow) = irc_profile::finished();
+    let first = app.tab.doc.science.results[0].result.clone();
+    Arc::make_mut(&mut app.tab.doc.science.results[0].result).task = CalcTask::FormingBondScan;
+    let search = add_search(&mut app, |_| {});
+    add_search(&mut app, outdate);
+    assert!(!Arc::ptr_eq(&first, &search));
+    reselect(&mut app, arrow);
+    assert!(shows(&app, &search), "the newest current path");
+    show_path(&mut app);
+    assert!(shows(&app, &search));
+}
+
+#[test]
+fn the_switch_follows_the_cards_arrow_for_a_search_without_a_saved_arrow() {
+    let (mut app, arrow) = irc_profile::finished();
+    add_scan(&mut app);
+    // An older file's search: no saved run details, matched to the arrow by its plan.
+    let legacy = {
+        let stored = &mut app.tab.doc.science.results[0];
+        Arc::make_mut(&mut stored.result).run = None;
+        stored.result.clone()
+    };
+    select(&mut app, arrow);
+    assert!(matches!(
+        app.xtb_ts_card_display_result(arrow),
+        card::ArrowResult::Found(result) if Arc::ptr_eq(result, &legacy)
+    ));
+    for shown in [
+        legacy.clone(),
+        app.tab.doc.science.results[1].result.clone(),
+    ] {
+        app.xtb_show_result(&shown);
+        let shown = app.xtb_shown().unwrap();
+        assert!(
+            app.xtb_path_switch(&shown).is_some(),
+            "both sides offer the switch"
+        );
+    }
+}

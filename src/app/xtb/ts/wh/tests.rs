@@ -1104,3 +1104,69 @@ async fn the_path_switch_sits_in_the_results_card() {
         .save(std::path::Path::new(&dir).join("ui-dock-switch.png"))
         .unwrap();
 }
+
+#[test]
+fn a_scan_finishing_outdated_shows_the_current_path() {
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Cancel));
+    // A current search stand-in on the arrow.
+    let earlier = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    app.xtb_scan_store(&earlier, None);
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let mut stored = app.tab.doc.science.results.pop().unwrap();
+    let search = Arc::make_mut(&mut stored.result);
+    search.task = CalcTask::TransitionState;
+    search
+        .run
+        .as_mut()
+        .and_then(|r| r.transition_state.as_mut())
+        .unwrap()
+        .context = app.xtb_path_identity(arrow).map(|(c, _)| c);
+    let search = stored.result.clone();
+    app.tab.doc.science.results.push(stored);
+    // Trade map numbers across the reactants, scan that map, restore it while it runs.
+    let swap = |app: &mut App| {
+        let before = app.tab.doc.clone();
+        let doc = &mut app.tab.doc;
+        let [a, b] = [0, 1].map(|r| doc.reactions[0].reactants[r].atoms[0]);
+        let (ma, mb) = (doc.atom(a).unwrap().map_num, doc.atom(b).unwrap().map_num);
+        doc.atom_mut(a).unwrap().map_num = mb;
+        doc.atom_mut(b).unwrap().map_num = ma;
+        app.changed(before);
+    };
+    swap(&mut app);
+    let _ = app.xtb_open_scan_review(arrow);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
+    swap(&mut app);
+    let scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    let stored_scan = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(is_scan(&stored_scan));
+    assert!(shows(&app, &search), "{}", app.status);
+}
+
+/// A scan-only arrow, its dock closed, opens again from the card like a search does.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_card_reopens_a_scan_only_arrow() {
+    use crate::app::xtb::palette::Action as PaletteAction;
+    let ui = super::super::card::tests::ViewHarness::new().await;
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Close)));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![])));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![arrow])));
+    assert!(
+        !app.tab.xtb.palette.open,
+        "reselecting leaves the dock as a search does"
+    );
+    let message = ui
+        .activate(app.xtb_reaction_card(arrow), "xtb-ts-card-path")
+        .expect("the card offers Show path for a scan");
+    let _ = app.update(message);
+    assert!(app.tab.xtb.palette.open && shows(&app, &result));
+}

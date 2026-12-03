@@ -54,6 +54,28 @@ pub(crate) enum Action {
     SaveNamed(String),
 }
 
+/// Which reaction paths a pick considers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app::xtb) enum PathKind {
+    Any,
+    Search,
+    Scan,
+}
+
+impl PathKind {
+    fn admits(self, result: &CalcResult) -> bool {
+        let (search, scan) = (ts::is_ts(result), ts::wh::is_scan(result));
+        match self {
+            Self::Any => search || scan,
+            Self::Search => search,
+            Self::Scan => scan,
+        }
+    }
+}
+
+/// File epoch, drawing revision, stored results, arrow and kind.
+type PickKey = (u64, u64, usize, u64, PathKind);
+
 /// The window's palette placement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Dock {
@@ -93,6 +115,8 @@ pub(crate) struct Palette {
     size_asked: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
+    /// Arrow path choices for one drawing revision; freshness is too slow per frame.
+    picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
 }
 
@@ -545,11 +569,10 @@ impl App {
         }
         // Without a new selection, the scan or search of this arrow the user chose stays.
         if !selection_changed
-            && (self
-                .xtb_scan_for(arrow)
-                .is_some_and(|scan| palette.follows(&scan))
-                || matches!(self.xtb_ts_card_display_result(arrow),
-                    ts::card::ArrowResult::Found(search) if palette.follows(search)))
+            && self.xtb_shown().is_some_and(|shown| {
+                shown.arrow == Some(arrow)
+                    && (ts::is_ts(&shown.stored.result) || ts::wh::is_scan(&shown.stored.result))
+            })
         {
             return false;
         }
@@ -637,36 +660,54 @@ impl App {
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
     }
 
-    /// What an arrow opens on: of its search and its scan, the newest current one;
-    /// an outdated result wins only when neither is current. A search and its
-    /// refinements count as one result, finished with the last of them and shown
-    /// through the card's preferred source.
+    /// What an arrow opens on: of its searches and scans, the newest current one;
+    /// an outdated result wins only when none is current. A search shows through
+    /// the card's preferred source within its refinement pair.
     pub(in crate::app::xtb) fn xtb_arrow_result(&self, arrow: u64) -> Option<Arc<CalcResult>> {
-        let search = match self.xtb_ts_card_display_result(arrow) {
-            ts::card::ArrowResult::Found(result) => Some(Arc::clone(result)),
-            _ => None,
-        };
-        let scan = self.xtb_scan_for(arrow);
-        let (Some(search), Some(scan)) = (&search, &scan) else {
-            return search.or(scan);
-        };
-        let results = &self.tab.doc.science.results;
-        let finished = |members: &[&Arc<CalcResult>]| {
-            results
-                .iter()
-                .rposition(|s| members.iter().any(|m| Arc::ptr_eq(&s.result, m)))
-        };
-        let lineage = self
-            .xtb_ts_linked_pair(search)
-            .map_or_else(|| vec![search], |pair| pair.to_vec());
-        let rank = |result: &Arc<CalcResult>, members: &[&Arc<CalcResult>]| {
-            (!self.xtb_ts_result_stale(result), finished(members))
-        };
-        Some(if rank(scan, &[scan]) > rank(search, &lineage) {
-            Arc::clone(scan)
+        let chosen = self.xtb_arrow_pick(arrow, PathKind::Any)?;
+        Some(if ts::is_ts(&chosen) {
+            self.xtb_ts_preferred(&chosen)
         } else {
-            Arc::clone(search)
+            chosen
         })
+    }
+
+    /// The newest current result of this kind on the arrow, else the newest outdated
+    /// one. Results belong to an arrow as the results palette judges them. Cached
+    /// for one drawing revision: freshness reads both endpoints.
+    pub(in crate::app::xtb) fn xtb_arrow_pick(
+        &self,
+        arrow: u64,
+        kind: PathKind,
+    ) -> Option<Arc<CalcResult>> {
+        let results = &self.tab.doc.science.results;
+        let key = (
+            self.tab.file_epoch,
+            self.tab.revision,
+            results.len(),
+            arrow,
+            kind,
+        );
+        let mut cache = self.tab.xtb.palette.picks.borrow_mut();
+        cache.retain(|(k, _)| k.0 == key.0 && k.1 == key.1 && k.2 == key.2);
+        let index = match cache.iter().find(|(k, _)| *k == key) {
+            Some(&(_, index)) => index,
+            None => {
+                let index = results
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, stored)| kind.admits(&stored.result))
+                    .filter_map(|entry| {
+                        let shown = self.xtb_result(entry)?;
+                        (shown.arrow == Some(arrow)).then_some((entry.0, !shown.stale))
+                    })
+                    .max_by_key(|&(index, current)| (current, index))
+                    .map(|(index, _)| index);
+                cache.push((key, index));
+                index
+            }
+        };
+        Some(Arc::clone(&results.get(index?)?.result))
     }
 
     fn xtb_newest_for(&self, target: &HashSet<u64>) -> Option<(usize, &Stored)> {

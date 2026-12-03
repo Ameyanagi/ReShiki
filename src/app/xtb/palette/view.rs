@@ -41,11 +41,10 @@ impl App {
         if !scan_shown && !ts::is_ts(result) {
             return None;
         }
-        let arrow = ts::saved_search(result)?.arrow?;
-        let ts::card::ArrowResult::Found(search) = self.xtb_ts_card_display_result(arrow) else {
-            return None;
-        };
-        let scan = self.xtb_scan_for(arrow)?;
+        // The arrow as the palette judges the shown result, like the card does.
+        let arrow = shown.arrow?;
+        let search = self.xtb_ts_preferred(&self.xtb_arrow_pick(arrow, super::PathKind::Search)?);
+        let scan = self.xtb_arrow_pick(arrow, super::PathKind::Scan)?;
         let choice = |id: &'static str,
                       name: &'static str,
                       label: &'static str,
@@ -70,7 +69,7 @@ impl App {
                     "xtb-path-switch-ts",
                     "Show the transition-state path",
                     "TS path",
-                    std::sync::Arc::clone(search),
+                    search,
                     !scan_shown
                 ),
             ]

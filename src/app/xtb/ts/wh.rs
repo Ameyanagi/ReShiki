@@ -21,22 +21,9 @@ pub(in crate::app) fn is_scan(result: &CalcResult) -> bool {
 }
 
 impl App {
-    /// The newest scan of this reaction arrow that still belongs to it.
+    /// The arrow's scan: its newest current one, else its newest.
     pub(in crate::app::xtb) fn xtb_scan_for(&self, arrow: u64) -> Option<Arc<CalcResult>> {
-        let doc = &self.tab.doc;
-        doc.science
-            .results
-            .iter()
-            .rev()
-            .find(|stored| {
-                is_scan(&stored.result)
-                    && super::saved_search(&stored.result).and_then(|s| s.arrow) == Some(arrow)
-                    && doc
-                        .science
-                        .attachment(stored.attachment)
-                        .is_some_and(|link| super::bound_arrow(doc, arrow, &link.atoms).is_some())
-            })
-            .map(|stored| stored.result.clone())
+        self.xtb_arrow_pick(arrow, crate::app::xtb::palette::PathKind::Scan)
     }
 
     /// The Path tab of a scan: the colored diagram, its light switch and verdict.
