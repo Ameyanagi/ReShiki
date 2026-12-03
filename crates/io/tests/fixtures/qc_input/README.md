@@ -5,7 +5,7 @@ The `water_*`, `oh_*` files are original ReShiki golden outputs. Run
 use the program's lowercase name and the job's serialized kebab-case name.
 Companions keep the main golden's prefix, for example
 `water_orca_transition-state_xtb.hess` (written as `water_xtb.hess`) and
-`water_orca_neb-ts_product.xyz`.
+`water_orca_neb-ts_product_input.xyz`.
 
 Water is O `(0, 0, 0)`, H `(0.9572, 0, 0)`, H
 `(-0.2399872, 0.9266272, 0)`, with charge 0 and multiplicity 1. The default

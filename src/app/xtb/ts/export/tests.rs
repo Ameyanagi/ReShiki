@@ -594,7 +594,7 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
         app.qc_input().unwrap().write(&path).unwrap();
         let input = std::fs::read_to_string(&path).unwrap();
         for (suffix, keyword, expected_z) in [
-            ("product", "NEB_End_XYZFile", z + 0.2),
+            ("product_input", "NEB_End_XYZFile", z + 0.2),
             ("ts", "NEB_TS_XYZFile", z),
         ] {
             let name = format!("{stem}_{suffix}.xyz");
@@ -603,7 +603,7 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
             let frame = qc_input::parse_xyz(&text).unwrap();
             assert!((frame.positions_angstrom[1][2] - expected_z).abs() < 1e-8);
         }
-        assert!(!input.contains("sample-a-neb-orca_product.xyz"));
+        assert!(!input.contains("sample-a-neb-orca_product_input.xyz"));
         assert!(!input.contains("sample-a-neb-orca_ts.xyz"));
     }
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 9);

@@ -3904,7 +3904,7 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     let text = std::fs::read_to_string(&output).unwrap();
     for expected in [
         " NEB-TS Freq TightSCF\n",
-        "NEB_End_XYZFile \"Job.1-____path_product.xyz\"",
+        "NEB_End_XYZFile \"Job.1-____path_product_input.xyz\"",
         "NEB_TS_XYZFile \"Job.1-____path_ts.xyz\"",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -3912,7 +3912,7 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     let (_, inline) = text.split_once("* xyz 0 1\n").unwrap();
     assert!(inline.lines().next().unwrap().contains("1.00000000"));
     let product =
-        std::fs::read_to_string(output.with_file_name("Job.1-____path_product.xyz")).unwrap();
+        std::fs::read_to_string(output.with_file_name("Job.1-____path_product_input.xyz")).unwrap();
     assert!(product.lines().nth(2).unwrap().contains("2.00000000"));
     let guess = std::fs::read_to_string(output.with_file_name("Job.1-____path_ts.xyz")).unwrap();
     assert!(guess.lines().nth(3).unwrap().contains("0.95720000"));

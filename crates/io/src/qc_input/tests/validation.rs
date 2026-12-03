@@ -268,7 +268,7 @@ fn orca_companion_names_sanitize_stems_and_require_a_usable_character() {
             let output = write(&settings, &geometry, stem, GENERATOR).unwrap();
             assert_eq!(output.main.name, format!("{stem}.inp"));
             let suffixes: &[&str] = if job == Job::NebTs {
-                &["_product.xyz", "_ts.xyz"]
+                &["_product_input.xyz", "_ts.xyz"]
             } else {
                 &["_xtb.hess"]
             };

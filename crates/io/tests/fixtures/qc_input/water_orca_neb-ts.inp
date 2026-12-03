@@ -4,7 +4,7 @@
 %pal nprocs 8 end
 %maxcore 1536
 %neb
-  NEB_End_XYZFile "water_product.xyz"
+  NEB_End_XYZFile "water_product_input.xyz"
   PreOpt true
   NImages 12
   NEB_TS_XYZFile "water_ts.xyz"

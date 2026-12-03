@@ -467,7 +467,8 @@ pub(super) fn write(
     }
 
     let inline = if let Some((reactant, product)) = endpoints {
-        let product_name = format!("{companion_stem}_product.xyz");
+        // PreOpt writes its own `{stem}_product.xyz` beside the input.
+        let product_name = format!("{companion_stem}_product_input.xyz");
         let _ = writeln!(
             text,
             "%neb\n  NEB_End_XYZFile \"{product_name}\"\n  PreOpt true\n  NImages {}",
