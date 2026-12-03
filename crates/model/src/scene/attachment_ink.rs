@@ -182,17 +182,22 @@ pub(super) fn rendered_bond_parts(
     // pointer/commit query.
     let inputs = BondInputs::from_drawn(doc, opacity, Resolve::Scene);
     let cage = cage_bonds::CageBonds::new(doc, opacity);
-    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage);
     let pass = BondPass::new(&inputs);
+    let cage_ink = cage.ink(&pass.faces, opacity);
+    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage, &cage_ink);
     let doc = pass.doc;
     let scene = pass.scene(&doc.drawing_style, &rings, opacity);
-    let cage_ink = cage.ink(scene);
     doc.bonds
         .iter()
         .enumerate()
         .map(|(index, bond)| {
             if cage.contains(bond) {
-                return cage_ink.bond_parts(index);
+                let gaps = rings
+                    .crossing_gaps
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                return cage_crossings::bond_parts(&cage_ink, index, gaps);
             }
             let mut parts = Vec::new();
             let mut joined = Default::default();

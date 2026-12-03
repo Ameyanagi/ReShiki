@@ -1485,8 +1485,9 @@ fn closed_c60_draws_seen_bonds_and_their_inner_lines_after_hidden_ink() {
         let (hidden, rear) = stroke(crate::palette::Color::Custom([154; 3]), 0.65 * width);
         let (seen, front) = stroke(crate::palette::Color::Ink, width);
         assert!(hidden < seen && !rear.is_empty());
-        // The saved view exposes 55 bonds, 19 of them double.
-        assert_eq!(front.len(), 2 * (55 + 19));
+        // The saved view exposes 55 bonds. Of its 19 visible double bonds,
+        // 17 have enough room for their inner stroke.
+        assert_eq!(front.len(), 2 * (55 + 17));
 
         // Each saved silhouette edge is a complete seen stroke.
         let rim = [
@@ -1495,9 +1496,15 @@ fn closed_c60_draws_seen_bonds_and_their_inner_lines_after_hidden_ink() {
         for (a, b) in crate::polygon::closed_edges(&rim) {
             let a = doc.atom(a).unwrap().position;
             let b = doc.atom(b).unwrap().position;
-            assert!(front.chunks_exact(2).any(|commands| matches!(commands,
+            assert!(
+                front
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|commands| matches!(commands,
                 [crate::graphics::PathCommand::Move(p), crate::graphics::PathCommand::Line(q)]
-                    if (*p == a && *q == b) || (*p == b && *q == a))));
+                    if (*p == a && *q == b) || (*p == b && *q == a)))
+            );
         }
     }
     for (theme, grey, ink) in [
@@ -1529,6 +1536,13 @@ fn closed_c60_draws_seen_bonds_with_the_document_crossing_clearance() {
         "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
     ))
     .unwrap();
+    let is_outer_stroke = |a: Point, b: Point| {
+        doc.bonds.iter().any(|bond| {
+            let first = doc.atom(bond.a).unwrap().position;
+            let last = doc.atom(bond.b).unwrap().position;
+            (a == first && b == last) || (a == last && b == first)
+        })
+    };
     let draw = |clearance| {
         let mut view = doc.clone();
         view.drawing_style.crossing_clearance_pt = clearance;
@@ -1542,9 +1556,17 @@ fn closed_c60_draws_seen_bonds_with_the_document_crossing_clearance() {
             } = primitive
             {
                 match style.stroke {
-                    Color::Ink => front.extend(commands),
+                    Color::Ink => {
+                        for part in commands.as_chunks::<2>().0 {
+                            if let [PathCommand::Move(a), PathCommand::Line(b)] = part
+                                && is_outer_stroke(*a, *b)
+                            {
+                                front.push((*a, *b));
+                            }
+                        }
+                    }
                     Color::Custom([154, 154, 154]) => {
-                        for part in commands.chunks_exact(2) {
+                        for part in commands.as_chunks::<2>().0 {
                             if let [PathCommand::Move(a), PathCommand::Line(b)] = part {
                                 rear_length += a.distance(*b);
                             }
