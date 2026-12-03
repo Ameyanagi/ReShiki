@@ -341,6 +341,7 @@ fn mo_diagram_current_refreshes_each_picture_in_its_own_slot() {
     let stale = &mut doc.graphics[0].mo.as_mut().unwrap().pictures[0].figure;
     stale.orbital.result = "stale".into();
     stale.snapshot = Some(Snapshot {
+        esp_limit: None,
         view: "stale".into(),
         reach: 3.,
         shapes: "the first slot is retained".into(),
@@ -821,6 +822,7 @@ fn snapshot_reach_does_not_depend_on_decoding() {
     let before = balls_and_sticks(&doc, &doc.models[0]).unwrap();
     let signature = view_signature(&doc, &doc.models[0]);
     let saved = Snapshot {
+        esp_limit: None,
         view: signature.clone(),
         reach: 10.,
         shapes: "invalid base64!".into(),
@@ -842,6 +844,7 @@ fn view_signature_preserves_existing_snapshot_signatures() {
     model.labels = Labels::All;
     model.notes.push("view signature".into());
     model.surface.as_mut().unwrap().snapshot = Some(Snapshot {
+        esp_limit: None,
         view: String::new(),
         reach: 3.,
         shapes: "A".repeat(snapshot::MAX_BYTES),

@@ -43,7 +43,7 @@ pub(crate) fn drop_added_axis_wedges(
                     .filter_map(|(&id, atom)| atom.cip_code.map(|code| (id, code)))
                     .collect::<std::collections::BTreeMap<_, _>>()
             })
-            .unwrap_or_default()
+            .ok()
     };
     let source_codes = codes(source);
     let before_codes = codes(&prepared);
@@ -81,9 +81,9 @@ pub(crate) fn drop_added_axis_wedges(
             ends.extend(axis_ends.iter().copied());
             (axis_ends, None)
         } else if let Some((id, terminals)) = allenes.iter().find(|(id, _)| {
-            !source_codes.contains_key(id)
-                && !before_codes.contains_key(id)
-                && after_codes.contains_key(id)
+            source_codes.as_ref().is_some_and(|c| !c.contains_key(id))
+                && before_codes.as_ref().is_some_and(|c| !c.contains_key(id))
+                && after_codes.as_ref().is_some_and(|c| c.contains_key(id))
         }) {
             (terminals.clone(), Some(*id))
         } else {
@@ -132,12 +132,16 @@ pub(crate) fn drop_added_axis_wedges(
     }
     // Recover source allene configurations at the other terminal if possible.
     for (id, terminals) in allenes {
-        if source_codes.get(&id) == after_codes.get(&id) {
-            continue;
-        }
-        let Some(expected) = source_codes.get(&id) else {
+        let Some(expected) = source_codes.as_ref().and_then(|c| c.get(&id)) else {
             continue;
         };
+        if after_codes
+            .as_ref()
+            .is_some_and(|c| c.get(&id) == Some(expected))
+        {
+            continue;
+        }
+
         let mut recovered = false;
         'recover: for terminal in terminals.into_iter().filter(|id| !ends.contains(id)) {
             let plain: Vec<_> = drawing
@@ -165,7 +169,10 @@ pub(crate) fn drop_added_axis_wedges(
                         && !has_axis(&read)
                     {
                         let trial_codes = codes(&read);
-                        if trial_codes.get(&id) == Some(expected) {
+                        if trial_codes
+                            .as_ref()
+                            .is_some_and(|c| c.get(&id) == Some(expected))
+                        {
                             *drawing = trial;
                             after_codes = trial_codes;
                             recovered = true;

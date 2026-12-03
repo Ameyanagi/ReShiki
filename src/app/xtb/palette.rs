@@ -874,7 +874,7 @@ impl App {
                 }
             }
             Action::View(_) if self.xtb_palette_live_ts().is_some() => {}
-            Action::Show if self.xtb_scheme_selected() => {
+            Action::Show if self.xtb_scheme_result_selected() => {
                 self.tab.xtb.palette.open = true;
                 self.tab.xtb.palette.collapsed = false;
                 self.tab.xtb.palette.view = View::Path;

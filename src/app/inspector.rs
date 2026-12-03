@@ -2959,7 +2959,13 @@ impl App {
         let mut link = row![
             text(if !figure.linked {
                 "Unlinked"
-            } else if profile::source_current(doc, figure) {
+            } else if !figure.cycle_steps.is_empty() {
+                if self.xtb_placed_profile_reactions(id, figure).is_some() {
+                    "Linked to the catalytic cycle"
+                } else {
+                    "Source cycle changed or was removed"
+                }
+            } else if self.xtb_placed_profile_reactions(id, figure).is_some() {
                 "Linked to the reaction"
             } else {
                 "Source reaction changed or was removed"
@@ -3003,7 +3009,10 @@ impl App {
                 link,
                 text("3D models").size(11),
                 models,
-                self.profile_animation_controls(figure)
+                self.profile_animation_controls(figure),
+                profile::zero_controls(figure, "placed-energy-profile", |index| {
+                    profile::edit_message(id, profile::Edit::SetZero(index))
+                })
             ]
             .spacing(8)
             .into(),

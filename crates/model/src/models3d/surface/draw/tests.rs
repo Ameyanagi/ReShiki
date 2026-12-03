@@ -644,6 +644,7 @@ fn mesh_strokes_keep_subunit_runs() {
         look: Look::new(Fill::None, true, 100).unwrap(),
         tones: vec![0],
         turning: false,
+        mapped: false,
     };
     let outline = Outline {
         color: [0; 3],

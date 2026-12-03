@@ -34,6 +34,8 @@ pub(in crate::app::xtb) struct State {
     /// Maps run from the review sheet; a rerun with any of them skips it.
     /// Flagged when the run was energy only, which skips only energy reruns.
     reviewed_maps: Vec<(Scope, super::review::MapKey, bool)>,
+    /// Hydrogen transfers pinned in the sheet for each reaction's last barrier run.
+    hydrogen_pins: Vec<(Scope, Vec<super::review::HydrogenPin>)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -52,6 +54,7 @@ impl Default for State {
             status: None,
             automatic_maps: Vec::new(),
             reviewed_maps: Vec::new(),
+            hydrogen_pins: Vec::new(),
             target_stereo: Cell::new(None),
             hovered_bond: None,
         }
@@ -69,6 +72,26 @@ impl State {
         self.automatic_maps
             .iter()
             .any(|(at, mapped)| *at == scope && mapped == plan)
+    }
+
+    pub(super) fn keep_hydrogen_pins(
+        &mut self,
+        scope: Scope,
+        pins: Vec<super::review::HydrogenPin>,
+    ) {
+        self.hydrogen_pins
+            .retain(|(at, _)| at.0 == scope.0 && *at != scope);
+        if !pins.is_empty() {
+            self.hydrogen_pins.push((scope, pins));
+        }
+    }
+
+    pub(super) fn hydrogen_pins(&self, scope: Scope) -> Vec<super::review::HydrogenPin> {
+        self.hydrogen_pins
+            .iter()
+            .find(|(at, _)| *at == scope)
+            .map(|(_, pins)| pins.clone())
+            .unwrap_or_default()
     }
 
     /// Keeps the 64 most recently run maps of the open file.
@@ -236,6 +259,23 @@ fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
+
+/// Each atom gives and gets as many hydrogens in both. Which donor feeds
+/// which acceptor is a run's own choice, pinned or by least motion, so a
+/// saved route stays current while the drawing still allows it.
+pub(super) fn same_hydrogen_sites(a: &TransitionStateMapping, b: &TransitionStateMapping) -> bool {
+    let ends = |mapping: &TransitionStateMapping| {
+        let [mut donors, mut acceptors] = [Vec::new(), Vec::new()];
+        for [donor, acceptor] in &mapping.hydrogen_moves {
+            donors.push((donor.element.clone(), donor.number));
+            acceptors.push((acceptor.element.clone(), acceptor.number));
+        }
+        donors.sort_unstable();
+        acceptors.sort_unstable();
+        (donors, acceptors)
+    };
+    ends(a) == ends(b)
+}
 
 pub(super) fn mapped_atom(
     doc: &Document,
@@ -507,7 +547,7 @@ impl App {
         if let Some(mapping) = previous
             && drawn.0.formed == mapping.formed
             && drawn.0.broken == mapping.broken
-            && drawn.0.hydrogen_moves == mapping.hydrogen_moves
+            && same_hydrogen_sites(&drawn.0, mapping)
         {
             return Some((BondChanges(mapping.clone()), false));
         }
@@ -1002,7 +1042,22 @@ impl App {
                 .spacing(12),
             )
         };
-        if reaction.is_some() {
+        let referenced_path =
+            self.xtb_referenced_arrow_profile(arrow) && self.xtb_scheme_profile_available();
+        if referenced_path {
+            content = content.push(
+                accessible_command(
+                    "xtb-referenced-reaction-path",
+                    "Show the reaction path",
+                    "Show path",
+                )
+                .style(crate::appearance::secondary)
+                .on_press(Message::Xtb(XtbAction::Palette(
+                    super::super::palette::Action::Show,
+                ))),
+            );
+        }
+        if referenced_path || reaction.is_some() {
             content = content.push(
                 accessible_command(
                     "xtb-ts-place-energy-profile",
@@ -1011,9 +1066,9 @@ impl App {
                 )
                 .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (idle && (batch.is_some() || !stale)).then_some(Message::Xtb(XtbAction::Ts(
-                        TsAction::PlaceEnergyProfile(Some(arrow)),
-                    ))),
+                    (idle && (referenced_path || batch.is_some() || !stale)).then_some(
+                        Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
+                    ),
                 ),
             );
         }

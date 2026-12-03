@@ -41,6 +41,7 @@ mod document_tab;
 mod drawing_panel_capture;
 mod tables;
 use document_tab::DocumentTab;
+mod cube;
 mod engine_jobs;
 pub(crate) mod equipment;
 mod equipment_authoring;
@@ -151,7 +152,6 @@ pub(crate) use files::Picked;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
 pub(crate) use workspace::text_width;
-pub(crate) use xtb::ts::profile::source_current as energy_profile_source_current;
 #[cfg(test)]
 pub(crate) use xtb::uv_vis::figure::spectrum as uv_vis_figure;
 
@@ -448,6 +448,9 @@ pub enum Message {
     )]
     Opened(Option<(PathBuf, Result<Vec<u8>, String>)>),
     FilePrepared(files::Opened),
+    #[cfg(not(target_arch = "wasm32"))]
+    Orca(files::orca::Action),
+    Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
     #[cfg(any(windows, target_os = "linux"))]
     Desktop(desktop::Action),
@@ -581,6 +584,9 @@ pub struct App {
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     frames_import: Option<frames_import::Dialog>,
+    cubes: cube::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    orca: files::orca::State,
     /// Files of several frames opened together, asked about in turn.
     frames_queue: std::collections::VecDeque<(std::path::PathBuf, frames_import::File)>,
     xtb: xtb::Window,
@@ -738,6 +744,9 @@ impl App {
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             frames_import: None,
+            cubes: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            orca: Default::default(),
             frames_queue: Default::default(),
             xtb: xtb::Window::default(),
             help: help::State::default(),
@@ -1331,7 +1340,12 @@ impl App {
             self.tab.hover = None;
         }
         self.sync_drawing_panel_context();
-        task = Task::batch([task, self.render_png_preview(), self.xtb_orbitals_sync()]);
+        task = Task::batch([
+            task,
+            self.render_png_preview(),
+            self.xtb_orbitals_sync(),
+            self.cube_sync(),
+        ]);
         // Any message may change the drawing, some (previews, background
         // labels) without a new revision, so the next view compares afresh.
         self.tab.forget_unsaved();
@@ -1920,6 +1934,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         map_num,
         map_origin,
         label_h: _,
+        resting_state,
         text_style,
         purpose,
     } = a;
@@ -1943,6 +1958,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         && *stereo_group == b.stereo_group
         && *map_num == b.map_num
         && *map_origin == b.map_origin
+        && *resting_state == b.resting_state
         && *text_style == b.text_style
         && *purpose == b.purpose
 }
@@ -1950,7 +1966,11 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
 /// Marks the results of `task` as belonging to tab `id`, unless already marked.
 fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
     task.map(move |message| match message {
-        Message::Tab(..) | Message::CopyFrame(..) => message,
+        Message::Tab(..) | Message::CopyFrame(..) | Message::Cube(cube::Action::Built(..)) => {
+            message
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }

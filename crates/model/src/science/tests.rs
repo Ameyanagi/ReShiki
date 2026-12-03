@@ -1594,6 +1594,7 @@ fn remapping_ids_refreshes_only_matching_surface_snapshot_signatures() {
     });
     let view = view_signature(&original, &original.models[0]);
     original.models[0].surface.as_mut().unwrap().snapshot = Some(Snapshot {
+        esp_limit: None,
         view: view.clone(),
         reach: 3.,
         shapes: "saved vector surface".into(),

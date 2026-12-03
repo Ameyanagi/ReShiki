@@ -30,6 +30,7 @@ pub(super) struct SceneCache {
     nmr: NmrCache,
     foreground_orbital: Option<bool>,
     ring_interiors: Option<Rc<reshiki::editing::RingInteriors>>,
+    resting_state_ink: Option<Vec<super::smart_guides::Bounds>>,
     cycle_hits: HashMap<u64, reshiki::cycles::HitLayout>,
     caption_sizes: Option<(usize, Option<Rc<super::hit::CaptionSizes>>)>,
     bond_target: super::hit::BondTargetCache,
@@ -174,12 +175,19 @@ impl SceneCache {
             self.nmr.entry = None;
             self.foreground_orbital = None;
             self.ring_interiors = None;
+            self.resting_state_ink = None;
             self.cycle_hits.clear();
             self.caption_sizes = None;
             self.bond_target = Default::default();
             self.remainder = None;
             self.release_move();
         }
+    }
+
+    pub fn resting_state_ink(&mut self, doc: &Document) -> &[super::smart_guides::Bounds] {
+        self.document(doc);
+        self.resting_state_ink
+            .get_or_insert_with(|| super::smart_guides::resting_state_ink(doc))
     }
 
     pub fn ring_at(&mut self, doc: &Document, point: reshiki::document::Point) -> Option<Vec<u64>> {

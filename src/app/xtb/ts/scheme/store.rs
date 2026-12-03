@@ -137,7 +137,14 @@ impl App {
                 }
             }
         }
-        for (index, step) in state.work.report.steps.iter().enumerate() {
+        // Cycle saddles use temporary arrows in the runner. Only the live
+        // scheme and cycle-linked figure own those step results.
+        let authored_steps = if state.plan.cycle.is_some() {
+            &[]
+        } else {
+            state.work.report.steps.as_slice()
+        };
+        for (index, step) in authored_steps.iter().enumerate() {
             let Some(step) = step else {
                 continue;
             };

@@ -1020,3 +1020,104 @@ fn unresolved_gap_is_visible_as_two_separate_levels_and_round_trips() {
     }];
     assert!(p.validate(&graphic).is_err());
 }
+
+#[test]
+fn shifted_profile_preserves_the_reference_and_loads_legacy_files() {
+    let legacy = profile(&[0., 10., 4.]);
+    let mut saved = serde_json::to_value(&legacy).unwrap();
+    assert!(saved.get("reference").is_none());
+    let decoded: EnergyProfile = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(decoded, legacy);
+
+    saved["reference"] = serde_json::json!({"offset_kcal": 4., "label": "P", "state": 2});
+    saved["states"][0]["energy_kcal"] = serde_json::json!(-4.);
+    saved["states"][1]["energy_kcal"] = serde_json::json!(6.);
+    saved["states"][2]["energy_kcal"] = serde_json::json!(0.);
+    let shifted: EnergyProfile = serde_json::from_value(saved).unwrap();
+    assert!(shifted.validate(&placed(shifted.clone())).is_ok());
+}
+
+#[test]
+fn changing_the_zero_shifts_every_irc_sample() {
+    let mut figure = profile(&[0., 10., 4.]);
+    figure.steps[0].irc = [(0., 0.), (0.25, 7.), (0.5, 10.), (1., 4.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .to_vec();
+    assert!(figure.set_reference(-3., "Resting state".into(), None));
+    assert_eq!(figure.states[0].energy_kcal, 3.);
+    assert_eq!(figure.steps[0].irc[1].energy_kcal, 10.);
+    assert!(figure.set_zero(2));
+    assert_eq!(figure.reference.as_ref().unwrap().offset_kcal, 4.);
+    assert_eq!(figure.states[0].energy_kcal, -4.);
+    assert_eq!(
+        figure.steps[0].irc,
+        [(0., -4.), (0.25, 3.), (0.5, 6.), (1., 0.),]
+            .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+    );
+    assert!(figure.validate(&placed(figure.clone())).is_ok());
+}
+
+#[test]
+fn replacing_a_profile_keeps_a_renamed_zero_at_the_same_position() {
+    let mut placed = profile(&[0., 10., 4., 12., -2.]);
+    assert!(placed.set_zero(2));
+    let mut fresh = profile(&[0., 11., 6., 14., -3.]);
+    fresh.states[2].label = "Renamed intermediate".into();
+    placed.relink(fresh);
+    assert_eq!(placed.states[2].energy_kcal, 0.);
+    assert_eq!(placed.reference.unwrap().label, "Renamed intermediate");
+}
+
+#[test]
+fn pasting_a_cycle_together_with_its_profile_remaps_the_link() {
+    let mut source = Document::default();
+    let left = source.add_atom("C", Point::new(-100., 0.));
+    let right = source.add_atom("C", Point::new(100., 0.));
+    let (cycle, _) = crate::cycles::make(&mut source, &[left, right]).unwrap();
+    let mut figure = profile(&[0., 10., 4., 12., -2.]);
+    figure.source = Some(cycle);
+    figure.cycle_steps = vec![0, 1];
+    figure.steps[1].source_key = Some("b".repeat(64));
+    let id = source.next_id();
+    let mut graphic = placed(figure);
+    graphic.id = id;
+    source.graphics.push(graphic);
+
+    let mut dest = Document::default();
+    dest.add_atom("O", Point::default());
+    let ids = crate::editing::append(&mut dest, &source, Point::new(100., 100.));
+    assert!(!ids.is_empty());
+    let cycle = dest.graphics.iter().find(|g| g.cycle.is_some()).unwrap().id;
+    let figure = dest
+        .graphics
+        .iter()
+        .find_map(|g| g.energy_profile.as_ref())
+        .unwrap();
+    assert!(figure.linked);
+    assert_eq!(figure.source, Some(cycle));
+    assert_eq!(figure.cycle_steps, [0, 1]);
+}
+
+#[test]
+fn relink_uses_the_default_zero_after_the_state_count_changes() {
+    let mut placed = profile(&[0., 10., 4., 12., -2.]);
+    assert!(placed.set_zero(2));
+    let fresh = profile(&[0., 11., 6., 14., 8., 12., -3.]);
+    placed.relink(fresh);
+    assert!(placed.reference.is_none());
+    assert_eq!(placed.states[0].energy_kcal, 0.);
+    assert_eq!(placed.states[2].energy_kcal, 6.);
+}
+
+#[test]
+fn relink_keeps_the_placed_zero_when_the_live_profile_chooses_another() {
+    let mut placed = profile(&[0., 10., 4., 12., -2.]);
+    assert!(placed.set_zero(2));
+    let mut fresh = profile(&[0., 11., 6., 14., -3.]);
+    assert!(fresh.set_zero(4));
+    assert!(!placed.relink(fresh));
+    assert_eq!(placed.reference.as_ref().unwrap().state, Some(2));
+    assert_eq!(placed.states[0].energy_kcal, -6.);
+    assert_eq!(placed.states[2].energy_kcal, 0.);
+    assert_eq!(placed.states[4].energy_kcal, -9.);
+}

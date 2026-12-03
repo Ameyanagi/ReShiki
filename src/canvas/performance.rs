@@ -991,6 +991,91 @@ pub(crate) fn placed_figures() -> Document {
 
 const UV_AT: World = World { x: 1400., y: 800. };
 
+fn placed_cube_figure() -> Document {
+    use reshiki::models3d::surface::{
+        draw,
+        volume::{Esp, Field, FieldData, Kind, Lattice, Panel, Volume},
+    };
+    use std::sync::Arc;
+    let xyz = "3\nWater\nO 0 0 0\nH 0.758 0 0.504\nH -0.758 0 0.504\n";
+    let (mut doc, _) = reshiki::crystal::read("xyz", xyz).unwrap();
+    let (geometry, _) = reshiki::qcread::read_xyz_geometry(xyz).unwrap();
+    let lattice = Lattice {
+        origin: [-3.; 3],
+        axes: [[0.25, 0., 0.], [0., 0.25, 0.], [0., 0., 0.25]],
+        size: [25; 3],
+    };
+    let field = |label: &str, kind, sample: fn(f64, f64, f64) -> f64| {
+        let values = (0..25_usize.pow(3))
+            .map(|i| {
+                let [x, y, z] = [i % 25, i / 25 % 25, i / (25 * 25)].map(|n| n as f64 * 0.25 - 3.);
+                sample(x, y, z) as f32
+            })
+            .collect();
+        Arc::new(
+            Field::try_from(FieldData {
+                label: label.into(),
+                kind,
+                lattice,
+                values,
+            })
+            .unwrap(),
+        )
+    };
+    let mut volume = Volume {
+        geometry: Arc::new(geometry),
+        fields: vec![
+            field("Density", Kind::Density, |x, y, z| {
+                (1.4 - x * x - y * y - z * z).max(0.)
+            }),
+            field("Potential", Kind::Potential, |x, y, _| (x - y) * 0.04),
+            field("Orbital", Kind::Orbital, |x, y, z| {
+                x * (-2. * (x * x + y * y + z * z)).exp()
+            }),
+        ],
+        placed: None,
+        snapshot: None,
+        panels: vec![],
+    };
+    let mut mapped = volume.placement(0).unwrap();
+    mapped.esp = Some(Esp {
+        field: 1,
+        limit: None,
+    });
+    for placement in [
+        mapped,
+        volume.placement(0).unwrap(),
+        volume.placement(2).unwrap(),
+    ] {
+        volume.placed = Some(placement);
+        let build = volume.build().unwrap();
+        draw::register(draw::volume_key(&build), build.meshes(3).unwrap());
+    }
+    volume.panels = [volume.placement(0).unwrap(), volume.placement(2).unwrap()]
+        .map(|placement| Panel {
+            placement,
+            snapshot: None,
+        })
+        .to_vec();
+    volume.placed = Some(mapped);
+    doc.models[0].volume = Some(volume);
+    reshiki::models3d::set_display(&mut doc, 0, reshiki::models3d::Display::Both);
+    let scene = reshiki::scene::primitives(&doc);
+    assert_eq!(
+        scene
+            .iter()
+            .filter(|p| matches!(p, Primitive::Surface { .. }))
+            .count(),
+        3
+    );
+    assert!(
+        scene
+            .iter()
+            .any(|p| matches!(p, Primitive::Text { text, .. } if text == "0 a.u."))
+    );
+    doc
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FigureTarget {
     Mo,
@@ -1000,6 +1085,7 @@ enum FigureTarget {
     Ir,
     Uv,
     Model,
+    Cube,
     Repeat,
     Pan,
 }
@@ -1060,7 +1146,9 @@ impl FigureTarget {
                 let corners = title.corners();
                 corners[0].lerp(corners[2], 0.5)
             }
-            Self::Model => reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap(),
+            Self::Model | Self::Cube => {
+                reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap()
+            }
             Self::Pan => World::new(490., 190.),
         }
     }
@@ -1088,7 +1176,7 @@ impl FigureTarget {
         );
         match (&state.gesture, self) {
             (Some(Gesture::Pan { .. }), Self::Pan)
-            | (Some(Gesture::MoveModelView { .. }), Self::Model) => {}
+            | (Some(Gesture::MoveModelView { .. }), Self::Model | Self::Cube) => {}
             (Some(Gesture::Move { ids, .. }), Self::Ir) => {
                 assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
                 assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
@@ -1121,7 +1209,9 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
     let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
     canvas.tool = Tool::Select;
     canvas.camera = Camera {
-        center: if target.linked() {
+        center: if target == FigureTarget::Cube {
+            target.start(doc)
+        } else if target.linked() {
             World::new(-250., -310.)
         } else if target == FigureTarget::Uv {
             UV_AT.offset(300., 200.)
@@ -1151,12 +1241,14 @@ fn figure_event(
         .and_then(|action| action.into_inner().0)
 }
 
-fn take_figure_work() -> [usize; 4] {
+fn take_figure_work() -> [usize; 6] {
     [
         reshiki::scene::SCENE_BUILDS.replace(0),
         reshiki::graphics::mo_diagram::LAYOUTS.replace(0),
         models3d::TILE_RENDERS.replace(0),
         render::VECTOR_BUILDS.replace(0),
+        reshiki::models3d::CUBE_LEGEND_BUILDS.replace(0),
+        reshiki::models3d::surface::volume::MATCHES.replace(0),
     ]
 }
 
@@ -1174,12 +1266,14 @@ async fn manual_placed_figure_drag() {
     .await
     .expect("Headless renderer");
     let doc = placed_figures();
+    let cube = placed_cube_figure();
     println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
     println!(
-        "PERF,workload,warm_moves,first_ms,median_ms,p95_ms,max_ms,scene_builds,mo_layouts,tile_renders,vector_primitives_built"
+        "PERF,workload,warm_moves,first_ms,median_ms,p95_ms,max_ms,scene_builds,mo_layouts,tile_renders,vector_primitives_built,legend_builds,cube_geometry_matches"
     );
-    for target in FigureTarget::FIGURES.into_iter().chain([Repeat, Pan]) {
-        let (mut canvas, bounds) = figure_canvas(&doc, target);
+    for target in FigureTarget::FIGURES.into_iter().chain([Repeat, Pan, Cube]) {
+        let drawing = if target == Cube { &cube } else { &doc };
+        let (mut canvas, bounds) = figure_canvas(drawing, target);
         let mut state = State::default();
         // The user can already see the drawing when they press. This prepares
         // the static paper and its tiles, but no gesture-scoped plan.
@@ -1223,16 +1317,18 @@ async fn manual_placed_figure_drag() {
         });
         let work = take_figure_work();
         println!(
-            "PERF,{target:?},60,{first_ms:.4},{:.4},{:.4},{:.4},{},{},{},{}",
+            "PERF,{target:?},60,{first_ms:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{}",
             (samples[29] + samples[30]) * 0.5,
             samples[56],
             samples[59],
             work[0],
             work[1],
             work[2],
-            work[3]
+            work[3],
+            work[4],
+            work[5]
         );
-        assert_eq!(work, [0; 4], "warm {target:?} rebuilt canvas ink");
+        assert_eq!(work, [0; 6], "warm {target:?} rebuilt canvas ink");
         let button = if target == Pan {
             mouse::Button::Middle
         } else {
@@ -1247,7 +1343,7 @@ async fn manual_placed_figure_drag() {
         );
         assert!(matches!(
             (target, edit),
-            (Model, Some(Edit::MoveModelView(..)))
+            (Model | Cube, Some(Edit::MoveModelView(..)))
                 | (
                     Mo | Ir | Uv | Profile | Repeat | LinkedMo | LinkedProfile,
                     Some(Edit::Move(..))
@@ -1333,8 +1429,20 @@ async fn placed_figure_drag_matches_whole_preview() {
     .await
     .expect("Headless renderer");
     let doc = placed_figures();
-    for target in FigureTarget::FIGURES {
-        let (mut canvas, bounds) = figure_canvas(&doc, target);
+    let mut stale = doc.clone();
+    stale
+        .graphics
+        .iter_mut()
+        .filter_map(|graphic| graphic.energy_profile.as_deref_mut())
+        .find(|profile| profile.linked)
+        .unwrap()
+        .resting_source_key = Some("0".repeat(64));
+    for (doc, target) in FigureTarget::FIGURES
+        .map(|target| (&doc, target))
+        .into_iter()
+        .chain([(&stale, FigureTarget::LinkedProfile)])
+    {
+        let (mut canvas, bounds) = figure_canvas(doc, target);
         canvas.smart_guides = target == FigureTarget::Mo;
         if canvas.smart_guides {
             // Keep the original plot-to-profile snap in view. The second MO
@@ -1422,7 +1530,7 @@ async fn placed_figure_drag_matches_whole_preview() {
                     atom.offset(10., 0.),
                     atom.offset(0., 10.),
                 ])];
-                let (mut playback, _) = figure_canvas(&doc, target);
+                let (mut playback, _) = figure_canvas(doc, target);
                 playback.graphics.profile_animation = Some(ProfileAnimation {
                     hidden_picture: Some((g.id, 0)),
                     ink: &ink,

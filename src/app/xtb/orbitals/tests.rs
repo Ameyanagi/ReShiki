@@ -1066,6 +1066,7 @@ fn a_stale_rerun_keeps_the_linked_mo_diagram_and_its_snapshots() {
     app.tab.doc.graphics[0].mo.as_mut().unwrap().pictures[0]
         .figure
         .snapshot = Some(surface::Snapshot {
+        esp_limit: None,
         view,
         shapes,
         reach: 1.,
@@ -1473,6 +1474,7 @@ fn native_mo_paste_and_delete(cross_theme: bool) {
     app.tab.doc.graphics[0].mo.as_mut().unwrap().pictures[0]
         .figure
         .snapshot = Some(surface::Snapshot {
+        esp_limit: None,
         view,
         shapes,
         reach: 1.,

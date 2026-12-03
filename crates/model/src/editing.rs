@@ -619,11 +619,7 @@ fn mapped_append_part(
             .iter_mut()
             .filter_map(|g| g.energy_profile.as_deref_mut())
         {
-            if profile.source.is_none()
-                || profile
-                    .source_ids()
-                    .any(|id| !source.arrows.iter().any(|arrow| arrow.id == id))
-            {
+            if !profile.source_available(source) {
                 profile.unlink();
             }
         }

@@ -1207,9 +1207,14 @@ impl App {
             commands.extend(self.depth_commands());
         }
         if xtb && self.xtb_scheme_selection() {
+            let label = if self.selected_cycle().is_some() {
+                "Calculate (xTB)"
+            } else {
+                "Calculate scheme…"
+            };
             commands.push(RowCommand {
-                label: "Calculate scheme…",
-                menu: "Calculate scheme…",
+                label,
+                menu: label,
                 message: super::xtb::ts::scheme::open_message(),
                 enabled: self.xtb_can_open_scheme(),
             });
@@ -3223,6 +3228,15 @@ impl App {
                 "Cancel this operation · Esc",
                 tooltip::Position::Top,
             ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((id, name)) = self.orca_progress() {
+            status = status
+                .push(text(format!("Converting {name}…")).size(11))
+                .push(
+                    accessible_command("orca.cancel", "Cancel ORCA conversion", "Cancel")
+                        .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
+                );
         }
         if self.xtb_running() {
             status = status.push(hover_hint(

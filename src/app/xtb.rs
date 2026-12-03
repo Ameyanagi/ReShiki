@@ -38,8 +38,9 @@ pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
+pub(super) use results::View;
 #[cfg(test)]
-pub(super) use results::{Evaluation, View, headline, method_line, title as results_title};
+pub(super) use results::{Evaluation, headline, method_line, title as results_title};
 #[cfg(test)]
 pub(super) use state::Failure;
 pub(crate) use state::Task as CalcTask;
@@ -155,7 +156,9 @@ pub(crate) struct State {
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
+    cycle_setup_error: Option<ts::scheme::CycleSetupError>,
     single_path: Option<ts::scheme::State>,
+    profile_sources: std::cell::RefCell<ts::profile::SourceCache>,
     ts_sessions: ts::Sessions,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,
@@ -1471,9 +1474,10 @@ impl App {
         } else {
             None
         };
-        if same_file && let Some(arrow) = reaction_arrow.or(reaction) {
-            self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial);
-        }
+        let mut reset_profile_zero = same_file
+            && reaction_arrow.or(reaction).is_some_and(|arrow| {
+                self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial)
+            });
         let before = std::mem::replace(&mut self.tab.doc, doc);
         let single_path = ts.as_deref().and_then(|session| {
             let result = &self.tab.doc.science.results.last()?.result;
@@ -1484,7 +1488,7 @@ impl App {
                 ts::bound_arrow(&before, arrow, &pending.launch.atoms).is_some()
             })
         {
-            path.refresh_linked_profiles(
+            reset_profile_zero |= path.refresh_linked_profiles(
                 &before,
                 &mut self.tab.doc.graphics,
                 self.appearance.energy_unit,
@@ -1534,6 +1538,9 @@ impl App {
             self.status = status;
         } else {
             self.xtb_set_molecule_status(format!("xTB · {}", pending.line), &pending.launch.atoms);
+        }
+        if reset_profile_zero {
+            self.note_profile_zero_reset();
         }
         self.tab.xtb.outcome = Some(Outcome::Done {
             atoms: pending.launch.atoms.into_iter().flatten().collect(),

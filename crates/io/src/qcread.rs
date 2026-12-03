@@ -14,6 +14,7 @@ use reshiki_qcdata::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+pub mod cube;
 mod excited;
 mod fchk;
 mod gaussian;
