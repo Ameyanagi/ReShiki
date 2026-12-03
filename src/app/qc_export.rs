@@ -81,6 +81,8 @@ pub enum Action {
     Template(Choice),
     Source(SourceChoice),
     Field(Field, String),
+    /// ORCA excited states: write NTOs for every state.
+    Ntos(bool),
     BasisPreset(&'static str),
     Solvation(Solvation),
     /// Show the name field for a new template.
@@ -467,7 +469,14 @@ impl Dialog {
         Ok(Settings {
             program: self.program,
             job: self.job,
-            excited_states: self.template.excited_states.clone(),
+            excited_states: {
+                // The NTO toggle is ORCA's; another program keeps the rest.
+                let mut options = self.template.excited_states.clone();
+                if self.program != Program::Orca {
+                    options.nto_states.clear();
+                }
+                options
+            },
             method: self.method.clone(),
             basis: if self.uses_method_basis() {
                 String::new()
@@ -755,6 +764,14 @@ impl App {
                         dialog.basis = defaults.basis;
                     }
                 }
+            }
+            Action::Ntos(on) => {
+                let options = &mut dialog.template.excited_states;
+                options.nto_states = if on {
+                    (1..=options.n_states).collect()
+                } else {
+                    Vec::new()
+                };
             }
             Action::Template(choice) => {
                 dialog.apply(choice.0);
@@ -1415,6 +1432,18 @@ impl App {
                     Job::NebTs
                 ]),
                 text(job_note).size(11).style(muted_text),
+                (dialog.program == Program::Orca && dialog.job == Job::ExcitedStates).then(|| {
+                    let on = !dialog.template.excited_states.nto_states.is_empty();
+                    reshiki::accessibility::button(
+                        "qc-export-ntos",
+                        "NTOs for every state",
+                        text("NTOs for every state").size(12),
+                    )
+                    .padding([2, 6])
+                    .checked(on)
+                    .style(control(on))
+                    .on_press(send(Action::Ntos(!on)))
+                }),
             ]
             .spacing(4),
             row![

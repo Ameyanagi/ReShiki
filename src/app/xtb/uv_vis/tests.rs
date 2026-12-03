@@ -7,11 +7,11 @@ use iced::futures::StreamExt;
 use iced::{Rectangle, Size};
 use reshiki::qcdata::{Beta, OrbitalSet, Orbitals};
 
-fn uv(app: &mut App, action: Action) {
+pub(super) fn uv(app: &mut App, action: Action) {
     send(app, XtbAction::UvVis(action));
 }
 
-fn state(
+pub(super) fn state(
     index: u32,
     multiplicity: u32,
     energy_ev: f64,
@@ -47,12 +47,13 @@ fn state(
             })
             .collect(),
         has_nto: false,
+        ntos: Vec::new(),
     }
 }
 
 /// T1 (dark), S1 (HOMO→LUMO) and S2 (HOMO−1→LUMO with a minor pair) on
 /// water's four occupied and two virtual levels.
-fn states() -> Vec<ExcitedState> {
+pub(super) fn states() -> Vec<ExcitedState> {
     vec![
         state(1, 3, 6.5, None, &[(3, 4, 0.98)]),
         state(1, 1, 7.0, Some(0.05), &[(3, 4, 0.95)]),
@@ -87,7 +88,7 @@ fn with_states(app: &mut App, excited: Vec<ExcitedState>, method: &str) {
 }
 
 /// Water with three excited states, its UV-Vis tab open.
-fn opened() -> App {
+pub(super) fn opened() -> App {
     let (mut app, _) = water(CalcTask::OptFreq);
     event(
         &mut app,
@@ -103,7 +104,7 @@ fn opened() -> App {
     app
 }
 
-fn chart_of(app: &App) -> Arc<Chart> {
+pub(super) fn chart_of(app: &App) -> Arc<Chart> {
     let shown = app.xtb_shown().unwrap();
     app.xtb_uv_chart(&shown.stored.result)
 }

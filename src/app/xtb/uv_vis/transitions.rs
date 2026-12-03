@@ -1,0 +1,629 @@
+//! The chosen state's panel: each main orbital pair as from → to pictures
+//! with its weight, a small level diagram with the excitation arrows, the
+//! state's NTO pairs, and every state in one list kept in step with the plot.
+use super::pictures::End;
+use super::{Action, ExcitedState, columns, ntos, orbital_name, pairs, send, state_name, strength};
+use crate::app::App;
+use crate::app::Message;
+use crate::app::models3d::thumbnail::Thumbnail;
+use crate::app::workspace::{control, muted_text};
+use crate::app::xtb::tone::{Tone, line};
+use iced::widget::{Column, Space, canvas, column, container, row, scrollable, text};
+use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
+use reshiki::orbital_levels;
+use reshiki::qcdata::uv_vis::HC_EV_NM;
+use reshiki::qcdata::{CalcResult, Spin};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A picture's side.
+pub(super) const PICTURE: f32 = 38.;
+/// The level diagram's size.
+pub(super) const LADDER: Size = Size::new(58., 104.);
+/// Rows the states list shows before it scrolls.
+const LIST_ROWS: usize = 8;
+const ROW_HEIGHT: f32 = 19.;
+/// The list's columns: state, nm, eV and f; the main pair takes the rest.
+pub(super) const LIST_COLUMNS: [f32; 4] = [26., 28., 30., 36.];
+const LIST_SPACING: f32 = 3.;
+/// A state is weak below this fraction of the strongest oscillator strength.
+const WEAK: f64 = 0.01;
+/// Below this weight for the strongest orbital pair, NTOs come first.
+pub(super) const NTO_FIRST: f64 = 0.7;
+pub(super) const LIST_ID: &str = "xtb-uv-states";
+
+#[cfg(test)]
+mod tests;
+
+/// One state in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row {
+    pub state: usize,
+    pub name: String,
+    pub nm: String,
+    pub ev: String,
+    pub f: String,
+    pub pair: String,
+    pub weak: bool,
+}
+
+/// Every state, in the result's order, with its main pair.
+pub(super) fn rows(states: &[ExcitedState], columns: &[orbital_levels::Column]) -> Vec<Row> {
+    let strongest = states
+        .iter()
+        .filter_map(|s| s.oscillator_strength)
+        .fold(0., f64::max);
+    states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| Row {
+            state: i,
+            name: state_name(states, i),
+            nm: if state.energy_ev > 0. {
+                format!("{:.0}", HC_EV_NM / state.energy_ev)
+            } else {
+                "–".into()
+            },
+            ev: format!("{:.2}", state.energy_ev),
+            f: state
+                .oscillator_strength
+                .map_or_else(|| "–".into(), strength),
+            pair: pairs(state)
+                .first()
+                .map(|(config, weight)| super::pair_text(columns, config, *weight))
+                .unwrap_or_default(),
+            weak: state
+                .oscillator_strength
+                .is_none_or(|f| f <= 0. || f < strongest * WEAK),
+        })
+        .collect()
+}
+
+/// Whether the NTO pairs come first: no orbital pair reaches [`NTO_FIRST`].
+pub(super) fn nto_first(state: &ExcitedState) -> bool {
+    !ntos(state).is_empty() && pairs(state).first().is_none_or(|(_, w)| *w < NTO_FIRST)
+}
+
+/// "H−1" for "HOMO−1", "L+2" for "LUMO+2": the level diagram's labels.
+pub(super) fn short(name: &str) -> String {
+    name.replace("HOMO", "H")
+        .replace("LUMO", "L")
+        .replace("MO ", "")
+}
+
+/// The level diagram of a state's main pairs in one spin column: the
+/// levels they use with the HOMO and LUMO, and an arrow per pair.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Ladder {
+    /// Energy (eV), short name, occupied, used by a pair.
+    pub levels: Vec<(f64, String, bool, bool)>,
+    /// From and to level positions in `levels`, and the pair's weight.
+    pub arrows: Vec<(usize, usize, f64)>,
+}
+
+pub(super) fn ladder(state: &ExcitedState, columns: &[orbital_levels::Column]) -> Option<Ladder> {
+    let pairs = pairs(state);
+    let spin = |o: reshiki::qcdata::OrbitalRef| {
+        usize::from(columns.len() > 1 && o.spin == Some(Spin::Beta))
+    };
+    let (first, _) = pairs.first()?;
+    let at = spin(first.from);
+    let column = columns.get(at)?;
+    let fits = |row: u32| (row as usize) < column.energies_ev.len();
+    let used: Vec<_> = pairs
+        .iter()
+        .filter(|(c, _)| spin(c.from) == at && spin(c.to) == at)
+        .filter(|(c, _)| fits(c.from.row_index()) && fits(c.to.row_index()))
+        .map(|(c, w)| (c.from.row_index() as usize, c.to.row_index() as usize, *w))
+        .collect();
+    let mut rows: Vec<usize> = used
+        .iter()
+        .flat_map(|&(from, to, _)| [from, to])
+        .chain(column.homo())
+        .chain(column.lumo())
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    if used.is_empty() || rows.len() < 2 {
+        return None;
+    }
+    let occupied = column.occupied.unwrap_or(0);
+    let levels = rows
+        .iter()
+        .map(|&row| {
+            (
+                column.energies_ev.get(row).copied().unwrap_or_default(),
+                short(&column.name(row)),
+                row < occupied,
+                used.iter().any(|&(from, to, _)| from == row || to == row),
+            )
+        })
+        .collect();
+    let position = |row| rows.iter().position(|&r| r == row).unwrap_or_default();
+    let arrows = used
+        .iter()
+        .map(|&(from, to, weight)| (position(from), position(to), weight))
+        .collect();
+    Some(Ladder { levels, arrows })
+}
+
+impl canvas::Program<Message> for Ladder {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let ink = theme.palette().text;
+        let muted = crate::appearance::muted(theme);
+        let accent = theme.palette().primary;
+        let (lo, hi) = self
+            .levels
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), l| {
+                (lo.min(l.0), hi.max(l.0))
+            });
+        let (top, height) = (6., bounds.height - 12.);
+        let y = |e: f64| {
+            let t = if hi > lo { (hi - e) / (hi - lo) } else { 0.5 };
+            top + height * t as f32
+        };
+        let (left, right) = (4., 32.);
+        let mut last_label = f32::INFINITY;
+        // From the top, so close levels keep the higher one's label.
+        for (energy, name, occupied, used) in self.levels.iter().rev() {
+            let at = y(*energy);
+            let color = if *used {
+                accent
+            } else if *occupied {
+                ink
+            } else {
+                muted
+            };
+            frame.stroke(
+                &canvas::Path::line(Point::new(left, at), Point::new(right, at)),
+                canvas::Stroke::default()
+                    .with_color(Color { a: 0.85, ..color })
+                    .with_width(if *used { 2. } else { 1.2 }),
+            );
+            if (last_label - at).abs() >= 9. || last_label.is_infinite() {
+                last_label = at;
+                frame.fill_text(canvas::Text {
+                    content: name.clone(),
+                    position: Point::new(right + 3., at),
+                    color: muted,
+                    size: 9.into(),
+                    font: iced::Font::with_name(reshiki::style::ui_font_family()),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
+            }
+        }
+        let count = self.arrows.len().max(1) as f32;
+        for (k, &(from, to, weight)) in self.arrows.iter().enumerate() {
+            let (Some(a), Some(b)) = (self.levels.get(from), self.levels.get(to)) else {
+                continue;
+            };
+            let x = left + 4. + (right - left - 8.) * (k as f32 + 0.5) / count;
+            let (y0, y1) = (y(a.0), y(b.0));
+            let up = if y1 < y0 { 1. } else { -1. };
+            let color = Color {
+                a: 0.45 + 0.55 * weight.clamp(0., 1.) as f32,
+                ..accent
+            };
+            let width = 1. + 2.5 * weight.clamp(0., 1.) as f32;
+            frame.stroke(
+                &canvas::Path::line(Point::new(x, y0), Point::new(x, y1 + up * 4.)),
+                canvas::Stroke::default()
+                    .with_color(color)
+                    .with_width(width),
+            );
+            frame.fill(
+                &canvas::Path::new(|p| {
+                    p.move_to(Point::new(x, y1));
+                    p.line_to(Point::new(x - 3., y1 + up * 5.));
+                    p.line_to(Point::new(x + 3., y1 + up * 5.));
+                    p.close();
+                }),
+                color,
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// An orbital picture: drawn once it exists, else a faint square.
+struct Picture {
+    thumbnail: Option<Rc<Thumbnail>>,
+    shown: bool,
+    failed: bool,
+}
+
+impl canvas::Program<Message> for Picture {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let size = bounds.size();
+        let muted = crate::appearance::muted(theme);
+        match &self.thumbnail {
+            Some(thumbnail) => thumbnail.draw(
+                &mut frame,
+                Point::new(size.width / 2., size.height / 2.),
+                Size::new(size.width - 2., size.height - 2.),
+                theme,
+            ),
+            None => frame.fill_text(canvas::Text {
+                content: if self.failed { "–" } else { "…" }.into(),
+                position: Point::new(size.width / 2., size.height / 2.),
+                color: muted,
+                size: 11.into(),
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            }),
+        }
+        let color = if self.shown {
+            theme.palette().primary
+        } else {
+            Color { a: 0.35, ..muted }
+        };
+        frame.stroke(
+            &canvas::Path::rounded_rectangle(
+                Point::new(0.5, 0.5),
+                Size::new(size.width - 1., size.height - 1.),
+                4.into(),
+            ),
+            canvas::Stroke::default()
+                .with_color(color)
+                .with_width(if self.shown { 2. } else { 1. }),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A weight bar under a pair's text.
+fn bar<'a>(weight: f64) -> Element<'a, Message> {
+    let filled = (weight.clamp(0., 1.) * 100.).round() as u16;
+    let fill = |theme: &Theme| container::Style {
+        background: Some(theme.palette().primary.into()),
+        border: iced::Border::default().rounded(1.5),
+        ..container::Style::default()
+    };
+    row![
+        container(Space::new())
+            .width(Length::FillPortion(filled.max(1)))
+            .height(3)
+            .style(fill),
+        Space::new()
+            .width(Length::FillPortion(100_u16.saturating_sub(filled).max(1)))
+            .height(3),
+    ]
+    .into()
+}
+
+/// How the panel can show an orbital: pictures (desktop, with shapes),
+/// name buttons for the Orbitals tab (browser, with shapes), or text only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pictures {
+    Drawn,
+    Names,
+    None,
+}
+
+pub(super) fn pictures(result: &CalcResult) -> Pictures {
+    let shapes = result.orbitals.as_ref().is_some_and(|o| o.basis.is_some());
+    match (shapes, cfg!(target_arch = "wasm32")) {
+        (false, _) => Pictures::None,
+        (true, true) => Pictures::Names,
+        (true, false) => Pictures::Drawn,
+    }
+}
+
+impl App {
+    /// The chosen state's pairs, NTOs and hints; and the list of states.
+    pub(super) fn xtb_uv_panel<'a>(
+        &'a self,
+        result: &'a Arc<CalcResult>,
+        rows: &[Row],
+        selected: Option<usize>,
+        hint: String,
+    ) -> (Element<'a, Message>, Element<'a, Message>) {
+        let chosen = match selected.and_then(|i| Some((i, result.excited_states.get(i)?))) {
+            Some((index, state)) => self.xtb_uv_state(result, index, state, hint),
+            None => line("Click a stick or a state to see its orbitals.", Tone::Muted),
+        };
+        (chosen, list(rows, selected))
+    }
+
+    fn xtb_uv_state<'a>(
+        &'a self,
+        result: &'a Arc<CalcResult>,
+        index: usize,
+        state: &'a ExcitedState,
+        hint: String,
+    ) -> Element<'a, Message> {
+        let states = &result.excited_states;
+        let columns = columns(result);
+        let mut heading = format!(
+            "{} · {:.2} eV · {:.0} nm",
+            state_name(states, index),
+            state.energy_ev,
+            HC_EV_NM / state.energy_ev
+        );
+        if let Some(f) = state.oscillator_strength {
+            heading.push_str(&format!(" · f {}", strength(f)));
+        }
+        let mode = pictures(result);
+        let picture = |end: End, name: String| -> Element<'a, Message> {
+            self.xtb_uv_picture(result, index, end, name, mode)
+        };
+        let pairs = pairs(state);
+        let mut orbitals = Column::new().spacing(5);
+        for (config, weight) in &pairs {
+            let (from, to) = (
+                orbital_name(&columns, config.from),
+                orbital_name(&columns, config.to),
+            );
+            let end = |o: reshiki::qcdata::OrbitalRef| {
+                End::Mo(o.spin.unwrap_or(Spin::Alpha), o.row_index())
+            };
+            orbitals = orbitals.push(pair_row(
+                picture(end(config.from), from.clone()),
+                picture(end(config.to), to.clone()),
+                format!("{from} → {to} · {:.0}%", weight * 100.),
+                *weight,
+                mode,
+            ));
+        }
+        if pairs.is_empty() {
+            orbitals = orbitals.push(line(
+                "No orbital pairs printed for this state.",
+                Tone::Muted,
+            ));
+        }
+        let orbitals: Element<'a, Message> = match ladder(state, &columns) {
+            Some(ladder) => row![
+                {
+                    // Room for each level, up to the full height.
+                    let height = (16. * ladder.levels.len() as f32 + 12.).clamp(48., LADDER.height);
+                    canvas(ladder).width(LADDER.width).height(height)
+                },
+                orbitals.width(Length::Fill)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Start)
+            .into(),
+            None => orbitals.into(),
+        };
+        let ntos = ntos(state);
+        let mut nto_rows = Column::new().spacing(5);
+        for (k, (pair, nto)) in ntos.iter().enumerate() {
+            let label = if ntos.len() == 1 {
+                "Hole → electron".to_owned()
+            } else {
+                format!("Pair {}", k + 1)
+            };
+            nto_rows = nto_rows.push(pair_row(
+                picture(End::Nto(*pair, false), format!("{label} hole")),
+                picture(End::Nto(*pair, true), format!("{label} electron")),
+                format!("{label} · {:.0}%", nto.weight * 100.),
+                nto.weight,
+                if nto.coefficients.is_empty() {
+                    Pictures::None
+                } else {
+                    mode
+                },
+            ));
+        }
+        let mut body = column![text(heading).size(12)].spacing(6);
+        let nto_section = (!ntos.is_empty()).then(|| {
+            column![
+                text("NTOs · hole → electron").size(10).style(muted_text),
+                nto_rows
+            ]
+            .spacing(3)
+        });
+        let titled =
+            |content| column![text("Orbital pairs").size(10).style(muted_text), content].spacing(3);
+        match nto_section {
+            Some(ntos) if nto_first(state) => {
+                body = body.push(ntos).push(titled(orbitals));
+            }
+            Some(ntos) => body = body.push(titled(orbitals)).push(ntos),
+            None => body = body.push(orbitals),
+        }
+        for note in self.xtb_uv_notes(result, index, state, mode, hint) {
+            body = body.push(line(note, Tone::Muted));
+        }
+        body.into()
+    }
+
+    /// The short lines under the pairs: how pictures work, how to get NTOs
+    /// or their pictures, and what adds orbital pictures.
+    pub(super) fn xtb_uv_notes(
+        &self,
+        result: &Arc<CalcResult>,
+        index: usize,
+        state: &ExcitedState,
+        mode: Pictures,
+        hint: String,
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
+        if mode == Pictures::Drawn {
+            let shown = &self.tab.xtb.uv_vis.pictures;
+            let on_model = super::pictures::ends(state)
+                .into_iter()
+                .any(|end| shown.is_shown(result, index, end));
+            notes.push(if on_model {
+                "On the model · click the picture again to hide it.".into()
+            } else {
+                "Click a picture to see it large on the model.".into()
+            });
+        }
+        let orca = result
+            .provenance
+            .program
+            .to_ascii_lowercase()
+            .contains("orca");
+        if orca && state.ntos.is_empty() {
+            notes.push(
+                "No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft.".into(),
+            );
+        } else if orca
+            && mode != Pictures::None
+            && super::ntos(state)
+                .iter()
+                .any(|(_, n)| n.coefficients.is_empty())
+        {
+            notes.push(format!(
+                "For NTO pictures, convert .s{0}.nto to .s{0}.molden with orca_2mkl and open again.",
+                state.index
+            ));
+        }
+        if !hint.is_empty() {
+            notes.push(hint);
+        }
+        notes
+    }
+
+    fn xtb_uv_picture<'a>(
+        &'a self,
+        result: &'a Arc<CalcResult>,
+        state: usize,
+        end: End,
+        name: String,
+        mode: Pictures,
+    ) -> Element<'a, Message> {
+        let pictures = &self.tab.xtb.uv_vis.pictures;
+        let id = match end {
+            End::Mo(spin, row) => format!("xtb-uv-picture-{spin:?}-{row}"),
+            End::Nto(pair, electron) => format!("xtb-uv-picture-nto-{pair}-{electron}"),
+        };
+        match mode {
+            Pictures::Drawn => reshiki::accessibility::button(
+                id,
+                format!("Show {name} on the model"),
+                canvas(Picture {
+                    thumbnail: pictures.thumbnail(result, state, end),
+                    shown: pictures.is_shown(result, state, end),
+                    failed: pictures.failed(result, state, end),
+                })
+                .width(PICTURE)
+                .height(PICTURE),
+            )
+            .padding(0)
+            .style(control(false))
+            .on_press(send(Action::Show(end)))
+            .into(),
+            Pictures::Names => match end {
+                End::Mo(spin, row) => {
+                    crate::app::workspace::accessible_command(id, format!("Show {name}"), name)
+                        .padding([2, 6])
+                        .on_press(send(Action::ShowOrbital(reshiki::qcdata::OrbitalRef {
+                            index: row,
+                            spin: Some(spin),
+                            row: None,
+                        })))
+                        .into()
+                }
+                End::Nto(..) => Space::new().into(),
+            },
+            Pictures::None => Space::new().into(),
+        }
+    }
+}
+
+/// "from → to · 92%" with pictures, and the weight bar.
+fn pair_row<'a>(
+    from: Element<'a, Message>,
+    to: Element<'a, Message>,
+    label: String,
+    weight: f64,
+    mode: Pictures,
+) -> Element<'a, Message> {
+    let words = column![text(label).size(11), bar(weight)].spacing(2);
+    match mode {
+        Pictures::Drawn => row![
+            from,
+            text("→").size(11).style(muted_text),
+            to,
+            words.width(Length::Fill)
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into(),
+        Pictures::Names => column![words, row![from, to].spacing(4)].spacing(3).into(),
+        Pictures::None => words.into(),
+    }
+}
+
+/// Every state, the chosen one highlighted; weak ones muted. A click
+/// chooses the state, as a click on its stick does.
+fn list<'a>(rows: &[Row], selected: Option<usize>) -> Element<'a, Message> {
+    let cells = |values: [&str; 5], muted: bool, size: f32| {
+        let mut cells = row![].spacing(LIST_SPACING).align_y(Alignment::Center);
+        for (k, value) in values.into_iter().enumerate() {
+            let width = LIST_COLUMNS
+                .get(k)
+                .map_or(Length::Fill, |&w| Length::Fixed(w));
+            let cell = text(value.to_owned()).size(size).width(width);
+            cells = cells.push(if muted { cell.style(muted_text) } else { cell });
+        }
+        cells
+    };
+    let mut list = Column::new().spacing(0);
+    for row in rows {
+        let chosen = selected == Some(row.state);
+        let mut name = format!("{}, {} nm, {} eV", row.name, row.nm, row.ev);
+        if row.f != "–" {
+            name.push_str(&format!(", f {}", row.f));
+        }
+        list = list.push(
+            reshiki::accessibility::button(
+                format!("xtb-uv-state-{}", row.state),
+                name,
+                cells(
+                    [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
+                    row.weak && !chosen,
+                    11.,
+                ),
+            )
+            .padding([2, 4])
+            .width(Length::Fill)
+            .checked(chosen)
+            .style(control(chosen))
+            .on_press(send(Action::Select(row.state))),
+        );
+    }
+    let height = ROW_HEIGHT * rows.len().min(LIST_ROWS) as f32;
+    column![
+        container(cells(["State", "nm", "eV", "f", "Main pair"], true, 10.)).padding([0, 4]),
+        scrollable(list)
+            .id(LIST_ID)
+            .height(Length::Fixed(height.max(ROW_HEIGHT))),
+    ]
+    .spacing(2)
+    .into()
+}
+
+/// The scroll position that brings the `state`th of `count` states into view.
+pub(super) fn reveal(state: usize, count: usize) -> f32 {
+    if count <= LIST_ROWS {
+        0.
+    } else {
+        state as f32 / (count - 1) as f32
+    }
+}

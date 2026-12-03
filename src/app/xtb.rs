@@ -441,6 +441,7 @@ pub(super) fn is_progress(message: &Message) -> bool {
                         | ts::orbital_diagram::Action::Surface(..)
                         | ts::orbital_diagram::Action::Pictures(..)
                 ))
+                | Action::UvVis(uv_vis::Action::Surface(..) | uv_vis::Action::Drawn(..))
         )
     );
     #[cfg(target_arch = "wasm32")]
@@ -685,6 +686,7 @@ impl App {
                 .or_else(|| self.xtb_irc_preview())
                 .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
+                .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
         };
         (run.revision == (self.tab.file_epoch, self.tab.revision))

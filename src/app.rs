@@ -1349,6 +1349,7 @@ impl App {
             self.render_png_preview(),
             self.xtb_orbitals_sync(),
             self.xtb_path_orbitals_sync(),
+            self.xtb_uv_sync(),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background

@@ -1,0 +1,455 @@
+//! The chosen state's panel and the states list, on water with three
+//! excited states; pictures and the on-model preview on a water result
+//! with a small basis.
+use super::super::tests::{chart_of, opened, states, uv};
+use super::*;
+use crate::app::xtb::Action as XtbAction;
+use crate::app::xtb::orbitals::tests::{tab_with_orbitals, worker_orbitals};
+use crate::app::xtb::palette;
+use crate::app::xtb::results::View;
+use iced::Task;
+use iced::futures::StreamExt;
+use reshiki::qcdata::NtoPair;
+
+fn nto(hole: u32, electron: u32, weight: f64, coefficients: Vec<f64>) -> NtoPair {
+    let orbital = |index| reshiki::qcdata::OrbitalRef {
+        index,
+        spin: Some(Spin::Alpha),
+        row: None,
+    };
+    NtoPair {
+        hole: orbital(hole),
+        electron: orbital(electron),
+        weight,
+        coefficients,
+    }
+}
+
+fn result(app: &App) -> Arc<CalcResult> {
+    Arc::clone(&app.xtb_shown().unwrap().stored.result)
+}
+
+fn edit_result(app: &mut App, edit: impl FnOnce(&mut CalcResult)) {
+    let stored = app.tab.doc.science.results.last_mut().unwrap();
+    let mut result = (*stored.result).clone();
+    edit(&mut result);
+    stored.result = Arc::new(result);
+}
+
+/// Water's energy result with a small basis and every orbital's
+/// coefficients, its three excited states, and S2 with two NTO pairs.
+fn shaped() -> App {
+    let mut app = tab_with_orbitals(worker_orbitals());
+    edit_result(&mut app, |result| {
+        let mut excited = states();
+        let orbitals = result.orbitals.as_ref().unwrap();
+        let row = |r| {
+            crate::app::xtb::orbitals::compute::row(orbitals, Spin::Alpha, r)
+                .unwrap()
+                .1
+                .to_vec()
+        };
+        excited[2].ntos = vec![
+            nto(3, 4, 0.82, [row(2), row(4)].concat()),
+            nto(2, 5, 0.17, [row(3), row(5)].concat()),
+        ];
+        result.excited_states = excited;
+    });
+    let _ = app.update(Message::Xtb(XtbAction::Palette(palette::Action::View(
+        View::UvVis,
+    ))));
+    assert_eq!(app.tab.xtb.palette.view, View::UvVis);
+    app
+}
+
+/// Run `task` and every task its messages return, as the runtime would.
+async fn drain(app: &mut App, task: Task<Message>) {
+    let mut queue = vec![task];
+    while let Some(task) = queue.pop() {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                queue.push(app.update(message));
+            }
+        }
+    }
+}
+
+async fn act(app: &mut App, action: Action) {
+    let task = app.update(send(action));
+    tokio::time::timeout(std::time::Duration::from_secs(120), drain(app, task))
+        .await
+        .expect("the pictures are built in time");
+}
+
+#[test]
+fn the_list_holds_every_state_with_its_main_pair_and_greys_weak_ones() {
+    let app = opened();
+    let rows = &chart_of(&app).rows;
+    let cells: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.name.as_str(),
+                r.nm.as_str(),
+                r.ev.as_str(),
+                r.f.as_str(),
+                r.pair.as_str(),
+                r.weak,
+            )
+        })
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            ("T1", "191", "6.50", "–", "HOMO→LUMO 98%", true),
+            ("S1", "177", "7.00", "0.050", "HOMO→LUMO 95%", false),
+            ("S2", "146", "8.50", "0.200", "HOMO−1→LUMO 80%", false),
+        ]
+    );
+    // A state far below the strongest is greyed, not hidden.
+    let mut faint = states();
+    faint[1].oscillator_strength = Some(0.001);
+    let rows = rows_of(&faint);
+    assert!(rows[1].weak && !rows[2].weak);
+    assert_eq!(rows.len(), 3);
+}
+
+fn rows_of(states: &[ExcitedState]) -> Vec<Row> {
+    let app = opened();
+    super::rows(states, &columns(&result(&app)))
+}
+
+#[test]
+fn the_list_and_the_plot_choose_the_same_state() {
+    let mut app = opened();
+    // A stick click chooses its state and brings it into view in the list.
+    uv(&mut app, Action::Pick(2));
+    assert_eq!(app.tab.xtb.uv_vis.selected, Some(2));
+    let chart = chart_of(&app);
+    assert_eq!(chart.states.iter().position(|&s| s == 2), Some(1));
+    // A list click chooses a state the plot draws no stick for.
+    uv(&mut app, Action::Select(0));
+    assert_eq!(app.tab.xtb.uv_vis.selected, Some(0));
+    assert!(app.status.starts_with("T1 · 6.50 eV"), "{}", app.status);
+    let _ = app.view();
+    // Short lists never scroll; long ones scroll in proportion.
+    assert_eq!(reveal(5, 8), 0.);
+    assert_eq!(reveal(0, 20), 0.);
+    assert_eq!(reveal(19, 20), 1.);
+    assert!((reveal(10, 21) - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn the_ladder_draws_the_pairs_levels_with_the_frontier_and_one_arrow_each() {
+    let app = opened();
+    let result = result(&app);
+    let ladder = ladder(&result.excited_states[2], &columns(&result)).unwrap();
+    let names: Vec<_> = ladder.levels.iter().map(|l| l.1.as_str()).collect();
+    assert_eq!(names, ["H−1", "H", "L", "L+1"]);
+    let occupied: Vec<_> = ladder.levels.iter().map(|l| l.2).collect();
+    assert_eq!(occupied, [true, true, false, false]);
+    // HOMO−1 → LUMO 80% and HOMO → LUMO+1 15%; the 1% pair is left out.
+    assert_eq!(ladder.arrows, [(0, 2, 0.8), (1, 3, 0.15)]);
+    assert!(
+        ladder
+            .levels
+            .iter()
+            .all(|l| l.3 || l.1 == "H" || l.1 == "L")
+    );
+    assert_eq!(short("MO 7"), "7");
+}
+
+#[test]
+fn ntos_lead_when_no_orbital_pair_reaches_seventy_percent() {
+    let mut state = states().remove(2);
+    assert!(!nto_first(&state), "no NTOs");
+    state.ntos = vec![
+        nto(7, 8, 0.7, vec![]),
+        nto(6, 9, 0.3, vec![]),
+        nto(5, 10, 0.01, vec![]),
+    ];
+    // HOMO−1 → LUMO is 80%: the orbital pair reads well first.
+    assert!(!nto_first(&state));
+    state.configurations[0].weight = Some(0.52);
+    assert!(nto_first(&state));
+    // Tiny NTO pairs are left out, strongest first.
+    let shown: Vec<_> = ntos(&state).iter().map(|(i, _)| *i).collect();
+    assert_eq!(shown, [0, 1]);
+}
+
+#[test]
+fn notes_say_how_to_get_ntos_and_their_pictures() {
+    let mut app = opened();
+    edit_result(&mut app, |r| r.provenance.program = "ORCA".into());
+    uv(&mut app, Action::Select(2));
+    let result = result(&app);
+    let mut state = result.excited_states[2].clone();
+    let notes = |app: &App, state: &ExcitedState, mode| {
+        app.xtb_uv_notes(&result, 2, state, mode, String::new())
+    };
+    assert_eq!(
+        notes(&app, &state, Pictures::None),
+        ["No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft."]
+    );
+    state.ntos = vec![nto(3, 4, 0.9, vec![])];
+    assert_eq!(
+        notes(&app, &state, Pictures::Drawn),
+        [
+            "Click a picture to see it large on the model.",
+            "For NTO pictures, convert .s2.nto to .s2.molden with orca_2mkl and open again."
+        ]
+    );
+    // Without orbital shapes there is nothing to convert for.
+    assert!(notes(&app, &state, Pictures::None).is_empty());
+}
+
+#[tokio::test]
+async fn pictures_are_built_off_the_ui_thread_and_kept_per_orbital() {
+    let mut app = shaped();
+    act(&mut app, Action::Select(2)).await;
+    let result = result(&app);
+    let pictures = &app.tab.xtb.uv_vis.pictures;
+    // HOMO−1, LUMO, HOMO, LUMO+1, then both NTO pairs' hole and electron.
+    let ends: Vec<_> = pictures.wanted_keys().into_iter().map(|(e, _)| e).collect();
+    assert_eq!(
+        ends,
+        [
+            End::Mo(Spin::Alpha, 2),
+            End::Mo(Spin::Alpha, 4),
+            End::Mo(Spin::Alpha, 3),
+            End::Mo(Spin::Alpha, 5),
+            End::Nto(0, false),
+            End::Nto(0, true),
+            End::Nto(1, false),
+            End::Nto(1, true),
+        ]
+    );
+    for end in &ends {
+        assert!(pictures.thumbnail(&result, 2, *end).is_some(), "{end:?}");
+    }
+    assert_eq!(pictures.building(), None);
+    // An NTO with the same coefficients as an orbital shares its mesh and picture.
+    let key = |end| pictures.key(&result, 2, end).unwrap().to_owned();
+    assert_eq!(key(End::Nto(0, false)), key(End::Mo(Spin::Alpha, 2)));
+    assert_eq!(pictures.picture_count(), 4);
+
+    // Another state needs only HOMO and LUMO, which are kept: nothing is built.
+    let task = app.update(send(Action::Select(1)));
+    assert_eq!(app.tab.xtb.uv_vis.pictures.building(), None);
+    drain(&mut app, task).await;
+    assert_eq!(app.tab.xtb.uv_vis.pictures.picture_count(), 4);
+    let pictures = &app.tab.xtb.uv_vis.pictures;
+    assert!(
+        pictures
+            .thumbnail(&result, 1, End::Mo(Spin::Alpha, 3))
+            .is_some()
+    );
+    // The panel draws them without new work.
+    let _ = app.view();
+    assert_eq!(app.tab.xtb.uv_vis.pictures.building(), None);
+}
+
+#[tokio::test]
+async fn a_picture_shows_large_on_the_model_without_leaving_the_tab() {
+    let mut app = shaped();
+    act(&mut app, Action::Select(2)).await;
+    assert!(app.xtb_uv_preview().is_none());
+    let homo = End::Mo(Spin::Alpha, 3);
+    act(&mut app, Action::Show(homo)).await;
+    assert_eq!(app.tab.xtb.palette.view, View::UvVis);
+    let result = result(&app);
+    let key = app
+        .tab
+        .xtb
+        .uv_vis
+        .pictures
+        .key(&result, 2, homo)
+        .unwrap()
+        .to_owned();
+    let preview = app.xtb_uv_preview().expect("the model shows the orbital");
+    assert!(
+        preview
+            .models
+            .iter()
+            .any(|m| m.surface.as_ref().is_some_and(|f| f.orbital.result == key))
+    );
+    // The drawing itself is untouched.
+    assert!(app.tab.doc.models.iter().all(|m| m.surface.is_none()));
+    assert!(
+        app.xtb_uv_notes(
+            &result,
+            2,
+            &result.excited_states[2],
+            Pictures::Drawn,
+            String::new()
+        )[0]
+        .starts_with("On the model")
+    );
+
+    // Clicking it again hides it; another tab or state drops it.
+    act(&mut app, Action::Show(homo)).await;
+    assert!(app.xtb_uv_preview().is_none());
+    act(&mut app, Action::Show(End::Nto(0, true))).await;
+    assert!(app.xtb_uv_preview().is_some());
+    let _ = app.update(Message::Xtb(XtbAction::Palette(palette::Action::View(
+        View::Summary,
+    ))));
+    assert!(app.xtb_uv_preview().is_none());
+    let _ = app.update(Message::Xtb(XtbAction::Palette(palette::Action::View(
+        View::UvVis,
+    ))));
+    assert!(app.xtb_uv_preview().is_some());
+    act(&mut app, Action::Select(1)).await;
+    assert!(app.xtb_uv_preview().is_none());
+}
+
+/// Each rendered accessible control's bounds, by ID.
+async fn bounds(app: &App, size: iced::Size) -> Vec<(String, iced::Rectangle)> {
+    use iced::advanced::{renderer::Headless, widget::operation::black_box};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut controls = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+    ui.operate(&renderer, &mut black_box(&mut controls));
+    controls
+        .snapshot()
+        .nodes
+        .iter()
+        .filter(|n| n.id.starts_with("xtb-uv-"))
+        .filter_map(|n| Some((n.id.clone(), n.visible_bounds?)))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_panel_fits_the_inspector_and_the_dock() {
+    let mut app = shaped();
+    act(&mut app, Action::Select(2)).await;
+    // Tall enough for the inspector's page to show the list unscrolled.
+    let size = iced::Size::new(1440., 1600.);
+    let _ = app.update(Message::WindowSize(size));
+    for inspector in [true, false] {
+        app.xtb.dock.inspector = inspector;
+        if inspector {
+            app.inspector_open = true;
+            app.inspector_tab = crate::app::InspectorTab::Predict;
+            app.xtb.page = crate::app::xtb::Page::Xtb;
+            app.resize_inspector(crate::app::workspace::INSPECTOR_WIDTH);
+        }
+        let controls = bounds(&app, size).await;
+        let find = |id: &str| {
+            controls
+                .iter()
+                .find(|(i, _)| i == id)
+                .unwrap_or_else(|| panic!("{inspector}: no {id} in {controls:?}"))
+                .1
+        };
+        let rows: Vec<_> = (0..3).map(|i| find(&format!("xtb-uv-state-{i}"))).collect();
+        let picture = find("xtb-uv-picture-Alpha-2");
+        let lumo = find("xtb-uv-picture-Alpha-4");
+        // Pictures keep their size beside each other, inside the list's width.
+        assert_eq!((picture.width, picture.height), (PICTURE, PICTURE));
+        assert!(lumo.x > picture.x + PICTURE && (lumo.y - picture.y).abs() < 1.);
+        for row in &rows {
+            assert!(row.x + row.width <= size.width, "{inspector}: {row:?}");
+            assert!(lumo.x + lumo.width <= row.x + row.width + 1., "{inspector}");
+        }
+        if inspector {
+            let left = size.width - crate::app::workspace::INSPECTOR_WIDTH;
+            assert!(rows.iter().all(|r| r.x >= left), "{rows:?}");
+        }
+        // Wide values fit their cells, and a long main pair the rest of a row.
+        let width = crate::app::workspace::text_width;
+        for (k, value) in ["S10", "1240", "10.25", "1.2e-4"].into_iter().enumerate() {
+            assert!(width(value, 11.) <= LIST_COLUMNS[k], "{value}");
+        }
+        let fixed: f32 = LIST_COLUMNS.iter().sum::<f32>() + 4. * LIST_SPACING + 8.;
+        let pair = width("HOMO−1→LUMO+1 92%", 11.);
+        assert!(
+            fixed + pair <= rows[0].width,
+            "{inspector}: {} > {}",
+            fixed + pair,
+            rows[0].width
+        );
+    }
+}
+
+/// Renders the UV-Vis tab for an output on disk, in the 320 pt inspector
+/// and in the bottom dock, to PNG files: `RESHIKI_UV_ORCA` names the
+/// output, `RESHIKI_UV_STATE` the state's position (else the strongest),
+/// `RESHIKI_UV_SHOW` an orbital row to show on the model, and
+/// `RESHIKI_UV_EVIDENCE` the folder.
+#[tokio::test]
+#[ignore = "Opt-in evidence renders of a real output"]
+async fn manual_transitions_evidence() {
+    use iced::advanced::renderer::Headless;
+    let path = std::path::PathBuf::from(std::env::var("RESHIKI_UV_ORCA").unwrap());
+    let out = std::path::PathBuf::from(std::env::var("RESHIKI_UV_EVIDENCE").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let (mut app, _) = App::new();
+    let opened = crate::app::files::read(path).await;
+    let task = app.update(Message::FilePrepared(opened));
+    drain(&mut app, task).await;
+    assert!(!app.error, "{}", app.status);
+    let result = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    app.xtb_show_result(&result);
+    let task = app.update(Message::Xtb(XtbAction::Palette(palette::Action::View(
+        View::UvVis,
+    ))));
+    drain(&mut app, task).await;
+    let state = std::env::var("RESHIKI_UV_STATE").map_or_else(
+        |_| {
+            (0..result.excited_states.len())
+                .max_by(|&a, &b| {
+                    let f = |i: usize| result.excited_states[i].oscillator_strength.unwrap_or(0.);
+                    f(a).total_cmp(&f(b))
+                })
+                .unwrap()
+        },
+        |s| s.parse().unwrap(),
+    );
+    act(&mut app, Action::Pick(state)).await;
+    if let Ok(row) = std::env::var("RESHIKI_UV_SHOW") {
+        act(
+            &mut app,
+            Action::Show(End::Mo(Spin::Alpha, row.parse().unwrap())),
+        )
+        .await;
+    }
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    // The inspector page is tall; the dock keeps the default window.
+    for (name, inspector, size) in [
+        ("inspector", true, iced::Size::new(1280., 1500.)),
+        ("dock", false, iced::Size::new(1440., 900.)),
+    ] {
+        let _ = app.update(Message::WindowSize(size));
+        app.xtb.dock.inspector = inspector;
+        if inspector {
+            app.inspector_open = true;
+            app.inspector_tab = crate::app::InspectorTab::Predict;
+            app.xtb.page = crate::app::xtb::Page::Xtb;
+            app.resize_inspector(crate::app::workspace::INSPECTOR_WIDTH);
+        }
+        crate::app::workspace::layout_snapshots::snapshot(
+            &mut app,
+            &mut renderer,
+            size,
+            &out.join(format!("{name}.png")),
+        );
+    }
+    println!("{} · {}", app.status, out.display());
+}
