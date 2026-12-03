@@ -1,37 +1,67 @@
 //! H.264 movies written with the Windows Media Foundation sink writer.
 use std::path::Path;
 use windows::{
-    Win32::{Media::MediaFoundation::*, System::Com::*},
+    Win32::Media::MediaFoundation::*,
     core::{GUID, HSTRING},
 };
 
+#[path = "../../../src/app/gif_export/frame_cache.rs"]
+mod frame_cache;
 #[path = "../../../src/app/gif_export/nv12.rs"]
 mod nv12;
 pub use nv12::Settings;
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: Created after successful CoInitializeEx on this worker.
-        unsafe { CoUninitialize() };
+mod foundation;
+use foundation::Foundation;
+
+fn writer(
+    foundation: &Foundation,
+    path: &Path,
+    settings: Settings,
+) -> anyhow::Result<(IMFSinkWriter, u32)> {
+    let sink = foundation.sink(&HSTRING::from(path.as_os_str()))?;
+    // SAFETY: The sink and its negotiated media types belong to this worker.
+    unsafe {
+        let stream = sink.AddStream(&media_type(foundation, settings, &MFVideoFormat_H264)?)?;
+        sink.SetInputMediaType(
+            stream,
+            &media_type(foundation, settings, &MFVideoFormat_NV12)?,
+            None,
+        )?;
+        sink.BeginWriting()?;
+        Ok((sink, stream))
     }
 }
 
-struct Foundation;
-impl Drop for Foundation {
-    fn drop(&mut self) {
-        // SAFETY: Balanced with MFStartup after releasing the writer and samples.
-        unsafe {
-            let _ = MFShutdown();
-        }
+/// Negotiate the same H.264 sink as an export, before offering MP4.
+pub fn available() -> bool {
+    fn probe() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let foundation = Foundation::start()?;
+        let _writer = writer(
+            &foundation,
+            &directory.path().join("probe.mp4"),
+            Settings {
+                size: 480,
+                fps: 20,
+                per_frame: false,
+                background: [255; 3],
+            },
+        )?;
+        Ok(())
     }
+    probe().is_ok()
 }
 
-fn media_type(settings: Settings, subtype: &GUID) -> windows::core::Result<IMFMediaType> {
+fn media_type(
+    foundation: &Foundation,
+    settings: Settings,
+    subtype: &GUID,
+) -> windows::core::Result<IMFMediaType> {
     let pair = |a: u16, b: u16| u64::from(a) << 32 | u64::from(b);
     // SAFETY: Owned MF object; attribute types follow the uncompressed/H.264 contracts.
     unsafe {
-        let media = MFCreateMediaType()?;
+        let media = foundation.media_type()?;
         media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         media.SetGUID(&MF_MT_SUBTYPE, subtype)?;
         media.SetUINT64(&MF_MT_FRAME_SIZE, pair(settings.size, settings.size))?;
@@ -53,7 +83,11 @@ fn media_type(settings: Settings, subtype: &GUID) -> windows::core::Result<IMFMe
     }
 }
 
-fn pixels(settings: Settings, rgba: &[u8]) -> anyhow::Result<IMFMediaBuffer> {
+fn pixels(
+    foundation: &Foundation,
+    settings: Settings,
+    rgba: &[u8],
+) -> anyhow::Result<IMFMediaBuffer> {
     let side = usize::from(settings.size);
     let area = side
         .checked_mul(side)
@@ -69,7 +103,7 @@ fn pixels(settings: Settings, rgba: &[u8]) -> anyhow::Result<IMFMediaBuffer> {
     // SAFETY: We allocate exactly length bytes, hold the only lock while filling
     // them, then unlock before setting the length or handing the buffer to MF.
     unsafe {
-        let buffer = MFCreateMemoryBuffer(length)?;
+        let buffer = foundation.buffer(length)?;
         let mut data = std::ptr::null_mut();
         buffer.Lock(&mut data, None, None)?;
         let output = std::slice::from_raw_parts_mut(data, length as usize);
@@ -104,45 +138,31 @@ pub fn encode(
     // SAFETY: All COM objects are owned by this worker. The guards outlive the
     // objects, and all buffer/sample references stay live through their calls.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        let _foundation = Foundation;
-        let mut writer = None;
-        let mut previous = None;
+        let foundation = Foundation::start()?;
+        let (sink, stream) = writer(&foundation, path, settings)?;
+        let mut frames = frame_cache::FrameCache::new(sequence, settings.per_frame);
         for (i, &index) in sequence.iter().enumerate() {
             if canceled() {
                 return Ok(false);
             }
-            if settings.per_frame || previous.as_ref().is_none_or(|(last, _)| *last != index) {
+            let buffer = frames.frame(i, index, || {
                 let rgba = render(i, index).map_err(anyhow::Error::msg)?;
-                if canceled() {
-                    return Ok(false);
-                }
-                previous = Some((index, pixels(settings, &rgba)?));
+                pixels(&foundation, settings, &rgba)
+            })?;
+            if canceled() {
+                return Ok(false);
             }
-            if writer.is_none() {
-                let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None)?;
-                let stream = sink.AddStream(&media_type(settings, &MFVideoFormat_H264)?)?;
-                sink.SetInputMediaType(stream, &media_type(settings, &MFVideoFormat_NV12)?, None)?;
-                sink.BeginWriting()?;
-                writer = Some((sink, stream));
-            }
-            if let (Some((sink, stream)), Some((_, buffer))) = (&writer, &previous) {
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(buffer)?;
-                sample.SetSampleTime(timestamp(i))?;
-                sample.SetSampleDuration(timestamp(i + 1) - timestamp(i))?;
-                sink.WriteSample(*stream, &sample)?;
-            }
+            let sample = foundation.sample()?;
+            sample.AddBuffer(buffer)?;
+            sample.SetSampleTime(timestamp(i))?;
+            sample.SetSampleDuration(timestamp(i + 1) - timestamp(i))?;
+            sink.WriteSample(stream, &sample)?;
             progress(i + 1);
         }
         if canceled() {
             return Ok(false);
         }
-        if let Some((sink, _)) = writer {
-            sink.Finalize()?;
-        }
+        sink.Finalize()?;
     }
     Ok(!canceled())
 }
@@ -150,6 +170,26 @@ pub fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_sink_never_requests_a_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing").join("movie.mp4");
+        let result = encode(
+            &path,
+            Settings {
+                size: 64,
+                fps: 20,
+                per_frame: false,
+                background: [255; 3],
+            },
+            &[0],
+            || false,
+            |_| {},
+            |_, _| panic!("rendered before negotiating H.264"),
+        );
+        assert!(result.is_err());
+    }
+
     #[test]
     fn encodes_four_h264_samples_with_held_frames() {
         let dir = tempfile::tempdir().unwrap();
@@ -165,7 +205,7 @@ mod tests {
                     per_frame: false,
                     background: [22, 24, 27]
                 },
-                &[0, 0, 1, 1],
+                &[0, 1, 1, 0],
                 || false,
                 |n| completed = n,
                 |i, _| {
@@ -175,7 +215,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!((rendered, completed), (vec![0, 2], 4));
+        assert_eq!((rendered, completed), (vec![0, 1], 4));
         let bytes = std::fs::read(path).unwrap();
         // Fixed-rate video has one time-to-sample entry covering all four samples.
         let word = |tag: &[u8; 4], offset: usize| {

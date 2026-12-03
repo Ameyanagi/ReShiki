@@ -47,7 +47,7 @@ pub(super) fn save(
     if !encoded {
         return Ok(false);
     }
-    // A cancel before this transition wins, including during native finishing.
+    // Native finishing can take time. Recheck before accepting the worker file.
     if work
         .state
         .compare_exchange(RENDERING, SAVING, Relaxed, Relaxed)
@@ -75,6 +75,17 @@ mod tests {
         let path = dir.path().join("animation.mp4");
         std::fs::write(&path, b"old destination").unwrap();
         let work = Work::default();
+        #[cfg(windows)]
+        if !native::available() {
+            assert!(
+                save(&path, options(), &[0], &work, |_, _| panic!(
+                    "render without an encoder"
+                ))
+                .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"old destination");
+            return;
+        }
         assert!(
             !save(&path, options(), &[0], &work, |_, _| {
                 work.cancel();

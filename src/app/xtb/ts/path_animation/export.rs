@@ -58,6 +58,10 @@ impl PathSource {
         self.orbital.is_some()
     }
 
+    pub(in crate::app) fn orbital_samples(&self) -> usize {
+        self.orbital.as_ref().map_or(0, |(_, plot)| plot.samples())
+    }
+
     /// In the movie, a known reactant comes first and a known product last.
     pub(in crate::app) fn reversed(&self) -> bool {
         self.animation.ends[0] == IrcEndpoint::Product
@@ -102,7 +106,7 @@ impl PathSource {
     pub(in crate::app) fn orbital(
         &self,
         frame: usize,
-        cache: &mut Option<(usize, Meshes)>,
+        cache: &mut std::collections::HashMap<usize, Meshes>,
     ) -> Result<(Figure, Meshes), String> {
         let (result, plot) = self
             .orbital

@@ -374,6 +374,18 @@ pub fn orbital_meshes(
     points: &[[f32; 3]],
     iso: f32,
 ) -> Option<[mesh::Mesh; 2]> {
+    let (fine, step) = fine_surface(field, points, iso)?;
+    let coarse = mesh::simplify(&fine, turning_detail(points.len()));
+    Some([fine, coarse].map(|m| mesh::refine(&m, |p| field.value(p), iso, step)))
+}
+
+/// Full-detail surface for a rendered frame. The interactive drag mesh is unnecessary here.
+pub fn export_mesh(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<mesh::Mesh> {
+    let (fine, step) = fine_surface(field, points, iso)?;
+    Some(mesh::refine(&fine, |p| field.value(p), iso, step))
+}
+
+fn fine_surface(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<(mesh::Mesh, f32)> {
     if !iso.is_finite() || iso <= 0. {
         return None;
     }
@@ -386,8 +398,7 @@ pub fn orbital_meshes(
         return None;
     }
     let fine = mesh::simplify(&raw, DETAIL[0]);
-    let coarse = mesh::simplify(&fine, turning_detail(points.len()));
-    Some([fine, coarse].map(|m| mesh::refine(&m, value, iso, step)))
+    Some((fine, step))
 }
 
 #[cfg(test)]

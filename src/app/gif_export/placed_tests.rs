@@ -277,10 +277,16 @@ async fn manual_placed_export_dialog() {
             .iter()
             .any(|node| node.id == "gif-720")
     );
+    let (mut orbital, id) = orbital_app();
+    let _ = orbital.gif_export_action(Action::OpenPath(id));
+    ui.capture(&orbital, Some(&dir.join("dialog-with-orbital.png")));
+    let _ = orbital.gif_export_action(Action::Background(Background::Transparent));
+    let _ = orbital.gif_export_action(Action::Format(Format::Gif));
+    let _ = orbital.gif_export_action(Action::Orbital(true));
+    ui.capture(&orbital, Some(&dir.join("dialog-transparent-orbital.png")));
 }
 
-#[test]
-fn raster_frames_keep_the_selected_orbital() {
+fn orbital_app() -> (App, u64) {
     use reshiki::graphics::PathOrbital;
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
     let _ = app.update(animation::send(animation::Action::Place));
@@ -289,6 +295,12 @@ fn raster_frames_keep_the_selected_orbital() {
         id,
         animation::Edit::Orbital(Some(PathOrbital::Canonical(orbital_diagram::tests::HOMO))),
     )));
+    (app, id)
+}
+
+#[test]
+fn raster_frames_keep_the_selected_orbital() {
+    let (app, id) = orbital_app();
     let source = app.placed_export_source(id).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orbital.gif");
@@ -362,21 +374,224 @@ fn manual_claisen_orbital_video() {
     let sequence = source.sequence(options);
     let destination = dir.join("claisen-homo.mp4");
     let started = std::time::Instant::now();
+    let work = Work::default();
     assert!(
         render(
             &source,
             options,
             Format::Mp4,
             &sequence,
-            &Work::default(),
+            &work,
             &destination
         )
         .unwrap()
     );
     eprintln!(
-        "Claisen HOMO: {} bytes, {} frames, {:.2?} to encode",
+        "Claisen HOMO: {} bytes, {} frames, {:.2?} to encode, {:.2?} meshing, {:.2?} painting",
         destination.metadata().unwrap().len(),
         sequence.len(),
-        started.elapsed()
+        started.elapsed(),
+        Duration::from_nanos(work.mesh_nanos.load(Relaxed)),
+        Duration::from_nanos(work.paint_nanos.load(Relaxed))
     );
+}
+
+#[test]
+fn confirmed_close_cancels_export_and_waits_for_worker() {
+    let mut app = dialog(false);
+    let work = Arc::new(Work::default());
+    let dialog = app.gif_export.as_mut().unwrap();
+    let job = dialog.id;
+    dialog.stage = Stage::Rendering(work.clone(), 12);
+    app.tab.recovery = None;
+    let window = iced::window::Id::unique();
+    let _ = app.close_after_recovery(window);
+    assert_eq!(work.state.load(Relaxed), CANCELED);
+    assert!(app.exit.closing());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("movie.gif");
+    std::fs::write(&path, b"original").unwrap();
+    assert!(!encode::commit(&path, b"new", &work).unwrap());
+    let _ = app.update(Message::GifExport(Action::Finished(job, Ok(None))));
+    assert!(app.exit.committed());
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+}
+
+#[test]
+fn turning_back_and_forth_wraps_like_a_full_turntable() {
+    let app = dialog(false);
+    let id = app.selected_path_animation().unwrap().0.id;
+    let mut source = app.placed_export_source(id).unwrap();
+    source.mode = PlaybackMode::BackAndForth;
+    let Motion::Path(path) = &mut source.motion else {
+        unreachable!()
+    };
+    path.animation.turn = true;
+    // Hold the geometry fixed to compare only the camera movement.
+    let keys = vec![path.animation.ts; 6 * FPS];
+    let dir = tempfile::tempdir().unwrap();
+    let mut movies = Vec::new();
+    for turntable in [false, true] {
+        let options = Options {
+            size: 32,
+            turntable,
+            ..Options::default()
+        };
+        let path = dir.path().join("turn.gif");
+        render(
+            &source,
+            options,
+            Format::Gif,
+            &keys,
+            &Work::default(),
+            &path,
+        )
+        .unwrap();
+        movies.push(std::fs::read(path).unwrap());
+    }
+    assert!(
+        movies[0] == movies[1],
+        "The path camera failed to complete the loop"
+    );
+}
+
+#[test]
+fn transparent_gif_renders_a_translucent_orbital_as_opaque() {
+    let (mut app, id) = orbital_app();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rendered = Vec::new();
+    for (opacity, orbital) in [(40, true), (100, true), (40, false)] {
+        let animation = app
+            .tab
+            .doc
+            .graphics
+            .iter_mut()
+            .find(|g| g.id == id)
+            .unwrap()
+            .path_animation
+            .as_deref_mut()
+            .unwrap();
+        animation.surface.as_mut().unwrap().look.opacity = opacity;
+        let source = app.placed_export_source(id).unwrap();
+        let options = Options {
+            size: 160,
+            orbital,
+            background: Background::Transparent,
+            ..Options::default()
+        };
+        let path = dir.path().join("orbital.gif");
+        render(&source, options, Format::Gif, &[1], &Work::default(), &path).unwrap();
+        rendered.push(std::fs::read(path).unwrap());
+    }
+    assert!(
+        rendered[0] == rendered[1],
+        "A translucent orbital lost lobe coverage"
+    );
+    assert!(
+        rendered[0] != rendered[2],
+        "No orbital ink survived in the transparent GIF"
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn missing_h264_keeps_gif_and_glb_available() {
+    let mut app = dialog(false);
+    let id = app.gif_export.as_ref().unwrap().id;
+    let _ = app.gif_export_action(Action::Mp4Available(id, false));
+    assert_eq!(app.gif_export.as_ref().unwrap().format, Format::Gif);
+    let _ = app.gif_export_action(Action::Background(Background::Dark));
+    let _ = app.gif_export_action(Action::Format(Format::Mp4));
+    let d = app.gif_export.as_ref().unwrap();
+    assert_eq!(d.format, Format::Gif);
+    assert!(d.can_save());
+    let _ = app.gif_export_action(Action::Background(Background::Transparent));
+    let d = app.gif_export.as_ref().unwrap();
+    assert_eq!(d.format, Format::Glb);
+    assert!(d.can_save());
+    let _ = app.gif_export_action(Action::Format(Format::Gif));
+    assert_eq!(app.gif_export.as_ref().unwrap().format, Format::Gif);
+}
+
+#[test]
+fn confirmed_close_discards_a_completed_movie_awaiting_publication() {
+    let mut app = dialog(false);
+    app.tab.recovery = None;
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("movie.mp4");
+    std::fs::write(&destination, b"previous").unwrap();
+    let movie = Arc::new(PreparedExport::new(destination.clone()).unwrap());
+    std::fs::write(movie.staged(), b"finished video").unwrap();
+    let work = Arc::new(Work::default());
+    work.state.store(SAVING, Relaxed);
+    let dialog = app.gif_export.as_mut().unwrap();
+    let job = dialog.id;
+    dialog.stage = Stage::Rendering(work, 120);
+    let _ = app.close_after_recovery(iced::window::Id::unique());
+    let _ = app.update(Message::GifExport(Action::Finished(job, Ok(Some(movie)))));
+    assert!(app.exit.committed());
+    assert_eq!(std::fs::read(&destination).unwrap(), b"previous");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn dismissing_the_unsaved_drawing_prompt_keeps_export_running() {
+    let mut app = dialog(false);
+    let work = Arc::new(Work::default());
+    app.gif_export.as_mut().unwrap().stage = Stage::Rendering(work.clone(), 120);
+    let _ = app.update(Message::Close(iced::window::Id::unique()));
+    assert!(app.pending.is_some());
+    let _ = app.update(Message::Cancel);
+    assert!(app.pending.is_none());
+    assert_eq!(work.state.load(Relaxed), RENDERING);
+    assert!(app.gif_export.is_some());
+}
+
+#[test]
+fn returning_to_an_orbital_sample_reuses_its_mesh() {
+    let (app, id) = orbital_app();
+    let source = app.placed_export_source(id).unwrap();
+    let Motion::Path(path) = &source.motion else {
+        unreachable!()
+    };
+    let mut meshes = std::collections::HashMap::new();
+    let (_, first) = path.orbital(0, &mut meshes).unwrap();
+    let (_, last) = path
+        .orbital(path.animation.frames() - 1, &mut meshes)
+        .unwrap();
+    let (_, returned) = path.orbital(0, &mut meshes).unwrap();
+    assert!(!Arc::ptr_eq(&first, &last));
+    assert!(Arc::ptr_eq(&first, &returned));
+    assert_eq!(meshes.len(), 2);
+}
+
+#[test]
+fn worker_completion_publishes_the_file_and_removes_its_staging_directory() {
+    let mut app = dialog(false);
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("movie.gif");
+    std::fs::write(&target, b"previous").unwrap();
+    let staged = Arc::new(PreparedExport::new(target.clone()).unwrap());
+    std::fs::write(staged.staged(), b"rendered").unwrap();
+    let dialog = app.gif_export.as_mut().unwrap();
+    let id = dialog.id;
+    dialog.stage = Stage::Rendering(Arc::new(Work::default()), 1);
+    let _ = app.update(Message::GifExport(Action::Finished(id, Ok(Some(staged)))));
+    assert!(app.gif_export.is_none());
+    assert_eq!(std::fs::read(target).unwrap(), b"rendered");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn an_available_orbital_is_opt_in_for_raster_exports() {
+    let (mut app, id) = orbital_app();
+    let _ = app.gif_export_action(Action::OpenPath(id));
+    let dialog = app.gif_export.as_ref().unwrap();
+    let Motion::Path(path) = &dialog.source.motion else {
+        unreachable!()
+    };
+    assert!(path.has_orbital());
+    assert!(!dialog.options.orbital);
+    let _ = app.gif_export_action(Action::Orbital(true));
+    assert!(app.gif_export.as_ref().unwrap().options.orbital);
 }

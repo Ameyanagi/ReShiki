@@ -22,6 +22,8 @@ const WRITING: isize = 1;
 const COMPLETED: isize = 2;
 const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 
+#[path = "../../../src/app/gif_export/frame_cache.rs"]
+mod frame_cache;
 #[path = "../../../src/app/gif_export/nv12.rs"]
 mod nv12;
 pub use nv12::Settings;
@@ -86,20 +88,17 @@ pub fn encode(
     }
     autoreleasepool(|_| {
         let mut encoder = None;
-        let mut previous: Option<(usize, PixelBuffer)> = None;
+        let mut frames = frame_cache::FrameCache::new(sequence, settings.per_frame);
         for (frame, &index) in sequence.iter().enumerate() {
             if canceled() {
                 return Ok(false);
             }
-            if settings.per_frame || previous.as_ref().is_none_or(|(last, _)| *last != index) {
+            let pixels = frames.frame(frame, index, || {
                 let rgba = render(frame, index)?;
-                if canceled() {
-                    return Ok(false);
-                }
-                previous = Some((
-                    index,
-                    PixelBuffer::new(settings.size, &rgba, settings.background)?,
-                ));
+                PixelBuffer::new(settings.size, &rgba, settings.background)
+            })?;
+            if canceled() {
+                return Ok(false);
             }
             // A render failure/cancel needs no encoder or native codec service.
             if encoder.is_none() {
@@ -109,9 +108,7 @@ pub fn encode(
             if !writer.wait_for_input(&mut canceled)? {
                 return Ok(false);
             }
-            if let Some((_, pixels)) = &previous {
-                writer.append(pixels, frame)?;
-            }
+            writer.append(pixels, frame)?;
             progress(frame + 1);
         }
         encoder
@@ -488,7 +485,7 @@ mod tests {
                 per_frame: false,
                 background: [255; 3],
             },
-            &[0, 0, 1, 1],
+            &[0, 1, 1, 0],
             || false,
             |n| done = n,
             |frame, index| {
@@ -508,7 +505,7 @@ mod tests {
             }
             result => assert!(result.unwrap()),
         }
-        assert_eq!(rendered, [(0, 0), (2, 1)]);
+        assert_eq!(rendered, [(0, 0), (1, 1)]);
         assert_eq!(done, 4);
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.len() > 100);

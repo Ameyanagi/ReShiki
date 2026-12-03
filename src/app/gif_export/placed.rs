@@ -42,13 +42,22 @@ pub(super) fn edit(
     options: &mut Options,
     format: &mut Format,
     source: &PathSource,
+    mp4_available: Option<bool>,
 ) -> bool {
     match *action {
         Action::Background(bg) => {
             options.background = bg;
-            *format = bg.preferred();
+            *format = if bg != Background::Transparent && mp4_available == Some(false) {
+                Format::Gif
+            } else {
+                bg.preferred()
+            };
         }
         Action::Format(f) => {
+            #[cfg(any(windows, target_os = "macos"))]
+            if f == Format::Mp4 && mp4_available != Some(true) {
+                return true;
+            }
             if f == options.background.preferred() || f == Format::Gif {
                 *format = f;
             }
@@ -84,8 +93,13 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
     )]
     .spacing(10);
     if raster {
+        let label = if source.has_orbital() {
+            format!("Include orbital ({})", orbital_estimate(source, dialog))
+        } else {
+            "Include orbital".into()
+        };
         let orbital = checkbox(o.orbital && source.has_orbital())
-            .label("Include orbital")
+            .label(label)
             .size(15)
             .text_size(12)
             .on_toggle_maybe(
@@ -93,6 +107,15 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
                     .has_orbital()
                     .then_some(|on| Message::GifExport(Action::Orbital(on))),
             );
+        let orbital: Element<'static, Message> = if source.has_orbital() {
+            crate::app::workspace::hover_hint(
+                orbital,
+                "Estimated from a 480 px Claisen export. Molecule size and computer speed affect the time.",
+                iced::widget::tooltip::Position::Bottom,
+            ).into()
+        } else {
+            orbital.into()
+        };
         let energy = checkbox(o.plot && !o.turntable && source.has_energy())
             .label("Energy readout")
             .size(15)
@@ -120,7 +143,9 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
     let title = match preferred {
         Format::Glb => "GLB (3D) ★",
         #[cfg(any(target_os = "macos", windows))]
-        Format::Mp4 => "MP4 ★",
+        Format::Mp4 if dialog.mp4_available == Some(true) => "MP4 ★",
+        #[cfg(any(target_os = "macos", windows))]
+        Format::Mp4 => "MP4",
         Format::Gif => "GIF",
     };
     let mut formats = vec![(
@@ -137,7 +162,22 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
             Action::Format(Format::Gif),
         ));
     }
-    rows = rows.push(choice("Format", &formats));
+    rows = rows.push(choice_if("Format", &formats, |_action| {
+        #[cfg(any(windows, target_os = "macos"))]
+        if matches!(_action, Action::Format(Format::Mp4)) {
+            return dialog.mp4_available == Some(true);
+        }
+        true
+    }));
+    #[cfg(windows)]
+    if o.background != Background::Transparent && dialog.mp4_available != Some(true) {
+        let note = if dialog.mp4_available.is_none() {
+            "Checking H.264 availability…"
+        } else {
+            "MP4 needs the Media Feature Pack · use GIF"
+        };
+        rows = rows.push(text(note).size(12).style(muted_text));
+    }
     if raster {
         rows = rows.push(choice(
             "Size",
@@ -159,6 +199,9 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         Format::Glb => "3D molecule only. Animated GLB is not yet checked in PowerPoint.",
         #[cfg(any(target_os = "macos", windows))]
         Format::Mp4 => "H.264 video.",
+        Format::Gif if o.background == Background::Transparent && o.orbital => {
+            "The orbital is opaque on a transparent GIF background."
+        }
         Format::Gif if o.background == Background::Transparent => {
             "GIF uses a transparent background and up to 256 colors per frame."
         }
@@ -168,6 +211,29 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         Format::Gif => "GIF uses up to 256 colors per frame.",
     };
     rows.push(text(note).size(12).style(muted_text)).into()
+}
+
+/// Approximate cold-mesh and painting costs from the release Claisen export at 480 px.
+/// A turn needs one mesh but a fresh view for each frame. A stationary return pass reuses its ink.
+fn orbital_estimate(path: &PathSource, dialog: &Dialog) -> String {
+    let options = dialog.options;
+    let mut sequence = dialog.source.sequence(options);
+    let total = sequence.len();
+    sequence.sort_unstable();
+    sequence.dedup();
+    let distinct = sequence.len();
+    let samples = distinct.min(path.orbital_samples());
+    let views = if options.turntable || path.animation.turn {
+        total
+    } else {
+        distinct
+    };
+    let seconds = samples as f32 * 0.9 + views as f32 * 0.4;
+    if seconds < 60. {
+        format!("≈{} s", ((seconds / 5.).round() as usize).max(1) * 5)
+    } else {
+        format!("≈{} min", (seconds / 60.).round() as usize)
+    }
 }
 
 pub(super) fn sequence(
@@ -203,6 +269,8 @@ pub(super) fn render(
 ) -> Result<bool, String> {
     let spin = if options.turntable {
         60.
+    } else if path.animation.turn && source.mode != PlaybackMode::Once {
+        360. * FPS as f32 / sequence.len().max(1) as f32
     } else if path.animation.turn {
         3. * source.speed / PATH_FRAME_SECONDS
     } else {
@@ -241,16 +309,29 @@ pub(super) fn render(
         ..Document::default()
     };
     let mut cached = None;
-    let mut orbital_cache = None;
+    let mut orbital_cache = std::collections::HashMap::new();
     let render = |i: usize, _key: usize| {
         let index = *sequence.get(i).ok_or("Missing path frame.")?;
         if cached.as_ref().is_none_or(|(last, _, _)| *last != index) {
-            let figure = options
+            #[cfg(test)]
+            let start = std::time::Instant::now();
+            let mut figure = options
                 .orbital
                 .then(|| path.orbital(index, &mut orbital_cache))
                 .transpose()?;
+            #[cfg(test)]
+            work.mesh_nanos
+                .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+            if format == Format::Gif
+                && options.background == Background::Transparent
+                && let Some((figure, _)) = &mut figure
+            {
+                figure.look.opacity = 100;
+            }
             cached = Some((index, path.geometry(index)?, figure));
         }
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         let (_, geometry, figure) = cached.as_ref().ok_or("Missing geometry.")?;
         let deg = spin * i as f32 / FPS as f32;
         let rotation =
@@ -296,7 +377,11 @@ pub(super) fn render(
             svg.push_str(&format!(r#"<text x="360" y="680" font-family="sans-serif" font-size="20" text-anchor="middle" fill="{fill}">{readout}</text>"#));
         }
         svg.push_str("</svg>");
-        raster_animation_frame(svg, u32::from(options.size), 720., true)
+        let pixels = raster_animation_frame(svg, u32::from(options.size), 720., true);
+        #[cfg(test)]
+        work.paint_nanos
+            .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        pixels
     };
     // A turning model has different ink even when two output frames hold the same geometry.
     let keys: std::borrow::Cow<'_, [usize]> = if spin == 0. {
@@ -304,10 +389,15 @@ pub(super) fn render(
     } else {
         (0..sequence.len()).collect::<Vec<_>>().into()
     };
+    // The placed readout follows the geometry index, including on the return pass.
+    let encoding = Options {
+        plot: false,
+        ..options
+    };
     match format {
-        Format::Gif => encode::save(destination, options, source.mode, &keys, work, render),
+        Format::Gif => encode::save(destination, encoding, source.mode, &keys, work, render),
         #[cfg(any(target_os = "macos", windows))]
-        Format::Mp4 => mp4::save(destination, options, &keys, work, render),
+        Format::Mp4 => mp4::save(destination, encoding, &keys, work, render),
         Format::Glb => Err("Invalid raster format.".into()),
     }
 }

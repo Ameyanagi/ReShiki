@@ -98,6 +98,7 @@ explains how the crates and modules fit together.
 - `src/app/generic.rs`: Finite expansion creates a new drawing; the source and its history stay intact.
 - `src/app/gif_export.rs`: Desktop export for molecular previews and placed figures.
 - `src/app/gif_export/encode.rs`
+- `src/app/gif_export/frame_cache.rs`: Keep finished frames through their last use in holds and reverse passes.
 - `src/app/gif_export/mp4.rs`: Safe, cancellable MP4 export with atomic destination replacement.
 - `src/app/gif_export/nv12.rs`: Pixel layout and color conversion shared by the native H.264 encoders.
 - `src/app/gif_export/placed.rs`: Options, timing and rendering for a placed reaction-path export.
@@ -1276,6 +1277,7 @@ explains how the crates and modules fit together.
 - `native/windows/src/lib.rs`: Safe entry points for the editor.
 - `native/windows/src/metafile_worker.rs`: Native file playback is isolated from the editor and bounded by a Windows job, including allocations GDI+ makes outside the Rust global allocator.
 - `native/windows/src/mp4.rs`: H.264 movies written with the Windows Media Foundation sink writer.
+- `native/windows/src/mp4/foundation.rs`: Optional Media Foundation entry points.
 - `native/windows/src/ole.rs`: Out-of-process OLE embedding.
 - `native/windows/src/ole/embedded.rs`: Read embedded ChemDraw's root CONTENTS stream without activating its server.
 - `native/windows/src/ole/object.rs`
