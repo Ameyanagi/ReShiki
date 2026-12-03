@@ -238,6 +238,28 @@ impl Plot {
         }
     }
 
+    /// The axis labels with the middle title shortened, or left out, where it would
+    /// touch an end label. `width` measures a label; the ends sit flush at `left` and
+    /// `right`, and the title centers on `center`.
+    pub(crate) fn fitted_axis_labels(
+        &self,
+        (left, center, right): (f32, f32, f32),
+        width: impl Fn(&str) -> f32,
+    ) -> [String; 3] {
+        let [start, title, end] = self.axis_labels();
+        if !self.is_scan() {
+            return [start, title, end];
+        }
+        let (from, to) = (left + width(&start) + 6., right - width(&end) - 6.);
+        let short = self.bond.as_ref().map(|bond| format!("{bond} (Å)"));
+        let title = [Some(title), short]
+            .into_iter()
+            .flatten()
+            .find(|t| center - width(t) / 2. >= from && center + width(t) / 2. <= to)
+            .unwrap_or_default();
+        [start, title, end]
+    }
+
     pub(crate) fn new(path: &IrcPath) -> Option<Self> {
         let diagram = path.orbitals.get()?;
         let ts = diagram
@@ -815,7 +837,14 @@ impl Chart {
             }
         }
         let bottom = axes.plot.y + axes.plot.height + 9.;
-        let labels = self.plot.axis_labels();
+        let labels = self.plot.fitted_axis_labels(
+            (
+                axes.plot.x,
+                axes.x(self.plot.coordinate(self.plot.ts)),
+                axes.plot.x + axes.plot.width,
+            ),
+            |text| text.chars().count() as f32 * TIP_CHAR,
+        );
         for (x, text, align) in [
             (
                 axes.plot.x,

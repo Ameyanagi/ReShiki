@@ -1137,6 +1137,13 @@ impl Dialog {
                 TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
                 _ => error.to_string(),
             })?;
+            // The engine's refusals, checked before the click.
+            if plan.shape.0 != 2 {
+                return Err("Scan forming bonds needs two reactants for now".into());
+            }
+            if plan.shape.1 != 1 {
+                return Err("The scan needs one product molecule".into());
+            }
             let forming = if plan.start == Side::Product {
                 &plan.break_
             } else {
@@ -1144,9 +1151,6 @@ impl Dialog {
             };
             if forming.is_empty() {
                 return Err(SCAN_NO_FORMING.into());
-            }
-            if plan.shape.1 != 1 {
-                return Err("Scan forming bonds needs one product molecule".into());
             }
             if species::validate(&self.inputs)?
                 .iter()

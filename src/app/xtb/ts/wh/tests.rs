@@ -112,6 +112,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
         trajectory,
         neb_arc_lengths_sqrt_amu_bohr: vec![],
         forming_distances_angstrom: distances,
+        product_projection_angstrom: None,
         orbitals: Default::default(),
         orbital_geometries: vec![],
         ts_index,
@@ -131,7 +132,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
             end_character: None,
         })
         .collect();
-    diagram.label_scan(&path, || false).unwrap();
+    diagram.label_scan(&path, &f.forming, || false).unwrap();
     path.orbitals.publish(Arc::new(diagram));
     let scan_frames: Vec<_> = [ts_index, 0, samples - 1]
         .map(|k| path.frame(k).unwrap())
@@ -217,10 +218,18 @@ pub(in crate::app) fn opened(example: ScanExample) -> App {
 
 /// Open, click Scan forming bonds, and finish the scan from the fixture.
 pub(in crate::app) fn scanned(example: ScanExample) -> (App, Arc<reshiki::qcdata::CalcResult>) {
+    scanned_with(example, |_| {})
+}
+
+fn scanned_with(
+    example: ScanExample,
+    edit: impl FnOnce(&mut Scan),
+) -> (App, Arc<reshiki::qcdata::CalcResult>) {
     let mut app = opened(example);
     send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
     let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
-    let scan = replay(&app.tab.doc, example);
+    let mut scan = replay(&app.tab.doc, example);
+    edit(&mut scan);
     send(
         &mut app,
         TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
@@ -437,7 +446,9 @@ fn scan_is_disabled_with_a_reason() {
             .scan_ready()
             .unwrap()
     };
-    assert_eq!(reason(claisen()), Ok(()));
+    // The engine scans two reactants into one product.
+    const TWO: &str = "Scan forming bonds needs two reactants for now";
+    assert_eq!(reason(claisen()), Err(TWO.into()));
     assert_eq!(reason(diels_alder()), Ok(()));
     // Retro-Diels–Alder: only breaks bonds.
     let mut doc = Document::default();
@@ -460,7 +471,7 @@ fn scan_is_disabled_with_a_reason() {
     );
     let ethylene = molecule(&mut doc, &[("C", 5), ("C", 6)], &[(5, 6, 2)]);
     let arrow = assign(&mut doc, &[&ring], &[&diene, &ethylene]);
-    assert_eq!(reason((doc, arrow)), Err(review::SCAN_NO_FORMING.into()));
+    assert_eq!(reason((doc, arrow)), Err(TWO.into()));
     // Unmapped: the review is still matching atoms.
     let (mut doc, arrow) = diels_alder();
     doc.atoms.iter_mut().for_each(|a| a.map_num = 0);
@@ -538,12 +549,23 @@ async fn the_path_tab_fits_the_inspector() {
     .await
     .unwrap();
     let width = 288.;
-    for (example, light, name) in [
-        (ScanExample::Cycloaddition, false, "ui-2+2-ground"),
-        (ScanExample::Cycloaddition, true, "ui-2+2-light"),
-        (ScanExample::DielsAlder, false, "ui-4+2-ground"),
+    for (example, light, name, symmetrized) in [
+        (ScanExample::Cycloaddition, false, "ui-2+2-ground", false),
+        (ScanExample::Cycloaddition, true, "ui-2+2-light", false),
+        (ScanExample::DielsAlder, false, "ui-4+2-ground", false),
+        // The note with a 0.03 Å test value; the fixture records no projection.
+        (
+            ScanExample::DielsAlder,
+            false,
+            "ui-4+2-symmetrized-note",
+            true,
+        ),
     ] {
-        let (mut app, result) = scanned(example);
+        let (mut app, result) = scanned_with(example, |scan| {
+            if symmetrized {
+                symmetrize(scan);
+            }
+        });
         send(
             &mut app,
             TsAction::OrbitalDiagram(DiagramAction::Light(light)),
@@ -657,4 +679,36 @@ async fn the_path_tab_fits_the_inspector() {
             .save(dir.join(format!("{name}.png")))
             .unwrap();
     }
+}
+
+/// As the engine records a product it moved onto the mirror, here by 0.03 Å.
+fn symmetrize(scan: &mut Scan) {
+    let search = scan
+        .result
+        .run
+        .as_mut()
+        .and_then(|r| r.transition_state.as_mut())
+        .unwrap();
+    let path = search.irc.as_mut().unwrap();
+    path.product_projection_angstrom = Some(0.03);
+    search.diagnostics = path.product_projection_diagnostic().into_iter().collect();
+}
+
+#[test]
+fn a_symmetrized_product_is_named_on_the_axis_and_under_the_verdict() {
+    let (_, result) = scanned_with(ScanExample::DielsAlder, symmetrize);
+    let plot = Plot::of(&result).unwrap();
+    assert!(
+        plot.axis_labels()[2].starts_with("P (symmetrized) · "),
+        "{:?}",
+        plot.axis_labels()
+    );
+    let notes = &super::super::saved_search(&result).unwrap().diagnostics;
+    assert_eq!(
+        notes,
+        &[(
+            "Product made symmetric for the scan".to_owned(),
+            "atoms moved up to 0.03 Å".to_owned()
+        )]
+    );
 }

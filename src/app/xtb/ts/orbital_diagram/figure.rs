@@ -523,12 +523,15 @@ pub(crate) fn build(
         p(pad + title_height / 2., (top + bottom) / 2.),
         VERTICAL,
     ));
-    let ends = plot.axis_labels();
+    let ends = plot.fitted_axis_labels((left, x(plot.coordinate(plot.ts)), right), |text| {
+        layout(text, &tick_format).width
+    });
     let row_y = bottom + pt(2.) + tick_height / 2.;
-    for (text, cx) in
-        ends.iter()
-            .map(String::as_str)
-            .zip([left, x(plot.coordinate(plot.ts)), right])
+    for (text, cx) in ends
+        .iter()
+        .map(String::as_str)
+        .zip([left, x(plot.coordinate(plot.ts)), right])
+        .filter(|(text, _)| !text.is_empty())
     {
         let w = layout(text, &tick_format).width;
         let cx = cx.clamp(left + w / 2., right - w / 2.);

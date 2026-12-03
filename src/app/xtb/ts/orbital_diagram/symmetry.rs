@@ -132,22 +132,17 @@ impl Plot {
             .or(Some(start))
     }
 
-    /// Electrons on a track in the shown configuration. The ground state keeps the
-    /// reactant's filled orbitals filled along their characters, as the verdict does;
-    /// light promotes one HOMO electron to the LUMO.
+    /// Electrons on a track at a sample: the SCF occupation of that frame in the
+    /// ground state, the engine's promoted occupation with light.
     pub(crate) fn electrons(&self, light: bool, track: usize, sample: usize) -> f64 {
-        if light {
-            return self
-                .diagram
-                .scan_occupation(Configuration::Photoexcited, track, sample)
-                .unwrap_or(0.);
-        }
-        let t = self.track(track);
-        let filled = match self.diagram.scan_homo() {
-            Some(homo) => t.levels.first().is_some_and(|&l| l as usize <= homo),
-            None => self.occupied(sample, self.level(t, sample)),
+        let config = if light {
+            Configuration::Photoexcited
+        } else {
+            Configuration::Thermal
         };
-        if filled { 2. } else { 0. }
+        self.diagram
+            .scan_occupation(config, track, sample)
+            .unwrap_or(0.)
     }
 
     /// The engine's verdict, with labels over the named mirrors when they still differ.
@@ -217,6 +212,7 @@ impl Plot {
             Verdict::Allowed {
                 smallest_gap_ev,
                 distance_angstrom,
+                ..
             } if !light => {
                 let sample = (0..self.samples()).min_by(|&a, &b| {
                     (self.coordinate(a) - distance_angstrom)
@@ -254,7 +250,8 @@ impl Plot {
 
 impl Chart {
     /// Every track along its character: colored by label, solid while it holds two
-    /// electrons, thin with one and dashed when empty. One path per style.
+    /// electrons, thin with one and dashed when empty. One stroke per run of a track
+    /// in one style: a dashed stroke over several subpaths bridges them with lines.
     pub(super) fn draw_scan(
         &self,
         frame: &mut Frame,
@@ -265,58 +262,65 @@ impl Chart {
     ) {
         let plot = &self.plot;
         let point = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
-        let mut groups: Vec<(LineStyle, Vec<(Point, Point)>)> = vec![];
         for (id, track) in plot.tracks() {
-            for k in 1..plot.samples() {
-                let key = (
-                    plot.segment_label(id, k),
-                    electrons_class(plot.electrons(self.light, id, k - 1)),
-                );
-                let segment = (
-                    point(k - 1, plot.track_energy(track, k - 1)),
-                    point(k, plot.track_energy(track, k)),
-                );
-                match groups.iter_mut().find(|(g, _)| *g == key) {
-                    Some((_, segments)) => segments.push(segment),
-                    None => groups.push((key, vec![segment])),
+            let mut run: Option<(LineStyle, Vec<Point>)> = None;
+            for k in 1..=plot.samples() {
+                let style = (k < plot.samples()).then(|| {
+                    (
+                        plot.segment_label(id, k),
+                        electrons_class(plot.electrons(self.light, id, k - 1)),
+                    )
+                });
+                if let Some((current, points)) = &mut run
+                    && style.as_ref() == Some(&*current)
+                {
+                    points.push(point(k, plot.track_energy(track, k)));
+                    continue;
                 }
-            }
-        }
-        for ((label, class), segments) in groups {
-            let color = match (&label, self.stale) {
-                (_, true) => muted,
-                (Some(label), _) => color(hue(label), theme),
-                (None, _) if class > 0 => ink,
-                (None, _) => muted,
-            };
-            let path = Path::new(|p| {
-                let mut end = None;
-                for &(a, b) in &segments {
-                    if end != Some(a) {
-                        p.move_to(a);
-                    }
-                    p.line_to(b);
-                    end = Some(b);
-                }
-            });
-            let stroke = Stroke::default()
-                .with_color(color)
-                .with_width(if class == 2 { 1.6 } else { 1. })
-                .with_line_join(canvas::LineJoin::Round);
-            frame.stroke(
-                &path,
-                if class == 0 {
-                    Stroke {
-                        line_dash: canvas::LineDash {
-                            segments: &[3., 2.],
-                            offset: 0,
+                if let Some(((label, class), points)) = run.take() {
+                    let color = match (&label, self.stale) {
+                        (_, true) => muted,
+                        (Some(label), _) => color(hue(label), theme),
+                        (None, _) if class > 0 => ink,
+                        (None, _) => muted,
+                    };
+                    let path = Path::new(|p| {
+                        if let Some((&first, rest)) = points.split_first() {
+                            p.move_to(first);
+                            for &at in rest {
+                                p.line_to(at);
+                            }
+                        }
+                    });
+                    let stroke = Stroke::default()
+                        .with_color(color)
+                        .with_width(if class == 2 { 1.6 } else { 1. })
+                        .with_line_join(canvas::LineJoin::Round);
+                    frame.stroke(
+                        &path,
+                        if class == 0 {
+                            Stroke {
+                                line_dash: canvas::LineDash {
+                                    segments: &[3., 2.],
+                                    offset: 0,
+                                },
+                                ..stroke
+                            }
+                        } else {
+                            stroke
                         },
-                        ..stroke
-                    }
-                } else {
-                    stroke
-                },
-            );
+                    );
+                }
+                run = style.map(|style| {
+                    (
+                        style,
+                        vec![
+                            point(k - 1, plot.track_energy(track, k - 1)),
+                            point(k, plot.track_energy(track, k)),
+                        ],
+                    )
+                });
+            }
         }
     }
 
