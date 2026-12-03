@@ -245,11 +245,11 @@ fn kept(bands: Vec<[f64; 2]>) -> (Vec<[f64; 2]>, usize) {
     if total <= UvFigure::MAX_BANDS {
         return (bands, total);
     }
-    let mut order: Vec<_> = (0..total).collect();
-    order.sort_by(|&a, &b| bands[b][1].total_cmp(&bands[a][1]));
-    order.truncate(UvFigure::MAX_BANDS);
-    order.sort_unstable();
-    (order.into_iter().map(|i| bands[i]).collect(), total)
+    let mut ranked: Vec<_> = bands.into_iter().enumerate().collect();
+    ranked.sort_by(|(_, a), (_, b)| b[1].total_cmp(&a[1]));
+    ranked.truncate(UvFigure::MAX_BANDS);
+    ranked.sort_unstable_by_key(|&(i, _)| i);
+    (ranked.into_iter().map(|(_, band)| band).collect(), total)
 }
 
 /// "Shows the strongest 1000 of 1200 transitions" for a figure whose result
