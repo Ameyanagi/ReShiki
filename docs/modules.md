@@ -502,6 +502,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
 - `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
+- `crates/agent/src/ops/live/ticket.rs`: Request tickets that carry one live agent call to the UI thread and its reply back.
 - `crates/agent/src/ops/naming.rs`: Chemical naming for the operation tools.
 - `crates/agent/src/ops/policy.rs`: Who may read or edit which document.
 - `crates/agent/src/ops/predict_nmr.rs`: The `predict_nmr` tool
