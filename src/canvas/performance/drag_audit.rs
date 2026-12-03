@@ -31,6 +31,7 @@ enum AuditKind {
     Panel,
     Leader,
     Icon,
+    PathAnimation,
     Group,
     Table,
     Tlc,
@@ -468,6 +469,14 @@ fn setup(
             let id = g.id;
             doc.graphics.push(g);
             Probe::new(vec![id], at, mode)
+        }
+        PathAnimation => {
+            // Pressed on the frame's edge, where a drag moves the object;
+            // inside, a drag turns its model.
+            let (placed, id) = super::with_path_animation(&doc, at);
+            doc = placed;
+            let (lo, hi) = doc.graphics.last().unwrap().frame_box();
+            Probe::new(vec![id], World::new(lo.x + 1., (lo.y + hi.y) / 2.), mode)
         }
         Group => {
             let g = rectangle(&doc, at, 150., 95.);
@@ -1122,6 +1131,7 @@ async fn manual_drag_audit() {
         (Panel, &[Whole]),
         (Leader, &[Whole]),
         (Icon, &[Whole]),
+        (PathAnimation, &[Whole]),
         (Group, &[Whole, Member]),
         (Table, &[Whole, Member]),
         (Tlc, &[Whole]),
