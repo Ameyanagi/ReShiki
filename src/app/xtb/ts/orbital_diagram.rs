@@ -694,8 +694,8 @@ impl Chart {
 
     /// Crossing circles win over lines; otherwise the nearest visible line within
     /// reach wins. A solid energy-order segment belongs to the track at that rank
-    /// on its nearer sample; a dashed segment belongs to its own track. A scan
-    /// draws only its tracks, so only they are hit.
+    /// on its nearer sample; a dashed segment belongs to its own track. Colored
+    /// lines are only tracks, so only they are hit.
     pub(crate) fn pick(&self, axes: &Axes, point: Point) -> Option<Hit> {
         if !axes.plot.contains(point) {
             return None;
@@ -727,8 +727,8 @@ impl Chart {
             } else {
                 k
             };
-            // A scan draws only its tracks: its hidden energy-order lines are empty space.
-            for rank in (0..plot.levels()).filter(|_| !plot.is_scan()) {
+            // Colored lines are only tracks: hidden energy-order lines are empty space.
+            for rank in (0..plot.levels()).filter(|_| !plot.colored()) {
                 let d = distance_to_segment(
                     point,
                     at(k - 1, plot.energy(k - 1, rank)),
@@ -739,7 +739,7 @@ impl Chart {
                 }
             }
             for (id, track) in plot.tracks() {
-                if plot.is_scan() || plot.level(track, k - 1) != plot.level(track, k) {
+                if plot.colored() || plot.level(track, k - 1) != plot.level(track, k) {
                     let d = distance_to_segment(
                         point,
                         at(k - 1, plot.track_energy(track, k - 1)),

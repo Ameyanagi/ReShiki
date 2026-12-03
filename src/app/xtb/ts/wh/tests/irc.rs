@@ -128,6 +128,13 @@ fn a_symmetric_path_is_colored_by_its_mirror_labels() {
 }
 
 #[test]
+fn blank_space_in_the_symmetry_view_selects_nothing() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    symmetry(&mut app, true);
+    super::assert_blank_space_selects_nothing(&chart(&app, &result));
+}
+
+#[test]
 fn a_forbidden_path_circles_its_filled_empty_crossing() {
     let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
     symmetry(&mut app, true);
