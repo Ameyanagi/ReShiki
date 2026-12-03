@@ -536,6 +536,10 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_sync_reaction_palette(&mut self, selection_changed: bool) -> bool {
+        // A shown result that left the drawing (Undo, delete) is no choice of the user's:
+        // its replacement opens through the normal path, as for a new selection.
+        let selection_changed = selection_changed
+            || !self.tab.xtb.palette.result.is_empty() && self.xtb_palette_result().is_none();
         let palette = &self.tab.xtb.palette;
         let Some(arrow) = self.xtb_selected_reaction().filter(|&arrow| {
             palette.open
