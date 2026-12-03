@@ -1286,6 +1286,13 @@ impl App {
         iced::Task::none()
     }
 
+    /// A scan's verdict in the configuration its diagram shows.
+    pub(in crate::app::xtb) fn xtb_scan_status(&self, result: &CalcResult) -> Option<String> {
+        let path = irc::saved(result)?;
+        let plot = Plot::of(result).filter(Plot::is_scan)?;
+        Some(plot.verdict_text(self.tab.xtb.orbital_diagram.of(path).light))
+    }
+
     /// The canvas program for a result's path, with the frame shown by the scrubber.
     pub(super) fn xtb_orbital_chart(
         &self,

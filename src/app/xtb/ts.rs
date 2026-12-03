@@ -801,7 +801,10 @@ impl App {
             })
     }
 
-    fn xtb_ts_refinement_session(&self, result: &Arc<CalcResult>) -> Option<&Session> {
+    pub(in crate::app::xtb) fn xtb_ts_refinement_session(
+        &self,
+        result: &Arc<CalcResult>,
+    ) -> Option<&Session> {
         let session = self
             .tab
             .xtb

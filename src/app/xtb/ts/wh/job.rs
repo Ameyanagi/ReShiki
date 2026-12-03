@@ -210,14 +210,15 @@ impl App {
     pub(in crate::app::xtb) fn xtb_scan_progress(&self) -> Option<Element<'_, Message>> {
         let (done, total) = self.tab.xtb.scan.as_ref()?.progress;
         let status = if done < total {
-            format!("Scanning forming bonds · geometry {done} of {total}")
+            format!("Scanning forming bonds · {done}/{total}")
         } else {
             "Following orbitals and mirror labels…".into()
         };
         Some(
             column![
                 row![
-                    text(status).size(12),
+                    // The text wraps first: Cancel keeps its whole label.
+                    text(status).size(12).width(iced::Length::Fill),
                     accessible_command("xtb-scan-cancel", "Cancel the scan", "Cancel")
                         .on_press(send(Action::Cancel)),
                 ]

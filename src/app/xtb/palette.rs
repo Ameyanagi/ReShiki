@@ -585,6 +585,10 @@ impl App {
                 return false;
             }
             self.xtb_follow_result(&result);
+            // With a scan on the arrow, the status names whichever path now shows.
+            if self.xtb_scan_for(arrow).is_some() {
+                self.xtb_path_status(&result);
+            }
         } else if showing_ts || failed {
             if palette.result.is_empty() {
                 return false;
@@ -662,6 +666,25 @@ impl App {
                 .rfind(|(_, stored)| Arc::ptr_eq(&stored.result, &wanted));
         }
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
+    }
+
+    /// Repeat a shown reaction path's headline in the status line: a scan's verdict
+    /// in its shown configuration, a search's barrier line.
+    pub(in crate::app::xtb) fn xtb_path_status(&mut self, result: &Arc<CalcResult>) {
+        let line = if ts::wh::is_scan(result) {
+            self.xtb_scan_status(result)
+        } else if ts::is_ts(result) {
+            Some(
+                ts::view::presentation(result, self.xtb_ts_refinement_session(result))
+                    .status_line(self.appearance.energy_unit),
+            )
+        } else {
+            None
+        };
+        if let Some(line) = line {
+            self.status = line;
+            self.error = false;
+        }
     }
 
     /// What an arrow opens on: of its searches and scans, the newest current one;
@@ -985,6 +1008,7 @@ impl App {
                     self.xtb_show_result(&result);
                     self.tab.xtb.palette.view = View::Path;
                     self.tab.xtb.palette.collapsed = false;
+                    self.xtb_path_status(&result);
                 }
             }
             Action::Show => {

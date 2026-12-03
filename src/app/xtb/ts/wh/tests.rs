@@ -1170,3 +1170,101 @@ async fn the_card_reopens_a_scan_only_arrow() {
     let _ = app.update(message);
     assert!(app.tab.xtb.palette.open && shows(&app, &result));
 }
+
+#[test]
+fn the_status_line_follows_the_shown_path() {
+    use crate::app::xtb::palette::Action as PaletteAction;
+    let (mut app, search, scan) = scanned_after_a_saved_search();
+    let path = |app: &mut App, result: &Arc<reshiki::qcdata::CalcResult>| {
+        let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Path(
+            result.clone(),
+        ))));
+    };
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    let light = Plot::of(&scan).unwrap().verdict_text(true);
+    assert_eq!(app.status, light);
+    path(&mut app, &search);
+    assert!(shows(&app, &search));
+    assert_ne!(
+        app.status, light,
+        "the search's line replaces the scan's verdict"
+    );
+    path(&mut app, &scan);
+    assert!(shows(&app, &scan));
+    assert_eq!(
+        app.status, light,
+        "back on the scan, its shown verdict returns"
+    );
+}
+
+/// The progress row keeps Cancel whole at the 320 pt inspector (288 pt of content).
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_progress_row_fits_the_inspector() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, layout, renderer::Headless};
+    use iced::{Rectangle, Size};
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+    send(&mut app, TsAction::Scan(Action::Progress(serial, 13, 30)));
+    // 288 pt here; the narrower width stands in for wider system fonts (Windows at 150%).
+    let mut natural = None;
+    for width in [1000., 288., 200.] {
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut view: Element<'_, Message> =
+            iced::widget::container(app.xtb_scan_progress().unwrap())
+                .width(width)
+                .into();
+        let mut tree = Tree::new(view.as_widget());
+        let node = view.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 1000.)),
+        );
+        #[derive(Default)]
+        struct Texts(Vec<(String, Rectangle)>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+                self.0.push((content.to_owned(), bounds));
+            }
+        }
+        let mut texts = Texts::default();
+        view.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+        let cancel = texts.0.iter().find(|(t, _)| t == "Cancel").unwrap().1;
+        assert!(
+            cancel.x + cancel.width <= width + 0.5,
+            "{cancel:?}: {:?}",
+            texts.0
+        );
+        // A squeezed button clips its label: it keeps the width it has when wide.
+        let natural = *natural.get_or_insert(cancel.width);
+        assert!(
+            cancel.width + 0.5 >= natural,
+            "{width}: Cancel cut to {cancel:?}"
+        );
+        let status = texts
+            .0
+            .iter()
+            .find(|(t, _)| t.starts_with("Scanning"))
+            .unwrap()
+            .1;
+        assert!(
+            status.x + status.width <= cancel.x,
+            "{status:?} runs into {cancel:?}"
+        );
+    }
+}
