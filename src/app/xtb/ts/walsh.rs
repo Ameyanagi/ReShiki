@@ -100,14 +100,14 @@ impl Jobs {
                 continue;
             };
             // Complete full data needs no job; older caches without localized orbitals rerun.
-            if path
-                .orbitals
-                .get()
-                .is_some_and(|d| d.has_coefficients() && d.ibo_status() != IboStatus::NotRun)
-                || self
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.owner.cache.shares(&path.orbitals))
+            if path.orbitals.get().is_some_and(|d| {
+                d.has_coefficients()
+                    && d.ibo_status() != IboStatus::NotRun
+                    && d.symmetry.as_ref().is_none_or(|s| s.has_forming_weights())
+            }) || self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.owner.cache.shares(&path.orbitals))
                 || self
                     .queue
                     .iter()
@@ -163,17 +163,12 @@ impl Jobs {
                         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                         let search = super::saved_search(&result)
                             .ok_or("Missing transition state details")?;
-                        let changes: Vec<_> = search
-                            .forming_bonds
-                            .iter()
-                            .chain(&search.breaking_bonds)
-                            .copied()
-                            .collect();
                         reshiki_xtb_jobs::walsh::calculate(
                             &exe,
                             super::irc::saved(&result).ok_or("This result has no IRC")?,
                             settings,
-                            &changes,
+                            &search.forming_bonds,
+                            &search.breaking_bonds,
                             &cancel,
                             |done, total| {
                                 if tx
@@ -368,7 +363,9 @@ impl App {
             );
         }
         // The Localized view offers a rerun for older caches without localized orbitals.
-        if path.orbitals.get().is_some_and(|d| d.has_coefficients()) {
+        if path.orbitals.get().is_some_and(|d| {
+            d.has_coefficients() && d.symmetry.as_ref().is_none_or(|s| s.has_forming_weights())
+        }) {
             return None;
         }
         if !path.has_frames() && path.orbital_geometries.is_empty() {

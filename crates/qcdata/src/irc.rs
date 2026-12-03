@@ -44,6 +44,10 @@ pub struct IrcPath {
     /// Mean forming-pair distance at each rigid scan frame (Å). Empty for an IRC.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forming_distances_angstrom: Vec<f64>,
+    /// Largest per-atom shift from the optimized product to the symmetric scan endpoint (Å).
+    /// Omitted for displacements below half the 0.01 Å reporting precision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_projection_angstrom: Option<f64>,
     /// Reference sample for orbital characterization. A scan uses its midpoint.
     pub ts_index: usize,
     /// Negative and positive end classifications, respectively.
@@ -73,6 +77,7 @@ impl IrcPath {
             orbitals: Default::default(),
             orbital_geometries: Vec::new(),
             forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
             ts_index,
             reached,
             completed,
@@ -89,6 +94,24 @@ impl IrcPath {
         } else {
             &self.forming_distances_angstrom
         }
+    }
+
+    /// Short product endpoint label for distance axes and endpoint energy rows.
+    pub fn product_label(&self) -> &'static str {
+        if self.product_projection_angstrom.is_some() {
+            "P (symmetrized)"
+        } else {
+            "P"
+        }
+    }
+
+    pub fn product_projection_diagnostic(&self) -> Option<(String, String)> {
+        self.product_projection_angstrom.map(|shift| {
+            (
+                "Product made symmetric for the scan".into(),
+                format!("atoms moved up to {shift:.2} Å"),
+            )
+        })
     }
 
     pub fn steps(&self) -> usize {
@@ -304,6 +327,9 @@ impl IrcPath {
                         .forming_distances_angstrom
                         .iter()
                         .any(|&r| !r.is_finite() || r <= 0.)))
+            || self.product_projection_angstrom.is_some_and(|v| {
+                self.forming_distances_angstrom.is_empty() || !v.is_finite() || v <= 0.
+            })
             || arc.len() != steps
             || arc.iter().any(|value| !value.is_finite())
             || arc.windows(2).any(|pair| pair[0] > pair[1])
@@ -433,6 +459,7 @@ impl IrcPath {
                 })
                 .collect(),
             forming_distances_angstrom: self.forming_distances_angstrom.clone(),
+            product_projection_angstrom: self.product_projection_angstrom,
             ts_index: self.ts_index,
             reached: self.reached,
             completed: self.completed,

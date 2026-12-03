@@ -61,13 +61,13 @@ pub fn calculate(
         progress,
     )?;
     let path = input.path(samples.energies)?;
-    let changes: Vec<_> = input
-        .forming
-        .iter()
-        .chain(&input.breaking)
-        .copied()
-        .collect();
-    let diagram = walsh::analyze(&path, samples.frames, &changes, cancel)?;
+    let diagram = walsh::analyze(
+        &path,
+        samples.frames,
+        &input.forming,
+        &input.breaking,
+        cancel,
+    )?;
     check(cancel)?;
     path.orbitals.publish(Arc::new(diagram));
     let frames: Vec<_> = [path.ts_index, 0, path.steps() - 1]
@@ -112,7 +112,7 @@ pub fn calculate(
         forming_bonds: input.forming,
         breaking_bonds: input.breaking,
         mapping,
-        diagnostics: vec![],
+        diagnostics: path.product_projection_diagnostic().into_iter().collect(),
         irc: Some(path),
     };
     let mut result = samples
@@ -166,6 +166,7 @@ fn check(cancel: &Cancel) -> Result<(), String> {
 
 struct Input {
     product: Frame,
+    product_projection_angstrom: Option<f64>,
     start: Vec<[f64; 3]>,
     launch: science::Launch,
     forming: Vec<[usize; 2]>,
@@ -180,10 +181,6 @@ fn prepare(
     mut load: impl FnMut(&[u64], &[[u32; 2]]) -> Result<Species, String>,
 ) -> Result<Input, String> {
     check(cancel)?;
-    let plan = ts_plan::plan(doc, arrow).map_err(|e| e.to_string())?;
-    if plan.shape.1 != 1 {
-        return Err("The scan needs one product molecule".into());
-    }
     let rxn = reaction_mapping::reaction(doc, arrow).map_err(|e| e.to_string())?;
     let ids = |parts: &[reactions::Participant]| {
         parts
@@ -191,18 +188,23 @@ fn prepare(
             .flat_map(|p| p.atoms.iter().copied())
             .collect::<Vec<_>>()
     };
-    let reverse = plan.start == ts_plan::Side::Product;
-    let (changes, broken) = if reverse {
-        (&plan.break_, &plan.form)
-    } else {
-        (&plan.form, &plan.break_)
-    };
+    let parts = reactions::molecules(doc, &ids(&rxn.reactants));
+    let parts: [Vec<u64>; 2] = parts
+        .try_into()
+        .map_err(|_| "Scan forming bonds needs two reactants for now")?;
+    let plan = ts_plan::plan(doc, arrow).map_err(|e| e.to_string())?;
+    if plan.shape.1 != 1 {
+        return Err("The scan needs one product molecule".into());
+    }
+    // The TS planner starts from the single product. Reverse its edits to scan
+    // in the reaction arrow direction.
     let map = |id| {
         doc.atom(id)
             .map(|a| a.map_num)
             .ok_or("Missing forming atom")
     };
-    let maps = changes
+    let maps = plan
+        .break_
         .iter()
         .map(|&(a, b)| Ok([map(a)?, map(b)?]))
         .collect::<Result<Vec<_>, String>>()?;
@@ -222,24 +224,30 @@ fn prepare(
         .map(|&[a, b]| Ok([index(a)?, index(b)?]))
         .collect::<Result<Vec<_>, String>>()?;
     let resolve = |&(a, b): &(u64, u64)| Ok([index(map(a)?)?, index(map(b)?)?]);
-    let breaking = broken.iter().map(resolve).collect::<Result<_, String>>()?;
-    let mut transfers = plan
-        .hydrogen_moves
+    let breaking = plan
+        .form
         .iter()
         .map(resolve)
+        .collect::<Result<_, String>>()?;
+    let transfers = plan
+        .hydrogen_moves
+        .iter()
+        .map(|&(donor, acceptor)| resolve(&(acceptor, donor)))
         .collect::<Result<Vec<_>, String>>()?;
-    if reverse {
-        for pair in &mut transfers {
-            pair.swap(0, 1);
-        }
-    }
-    let mut reactants = Vec::new();
-    for part in reactions::molecules(doc, &ids(&rxn.reactants)) {
-        check(cancel)?;
-        reactants.push(load(&part, &maps)?);
-    }
+    let [first, second] = parts;
+    let first = load(&first, &maps)?;
     check(cancel)?;
-    let start = geometry::place(&mut product, &reactants, &forming)?;
+    let second = load(&second, &maps)?;
+    check(cancel)?;
+    let optimized = product.frame.positions_angstrom.clone();
+    let start = geometry::place(&mut product, [&first, &second], &forming)?;
+    let displacement = optimized
+        .iter()
+        .zip(&product.frame.positions_angstrom)
+        .map(|(a, b)| glam::DVec3::from(*a).distance((*b).into()))
+        .fold(0., f64::max);
+    // Report changes visible at the displayed 0.01 Å precision.
+    let product_projection_angstrom = (displacement >= 0.005).then_some(displacement);
     if product.frame.masses_amu.is_empty() {
         product.frame.masses_amu = science::isotope_masses(&product.frame).unwrap_or_else(|| {
             product
@@ -255,6 +263,7 @@ fn prepare(
         .clone_from(&product.frame.masses_amu);
     Ok(Input {
         product: product.frame,
+        product_projection_angstrom,
         start,
         launch: product.launch,
         forming,
@@ -324,6 +333,7 @@ impl Input {
             arc_lengths_sqrt_amu_bohr: arc,
             neb_arc_lengths_sqrt_amu_bohr: vec![],
             forming_distances_angstrom: distances,
+            product_projection_angstrom: self.product_projection_angstrom,
             orbitals: Default::default(),
             orbital_geometries: vec![],
             ts_index: reference,

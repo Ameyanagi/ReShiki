@@ -87,21 +87,42 @@ fn live_examples() {
         .unwrap();
         let diagram = scan.path().orbitals.get().unwrap();
         let verdict = diagram.scan_verdict(Configuration::Thermal);
+        let photo = diagram.scan_verdict(Configuration::Photoexcited);
+        let displacement = scan.path().product_projection_angstrom;
         eprintln!(
-            "example {}: {:.2?}, {verdict:?}, photo {:?}",
+            "example {}: {:.2?}, {verdict:?}, photo {photo:?}, product displacement (Å) {displacement:?}",
             i + 1,
-            started.elapsed(),
-            diagram.scan_verdict(Configuration::Photoexcited)
+            started.elapsed()
         );
-        assert!(if i == 0 {
-            matches!(verdict, Verdict::Forbidden { .. })
-                && matches!(
-                    diagram.scan_verdict(Configuration::Photoexcited),
-                    Verdict::Allowed { .. }
-                )
-        } else {
-            matches!(verdict, Verdict::Allowed { .. })
-        });
+        let metadata = scan
+            .result
+            .run
+            .as_ref()
+            .unwrap()
+            .transition_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            metadata.diagnostics,
+            scan.path()
+                .product_projection_diagnostic()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            metadata.endpoint_energies_hartree.unwrap()[1],
+            *scan.path().trajectory.energies_hartree.last().unwrap()
+        );
+        assert!(
+            if i == 0 {
+                matches!(verdict, Verdict::Forbidden { .. })
+                    && matches!(photo, Verdict::Allowed { .. })
+            } else {
+                matches!(verdict, Verdict::Allowed { .. })
+                    && matches!(photo, Verdict::Forbidden { .. })
+            },
+            "{verdict:?}, {photo:?}"
+        );
         scan.path().validate().unwrap();
         assert!(scan.path().orbitals.warning().is_none());
         science::attach(&mut doc, &scan.launch, scan.frames, scan.result).unwrap();
@@ -115,6 +136,15 @@ fn live_examples() {
             let run = reopened.science.results[0].result.run.as_ref().unwrap();
             let path = run.transition_state.as_ref().unwrap().irc.as_ref().unwrap();
             assert_eq!(path.orbitals.get().unwrap().has_coefficients(), keep_full);
+            assert_eq!(path.product_projection_angstrom, displacement);
+            assert_eq!(
+                path.orbitals
+                    .get()
+                    .unwrap()
+                    .scan_verdict(Configuration::Photoexcited)
+                    .text(Configuration::Photoexcited),
+                photo.text(Configuration::Photoexcited)
+            );
             assert_eq!(
                 path.orbitals
                     .get()
@@ -151,28 +181,73 @@ fn generate_endpoints_from_flat_drawings() {
             },
             "{verdict:?}"
         );
+        let photo = diagram.scan_verdict(Configuration::Photoexcited);
+        assert!(
+            match index {
+                0 => matches!(photo, Verdict::Allowed { .. }),
+                _ => matches!(photo, Verdict::Forbidden { .. }),
+            },
+            "{photo:?}"
+        );
         assert_eq!(diagram.frames.len(), 30);
         science::attach(&mut doc, &result.launch, result.frames, result.result).unwrap();
     }
 }
 
 #[test]
-fn intramolecular_fit_uses_the_map_and_preserves_the_reactant_distances() {
-    let doc = Document::from_json(EXAMPLES[1]).unwrap();
-    let cancel = Cancel::default();
-    let atoms = &doc.reactions[0].products[0].atoms;
-    let read = || endpoints::load(Path::new("unused"), &doc, atoms, &[], &cancel, false).unwrap();
-    let mut product = read();
-    let mut reactant = read();
-    let rotation = glam::DQuat::from_rotation_z(1.1) * glam::DQuat::from_rotation_y(-0.7);
-    // Atom order changes between independently generated endpoints.
-    reactant.sites.reverse();
-    reactant.frame.positions_angstrom.reverse();
-    for v in &mut reactant.frame.positions_angstrom {
-        *v = (rotation * glam::DVec3::from(*v) + glam::DVec3::new(4., -2., 3.)).to_array();
+fn refuse_one_or_three_reactant_molecules_before_loading_geometry() {
+    for count in [1, 3] {
+        let mut doc = Document::from_json(EXAMPLES[0]).unwrap();
+        if count == 1 {
+            let mut bond = doc.bonds[0].clone();
+            bond.a = 1;
+            bond.b = 2;
+            doc.bonds.push(bond);
+        } else {
+            doc.bonds
+                .retain(|b| !([b.a, b.b].contains(&1) && [b.a, b.b].contains(&3)));
+        }
+        let error = prepare(&doc, doc.reactions[0].arrow, &Cancel::default(), |_, _| {
+            panic!("loaded geometry")
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error, "Scan forming bonds needs two reactants for now");
     }
-    let start = geometry::place(&mut product, &[reactant], &[[0, 3]]).unwrap();
-    for (a, b) in start.iter().zip(&product.frame.positions_angstrom) {
-        assert!(glam::DVec3::from(*a).distance((*b).into()) < 1e-7);
+}
+
+#[test]
+fn projected_product_records_largest_displacement_in_angstroms() {
+    let doc = Document::from_json(EXAMPLES[0]).unwrap();
+    let cancel = Cancel::default();
+    let mut original = Vec::new();
+    let input = prepare(&doc, doc.reactions[0].arrow, &cancel, |ids, maps| {
+        let mut species = endpoints::load(Path::new("unused"), &doc, ids, maps, &cancel, false)?;
+        if original.is_empty() {
+            let h = species.frame.numbers.iter().position(|&z| z == 1).unwrap();
+            species.frame.positions_angstrom[h][0] += 0.1;
+            original = species.frame.positions_angstrom.clone();
+        }
+        Ok(species)
+    })
+    .unwrap();
+    let displacement = original
+        .iter()
+        .zip(&input.product.positions_angstrom)
+        .map(|(a, b)| glam::DVec3::from(*a).distance((*b).into()))
+        .fold(0., f64::max);
+    assert!(displacement > 0.01);
+    let path = input.path(vec![0.; MAX_SAMPLES]).unwrap();
+    for saved in [path.light(), path] {
+        let saved: IrcPath = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(saved.product_projection_angstrom, Some(displacement));
+        assert_eq!(saved.product_label(), "P (symmetrized)");
+        assert_eq!(
+            saved.product_projection_diagnostic(),
+            Some((
+                "Product made symmetric for the scan".into(),
+                "atoms moved up to 0.04 Å".into()
+            ))
+        );
     }
 }

@@ -107,3 +107,74 @@ pub(super) fn expectation(c: &[f32], sc: &[f64], norm: f64, map: &[ShellMap]) ->
     }
     (dot / norm) as f32
 }
+
+/// Reactant valence AOs directed along a forming bond. For face-to-face
+/// cycloadditions these are the out-of-plane p orbitals of the π systems.
+/// An s-only atom contributes its isotropic s shell. An in-plane C–H or C–C
+/// orbital can have large gross carbon population and still be a spectator.
+pub(super) struct Approach {
+    s: Vec<usize>,
+    p: Vec<(usize, glam::DVec3)>,
+}
+
+impl Approach {
+    pub fn new(basis: &BasisSet, xyz: &[[f64; 3]], forming: &[[usize; 2]]) -> Result<Self, Error> {
+        let invalid =
+            || Error::Invalid("Invalid forming bonds for scan orbital populations".into());
+        if forming.is_empty() {
+            return Err(invalid());
+        }
+        let mut axes = vec![Vec::<glam::DVec3>::new(); xyz.len()];
+        for &[a, b] in forming {
+            let axis = (glam::DVec3::from(*xyz.get(a).ok_or_else(invalid)?)
+                - glam::DVec3::from(*xyz.get(b).ok_or_else(invalid)?))
+            .try_normalize()
+            .ok_or_else(invalid)?;
+            for atom in [a, b] {
+                // Orthonormalize when more than one forming bond shares an atom.
+                let mut v = axis;
+                for u in &axes[atom] {
+                    v -= v.dot(*u) * *u;
+                }
+                if v.length_squared() > 1e-10 {
+                    axes[atom].push(v.normalize());
+                }
+            }
+        }
+        let mut approach = Self {
+            s: Vec::new(),
+            p: Vec::new(),
+        };
+        let mut offset = 0;
+        for shell in &basis.shells {
+            let directions = axes.get(shell.atom as usize).ok_or_else(invalid)?;
+            if !directions.is_empty() {
+                match shell.l {
+                    1 => approach.p.extend(directions.iter().map(|&u| (offset, u))),
+                    0 if !basis
+                        .shells
+                        .iter()
+                        .any(|other| other.atom == shell.atom && other.l > 0) =>
+                    {
+                        approach.s.push(offset)
+                    }
+                    _ => {}
+                }
+            }
+            offset += shell.n_functions();
+        }
+        Ok(approach)
+    }
+
+    /// Gross Mulliken population cᵀ P S c / cᵀ S c, where P projects on the
+    /// selected s and bond-directed p components. Bound small overlap tails.
+    pub fn population(&self, c: &[f32], sc: &[f64], norm: f64) -> f32 {
+        let mut weight: f64 = self.s.iter().map(|&i| f64::from(c[i]) * sc[i]).sum();
+        for &(i, u) in &self.p {
+            let p = glam::DVec3::new(c[i].into(), c[i + 1].into(), c[i + 2].into());
+            let sp = glam::DVec3::from_slice(&sc[i..i + 3]);
+            weight += p.dot(u) * sp.dot(u);
+        }
+        (weight / norm).clamp(0., 1.) as f32
+    }
+}

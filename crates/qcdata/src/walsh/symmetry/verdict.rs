@@ -1,5 +1,6 @@
-use super::{Parity, WalshDiagram};
+use super::{Parity, ScanSymmetry, WalshDiagram};
 use crate::HARTREE_TO_EV;
+use crate::walsh::CharacterTrack;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Configuration {
@@ -11,7 +12,11 @@ pub enum Configuration {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Forbidden {
+        /// Reactant electron counts on the two tracks, more occupied first.
+        occupations: [u8; 2],
+        /// The track carrying more electrons in the reactant configuration.
         occupied_track: usize,
+        /// The less occupied track. It can carry one electron in the promoted state.
         virtual_track: usize,
         distance_angstrom: f64,
         occupied_label: String,
@@ -19,6 +24,8 @@ pub enum Verdict {
         product_character: Option<String>,
     },
     Allowed {
+        /// True when even the spectator tracks preserve the thermal occupied space.
+        all_occupied_stay_occupied: bool,
         smallest_gap_ev: f64,
         distance_angstrom: f64,
     },
@@ -36,25 +43,34 @@ impl Verdict {
                 occupied_label,
                 virtual_label,
                 product_character,
+                occupations,
                 ..
             } => {
-                let state = if config == Configuration::Thermal {
-                    "thermal"
-                } else {
-                    "qualitative promotion"
-                };
                 let product = product_character
                     .as_deref()
                     .map_or(String::new(), |name| format!(" → product {name}"));
+                if config == Configuration::Photoexcited {
+                    let [a, b] = occupations;
+                    return format!(
+                        "Symmetry-forbidden (qualitative promotion) · {a}e {occupied_label}{product} crosses {b}e {virtual_label} at {distance_angstrom:.2} Å"
+                    );
+                }
                 format!(
-                    "Symmetry-forbidden ({state}) · occupied {occupied_label}{product}, crosses empty {virtual_label} at {distance_angstrom:.2} Å"
+                    "Symmetry-forbidden (thermal) · occupied {occupied_label}{product}, crosses empty {virtual_label} at {distance_angstrom:.2} Å"
                 )
             }
             Self::Allowed {
-                smallest_gap_ev, ..
-            } if config == Configuration::Thermal => format!(
-                "Symmetry-allowed · every occupied orbital stays occupied (smallest gap {smallest_gap_ev:.2} eV)"
-            ),
+                all_occupied_stay_occupied,
+                smallest_gap_ev,
+                ..
+            } if config == Configuration::Thermal => {
+                let correlation = if *all_occupied_stay_occupied {
+                    "every occupied orbital stays occupied"
+                } else {
+                    "no forbidden crossing between reacting orbitals"
+                };
+                format!("Symmetry-allowed · {correlation} (smallest gap {smallest_gap_ev:.2} eV)")
+            }
             Self::Allowed { .. } => {
                 "Symmetry-allowed · one electron on each promoted frontier track (qualitative)"
                     .into()
@@ -62,6 +78,22 @@ impl Verdict {
         }
     }
 }
+
+impl Configuration {
+    fn occupation(self, level: usize, filled: usize) -> u8 {
+        if self == Self::Photoexcited && (level == filled - 1 || level == filled) {
+            1
+        } else if level < filled {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+// Ten percent of one normalized spatial orbital in the forming-bond valence
+// directions. This is a qualitative participation cutoff, shared by both configurations.
+const ACTIVE_WEIGHT: f32 = 0.10;
 
 impl WalshDiagram {
     // Rank from electron count, insensitive to Fermi smearing at a crossing.
@@ -101,17 +133,15 @@ impl WalshDiagram {
         }
         let filled = self.filled_levels()?;
         let level = *t.levels.first()? as usize;
-        Some(if level + 1 == filled || level == filled {
-            1.
-        } else if level < filled {
-            2.
-        } else {
-            0.
-        })
+        Some(f64::from(config.occupation(level, filled)))
     }
 
-    /// Diagnose symmetry-distinct exchanges through the thermal HOMO/LUMO gap.
-    /// An exchange of the two singly occupied promoted tracks preserves that configuration.
+    /// Thermal tracks exchange across the closed-shell HOMO/LUMO boundary.
+    /// For a qualitative promotion, compare the *product* ordering of the active
+    /// reactant configuration (2…2, 1, 1, 0…0). An inversion of two different
+    /// occupations correlates with a higher excited product configuration.
+    /// When electron and hole both invert, report the exchange with the empty
+    /// track first. Crossings between equally occupied tracks preserve the state.
     pub fn scan_verdict(&self, config: Configuration) -> Verdict {
         let unknown = |reason: &str| Verdict::Unknown {
             reason: reason.into(),
@@ -122,91 +152,135 @@ impl WalshDiagram {
         if let Some(reason) = &sym.unavailable {
             return unknown(reason);
         }
-        if sym
-            .expectations
-            .iter()
-            .all(|&x| matches!(Parity::from_expectation(x), Parity::Mixed(_)))
-        {
-            return unknown("No orbital has a resolved mirror label");
-        }
         let Some(h) = self.filled_levels() else {
             return unknown("A closed-shell reactant with occupied and empty levels is required");
         };
-        let mut gap = f64::INFINITY;
-        let mut where_gap = 0.;
+        if !sym.has_forming_weights() {
+            return unknown("Recompute the scan orbitals to measure forming-bond participation");
+        }
+        let active: Vec<_> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .zip(&sym.forming_weights)
+            .filter(|(_, w)| **w >= ACTIVE_WEIGHT)
+            .map(|(t, _)| t)
+            .collect();
+        if active.is_empty() {
+            return unknown("No tracked orbital has sufficient forming-bond participation");
+        }
+        if active.iter().all(|&(i, _)| {
+            (0..self.frames.len()).all(|k| {
+                sym.parities(i, k)
+                    .is_none_or(|mut labels| labels.all(|p| matches!(p, Parity::Mixed(_))))
+            })
+        }) {
+            return unknown("No reacting orbital has a resolved mirror label");
+        }
+        let q = |t: &CharacterTrack| config.occupation(t.levels[0] as usize, h);
         let mut unresolved = false;
-        for (k, f) in self.frames.iter().enumerate() {
-            let e = &f.channels[0].energies_hartree;
-            let current = (e[h] - e[h - 1]) * HARTREE_TO_EV;
-            if current < gap {
-                gap = current;
-                where_gap = f.coordinate;
+        let product = self.frames.len() - 1;
+        let lesser_occupations: &[u8] = match config {
+            Configuration::Thermal => &[0],
+            Configuration::Photoexcited => &[0, 1],
+        };
+        for &lower in lesser_occupations {
+            let mut inversions = Vec::new();
+            for &(ti, t) in &active {
+                if q(t) <= lower {
+                    continue;
+                }
+                for &(ui, u) in &active {
+                    if q(u) == lower
+                        && (config == Configuration::Thermal
+                            || t.levels[product] > u.levels[product])
+                    {
+                        inversions.push((ti, t, ui, u));
+                    }
+                }
             }
-            if k == 0 {
-                continue;
-            }
-            let old = &self.frames[k - 1];
-            let frontier_moves = |t: &super::super::CharacterTrack, occupied: bool| {
-                (t.levels[0] < h as u32) == occupied
-                    && (t.levels[k - 1] < h as u32) == occupied
-                    && (t.levels[k] < h as u32) != occupied
-            };
-            for (ti, t) in self
-                .tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| frontier_moves(t, true))
-            {
-                for (ui, u) in self
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, u)| frontier_moves(u, false))
-                {
-                    if config == Configuration::Photoexcited
-                        && self.scan_occupation(config, ti, 0)
-                            == self.scan_occupation(config, ui, 0)
+            for k in 1..self.frames.len() {
+                for &(ti, t, ui, u) in &inversions {
+                    if t.levels[k - 1] >= u.levels[k - 1] || t.levels[k] <= u.levels[k] {
+                        continue;
+                    }
+                    if config == Configuration::Thermal
+                        && !(t.levels[k - 1] < h as u32
+                            && u.levels[k - 1] >= h as u32
+                            && t.levels[k] >= h as u32
+                            && u.levels[k] < h as u32)
                     {
                         continue;
                     }
-                    let labels = |track, sample| {
-                        sym.parities(track, sample)
-                            .map(|p| p.map(Parity::symbol).collect::<String>())
-                            .unwrap_or_default()
-                    };
-                    let a = labels(ti, k - 1);
-                    let b = labels(ui, k - 1);
-                    let distinct = a
-                        .chars()
-                        .zip(b.chars())
-                        .zip(labels(ti, k).chars().zip(labels(ui, k).chars()))
-                        .any(|((a, b), (c, d))| a != b && a != '?' && b != '?' && a == c && b == d);
-                    if !distinct {
-                        unresolved = true;
-                        continue;
+                    if let Some(v) = self.labeled_exchange(sym, k, [ti, ui], [q(t), lower]) {
+                        return v;
                     }
-                    let before = &old.channels[0].energies_hartree;
-                    let g0 = before[u.levels[k - 1] as usize] - before[t.levels[k - 1] as usize];
-                    let g1 = e[t.levels[k] as usize] - e[u.levels[k] as usize];
-                    let fraction = if g0 + g1 > 0. { g0 / (g0 + g1) } else { 0.5 };
-                    return Verdict::Forbidden {
-                        occupied_track: ti,
-                        virtual_track: ui,
-                        distance_angstrom: old.coordinate
-                            + fraction * (f.coordinate - old.coordinate),
-                        occupied_label: a,
-                        virtual_label: b,
-                        product_character: t.end_character.as_ref().map(|l| l.name.clone()),
-                    };
+                    unresolved = true;
                 }
             }
         }
         if unresolved {
             return unknown("A frontier exchange has no resolved opposite mirror labels");
         }
+        let (smallest_gap_ev, distance_angstrom) = self
+            .frames
+            .iter()
+            .map(|f| {
+                let e = &f.channels[0].energies_hartree;
+                ((e[h] - e[h - 1]) * HARTREE_TO_EV, f.coordinate)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("closed-shell scan");
+        let all_occupied_stay_occupied = self
+            .tracks
+            .iter()
+            .filter(|t| t.levels[0] < h as u32)
+            .all(|t| t.levels.iter().all(|&rank| rank < h as u32));
         Verdict::Allowed {
-            smallest_gap_ev: gap,
-            distance_angstrom: where_gap,
+            all_occupied_stay_occupied,
+            smallest_gap_ev,
+            distance_angstrom,
         }
+    }
+
+    fn labeled_exchange(
+        &self,
+        sym: &ScanSymmetry,
+        k: usize,
+        [ti, ui]: [usize; 2],
+        occupations: [u8; 2],
+    ) -> Option<Verdict> {
+        let labels = |track, sample| {
+            sym.parities(track, sample)
+                .map(|p| p.map(Parity::symbol).collect::<String>())
+                .unwrap_or_default()
+        };
+        let a = labels(ti, k - 1);
+        let b = labels(ui, k - 1);
+        let distinct = a
+            .chars()
+            .zip(b.chars())
+            .zip(labels(ti, k).chars().zip(labels(ui, k).chars()))
+            .any(|((a, b), (c, d))| a != b && a != '?' && b != '?' && a == c && b == d);
+        if !distinct {
+            return None;
+        }
+        let (t, u) = (&self.tracks[ti], &self.tracks[ui]);
+        let gap = |sample: usize| {
+            let e = &self.frames[sample].channels[0].energies_hartree;
+            (e[u.levels[sample] as usize] - e[t.levels[sample] as usize]).abs()
+        };
+        let (g0, g1) = (gap(k - 1), gap(k));
+        let fraction = if g0 + g1 > 0. { g0 / (g0 + g1) } else { 0.5 };
+        let previous = self.frames[k - 1].coordinate;
+        Some(Verdict::Forbidden {
+            occupations,
+            occupied_track: ti,
+            virtual_track: ui,
+            distance_angstrom: previous + fraction * (self.frames[k].coordinate - previous),
+            occupied_label: a,
+            virtual_label: b,
+            product_character: t.end_character.as_ref().map(|l| l.name.clone()),
+        })
     }
 }

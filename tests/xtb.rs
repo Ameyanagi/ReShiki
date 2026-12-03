@@ -1706,6 +1706,7 @@ mod protocol_v2 {
             &path,
             &settings,
             &[],
+            &[],
             &Cancel::default(),
             |i, n| events.push((i, n)),
         )
@@ -1713,11 +1714,18 @@ mod protocol_v2 {
         assert_eq!(events, [(1, 3), (2, 3), (3, 3)]);
         assert_eq!(diagram.frames[2].channels[0].coefficients.len(), 36);
         let cancel = Cancel::default();
-        let failed =
-            reshiki_xtb_jobs::walsh::calculate(&script, &path, &settings, &[], &cancel, |i, _| {
+        let failed = reshiki_xtb_jobs::walsh::calculate(
+            &script,
+            &path,
+            &settings,
+            &[],
+            &[],
+            &cancel,
+            |i, _| {
                 assert_eq!(i, 1);
                 cancel.cancel()
-            });
+            },
+        );
         assert!(failed.is_err());
         assert!(path.orbitals.is_empty());
     }

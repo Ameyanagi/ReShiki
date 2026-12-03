@@ -160,7 +160,7 @@ fn align(
 
 pub(super) fn place(
     product: &mut Species,
-    reactants: &[Species],
+    reactants: [&Species; 2],
     forming: &[[usize; 2]],
 ) -> Result<Vec<[f64; 3]>, String> {
     let mut xyz = product
@@ -173,14 +173,12 @@ pub(super) fn place(
     let mut start = vec![[0.; 3]; xyz.len()];
     let mut assigned = vec![false; xyz.len()];
     let mut contacts = forming.to_vec();
-    if reactants.len() == 2 {
-        for p in &mut contacts {
-            if !reactants[0].sites.contains(&product.sites[p[0]]) {
-                p.swap(0, 1);
-            }
-            if !(0..2).all(|f| reactants[f].sites.contains(&product.sites[p[f]])) {
-                return Err("A forming pair must join the two reactants".into());
-            }
+    for p in &mut contacts {
+        if !reactants[0].sites.contains(&product.sites[p[0]]) {
+            p.swap(0, 1);
+        }
+        if !(0..2).all(|f| reactants[f].sites.contains(&product.sites[p[f]])) {
+            return Err("A forming pair must join the two reactants".into());
         }
     }
     let approach = mean(contacts.iter().map(|p| xyz[p[1]] - xyz[p[0]])).try_normalize();
@@ -192,7 +190,7 @@ pub(super) fn place(
     let mut reactant_bonds = Vec::new();
     for (f, fragment) in reactants.iter().enumerate() {
         let face = match contacts.as_slice() {
-            [a, b] if reactants.len() == 2 => Some((
+            [a, b] => Some((
                 [a[f], b[f]],
                 approach.ok_or("Undefined approach direction")?,
             )),
@@ -244,9 +242,6 @@ pub(super) fn place(
             p.project(&mut product.frame.positions_angstrom);
             r.project(&mut start);
         }
-    }
-    if reactants.len() == 1 {
-        return Ok(start);
     }
     xyz = start.iter().copied().map(DVec3::from).collect();
     let deltas: Vec<_> = contacts.iter().map(|p| xyz[p[1]] - xyz[p[0]]).collect();

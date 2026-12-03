@@ -12,11 +12,14 @@ use std::path::Path;
 
 /// Recompute from a full path or its saved sample geometries. Completion is
 /// transactional: the caller receives a diagram only after every frame succeeds.
+/// Both bond lists inform orbital character. Only forming bonds define the
+/// reactant AO population used for scan selection rules.
 pub fn calculate(
     executable: &Path,
     path: &IrcPath,
     settings: &XtbSettings,
-    changes: &[[usize; 2]],
+    forming: &[[usize; 2]],
+    breaking: &[[usize; 2]],
     cancel: &Cancel,
     progress: impl FnMut(usize, usize),
 ) -> Result<WalshDiagram, String> {
@@ -32,7 +35,7 @@ pub fn calculate(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let samples = sample(executable, samples, settings, None, cancel, progress)?;
-    analyze(path, samples.frames, changes, cancel)
+    analyze(path, samples.frames, forming, breaking, cancel)
 }
 
 pub(crate) struct Samples {
@@ -146,7 +149,8 @@ pub(crate) fn sample(
 pub(crate) fn analyze(
     path: &IrcPath,
     frames: Vec<OrbitalFrame>,
-    changes: &[[usize; 2]],
+    forming: &[[usize; 2]],
+    breaking: &[[usize; 2]],
     cancel: &Cancel,
 ) -> Result<WalshDiagram, String> {
     let total = frames.len();
@@ -198,18 +202,19 @@ pub(crate) fn analyze(
             || cancel.is_cancelled(),
         )
         .map_err(|e| e.to_string())?;
+    let changes: Vec<_> = forming.iter().chain(breaking).copied().collect();
     diagram
         .characterize(
             path.ts_index,
             |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
             &symbols,
-            &reaction_changes(path, changes)?,
+            &reaction_changes(path, &changes)?,
             || cancel.is_cancelled(),
         )
         .map_err(|e| e.to_string())?;
     if !path.forming_distances_angstrom.is_empty() {
         diagram
-            .label_scan(path, || cancel.is_cancelled())
+            .label_scan(path, forming, || cancel.is_cancelled())
             .map_err(|e| e.to_string())?;
     }
     Ok(diagram)

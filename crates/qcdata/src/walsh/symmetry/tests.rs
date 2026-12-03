@@ -84,6 +84,7 @@ fn replay(bytes: &[u8]) -> (IrcPath, WalshDiagram) {
         arc_lengths_sqrt_amu_bohr: IrcPath::geometric_arc_lengths(&trajectory, ts_index).unwrap(),
         trajectory,
         forming_distances_angstrom: distances,
+        product_projection_angstrom: None,
         neb_arc_lengths_sqrt_amu_bohr: vec![],
         orbitals: Default::default(),
         orbital_geometries: vec![],
@@ -104,7 +105,7 @@ fn replay(bytes: &[u8]) -> (IrcPath, WalshDiagram) {
             end_character: None,
         })
         .collect();
-    diagram.label_scan(&path, || false).unwrap();
+    diagram.label_scan(&path, &f.forming, || false).unwrap();
     (path, diagram)
 }
 
@@ -165,27 +166,66 @@ fn diels_alder_keeps_the_occupied_space_and_reports_the_smallest_gap() {
     assert_eq!(d.symmetry.as_ref().unwrap().mirrors.len(), 1);
     let v = d.scan_verdict(Configuration::Thermal);
     assert!(
-        matches!(v,Verdict::Allowed{smallest_gap_ev,distance_angstrom} if (smallest_gap_ev-2.887).abs()<0.001&&(distance_angstrom-2.545).abs()<0.001),
+        matches!(v,Verdict::Allowed{smallest_gap_ev,distance_angstrom,all_occupied_stay_occupied:true} if (smallest_gap_ev-2.887).abs()<0.001&&(distance_angstrom-2.545).abs()<0.001),
         "{v:?}"
+    );
+    let photo = d.scan_verdict(Configuration::Photoexcited);
+    assert!(
+        matches!(
+            photo,
+            Verdict::Forbidden {
+                occupied_track: 17,
+                virtual_track: 18,
+                occupations: [1, 0],
+                ..
+            }
+        ),
+        "{photo:?}"
+    );
+    // Isolate the independent inversion of the photohole and a doubly occupied track.
+    let mut hole_only = d.clone();
+    hole_only.symmetry.as_mut().unwrap().forming_weights[18] = 0.;
+    let hole = hole_only.scan_verdict(Configuration::Photoexcited);
+    assert!(
+        matches!(
+            hole,
+            Verdict::Forbidden {
+                occupied_track: 15,
+                virtual_track: 16,
+                occupations: [2, 1],
+                ..
+            }
+        ),
+        "{hole:?}"
     );
     let saved = d.symmetry.clone();
     let polls = std::cell::Cell::new(0);
     assert!(
-        d.label_scan(&p, || {
+        d.label_scan(&p, &[[0, 5], [3, 4]], || {
             polls.set(polls.get() + 1);
             polls.get() > 100
         })
         .is_err()
     );
     assert_eq!(d.symmetry, saved);
-    d.symmetry.as_mut().unwrap().expectations.fill(0.);
+    // Preserve resolved spectator labels while mixing every reacting track.
+    let sym = d.symmetry.as_mut().unwrap();
+    for (labels, weight) in sym
+        .expectations
+        .chunks_exact_mut(sym.samples * sym.mirrors.len())
+        .zip(&sym.forming_weights)
+    {
+        if *weight >= 0.10 {
+            labels.fill(0.);
+        }
+    }
     assert!(
         matches!(d.scan_verdict(Configuration::Thermal), Verdict::Unknown{reason} if reason.contains("resolved mirror label"))
     );
     // One asymmetric intermediate is enough to remove the endpoint plane.
     let i = 3 * p.trajectory.numbers.len() * 5;
     p.trajectory.positions_angstrom[i] += 0.01;
-    d.label_scan(&p, || false).unwrap();
+    d.label_scan(&p, &[[0, 5], [3, 4]], || false).unwrap();
     assert!(
         matches!(d.scan_verdict(Configuration::Thermal),Verdict::Unknown{reason} if reason.contains("mirror"))
     );
@@ -230,4 +270,61 @@ fn oblique_mirror_exchanges_atoms_and_transforms_p_and_pure_d() {
     assert_eq!(parity(&[(5, 1.)]), Parity::Symmetric); // xy stays xy
     assert_eq!(parity(&[(9, 1.)]), Parity::Antisymmetric); // x²−y² changes sign
     assert!(matches!(parity(&[(2,1.)]),Parity::Mixed(x) if x.abs()<1e-6));
+}
+
+#[test]
+fn a_spectator_crossing_does_not_forbid_the_thermal_configuration() {
+    let (path, mut diagram) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    let weights = &diagram.symmetry.as_ref().unwrap().forming_weights;
+    assert!(weights[11] > 0.8 && weights[12] > 0.8);
+    assert!(weights[7] < 0.1 && weights[14] < 0.1);
+    // Keep the measured spectra, mirrors and crossing. Move the proposed forming
+    // pairs onto the H sites: the same frontier π tracks are now spectators.
+    diagram
+        .label_scan(&path, &[[4, 5], [6, 7], [8, 9], [10, 11]], || false)
+        .unwrap();
+    let weights = &diagram.symmetry.as_ref().unwrap().forming_weights;
+    assert!(weights[11] < 0.1 && weights[12] < 0.1);
+    assert!(matches!(
+        diagram.scan_verdict(Configuration::Thermal),
+        Verdict::Allowed {
+            all_occupied_stay_occupied: false,
+            ..
+        }
+    ));
+    // Older full and light caches retain their labels. Their missing weights
+    // cannot support a selection rule before the path orbitals are recomputed.
+    diagram.symmetry.as_mut().unwrap().forming_weights.clear();
+    assert!(
+        matches!(diagram.scan_verdict(Configuration::Thermal), Verdict::Unknown { reason } if reason.contains("Recompute"))
+    );
+}
+
+#[test]
+fn forming_population_rotates_with_the_bond_and_counts_a_shared_atom_once() {
+    let xyz = [[0., 0., 0.], [1., 1., 0.], [-1., -1., 0.]];
+    let basis = BasisSet {
+        shells: [(0, 1), (1, 0), (2, 0)]
+            .map(|(atom, l)| Shell {
+                atom,
+                l,
+                pure: false,
+                exponents_per_bohr2: vec![1.],
+                coefficients: vec![1.],
+            })
+            .to_vec(),
+    };
+    let approach = ao::Approach::new(&basis, &xyz, &[[0, 1], [0, 2]]).unwrap();
+    // Identity metric isolates angular projection and an isotropic s-only center.
+    for (c, expected) in [
+        ([1., 1., 0., 0., 0.], 1.),
+        ([1., -1., 0., 0., 0.], 0.),
+        ([0., 0., 0., 1., 0.], 1.),
+    ] {
+        let sc = c.map(f64::from);
+        let norm = sc.iter().map(|x| x * x).sum();
+        assert!((approach.population(&c, &sc, norm) - expected).abs() < 1e-6);
+    }
 }
