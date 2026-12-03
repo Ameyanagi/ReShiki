@@ -1388,3 +1388,27 @@ fn a_scan_finishing_behind_a_closed_dock_leaves_no_verdict() {
     );
     assert_eq!(app.status, "Orbitals along the path finished");
 }
+
+#[test]
+fn closing_the_dock_takes_the_verdict_away_before_another_arrow() {
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let verdict = Plot::of(&result).unwrap().verdict_text(false);
+    assert_eq!(app.status, verdict);
+    let (claisen, _) = super::super::card::tests::claisen();
+    let before = app.tab.doc.clone();
+    reshiki::editing::append(
+        &mut app.tab.doc,
+        &claisen,
+        reshiki::document::Point::new(0., 600.),
+    );
+    app.changed(before);
+    open_path(&mut app, &result);
+    assert_eq!(app.status, verdict);
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Close,
+    )));
+    assert_ne!(app.status, verdict, "a closed dock shows no verdict");
+    let other = app.tab.doc.reactions.last().unwrap().arrow;
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![other])));
+    assert_ne!(app.status, verdict, "the unscanned arrow has no verdict");
+}

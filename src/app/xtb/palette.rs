@@ -420,9 +420,15 @@ impl App {
             })
     }
 
-    /// The identity of the result the dock shows, for noticing that it changed.
+    /// The identity of the result an open dock shows, for noticing that it changed:
+    /// closing the dock counts as a change.
     pub(in crate::app) fn xtb_dock_result(&self) -> Option<*const CalcResult> {
-        self.xtb_shown_entry()
+        self.tab
+            .xtb
+            .palette
+            .open
+            .then(|| self.xtb_shown_entry())
+            .flatten()
             .map(|(_, stored)| Arc::as_ptr(&stored.result))
     }
 
@@ -697,12 +703,17 @@ impl App {
     }
 
     /// The status line's path headline, tagged so only it is ever replaced: it follows
-    /// the result the dock shows, or clears when that has none. Any other status (an
+    /// the result an open dock shows, or clears when the dock closes or shows none. Any other status (an
     /// error, job progress, a save) stays, unless `claim`, an explicit action on the
     /// shown path such as the switch, Light or a finished scan.
     pub(in crate::app) fn xtb_path_headline(&mut self, claim: bool) {
         let wanted = self
-            .xtb_shown()
+            .tab
+            .xtb
+            .palette
+            .open
+            .then(|| self.xtb_shown())
+            .flatten()
             .and_then(|shown| self.xtb_headline_of(&shown.stored.result));
         let palette = &mut self.tab.xtb.palette;
         let ours = !self.error && palette.headline.as_deref() == Some(self.status.as_str());

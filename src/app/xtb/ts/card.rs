@@ -880,11 +880,13 @@ impl App {
         if self.xtb_show_live_path(arrow) {
             return true;
         }
-        // The arrow's search or scan, whichever the palette opens it on.
+        // The arrow's search or scan, whichever the palette opens it on. Opening it
+        // is an explicit action on that path: its headline takes the status line.
         let Some(result) = self.xtb_arrow_result(arrow) else {
             return false;
         };
         self.xtb_open_saved_path(&result);
+        self.xtb_path_headline(true);
         true
     }
 
