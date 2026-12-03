@@ -122,6 +122,95 @@ pub(super) fn pair(
     }
 }
 
+/// Read each state's NTO shapes from ORCA's `<stem>.s<N>.molden` (written by
+/// `orca_2mkl <stem>.s<N>.nto <stem>.s<N>.molden -molden -anyorbs`), when the
+/// output printed the state's NTO pairs and the result has the same basis.
+pub(super) fn pair_ntos(file: &mut super::QcFile, path: &std::path::Path) {
+    let Some(job) = file.default_job().and_then(|i| file.jobs.get_mut(i)) else {
+        return;
+    };
+    let Some(frame) = job.result_step().map(|step| step.frame.clone()) else {
+        return;
+    };
+    let Some(result) = job.result.as_mut() else {
+        return;
+    };
+    let Some(basis) = result.orbitals.as_ref().and_then(|o| o.basis.as_ref()) else {
+        return;
+    };
+    for state in &mut result.excited_states {
+        if state.ntos.is_empty() {
+            continue;
+        }
+        for extension in ["molden.input", "molden"] {
+            let candidate = path.with_extension(format!("s{}.{extension}", state.index));
+            match nto_rows(&candidate, &frame, basis, &state.ntos) {
+                Ok(Some(rows)) => {
+                    for (nto, coefficients) in state.ntos.iter_mut().zip(rows) {
+                        nto.coefficients = coefficients;
+                    }
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => warn_companion(&mut file.warnings, &candidate, &error),
+            }
+        }
+    }
+}
+
+/// Each pair's hole and electron coefficients from an NTO Molden file at
+/// the output's geometry and in its basis. ORCA numbers NTOs in file order.
+fn nto_rows(
+    path: &std::path::Path,
+    frame: &Frame,
+    basis: &reshiki_qcdata::BasisSet,
+    ntos: &[reshiki_qcdata::NtoPair],
+) -> Result<Option<Vec<Vec<f64>>>, Error> {
+    let Some(bytes) = read_companion(path)? else {
+        return Ok(None);
+    };
+    let mut order = OrbitalOrder::default();
+    let file = super::read_with_order(&path.to_string_lossy(), &bytes, &mut order)?;
+    let Some(job) = file.jobs.into_iter().next() else {
+        return Ok(None);
+    };
+    let other = job
+        .result_step()
+        .ok_or_else(|| Error::Invalid("It has no geometry".into()))?;
+    if !same_geometry(frame, &other.frame) {
+        return Err(Error::Invalid(
+            "Its geometry differs from the output".into(),
+        ));
+    }
+    let orbitals = job
+        .result
+        .and_then(|r| r.orbitals)
+        .filter(|o| o.basis.as_ref() == Some(basis))
+        .ok_or_else(|| Error::Invalid("Its basis differs from the output's orbitals".into()))?;
+    let n = basis
+        .shells
+        .iter()
+        .map(reshiki_qcdata::Shell::n_functions)
+        .sum::<usize>();
+    let row = |orbital: OrbitalRef| {
+        let set = match (&orbitals.beta, orbital.spin) {
+            (Beta::Unrestricted(beta), Some(Spin::Beta)) => beta,
+            _ => &orbitals.alpha,
+        };
+        let row = order.row(orbital).unwrap_or(orbital.index);
+        let at = set.rows.binary_search(&row).ok()?;
+        set.coefficients.get(at * n..(at + 1) * n)
+    };
+    ntos.iter()
+        .map(|nto| {
+            let (hole, electron) = (row(nto.hole)?, row(nto.electron)?);
+            Some([hole, electron].concat())
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Some)
+        .ok_or_else(|| Error::Invalid("It lacks an NTO the output names".into()))
+}
+
 fn warn_companion(warnings: &mut Vec<String>, path: &std::path::Path, error: &Error) {
     warnings.push(companion_note(path, &error.to_string()));
 }
@@ -131,10 +220,8 @@ fn companion_note(path: &std::path::Path, note: &str) -> String {
     format!("Orbital companion {}: {note}", name.to_string_lossy())
 }
 
-fn companion(
-    path: &std::path::Path,
-    frame: &Frame,
-) -> Result<Option<(Orbitals, OrbitalOrder)>, Error> {
+/// A companion file's bytes, or `None` when there is no such file.
+fn read_companion(path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
     use std::io::{ErrorKind, Read};
     let invalid = |error: std::io::Error| Error::Invalid(error.to_string());
     match std::fs::metadata(path) {
@@ -151,6 +238,16 @@ fn companion(
         .take(super::MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(invalid)?;
+    Ok(Some(bytes))
+}
+
+fn companion(
+    path: &std::path::Path,
+    frame: &Frame,
+) -> Result<Option<(Orbitals, OrbitalOrder)>, Error> {
+    let Some(bytes) = read_companion(path)? else {
+        return Ok(None);
+    };
     let mut order = OrbitalOrder::default();
     let file = super::read_with_order(&path.to_string_lossy(), &bytes, &mut order)?;
     let Some(mut job) = file.jobs.into_iter().next() else {

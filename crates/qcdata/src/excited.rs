@@ -40,6 +40,29 @@ pub struct ExcitedState {
     /// The producer reported a natural transition orbital analysis for this state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_nto: bool,
+    /// The natural transition orbital pairs the producer printed, strongest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ntos: Vec<NtoPair>,
+}
+
+/// A natural transition orbital pair: the hole, the electron and the share
+/// of the excitation they carry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NtoPair {
+    /// Hole NTO, numbered as in the state's NTO file.
+    pub hole: OrbitalRef,
+    /// Electron NTO, numbered as in the state's NTO file.
+    pub electron: OrbitalRef,
+    /// The pair's weight as a fraction (ORCA's `n`).
+    pub weight: f64,
+    /// Hole then electron AO coefficients in the result's basis, when the
+    /// state's NTO file was read.
+    #[serde(
+        with = "crate::compact::f32",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub coefficients: Vec<f64>,
 }
 
 /// A molecular orbital in the program's original ordering.
@@ -111,6 +134,9 @@ impl ExcitedState {
             .into_iter()
             .flatten()
             .any(|r| !r.is_finite())
+            || self.ntos.iter().any(|nto| {
+                !nto.weight.is_finite() || nto.coefficients.iter().any(|c| !c.is_finite())
+            })
             || self.configurations.iter().any(|config| {
                 (config.coefficient.is_none() && config.weight.is_none())
                     || config.coefficient.is_some_and(|c| !c.is_finite())
@@ -126,6 +152,12 @@ impl ExcitedState {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.label.as_ref().map_or(0, String::len) + size_of_val(self.configurations.as_slice())
+        self.label.as_ref().map_or(0, String::len)
+            + size_of_val(self.configurations.as_slice())
+            + self
+                .ntos
+                .iter()
+                .map(|nto| size_of_val(nto) + size_of_val(nto.coefficients.as_slice()))
+                .sum::<usize>()
     }
 }

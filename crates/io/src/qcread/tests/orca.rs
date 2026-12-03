@@ -1454,6 +1454,11 @@ ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
     assert_eq!(first.configurations[0].weight, Some(0.87));
     assert_eq!(first.configurations[0].coefficient, Some(-0.91));
     assert!(states[1].has_nto);
+    assert_eq!(states[1].ntos.len(), 1);
+    assert_eq!(states[1].ntos[0].hole.index, 0);
+    assert_eq!(states[1].ntos[0].electron.index, 2);
+    assert_eq!(states[1].ntos[0].weight, 0.997);
+    assert!(states[0].ntos.is_empty() && states[2].ntos.is_empty());
     assert_eq!(states[1].label.as_deref(), Some("Singlet-Au"));
     assert_eq!(states[2].multiplicity, Some(3));
     assert_eq!(states[2].oscillator_strength, None);
@@ -1581,6 +1586,156 @@ CPCM MODEL
     );
 }
 
+/// ORCA 6.1's NTO block: the pairs after the solver lines, strongest first,
+/// below the printing threshold left out.
+const NTO_BLOCK: &str = "
+------------------------------------------
+NATURAL TRANSITION ORBITALS FOR STATE    1
+------------------------------------------
+
+Making the (pseudo)densities                       ... done
+Solving eigenvalue problem for the occupied space  ... done
+Solving eigenvalue problem for the virtual space   ... done
+Natural Transition Orbitals were saved in formaldehyde.s1.nto
+Threshold for printing occupation numbers 0.001000
+
+ E=   0.340533 au      9.266 eV    74738.4 cm**-1
+     7a ->   8a  : n=  0.69987791
+     6a ->   9a  : n=  0.30444173
+     5a ->  10a  : n=  0.01358173
+";
+
+#[test]
+fn orca_nto_pairs_are_read_with_their_weights() {
+    let file = parsed(&td_output(
+        "He 0.0 0.0 0.0",
+        &format!(
+            "
+TD-DFT EXCITED STATES (SINGLETS)
+STATE  1: E= 0.340 au 9.266 eV  74738.4 cm**-1 <S**2> = 0.000000 Mult 1
+ 7a -> 8a : 0.52
+ 6a -> 9a : 0.41
+{NTO_BLOCK}"
+        ),
+    ));
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert!(state.has_nto);
+    let pairs: Vec<_> = state
+        .ntos
+        .iter()
+        .map(|p| (p.hole.index, p.electron.index, p.weight))
+        .collect();
+    assert_eq!(
+        pairs,
+        [(7, 8, 0.69987791), (6, 9, 0.30444173), (5, 10, 0.01358173)]
+    );
+    assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
+}
+
+/// The formaldehyde Molden with every orbital at zero energy and NTO-like
+/// occupations, as `orca_2mkl` writes a state's `.nto` file.
+fn nto_molden(molden: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(molden);
+    let mut index = 0;
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("Ene=") {
+                " Ene= 0.0".to_owned()
+            } else if trimmed.starts_with("Occup=") {
+                index += 1;
+                let n = match index - 1 {
+                    6 | 9 => 0.3,
+                    7 | 8 => 0.7,
+                    _ => 0.,
+                };
+                format!(" Occup= {n}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+#[test]
+fn an_nto_molden_beside_the_output_gives_each_pair_its_shapes() {
+    // Without the state's NTO file, the pairs have no shapes and no warning.
+    let pair = format!(" 7a -> 8a : 0.9824 (c= 0.99116)\n{NTO_BLOCK}");
+    let file = default_print_pair_with(Some(18), 0., &pair);
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.ntos.len(), 3);
+    assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formaldehyde.out");
+    let molden = fixture("orca/orca611_h2co_tddft.molden");
+    std::fs::write(path.with_extension("molden"), &molden).unwrap();
+    std::fs::write(path.with_extension("s1.molden"), nto_molden(&molden)).unwrap();
+    let text = formaldehyde_output(&molden, Some(18), 0., &pair);
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let result = file.jobs[0].result.as_ref().unwrap();
+    let orbitals = result.orbitals.as_ref().unwrap();
+    let n: usize = orbitals
+        .basis
+        .as_ref()
+        .unwrap()
+        .shells
+        .iter()
+        .map(reshiki_qcdata::Shell::n_functions)
+        .sum();
+    let mo = |row: u32| {
+        let at = orbitals.alpha.rows.binary_search(&row).unwrap();
+        orbitals.alpha.coefficients[at * n..(at + 1) * n].to_vec()
+    };
+    let state = &result.excited_states[0];
+    // ORCA numbers NTOs in file order: the hole of `7a -> 8a` is the file's
+    // eighth orbital, which here holds canonical MO 7's coefficients.
+    assert_eq!(state.ntos[0].coefficients, [mo(7), mo(8)].concat());
+    assert_eq!(state.ntos[1].coefficients, [mo(6), mo(9)].concat());
+    assert_eq!(state.ntos[2].coefficients, [mo(5), mo(10)].concat());
+
+    // An NTO file at another geometry is refused, saying so.
+    let shifted = shift_first_atom(&String::from_utf8_lossy(&nto_molden(&molden)));
+    std::fs::write(path.with_extension("s1.molden"), shifted).unwrap();
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert!(state.ntos.iter().all(|p| p.coefficients.is_empty()));
+    assert!(
+        file.warnings
+            .iter()
+            .any(|w| w.starts_with("Orbital companion formaldehyde.s1.molden: ")),
+        "{:?}",
+        file.warnings
+    );
+}
+
+/// The Molden text with its first [Atoms] x coordinate moved by 0.1.
+fn shift_first_atom(text: &str) -> String {
+    let mut atoms = false;
+    let mut done = false;
+    text.lines()
+        .map(|line| {
+            if line.trim_start().starts_with("[Atoms]") {
+                atoms = true;
+                return line.to_owned();
+            }
+            if atoms && !done {
+                done = true;
+                let mut fields: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                let x: f64 = fields[3].parse().unwrap();
+                fields[3] = format!("{}", x + 0.1);
+                return fields.join(" ");
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A formaldehyde TD output beside the Molden companion, printing `printed`
 /// of its orbital energies (ORCA's default prints the occupied levels and
 /// ten virtuals), with the first one shifted by `shift` hartree.
@@ -1593,12 +1748,18 @@ fn default_print_pair_with(
     shift: f64,
     pair: &str,
 ) -> crate::qcread::QcFile {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("formaldehyde.out");
     let molden = fixture("orca/orca611_h2co_tddft.molden");
     std::fs::write(path.with_extension("molden"), &molden).unwrap();
-    let companion = read("formaldehyde.molden", &molden).unwrap();
+    let text = formaldehyde_output(&molden, printed, shift, pair);
+    crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap()
+}
+
+/// The formaldehyde TD output for [`default_print_pair_with`].
+fn formaldehyde_output(molden: &[u8], printed: Option<usize>, shift: f64, pair: &str) -> String {
+    use std::fmt::Write as _;
+    let companion = read("formaldehyde.molden", molden).unwrap();
     let frame = &companion.jobs[0].result_step().unwrap().frame;
     let mut coordinates = String::new();
     for (symbol, &[x, y, z]) in ["C", "O", "H", "H"]
@@ -1629,7 +1790,7 @@ fn default_print_pair_with(
             writeln!(spectrum, "{i} {occ:.4} {eh:.6} 0.0").unwrap();
         }
     }
-    let text = td_output(
+    td_output(
         &coordinates,
         &format!(
             "{spectrum}
@@ -1643,8 +1804,7 @@ ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
  1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
 "
         ),
-    );
-    crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap()
+    )
 }
 
 #[test]

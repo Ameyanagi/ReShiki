@@ -1330,6 +1330,7 @@ mod tests {
                 weight: None,
             }],
             has_nto: true,
+            ntos: Vec::new(),
         };
         result.excited_states.push(state.clone());
         result.validate(&frame).unwrap();

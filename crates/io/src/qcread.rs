@@ -399,7 +399,10 @@ pub fn read_with_companions(path: &std::path::Path, bytes: &[u8]) -> Result<QcFi
     let mut file = read(&path.to_string_lossy(), bytes)?;
     match file.format {
         Format::GaussianLog => excited::pair(&mut file, path, &["fchk", "fch"], false),
-        Format::OrcaOutput => excited::pair(&mut file, path, &["molden.input", "molden"], true),
+        Format::OrcaOutput => {
+            excited::pair(&mut file, path, &["molden.input", "molden"], true);
+            excited::pair_ntos(&mut file, path);
+        }
         _ => {}
     }
     Ok(file)
