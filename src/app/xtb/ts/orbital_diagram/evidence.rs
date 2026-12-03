@@ -4,7 +4,7 @@ use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer:
 use iced::widget::canvas::Program;
 use reshiki::qcdata::{IrcEndpoint, IrcRelaxedEnd, Trajectory};
 
-fn claisen() -> IrcPath {
+pub(super) fn claisen() -> IrcPath {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/crates/qcdata/tests/fixtures/claisen-irc.json"
@@ -180,7 +180,14 @@ async fn manual_claisen_orbital_diagram_png() {
         let meshes =
             crate::app::xtb::orbitals::compute::meshes(point.basis.unwrap(), &row, &points, iso)
                 .unwrap();
-        let key = surfaces::key(&plot.diagram, track, k, iso, &frame).unwrap();
+        let key = surfaces::key(
+            &plot.diagram,
+            surfaces::Orbital::Canonical(track),
+            k,
+            iso,
+            &frame,
+        )
+        .unwrap();
         reshiki::models3d::surface::draw::register_path(key.clone(), meshes.0);
         keys.push((key, frame));
     }

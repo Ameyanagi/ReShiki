@@ -7,7 +7,7 @@ use iced::{
 };
 use reshiki::qcdata::{
     CalcResult, Settings,
-    walsh::{OrbitalCache, WalshDiagram},
+    walsh::{IboStatus, OrbitalCache, WalshDiagram},
 };
 use reshiki_xtb_worker::client::Cancel;
 use std::{collections::VecDeque, sync::Arc};
@@ -59,6 +59,27 @@ fn owns(result: &CalcResult, cache: &OrbitalCache) -> bool {
 }
 
 impl Jobs {
+    /// Whether this path's orbitals are being computed or wait in the queue.
+    pub(super) fn busy(&self, cache: &OrbitalCache) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.owner.cache.shares(cache))
+            || self.queue.iter().any(|q| q.owner.cache.shares(cache))
+    }
+
+    /// Why this path's last orbital job failed.
+    pub(super) fn error(&self, cache: &OrbitalCache) -> Option<&str> {
+        self.error
+            .as_ref()
+            .filter(|(failed, _)| failed.shares(cache))
+            .map(|(_, error)| error.as_str())
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_serial(&self) -> Option<u64> {
+        self.active.as_ref().map(|a| a.serial)
+    }
+
     pub(super) fn rerun(&mut self, arrow: u64) {
         self.queue.retain(|q| q.owner.arrow != Some(arrow));
         if let Some(a) = &self.active
@@ -78,7 +99,11 @@ impl Jobs {
             let Some(path) = super::irc::saved(&result) else {
                 continue;
             };
-            if path.orbitals.get().is_some_and(|d| d.has_coefficients())
+            // Complete full data needs no job; older caches without localized orbitals rerun.
+            if path
+                .orbitals
+                .get()
+                .is_some_and(|d| d.has_coefficients() && d.ibo_status() != IboStatus::NotRun)
                 || self
                     .active
                     .as_ref()
@@ -311,9 +336,15 @@ impl App {
             && path.orbitals.shares(&active.owner.cache)
         {
             let (done, total) = active.progress;
+            // Localization and character tracking follow the last single point.
+            let status = if done < total {
+                format!("Orbitals along the path {done}/{total}")
+            } else {
+                "Localizing and tracking orbitals…".into()
+            };
             return Some(
                 row![
-                    text(format!("Orbitals along the path {done}/{total}")).size(12),
+                    text(status).size(12),
                     accessible_command(id, "Cancel path orbitals", "Cancel")
                         .on_press(send(Action::Cancel(path.orbitals.clone())))
                 ]
@@ -336,6 +367,7 @@ impl App {
                 .into(),
             );
         }
+        // The Localized view offers a rerun for older caches without localized orbitals.
         if path.orbitals.get().is_some_and(|d| d.has_coefficients()) {
             return None;
         }

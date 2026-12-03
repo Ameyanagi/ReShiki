@@ -392,6 +392,8 @@ pub const MAP_PINS: u32 = 46;
 pub const PROFILE_REFERENCES: u32 = 47;
 /// Sampled cube fields stored on 3D models (same release as `PROFILE_REFERENCES`).
 pub const CUBE_SURFACES: u32 = 47;
+/// Mechanism-arrow ends between two atoms, where a bond forms (same release).
+pub const ARROW_ATOM_PAIRS: u32 = 47;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -456,7 +458,7 @@ pub const CUBE_SURFACES: u32 = 47;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models. |
+/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms. |
 pub const VERSION: u32 = PROFILE_REFERENCES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -971,7 +973,17 @@ impl Document {
         } else {
             DISTANCE_BONDS
         };
-        drawing_floor.max(pin_floor)
+        let pair_floor = if self.arrows.iter().any(|a| {
+            a.start_anchor
+                .iter()
+                .chain(&a.end_anchor)
+                .any(|anchor| matches!(anchor.target, crate::arrow_anchors::Target::Pair { .. }))
+        }) {
+            ARROW_ATOM_PAIRS
+        } else {
+            0
+        };
+        drawing_floor.max(pin_floor).max(pair_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

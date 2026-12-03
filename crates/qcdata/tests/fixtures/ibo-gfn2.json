@@ -1,0 +1,365 @@
+{
+  "water": {
+    "symbols": ["O", "H", "H"],
+    "xyz": [
+      [0, 0, 0],
+      [0.9572, 0, 0],
+      [-0.24, 0.927, 0]
+    ],
+    "frame": {
+      "path_index": 0,
+      "coordinate": 0.0,
+      "basis": {
+        "shells": [
+          {
+            "atom": 0,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              69.13796190619655, 11.906129132707308, 0.956708277443407, 0.36462520496073686
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.05472052539123486, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 0,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              8.212419325778164, 2.1293576997098116, 0.7506644820236091, 0.2988524654328307
+            ],
+            "coefficients": [
+              0.057131702552824334, 0.285745551514126, 0.551787310527278, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 1,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 2,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          }
+        ]
+      },
+      "channels": [
+        {
+          "energies_hartree": "f32:8xWJPOP7oYXjoNzRPD1B5qc7a/bv37/P1g4A",
+          "occupations": "f32:Y2BABw5AwMAAAA==",
+          "coefficients": "f32:AZAAb/+fVvkrXRlWbEAUbiwQeX+w+RoZBRcAhrqDzi4meK3bG8OO1/PJTH1JA+BvcvuePErSJNmNFShBT+MAsHgQrpodr5ulkhcEkKhKXo9pPj3yDdqKtbXp/CIkdHSFAWaAZQFX4RKEREUMQhbIaGc/PT0lPj44vz6mvj4+vr+nvr6mJya/Jia/vr8jPz+7vz8kP78="
+        }
+      ]
+    }
+  },
+  "ethylene": {
+    "symbols": ["C", "C", "H", "H", "H", "H"],
+    "xyz": [
+      [-0.669, 0, 0],
+      [0.669, 0, 0],
+      [-1.235, 0.925, 0],
+      [-1.235, -0.925, 0],
+      [1.235, 0.925, 0],
+      [1.235, -0.925, 0]
+    ],
+    "frame": {
+      "path_index": 0,
+      "coordinate": 0.0,
+      "basis": {
+        "shells": [
+          {
+            "atom": 0,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 0,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 1,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 1,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 2,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 3,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 4,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 5,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          }
+        ]
+      },
+      "channels": [
+        {
+          "energies_hartree": "f32:41/7rNrgxPrTejKi1R7OhotW63g1/lvx5bc0D+OHu5ejmOTtrnPt379/HxDYAYE9AA==",
+          "occupations": "f32:Y2AgDBzAAMIGAA==",
+          "coefficients": "f32:FdBRSFNRGAdwRzQJ3KgVZOSk2rn3wYctDHcp2LlOstqMraiHmAaKV2ZYPQwT3UND6eZGLsrIwiwftnMVZJEwYavLOQ9jCqYPOcZ82KwoQSyJYfMhMvv243s4fN+fcw6fZ06z5pl7Up8DCU3akNB8t6+D69ZAddORQFMJsL4ZD+u7nB8FHYaR1uDLkU8RMND8a/YnKcy+r3EOPMtPjgWKjrG1UxcnpHBxvxS2f5gBV5KZCPFnclFgK7SetxVSd6wge0v+eNgg22uAKjiIKpzQToMecsbSQ+JTeeDu/dzh7tU3t4OsB1udEXyjAqw6lkKrDp85DSb2jMKj38a68p2XiNZ74cVZb+jYPWZ3n9v50mnYCXevP5W7NtxyV1HDgTfJcbtTN+6fBLttb027bZmGLND7pMf9CSlpA8ux14Xl2Ct1A2wZH6S2jNo//4AqmU+rkjx6GxSMK/umH674h0BtaXixtjTv9AF9w8LwcdeCJQ7SgxVIvd+ONr/9veusf95St5lqMe+9u+lqzB1wNS4eqgL91ywHrSFLZXkPwnb3krAdiFcC9NX7A8W8lqNAFxwa1AU7568CjAnBlETL/8RU4SklHMaUcjxWiIJhhqlKeU7F5T6kFaogmFEIIcIzwimMQ4RDCDGCoiJnIpwIeUb5KGOiCCc0BRGRiYxh6FHeJAISFRGHGIII1EnCxIip/O5/"
+        }
+      ]
+    }
+  },
+  "benzene": {
+    "symbols": ["C", "C", "C", "C", "C", "C", "H", "H", "H", "H", "H", "H"],
+    "xyz": [
+      [1.395, 0.0, 0.0],
+      [0.6975000000000001, 1.208105438279292, 0.0],
+      [-0.6974999999999998, 1.208105438279292, 0.0],
+      [-1.395, 1.7083822848105578e-16, 0.0],
+      [-0.6975000000000007, -1.2081054382792915, 0.0],
+      [0.6975000000000001, -1.208105438279292, 0.0],
+      [2.479, 0.0, 0.0],
+      [1.2395000000000003, 2.1468769759816233, 0.0],
+      [-1.2394999999999996, 2.1468769759816237, 0.0],
+      [-2.479, 3.0358994150862887e-16, 0.0],
+      [-1.2395000000000012, -2.146876975981623, 0.0],
+      [1.2395000000000003, -2.1468769759816233, 0.0]
+    ],
+    "frame": {
+      "path_index": 0,
+      "coordinate": 0.0,
+      "basis": {
+        "shells": [
+          {
+            "atom": 0,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 0,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 1,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 1,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 2,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 2,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 3,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 3,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 4,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 4,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 5,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [
+              51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+            ],
+            "coefficients": [
+              -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+            ]
+          },
+          {
+            "atom": 5,
+            "l": 1,
+            "pure": false,
+            "exponents_per_bohr2": [
+              5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+            ],
+            "coefficients": [
+              0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+            ]
+          },
+          {
+            "atom": 6,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 7,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 8,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 9,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 10,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          },
+          {
+            "atom": 11,
+            "l": 0,
+            "pure": false,
+            "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+            "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721]
+          }
+        ]
+      },
+      "channels": [
+        {
+          "energies_hartree": "f32:S+jpOXDg4aekxYtD7t6VlGxs1JSyU1AwMtq82dy8IbXh1y8Hh+7KPx0djczMlpavXr39F79vX21tcPDx4z/slaWlBQXZ//78/PnjjRtnz6akHHnFoKPj4HD69I0bEqr7wWAfAuy1tYMBe3sA",
+          "occupations": "f32:Y2CgFXBABWiyAA==",
+          "coefficients": "f32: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"
+        }
+      ]
+    }
+  }
+}

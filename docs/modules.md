@@ -269,6 +269,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
+- `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
@@ -1155,6 +1156,12 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/vibrational/symmetry.rs`
 - `crates/qcdata/src/walsh.rs`: Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.
 - `crates/qcdata/src/walsh/character.rs`: Qualitative endpoint and saddle orbital labels and saddle reaction-center participation.
+- `crates/qcdata/src/walsh/ibo.rs`: IBO-style localized orbitals from Löwdin populations of the xTB valence basis.
+- `crates/qcdata/src/walsh/ibo/character.rs`: Classify xTB localized orbitals by atomic populations and bond-axis π weight.
+- `crates/qcdata/src/walsh/ibo/dense.rs`: Small dense matrices in column-major order so an orbital's AO amplitudes are contiguous.
+- `crates/qcdata/src/walsh/ibo/localize.rs`: Fourth-power Pipek–Mezey localization on Löwdin populations of the xTB valence basis.
+- `crates/qcdata/src/walsh/ibo/pairs.rs`: Resolve the σ and π components of a two-orbital bond before path tracking.
+- `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
 

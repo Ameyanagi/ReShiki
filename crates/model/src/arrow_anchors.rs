@@ -30,6 +30,13 @@ pub enum Target {
         atom: u64,
         mark: u64,
     },
+    /// The space between two atoms, such as a bond an arrow forms; `a < b`.
+    /// The head sits at their midpoint; the anchor's `direction` is the last
+    /// measured axis a→b, so the curve turns with the pair.
+    Pair {
+        a: u64,
+        b: u64,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
@@ -47,6 +54,7 @@ pub enum Pick {
     Atom(u64),
     Bond { a: u64, b: u64, fraction: f32 },
     LonePair { atom: u64, mark: AtomMark },
+    Pair { a: u64, b: u64 },
 }
 fn unit(v: Point) -> Point {
     let n = v.x.hypot(v.y);
@@ -78,7 +86,7 @@ impl Target {
     pub fn atoms(&self) -> impl Iterator<Item = u64> {
         let (first, second) = match *self {
             Self::Atom { atom } | Self::LonePair { atom, .. } => (atom, None),
-            Self::Bond { a, b, .. } => (a, Some(b)),
+            Self::Bond { a, b, .. } | Self::Pair { a, b } => (a, Some(b)),
         };
         std::iter::once(first).chain(second)
     }
@@ -102,6 +110,13 @@ impl Target {
                     .iter()
                     .find(|m| m.id == Some(mark) && lone_pair(m.kind))?;
                 Some(a.position.offset(m.offset.x, m.offset.y))
+            }
+            Self::Pair { a, b } => {
+                let (a, b) = doc.atom(a).zip(doc.atom(b))?;
+                Some(Point::new(
+                    (a.position.x + b.position.x) / 2.,
+                    (a.position.y + b.position.y) / 2.,
+                ))
             }
         }
     }
@@ -127,13 +142,54 @@ impl Target {
                     *fraction = 1. - *fraction;
                 }
             }
+            // Merging both atoms leaves no space between them: detach.
+            Self::Pair { a, b } => {
+                let Some((&x, &y)) = mapping.get(a).zip(mapping.get(b)).filter(|(x, y)| x != y)
+                else {
+                    return false;
+                };
+                (*a, *b) = (x.min(y), x.max(y));
+            }
         }
         true
     }
 }
+/// A pair's axis a→b, or `last` while its atoms are too close to measure one.
+fn pair_axis(doc: &Document, target: &Target, last: Point) -> Option<Point> {
+    let Target::Pair { a, b } = *target else {
+        return None;
+    };
+    let (a, b) = doc.atom(a).zip(doc.atom(b))?;
+    let d = delta(b.position, a.position);
+    Some(if d.x.hypot(d.y) > 0.00001 {
+        unit(d)
+    } else {
+        last
+    })
+}
 impl Anchor {
+    /// Remaps referenced atoms, returning false when any atom is missing. A
+    /// pair whose atoms swap order keeps its axis by reversing it.
+    pub(crate) fn remap(&mut self, mapping: &HashMap<u64, u64>) -> bool {
+        let first = match self.target {
+            Target::Pair { a, .. } => mapping.get(&a).copied(),
+            _ => None,
+        };
+        if !self.target.remap(mapping) {
+            return false;
+        }
+        if let (Some(first), Target::Pair { a, .. }) = (first, &self.target)
+            && first != *a
+        {
+            self.direction = Point::new(-self.direction.x, -self.direction.y);
+        }
+        true
+    }
     fn resolved(&self, doc: &Document, drawn: &Document, pen: f32) -> Option<Point> {
         let center = self.target.center(doc)?;
+        if matches!(self.target, Target::Pair { .. }) {
+            return Some(center);
+        }
         let direction = projection_direction(doc, &self.target, self.direction)?;
         let clearance = clearance(doc, drawn, &self.target, direction)?;
         let required = clearance + self.gap + pen;
@@ -161,6 +217,7 @@ impl Anchor {
             || self.direction.x.hypot(self.direction.y) < 0.00001
             || !(0.0..=1000.).contains(&self.gap)
             || matches!(self.target,Target::Bond{a,b,fraction} if a>=b || !fraction.is_finite() || !(0.0..=1.).contains(&fraction))
+            || matches!(self.target, Target::Pair { a, b } if a >= b)
             || self.target.center(doc).is_none()
         {
             return Err("Invalid mechanism-arrow attachment".into());
@@ -172,7 +229,7 @@ impl Anchor {
 // normal after an anisotropic stretch; a transformed old normal can become
 // nearly parallel to the new bond and cannot certify visible clearance.
 fn projection_direction(doc: &Document, target: &Target, hint: Point) -> Option<Point> {
-    if let Target::Bond { a, b, .. } = target {
+    if let Target::Bond { a, b, .. } | Target::Pair { a, b } = target {
         let (a, b) = doc
             .atom(doc.abbreviation_endpoint(*a, *b))
             .zip(doc.atom(doc.abbreviation_endpoint(*b, *a)))?;
@@ -222,6 +279,8 @@ fn clearance(doc: &Document, drawn: &Document, target: &Target, direction: Point
             };
             stroke + dot(normal, direction).abs() * rail_extent.max(wave)
         }
+        // Nothing is drawn between the atoms yet.
+        Target::Pair { .. } => 0.,
         Target::LonePair { atom, mark } => {
             let a = doc.atom(atom)?;
             let m = a
@@ -265,6 +324,7 @@ impl Pick {
                 .atom(*atom)
                 .filter(|a| a.marks.contains(mark))
                 .map(|a| a.position.offset(mark.offset.x, mark.offset.y)),
+            Self::Pair { a, b } => Target::Pair { a: *a, b: *b }.center(doc),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
@@ -276,6 +336,10 @@ impl Pick {
     fn commit(&self, doc: &mut Document) -> Result<Target, String> {
         match self {
             Self::Atom(atom) => Ok(Target::Atom { atom: *atom }),
+            Self::Pair { a, b } => Ok(Target::Pair {
+                a: (*a).min(*b),
+                b: (*a).max(*b),
+            }),
             Self::Bond { a, b, fraction } => Ok(Target::Bond {
                 a: *a,
                 b: *b,
@@ -535,6 +599,7 @@ fn new_target_visible(
     match target {
         Pick::Atom(id) => ink.atom(*id),
         Pick::LonePair { atom, .. } => ink.mark(*atom),
+        Pick::Pair { a, b } => ink.atom(*a) && ink.atom(*b),
         Pick::Bond { a, b, fraction } => doc.bond_between(*a, *b).is_some_and(|(index, bond)| {
             ink.bond(
                 index,
@@ -951,8 +1016,9 @@ pub fn create(
         }
         _ => None,
     };
+    // A bond, or the space where one forms, is met along its normal.
     let bond_direction = |pick: &Pick, toward: Point| {
-        if let Pick::Bond { a, b, .. } = pick {
+        if let Pick::Bond { a, b, .. } | Pick::Pair { a, b } = pick {
             let (a, b) = doc
                 .atom(doc.abbreviation_endpoint(*a, *b))
                 .zip(doc.atom(doc.abbreviation_endpoint(*b, *a)))?;
@@ -971,7 +1037,9 @@ pub fn create(
         normal
     } else {
         match source {
-            Pick::Bond { .. } => bond_direction(source, chord).ok_or("Missing source bond")?,
+            Pick::Bond { .. } | Pick::Pair { .. } => {
+                bond_direction(source, chord).ok_or("Missing source bond")?
+            }
             Pick::LonePair { mark, .. } if mark.offset.distance(Point::default()) > 0.01 => {
                 unit(mark.offset)
             }
@@ -995,7 +1063,7 @@ pub fn create(
         (normal, 0.)
     } else {
         match destination {
-            Pick::Bond { .. } => (
+            Pick::Bond { .. } | Pick::Pair { .. } => (
                 bond_direction(destination, back).ok_or("Missing destination bond")?,
                 0.,
             ),
@@ -1058,6 +1126,15 @@ pub fn create(
     });
     arrow.start_anchor = Some(start_anchor);
     arrow.end_anchor = Some(end_anchor);
+    // A pair end records its axis; the curve keeps its side from here on.
+    for anchor in [&mut arrow.start_anchor, &mut arrow.end_anchor]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(axis) = pair_axis(&candidate, &anchor.target, anchor.direction) {
+            anchor.direction = axis;
+        }
+    }
     let targets: Vec<_> = arrow
         .start_anchor
         .iter()
@@ -1160,7 +1237,9 @@ pub fn aim_end(doc: &mut Document, arrow: u64) {
     let (Some(anchor), Some([_, control])) = (a.end_anchor.as_ref(), a.cubic) else {
         return;
     };
-    if matches!(anchor.target, Target::LonePair { .. }) || control.distance(a.end) < 0.00001 {
+    if matches!(anchor.target, Target::LonePair { .. } | Target::Pair { .. })
+        || control.distance(a.end) < 0.00001
+    {
         return;
     }
     let style = a.appearance();
@@ -1247,7 +1326,8 @@ pub fn reconcile(doc: &mut Document) {
     crate::leaders::reconcile(doc);
 }
 
-type ResolvedEnd = Option<(Point, Point)>;
+/// A resolved end, its target center and, for a pair end, the pair's axis.
+type ResolvedEnd = Option<(Point, Point, Option<Point>)>;
 
 fn resolved_endpoints(doc: &Document, drawn: &Document) -> Vec<[ResolvedEnd; 2]> {
     doc.arrows
@@ -1258,6 +1338,7 @@ fn resolved_endpoints(doc: &Document, drawn: &Document) -> Vec<[ResolvedEnd; 2]>
                 Some((
                     anchor.resolved(doc, drawn, DEFAULT.world(a.appearance().width_pt) * 0.5)?,
                     anchor.target.center(doc)?,
+                    pair_axis(doc, &anchor.target, anchor.direction),
                 ))
             };
             [resolve(&a.start_anchor), resolve(&a.end_anchor)]
@@ -1288,14 +1369,32 @@ fn apply_resolved_endpoints(doc: &mut Document, resolved: Vec<[ResolvedEnd; 2]>)
             if anchor.is_none() {
                 continue;
             }
-            if let Some((p, center)) = p {
+            if let Some((p, center, axis)) = p {
+                // The curve holds the arrival control. A pair end turns it about
+                // the head only when the pair's axis has turned.
+                let turn = anchor
+                    .as_ref()
+                    .zip(axis)
+                    .map(|(anchor, axis)| (anchor.direction, axis));
                 if let Some(anchor) = anchor {
                     anchor.offset = delta(p, center);
+                    if let Some(axis) = axis {
+                        anchor.direction = axis;
+                    }
                 }
                 let old = if index == 0 { a.start } else { a.end };
-                let d = delta(p, old);
                 if let Some(c) = a.cubic.as_mut().and_then(|c| c.get_mut(index)) {
-                    *c = c.offset(d.x, d.y);
+                    *c = match turn {
+                        Some((from, to)) if from != to => {
+                            let (sin, cos) = (from.x * to.y - from.y * to.x, dot(from, to));
+                            let r = delta(*c, old);
+                            p.offset(r.x * cos - r.y * sin, r.x * sin + r.y * cos)
+                        }
+                        _ => {
+                            let d = delta(p, old);
+                            c.offset(d.x, d.y)
+                        }
+                    };
                 }
                 if index == 0 {
                     a.start = p;
@@ -1362,7 +1461,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
 }
 pub fn remap(arrow: &mut Arrow, mapping: &HashMap<u64, u64>) {
     for a in [&mut arrow.start_anchor, &mut arrow.end_anchor] {
-        if a.as_mut().is_some_and(|a| !a.target.remap(mapping)) {
+        if a.as_mut().is_some_and(|a| !a.remap(mapping)) {
             *a = None;
         }
     }
@@ -1403,7 +1502,7 @@ pub(crate) fn remap_for_join(
                         }
                     }
                 }
-                if !anchor.target.remap(mapping) || anchor.target.center(doc).is_none() {
+                if !anchor.remap(mapping) || anchor.target.center(doc).is_none() {
                     return None;
                 }
                 Some(anchor)
@@ -1451,6 +1550,9 @@ pub(crate) fn transformed_units(
                         return None;
                     }
                     anchor.direction = unit(vector(anchor.direction));
+                    // A pair keeps the axis its moved atoms now measure, so reconcile adds no turn.
+                    anchor.direction = pair_axis(doc, &anchor.target, anchor.direction)
+                        .unwrap_or(anchor.direction);
                     let center = anchor.target.center(doc)?;
                     anchor.offset = delta(endpoint, center);
                     Some(anchor)

@@ -60,6 +60,9 @@ impl WalshDiagram {
             frames,
             tracks: vec![],
             crossings: vec![],
+            ibos: vec![],
+            ibo_warning: None,
+            ibo_empty: false,
         }
     }
 
@@ -321,7 +324,7 @@ fn align_blocks(
             .iter()
             .flat_map(|&i| target.iter().map(move |&j| old_overlaps[i * n + j]))
             .collect();
-        let rotation = polar(&m, size)
+        let (rotation, _) = polar(&m, size)
             .ok_or_else(|| Error::Invalid("Degenerate orbital alignment failed".into()))?;
         // R × (new rows), and (overlap columns) × Rᵀ.
         let mixed = |i: usize, value: &dyn Fn(usize) -> f64| {
@@ -350,9 +353,9 @@ fn align_blocks(
 
 /// The orthogonal polar factor U Vᵀ of a small square row-major matrix, from a
 /// one-sided Jacobi SVD (A V = U Σ). Directions with no singular value are
-/// completed to an orthonormal U. Blocks here are near-degenerate sets of a few
-/// orbitals, so the O(k³) sweeps are negligible.
-fn polar(m: &[f64], k: usize) -> Option<Vec<f64>> {
+/// completed to an orthonormal U. The minimum singular value tells the IBO
+/// tracker when a preceding occupied space no longer projects reliably.
+pub(super) fn polar(m: &[f64], k: usize) -> Option<(Vec<f64>, f64)> {
     if m.len() != k * k || m.iter().any(|x| !x.is_finite()) {
         return None;
     }
@@ -396,11 +399,12 @@ fn polar(m: &[f64], k: usize) -> Option<Vec<f64>> {
     }
     // Columns of A are U Σ. Normalize the nonzero ones; complete the rest.
     let norm = |x: &[f64], j: usize| (0..k).map(|i| x[i * k + j].powi(2)).sum::<f64>().sqrt();
-    let largest = (0..k).map(|j| norm(&a, j)).fold(0., f64::max);
+    let singular: Vec<_> = (0..k).map(|j| norm(&a, j)).collect();
+    let largest = singular.iter().copied().fold(0., f64::max);
+    let smallest = singular.iter().copied().fold(f64::INFINITY, f64::min);
     let mut u = vec![0.; k * k];
     let mut missing = vec![];
-    for j in 0..k {
-        let sigma = norm(&a, j);
+    for (j, &sigma) in singular.iter().enumerate() {
         if sigma > 1e-12 * largest.max(1e-300) {
             for i in 0..k {
                 u[i * k + j] = a[i * k + j] / sigma;
@@ -429,17 +433,18 @@ fn polar(m: &[f64], k: usize) -> Option<Vec<f64>> {
             }
         }
     }
-    Some(
+    Some((
         (0..k * k)
             .map(|ij| {
                 let (i, j) = (ij / k, ij % k);
                 (0..k).map(|l| u[i * k + l] * v[j * k + l]).sum()
             })
             .collect(),
-    )
+        smallest,
+    ))
 }
 
-fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
+pub(super) fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
     if canceled() {
         Err(Error::Invalid("Path orbital analysis canceled".into()))
     } else {
@@ -447,14 +452,14 @@ fn stopped(canceled: &impl Fn() -> bool) -> Result<(), Error> {
     }
 }
 
-fn mo_overlaps(
+pub(super) fn mo_overlaps(
     n: usize,
     metric: &[f64],
     old: &[f32],
     new: &[f32],
     canceled: &impl Fn() -> bool,
 ) -> Result<Vec<f64>, Error> {
-    let mut result = Vec::with_capacity(n * n);
+    let mut result = Vec::with_capacity((old.len() / n) * (new.len() / n));
     let mut weighted = vec![0.; n];
     for orbital in old.chunks_exact(n) {
         stopped(canceled)?;
@@ -484,7 +489,7 @@ fn mo_overlaps(
 
 /// Shortest augmenting path Hungarian assignment, minimizing −|overlap|.
 /// Ascending order breaks exact ties reproducibly; signs never enter the cost.
-fn assignment(
+pub(super) fn assignment(
     overlap: &[f64],
     n: usize,
     canceled: &impl Fn() -> bool,
@@ -589,7 +594,8 @@ mod polar_tests {
                 ],
             ),
         ] {
-            let r = polar(&m, k).unwrap();
+            let (r, smallest) = polar(&m, k).unwrap();
+            assert!(smallest > 0.);
             assert!(close(&product(&r, &r, k, true), &identity(k)), "{r:?}");
             // Rᵀ M = V Σ Vᵀ is symmetric with a non-negative diagonal: R maximizes tr(Rᵀ M).
             let s = product(&r, &m, k, true);
@@ -602,9 +608,10 @@ mod polar_tests {
         }
         // An already orthogonal block is its own polar factor.
         let rotation = [0.6, 0.8, -0.8, 0.6];
-        assert!(close(&polar(&rotation, 2).unwrap(), &rotation));
+        assert!(close(&polar(&rotation, 2).unwrap().0, &rotation));
         // A missing direction is completed to a rotation.
-        let r = polar(&[1., 0., 0., 0.], 2).unwrap();
+        let (r, smallest) = polar(&[1., 0., 0., 0.], 2).unwrap();
+        assert_eq!(smallest, 0.);
         assert!(close(&product(&r, &r, 2, true), &identity(2)));
         assert!((r[0] - 1.).abs() < 1e-12);
     }

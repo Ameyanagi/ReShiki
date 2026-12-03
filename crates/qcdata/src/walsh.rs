@@ -7,6 +7,8 @@ mod character;
 pub use character::{
     AtomPopulation, OrbitalCharacter, OrbitalKind, OrbitalLabel, PairPopulation, TrackPoint,
 };
+mod ibo;
+pub use ibo::{IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack};
 mod overlap;
 mod tracking;
 pub use tracking::{CharacterTrack, Crossing, CrossingKind};
@@ -109,6 +111,16 @@ pub struct WalshDiagram {
     pub tracks: Vec<CharacterTrack>,
     #[serde(default)]
     pub crossings: Vec<Crossing>,
+    /// IBO-style localized xTB orbitals, ranked by the largest change in each orbital’s atomic population (e).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ibos: Vec<IboTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Unavailability reason or an endpoint diagnostic accompanying valid tracks.
+    pub ibo_warning: Option<String>,
+    /// A completed calculation with zero occupied orbitals. Older canonical-only
+    /// records lack this flag; populated older IBO caches imply completion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ibo_empty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -198,6 +210,9 @@ impl WalshDiagram {
 
     pub fn light(&self) -> Self {
         Self {
+            ibos: self.ibos.iter().map(IboTrack::light).collect(),
+            ibo_warning: self.ibo_warning.clone(),
+            ibo_empty: self.ibo_empty,
             tracks: self.tracks.clone(),
             crossings: self.crossings.clone(),
             frames: self
@@ -329,6 +344,7 @@ impl WalshDiagram {
                 return Err(invalid());
             }
         }
+        ibo::validate(self, path.trajectory.numbers.len())?;
         for event in &self.crossings {
             let Some(channel) = first.channels.get(event.channel) else {
                 return Err(invalid());
@@ -377,7 +393,9 @@ impl WalshDiagram {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        size_of_val(self.crossings.as_slice())
+        self.ibos.iter().map(IboTrack::heap_bytes).sum::<usize>()
+            + self.ibo_warning.as_ref().map_or(0, String::len)
+            + size_of_val(self.crossings.as_slice())
             + self
                 .tracks
                 .iter()
