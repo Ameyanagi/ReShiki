@@ -259,7 +259,7 @@ impl Plot {
         };
         let ends = path.reached.map(|r| match r {
             reshiki::qcdata::IrcEndpoint::Reactant => "R",
-            reshiki::qcdata::IrcEndpoint::Product => "P",
+            reshiki::qcdata::IrcEndpoint::Product => path.product_label(),
             reshiki::qcdata::IrcEndpoint::Other => "End",
         });
         let levels = diagram

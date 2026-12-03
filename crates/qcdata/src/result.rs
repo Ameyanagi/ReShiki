@@ -158,7 +158,8 @@ pub struct TransitionStateRun {
     /// Whether endpoint thermochemistry was requested for this search.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free_energy: bool,
-    /// Electronic energies of the search's optimized [reactant, product], in hartree.
+    /// Electronic endpoint energies [reactant, product] in hartree. A scan uses its actual
+    /// single-point geometries, including any product displacement recorded on the path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_energies_hartree: Option<[f64; 2]>,
     /// Corrections for those same endpoints, in [reactant, product] order.
@@ -242,7 +243,7 @@ impl TransitionStateRun {
         }
     }
 
-    /// Optimized product minus reactant electronic energy, independent of the saddle check.
+    /// Product endpoint minus reactant endpoint electronic energy, independent of the saddle check.
     pub fn reaction_energy_hartree(&self) -> Option<f64> {
         let [reactant, product] = self.endpoint_energies_hartree?;
         let delta = product - reactant;

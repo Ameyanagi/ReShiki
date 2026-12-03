@@ -46,6 +46,14 @@ pub struct ScanSymmetry {
     /// Track-major, then sample-major, then mirror-major normalized AO-metric expectations.
     #[serde(with = "crate::compact::single")]
     expectations: Vec<f32>,
+    /// Reactant AO population directed along the forming bonds, in track order.
+    /// Absent on legacy diagrams and when there is no retained mirror.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "crate::compact::single"
+    )]
+    forming_weights: Vec<f32>,
     samples: usize,
     /// Present when the geometry keeps no mirror throughout the scan.
     pub unavailable: Option<String>,
@@ -99,9 +107,14 @@ impl ScanSymmetry {
         )
     }
 
+    /// Old scans can be recomputed from their retained geometries to supply these weights.
+    pub fn has_forming_weights(&self) -> bool {
+        !self.forming_weights.is_empty() || self.unavailable.is_some()
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.unavailable.as_ref().map_or(0, String::len)
-            + self.expectations.len() * 4
+            + (self.expectations.len() + self.forming_weights.len()) * 4
             + self
                 .mirrors
                 .iter()
@@ -121,6 +134,8 @@ impl ScanSymmetry {
                 .checked_mul(self.samples)
                 .and_then(|n| n.checked_mul(self.mirrors.len()))
                 == Some(self.expectations.len())
+            && (self.forming_weights.is_empty() || self.forming_weights.len() == d.tracks.len())
+            && self.forming_weights.iter().all(|x| (0.0..=1.0).contains(x))
             && self.expectations.iter().all(|x| x.is_finite())
             && self.mirrors.iter().all(|m| {
                 m.permutation.len() == atoms
@@ -137,7 +152,12 @@ impl ScanSymmetry {
 impl WalshDiagram {
     /// Label followed coefficient rows using every mirror retained at every geometry.
     /// Publication is atomic even if cancellation occurs during AO integration.
-    pub fn label_scan(&mut self, path: &IrcPath, canceled: impl Fn() -> bool) -> Result<(), Error> {
+    pub fn label_scan(
+        &mut self,
+        path: &IrcPath,
+        forming: &[[usize; 2]],
+        canceled: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         let missing =
             || Error::Invalid("Missing scan geometry or tracked orbital coefficients".into());
         let check = || {
@@ -179,6 +199,7 @@ impl WalshDiagram {
             .filter(|&n| n <= crate::MAX_COMPACT_VALUES)
             .ok_or_else(missing)?;
         let mut expectations = vec![0.; count];
+        let mut forming_weights = Vec::new();
         let unavailable = mirrors
             .is_empty()
             .then(|| "No mirror plane is retained throughout the scan".into());
@@ -190,6 +211,9 @@ impl WalshDiagram {
                     .ok_or_else(missing)?
                     .positions_angstrom;
                 let b = f.basis.as_ref().ok_or_else(missing)?;
+                let approach = (k == 0)
+                    .then(|| ao::Approach::new(b, &xyz, forming))
+                    .transpose()?;
                 let metric = overlap::matrix(b, &xyz, b, &xyz, &canceled)?;
                 let maps = mirrors
                     .iter()
@@ -209,6 +233,9 @@ impl WalshDiagram {
                     if norm <= 0. || !norm.is_finite() {
                         return Err(missing());
                     }
+                    if let Some(approach) = &approach {
+                        forming_weights.push(approach.population(c, &sc, norm));
+                    }
                     for (m, map) in maps.iter().enumerate() {
                         expectations[(t * samples + k) * maps.len() + m] =
                             ao::expectation(c, &sc, norm, map);
@@ -219,6 +246,7 @@ impl WalshDiagram {
         self.symmetry = Some(ScanSymmetry {
             mirrors,
             expectations,
+            forming_weights,
             samples,
             unavailable,
         });

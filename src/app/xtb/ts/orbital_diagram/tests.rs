@@ -1244,3 +1244,37 @@ fn scan_uses_decreasing_angstroms_for_the_axis_and_midpoint() {
     let axes = Axes::new(Size::new(500., 200.), plot.span, (-10., 10.));
     assert!(axes.x(3.6) < axes.x(2.4) && axes.x(2.4) < axes.x(1.5));
 }
+
+#[test]
+fn projected_product_axis_and_energy_use_the_same_endpoint_label() {
+    let (_, result) = app_with_diagram();
+    let mut result = (*result).clone();
+    result.task = reshiki::qcdata::Task::FormingBondScan;
+    let run = result
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    run.endpoint_energies_hartree = Some([-5., -5.01]);
+    let path = run.irc.as_mut().unwrap();
+    path.forming_distances_angstrom = vec![3.6, 2.4, 1.5];
+    path.product_projection_angstrom = Some(0.1234);
+    let mut d = diagram(&path.forming_distances_angstrom);
+    d.symmetry = Some(
+        serde_json::from_value(serde_json::json!({
+            "mirrors":[], "expectations":"", "samples":3, "unavailable":"No common mirror"
+        }))
+        .unwrap(),
+    );
+    path.orbitals.publish(Arc::new(d));
+    let plot = Plot::new(path).unwrap();
+    assert_eq!(plot.axis_labels()[2], "P (symmetrized) · 1.50 Å");
+    let unit = crate::appearance::EnergyUnit::KcalPerMol;
+    let rows = super::super::view::path_rows(&result, None, unit, None);
+    assert!(rows.contains(&(
+        "P (symmetrized) ΔE".into(),
+        unit.format(-0.01 * reshiki::qcdata::KCAL_PER_HARTREE)
+    )));
+}

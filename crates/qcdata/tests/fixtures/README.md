@@ -212,3 +212,8 @@ The bundled drawings retain reactant and product conformers, including the
 s-cis diene. To evaluate both mapped drawings with an xTB-enabled executable,
 set `RESHIKI_WH_WORKER` to its absolute path and run
 `cargo test -p reshiki-xtb-jobs --lib wh::tests::live_examples -- --ignored --nocapture`.
+
+The scan verdict replays also measure the reactant AO population along the forming
+bonds. In the [2+2] example the in-plane spectator tracks 7 and 14 have negligible
+weight there. In [4+2] the promoted electron on track 17 ends above empty track 18,
+and the singly occupied track 16 ends below doubly occupied track 15 (zero-based tracks).
