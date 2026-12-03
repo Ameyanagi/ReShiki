@@ -19,11 +19,7 @@ pub(super) fn has_orbital_basis(extra: &str) -> bool {
 }
 
 pub(super) fn input_keywords(input: &str) -> impl Iterator<Item = &str> {
-    let code = input.split('#').next().unwrap_or_default();
-    code.split('"')
-        .step_by(2)
-        .flat_map(str::split_ascii_whitespace)
-        .take_while(|keyword| !keyword.starts_with('%'))
+    simple_keywords(input).filter(|keyword| !keyword.starts_with('"'))
 }
 
 pub(super) fn orbital_basis<'a>(basis: &'a str, extra: &'a str) -> Option<&'a str> {
@@ -122,34 +118,79 @@ fn is_coupled_cluster(base: &str) -> bool {
 }
 
 fn has_auxiliary_basis(keywords: &str) -> bool {
-    keywords
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .split_ascii_whitespace()
-        .any(|word| {
-            word.eq_ignore_ascii_case("AutoAux")
-                || word
-                    .rsplit_once('/')
-                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
-        })
+    input_keywords(keywords).any(|word| {
+        word.eq_ignore_ascii_case("AutoAux")
+            || word
+                .rsplit_once('/')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("C"))
+    })
 }
 
-fn extra_directives(extra: &str) -> impl Iterator<Item = usize> {
-    let mut quoted = false;
-    let mut comment = false;
-    let mut token_start = true;
-    extra.char_indices().filter_map(move |(index, c)| {
-        let directive = c == '%' && token_start && !quoted && !comment;
-        match c {
-            '\n' | '\r' => comment = false,
-            '#' if !quoted => comment = !comment,
-            '"' if !comment => quoted = !quoted,
-            _ => {}
+fn extra_tokens(input: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut remaining = input;
+    std::iter::from_fn(move || {
+        loop {
+            remaining = remaining.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if !remaining.starts_with('#') {
+                break;
+            }
+            remaining = remaining
+                .find(['\r', '\n'])
+                .map_or("", |end| &remaining[end..]);
         }
-        token_start = c.is_ascii_whitespace();
-        directive.then_some(index)
+        if remaining.is_empty() {
+            return None;
+        }
+        let start = input.len() - remaining.len();
+        let mut quoted = false;
+        let end = remaining
+            .char_indices()
+            .find_map(|(index, c)| {
+                if c == '"' {
+                    quoted = !quoted;
+                }
+                (!quoted && (c.is_ascii_whitespace() || c == '#')).then_some(index)
+            })
+            .unwrap_or(remaining.len());
+        let (word, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some((start, word))
     })
+}
+
+fn extra_directives(input: &str) -> impl Iterator<Item = usize> {
+    extra_tokens(input).filter_map(|(start, word)| word.starts_with('%').then_some(start))
+}
+
+// The last unquoted `end` before the next directive closes the block. Earlier
+// `end` tokens may close nested options such as %basis NewGTO or %geom Constraints.
+fn extra_sections(input: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
+    let mut directives = extra_directives(input).peekable();
+    let prefix_end = directives.peek().copied().unwrap_or(input.len());
+    std::iter::once((None, &input[..prefix_end])).chain(std::iter::from_fn(move || {
+        let start = directives.next()?;
+        if extra_tokens(&input[start..])
+            .next()
+            .is_some_and(|(_, word)| word.eq_ignore_ascii_case("%compound"))
+        {
+            directives.by_ref().for_each(drop);
+            return Some((Some(input[start..].trim_end()), ""));
+        }
+        let end = directives.peek().copied().unwrap_or(input.len());
+        let section = &input[start..end];
+        let block_end = extra_tokens(section)
+            .filter_map(|(index, word)| {
+                word.eq_ignore_ascii_case("end")
+                    .then_some(index + word.len())
+            })
+            .last()
+            .unwrap_or(section.len());
+        Some((Some(section[..block_end].trim_end()), &section[block_end..]))
+    }))
+}
+
+fn simple_keywords(input: &str) -> impl Iterator<Item = &str> {
+    extra_sections(input).flat_map(|(_, simple)| extra_tokens(simple).map(|(_, word)| word))
 }
 
 pub(super) fn warn_about_method(
@@ -218,9 +259,9 @@ pub(super) fn write(
     if !method.builtin_basis && !basis.is_empty() {
         let _ = write!(text, " {basis}");
     }
-    let extra = settings.extra.trim();
-    let mut directives = extra_directives(extra).peekable();
-    let keywords = single_line(extra[..directives.peek().copied().unwrap_or(extra.len())].trim());
+    let keywords = simple_keywords(&settings.extra)
+        .collect::<Vec<_>>()
+        .join(" ");
     if method.requires_single_point()
         && !has_auxiliary_basis(&basis)
         && !has_auxiliary_basis(&keywords)
@@ -354,9 +395,8 @@ pub(super) fn write(
     } else {
         frame
     };
-    while let Some(start) = directives.next() {
-        let end = directives.peek().copied().unwrap_or(extra.len());
-        let _ = writeln!(text, "{}", extra[start..end].trim_end());
+    for block in extra_sections(&settings.extra).filter_map(|(block, _)| block) {
+        let _ = writeln!(text, "{block}");
     }
     let _ = writeln!(
         text,

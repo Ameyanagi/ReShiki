@@ -589,3 +589,34 @@ fn transition_state_headers_use_provenance_and_the_most_negative_frequency() {
         assert!(!output.main.text.contains(GENERATOR));
     }
 }
+
+#[test]
+fn orca_moves_keywords_after_blocks_and_skips_simple_line_comments() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    for (extra, route, block) in [
+        (
+            "%scf MaxIter 100 end TightSCF",
+            " SP TightSCF",
+            "%scf MaxIter 100 end",
+        ),
+        (
+            "TightSCF # a comment\nDefGrid3 %scf MaxIter 100 end",
+            " SP TightSCF DefGrid3",
+            "%scf MaxIter 100 end",
+        ),
+        (
+            "%basis\n  NewGTO H \"def2-SVP\" end\nend TightSCF",
+            " SP TightSCF",
+            "%basis\n  NewGTO H \"def2-SVP\" end\nend",
+        ),
+    ] {
+        settings.extra = extra.into();
+        let text = write(&settings, &geometry(&frame), "water", "tests")
+            .unwrap()
+            .main
+            .text;
+        assert!(text.contains(&format!("{route}\n")), "{text}");
+        assert!(text.contains(&format!("{block}\n\n* xyz")), "{text}");
+    }
+}
