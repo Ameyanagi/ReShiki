@@ -49,6 +49,7 @@ pub(crate) enum Action {
     PlaceEnergyProfile(Option<u64>),
     EditEnergyProfile(u64, profile::Edit),
     Calculate(u64),
+    MarkRestingState(bool),
     RefineGxtb(u64, Arc<CalcResult>),
     Review(review::Mode, Option<u64>),
     ReviewMap(u64),
@@ -444,9 +445,14 @@ fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     let Ok(plan) = review::current_plan(doc, arrow) else {
         return true;
     };
-    let mut drawn = card::BondChanges::from_plan(doc, &plan).0;
-    drawn.automatic = search.mapping.automatic;
-    drawn != search.mapping
+    // Fresh means the saved route still fits the drawing: the same bonds
+    // change and each atom gives and gets as many H. Which donor fed which
+    // acceptor was the run's own choice, pinned or by least motion, and is
+    // not solved again here.
+    let drawn = card::BondChanges::from_plan(doc, &plan).0;
+    drawn.formed != search.mapping.formed
+        || drawn.broken != search.mapping.broken
+        || !card::same_hydrogen_sites(&drawn, &search.mapping)
         || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
         || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
 }
@@ -642,7 +648,22 @@ impl App {
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Walsh(action) => self.xtb_walsh_action(action),
-            Action::Calculate(arrow) => self.xtb_calculate_reaction(arrow),
+            Action::Calculate(arrow) => self
+                .xtb_calculate_referenced_reaction(arrow)
+                .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
+            Action::MarkRestingState(marked) => {
+                if let Some(atoms) =
+                    reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+                    && reshiki::reactions::resting_state_role(&self.tab.doc, &atoms) != marked
+                {
+                    let before = self.tab.doc.clone();
+                    reshiki::reactions::set_resting_state(&mut self.tab.doc, &atoms, marked);
+                    if self.tab.doc != before {
+                        self.changed(before);
+                    }
+                }
+                Task::none()
+            }
             Action::RefineGxtb(arrow, source) => self.xtb_refine_gxtb(arrow, &source),
             Action::Review(mode, arrow) => self.xtb_review_open(mode, arrow),
             Action::ReviewMap(arrow) => {

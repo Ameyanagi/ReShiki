@@ -3,6 +3,46 @@ use crate::canvas_theme::{CanvasTheme, ColorTheme};
 use crate::document::{History, MODELS_3D};
 use crate::{editing, scene, transaction};
 
+#[test]
+fn cube_legend_labels_fit_without_colliding() {
+    for (width, limit, one_row) in [(180., 0.049, true), (56., 0.049, false), (28., 2e-6, false)] {
+        let ink = cube_legend_ink(width, limit, [24; 3]);
+        let boxes: Vec<_> = ink
+            .iter()
+            .filter_map(|item| {
+                let Primitive::Text {
+                    position,
+                    text,
+                    size,
+                    style,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                // Test label boxes without the export padding applied by scene::bounds.
+                let width = crate::style::styled_text_width(text, *size, style);
+                Some((*position, position.offset(width, *size * 1.1)))
+            })
+            .collect();
+        assert_eq!(boxes.len(), 3, "show the scale and its unit");
+        assert_eq!(boxes.iter().all(|(lo, _)| lo.y == boxes[0].0.y), one_row);
+        for (i, (lo, hi)) in boxes.iter().enumerate() {
+            assert!(
+                lo.x >= -width / 2. - 0.001 && hi.x <= width / 2. + 0.001,
+                "label {lo:?} to {hi:?} exceeds legend width {width}"
+            );
+            for (other_lo, other_hi) in boxes.iter().skip(i + 1) {
+                let separate = hi.x < other_lo.x
+                    || other_hi.x < lo.x
+                    || hi.y < other_lo.y
+                    || other_hi.y < lo.y;
+                assert!(separate, "overlapping ESP labels at width {width}");
+            }
+        }
+    }
+}
+
 /// Ethanol (C–C–O) and a separate methane, with a fixed conformer for ethanol.
 fn drawing() -> (Document, Vec<u64>, u64) {
     let mut doc = Document::default();

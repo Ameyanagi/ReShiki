@@ -55,6 +55,9 @@ impl App {
             Message::GitHub(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::Orca(_) => {}
+            Message::Cube(action) => return Some(self.cube_action(action)),
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),
             Message::Models3d(action) => return Some(self.models3d_action(action)),

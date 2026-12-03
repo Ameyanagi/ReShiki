@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn resting_state_badge_clears_the_bonds_and_labels_at_either_viewport_edge() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-38., 16.));
+    let b = doc.add_atom("C", World::default());
+    let c = doc.add_atom("O", World::new(34., -23.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 2, "plain");
+    doc.atom_mut(a).unwrap().resting_state = true;
+    doc.atom_mut(b).unwrap().resting_state = true;
+    let [ink] = resting_state_ink(&doc)[..] else {
+        panic!("one badge per molecule");
+    };
+    let (_, label_hi) = reshiki::scene::atom_label_ink_bounds(doc.atom(c).unwrap(), &doc).unwrap();
+    assert!(ink.hi.x >= label_hi.x);
+    let size = badge_size("RS");
+    let viewport = Rectangle::with_size(Size::new(240., 160.));
+    for center_x in [45., -45.] {
+        let camera = Camera {
+            center: World::new(center_x, 0.),
+            zoom: 1.5,
+        };
+        let lo = camera.screen(ink.lo, viewport);
+        let hi = camera.screen(ink.hi, viewport);
+        let corner = resting_state_corner(ink, size, camera, viewport).unwrap();
+        let badge = Rectangle::new(corner, size);
+        assert!(viewport.contains(corner));
+        assert!(viewport.contains(corner + Vector::new(size.width, size.height)));
+        assert!(!badge.intersects(&Rectangle::new(lo, Size::new(hi.x - lo.x, hi.y - lo.y))));
+        if center_x > 0. {
+            assert!(badge.x > hi.x);
+        } else {
+            assert!(badge.x + badge.width < lo.x);
+        }
+    }
+}
+
 fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds {
     Bounds {
         lo: World::new(x, y),

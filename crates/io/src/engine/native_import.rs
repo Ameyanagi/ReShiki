@@ -966,6 +966,7 @@ fn finish_molecule(
 ) -> Result<Prepared, Error> {
     let drawing = molecular::for_generated(&molecule, labels, options)?;
     let labels = drawing.labels()?;
+    let cip_warning = labels.warning;
     let mut document = drawing.finish(labels)?;
     layout_refinement::space_component_labels(row, &mut molecule, &mut document);
     document.validate().map_err(Error::Document)?;
@@ -1037,11 +1038,15 @@ fn finish_molecule(
             if changed || !warnings.is_empty() || read_centres != source_centres {
                 let drawing = molecular::for_drawing(&read, &visible)?;
                 let labels = drawing.labels()?;
+                if let Some(warning) = labels.warning.filter(|w| Some(*w) != cip_warning) {
+                    warnings.push(warning.into());
+                }
                 document = drawing.finish_preserving(labels, &visible)?;
                 readback = Some(read);
             }
         }
     }
+    warnings.extend(cip_warning.map(str::to_owned));
     warnings.extend(chemistry::drop_added_axis_wedges(&mut document, &molecule));
     if molecule
         .state

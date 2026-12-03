@@ -285,6 +285,7 @@ fn late_names_follow_drawn_arrow_boundaries_in_an_expanded_profile() {
     );
     for index in 0..3 {
         let mut figure = figure.clone();
+        assert!(figure.set_zero(2));
         if index == 1 {
             figure.states[2].label = "Custom endpoint".into();
         } else if index == 2 {
@@ -313,6 +314,16 @@ fn late_names_follow_drawn_arrow_boundaries_in_an_expanded_profile() {
     let generated = app.tab.doc.graphics[0].energy_profile.as_ref().unwrap();
     assert_eq!(generated.states[0].label, labels[0]);
     assert_eq!(generated.states[2].label, labels[1]);
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let reference = reopened.graphics[0]
+        .energy_profile
+        .as_ref()
+        .unwrap()
+        .reference
+        .as_ref()
+        .unwrap();
+    assert_eq!(reference.state, Some(2));
+    assert_eq!(reference.label, labels[1]);
     assert_eq!(generated.states[4].label, labels[2]);
     assert_eq!(generated.states[1].label, "I1.1");
     assert_eq!(generated.states[3].label, "I2.1");

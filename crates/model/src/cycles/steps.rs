@@ -108,6 +108,29 @@ pub fn reactions(doc: &Document, id: u64) -> Result<(Document, Vec<u64>), String
     build(doc, id, |_| true)
 }
 
+/// Every calculation step needs a chemical structure at both intermediate positions.
+pub fn calculation_reactions(doc: &Document, id: u64) -> Result<(Document, Vec<u64>), String> {
+    for (index, part) in find(doc, id)?.intermediates.iter().enumerate() {
+        if !structure(doc, part) {
+            let label = part
+                .first()
+                .and_then(|id| doc.annotations.iter().find(|text| text.id == *id));
+            let position = format!("intermediate {}", index + 1);
+            if let Some(annotation) = label {
+                let name = annotation.text.trim();
+                let name = if name.is_empty() { &position } else { name };
+                return Err(format!(
+                    "Draw a structure for “{name}” to calculate this cycle"
+                ));
+            }
+            let name = crate::molecule_names::label(doc, part)
+                .map_or_else(|| position, |name| name.text.clone());
+            return Err(format!("“{name}” is not a Chemistry molecule"));
+        }
+    }
+    reactions(doc, id)
+}
+
 /// Step `s` of cycle `id` alone as a reaction, with its arrow. Both its
 /// intermediates must be structures.
 pub fn step(doc: &Document, id: u64, s: usize) -> Result<(Document, u64), String> {

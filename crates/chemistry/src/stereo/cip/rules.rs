@@ -4,6 +4,7 @@
 mod machine;
 mod pairing;
 mod scalar;
+mod subtrees;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -35,6 +36,9 @@ pub struct Iterations {
     remaining: u32,
     limited: bool,
     preliminary: Option<u32>,
+    use_subtrees: bool,
+    #[cfg(test)]
+    pub(super) force_subtrees: Option<bool>,
 }
 impl Iterations {
     pub fn new(limit: u32) -> Self {
@@ -42,15 +46,27 @@ impl Iterations {
             remaining: if limit == 0 { u32::MAX } else { limit },
             limited: limit != 0,
             preliminary: None,
+            use_subtrees: false,
+            #[cfg(test)]
+            force_subtrees: None,
         }
     }
     pub fn remaining(&self) -> u32 {
         self.remaining
     }
+    fn subtree_probe_threshold(&self, nodes: usize) -> Option<usize> {
+        #[cfg(test)]
+        if let Some(enabled) = self.force_subtrees {
+            return enabled.then_some(0);
+        }
+        (self.use_subtrees && nodes >= 32).then_some(nodes / 8)
+    }
     pub(super) fn begin_preliminary(&mut self) {
         self.preliminary = Some(2000);
+        self.use_subtrees = false;
     }
     pub(super) fn end_preliminary(&mut self) {
+        self.use_subtrees = true;
         self.preliminary = None;
     }
     fn consume(&mut self) -> Result<(), Error> {
@@ -71,6 +87,7 @@ pub struct Context<'r, 'a> {
     mol: &'r mut Molecule<'a>,
     graph: &'r mut Digraph<'a>,
     iterations: &'r mut Iterations,
+    subtrees: subtrees::Subtrees,
 }
 impl<'r, 'a> Context<'r, 'a> {
     pub fn new(
@@ -83,6 +100,7 @@ impl<'r, 'a> Context<'r, 'a> {
             mol,
             graph,
             iterations,
+            subtrees: Default::default(),
         })
     }
 }

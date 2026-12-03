@@ -86,13 +86,20 @@ pub fn outlined_svg(svg: String) -> Result<Vec<u8>, String> {
 /// Refresh derived chemistry for an export snapshot without touching editing history.
 pub async fn checked_document(
     engine: &crate::engine::LocalEngine,
-    mut doc: Document,
+    doc: Document,
 ) -> Result<Document, String> {
+    checked_with_notice(engine, doc).await.map(|(doc, _)| doc)
+}
+
+async fn checked_with_notice(
+    engine: &crate::engine::LocalEngine,
+    mut doc: Document,
+) -> Result<(Document, Option<String>), String> {
     doc.validate()?;
     // Tracked drawing anchors and semantic attachments can be rendered without
     // assigning a molecular identity to their contacts or ALL/ANY target sets.
     if doc.atoms.is_empty() || doc.atoms.iter().any(|atom| !atom.centroid.is_empty()) {
-        return Ok(doc);
+        return Ok((doc, None));
     }
     let response = engine
         .request(crate::engine::Request::molecule("analyze", doc.clone()))
@@ -101,7 +108,11 @@ pub async fn checked_document(
         .document
         .ok_or("Chemistry engine returned no drawing")?;
     crate::atom_labels::copy_computed(&mut doc, &checked);
-    Ok(doc)
+    let notice = response
+        .warnings
+        .into_iter()
+        .find(|warning| warning == crate::chemistry::stereo::cip::label::BUDGET_WARNING);
+    Ok((doc, notice))
 }
 
 /// Figure export needs valid drawing geometry, not a resolved molecular identity.
@@ -111,8 +122,8 @@ pub async fn figure_document(
     doc: Document,
 ) -> Result<(Document, Option<String>), String> {
     doc.validate()?;
-    match checked_document(engine, doc.clone()).await {
-        Ok(checked) => Ok((checked, None)),
+    match checked_with_notice(engine, doc.clone()).await {
+        Ok(checked) => Ok(checked),
         Err(error) => Ok((
             doc,
             Some(format!(

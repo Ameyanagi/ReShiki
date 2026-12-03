@@ -100,6 +100,9 @@ impl App {
     }
 
     fn early_results_gate(&mut self, message: Message) -> Gate {
+        if let Message::Cube(action @ super::cube::Action::Built(..)) = message {
+            return Break(self.cube_action(action));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::GifExport(action @ super::gif_export::Action::Finished(..)) = message {
             return Break(self.gif_export_action(action));
@@ -187,6 +190,10 @@ impl App {
     }
 
     fn file_prepared_gate(&mut self, message: Message) -> Gate {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Orca(action) = message {
+            return Break(self.orca_action(action));
+        }
         if let Message::FilePrepared(opened) = message {
             return Break(self.file_prepared(opened));
         }
@@ -441,6 +448,8 @@ impl App {
             } else if self.xtb_end_preview() {
                 self.status = "Showing the xTB result geometry".into();
                 Task::none()
+            } else if let Some(task) = self.cancel_orca_on_escape() {
+                task
             } else if self.cancel_model_generation() {
                 Task::none()
             } else if self.selected_model_view().is_some() {
@@ -466,6 +475,16 @@ impl App {
             });
         }
         Continue(message)
+    }
+
+    fn cancel_orca_on_escape(&mut self) -> Option<Task<Message>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (id, _) = self.orca_progress()?;
+            Some(self.orca_action(super::files::orca::Action::Cancel(id)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     fn inline_text_gate(&mut self, mut message: Message) -> Gate {

@@ -42,6 +42,8 @@ fn preview_png(doc: &Document, max_width: u32, max_height: u32) -> Result<Vec<u8
 extern "C" {
     #[wasm_bindgen(js_namespace = console)]
     fn error(message: &str);
+    #[wasm_bindgen(js_namespace = console)]
+    fn warn(message: &str);
 }
 
 /// Report panics on the console; the browser build aborts on them.
@@ -128,10 +130,23 @@ pub async fn convert(
     if !formats::OUTPUT.contains(&to.as_str()) {
         return Err(invalid(format!("Unknown output format {to}")));
     }
-    let doc = document(data, &from).await?;
-    formats::write_with(doc, &to, &LocalEngine::default(), mode)
+    let engine = LocalEngine::default();
+    let (doc, warnings) = formats::read_with_warnings(data, input(&from)?, &engine)
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+    let (bytes, details) = formats::write_with_details(doc, &to, &engine, mode)
+        .await
+        .map_err(failed)?;
+    // convert returns bytes. read exposes input warnings programmatically.
+    let cip_warning = reshiki_model::chemistry::stereo::cip::label::BUDGET_WARNING;
+    if warnings
+        .iter()
+        .chain(&details)
+        .any(|message| message == cip_warning)
+    {
+        warn(cip_warning);
+    }
+    Ok(bytes)
 }
 
 /// The editor's SVG preview of `data` read as `format`; `svg_text` is

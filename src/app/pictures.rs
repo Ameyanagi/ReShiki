@@ -155,6 +155,17 @@ impl App {
         }
     }
 
+    /// Reveal a newly placed figure, keeping the current zoom whenever it fits.
+    pub(super) fn reveal_placed_figure(&mut self, lo: Point, hi: Point) {
+        let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+        let zoom = self.tab.camera.zoom;
+        if (hi.x - lo.x) * zoom <= paper.width && (hi.y - lo.y) * zoom <= paper.height {
+            self.pan_to_show(lo, hi);
+        } else {
+            self.reveal_if_clipped(lo, hi);
+        }
+    }
+
     /// Scrolls clipped bounds into view at the current zoom.
     pub(super) fn pan_to_show(&mut self, lo: Point, hi: Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));

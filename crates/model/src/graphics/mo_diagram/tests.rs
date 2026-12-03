@@ -61,6 +61,7 @@ fn picture(result: &str, column: u8, spin: Spin, index: u32) -> MoPicture {
             iso: 0.07,
             look: Default::default(),
             snapshot: Some(Snapshot {
+                esp_limit: None,
                 view: "before".into(),
                 reach: 1.,
                 shapes: "old".into(),

@@ -122,6 +122,7 @@ impl CdxmlScene {
                 stereo_group: *stereo_groups.get(i).ok_or(SceneError::Limit)?,
                 marks: Vec::new(),
                 mark_serial: 0,
+                resting_state: false,
                 stereo: None,
                 text_style: None,
             });
@@ -153,6 +154,7 @@ impl CdxmlScene {
         let mut molecule = self.molecule.clone();
         let linked = self.base.property_captions.len();
         let mut notices = std::mem::take(&mut self.notices);
+        notices.extend(labels.warning.map(str::to_owned));
         let mut document = drawing.finish_with(labels, |document| self.restore(document))?;
         let restored = planar && crate::haworth::interchange::restore(&mut document);
         notices.extend(chemistry::drop_added_axis_wedges(&mut document, &molecule));

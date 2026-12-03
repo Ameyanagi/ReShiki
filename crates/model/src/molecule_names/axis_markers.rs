@@ -91,7 +91,7 @@ pub fn encode_axis_markers(state: &State) -> Result<State, IdentityRejection> {
         return Ok(encoded);
     }
     let eligible = eligible_axes(state)?;
-    let codes = label::assign(state, &Default::default())
+    let codes = label::assign_for_display(state)
         .map_err(|_| REJECTED)?
         .state
         .properties
@@ -163,7 +163,7 @@ pub fn apply_axis_markers(state: &State) -> Result<State, IdentityRejection> {
         }
     }
     // Install every axis before labelling: one axis can rank another's ligands.
-    let labelled = label::assign(&decoded, &Default::default()).map_err(|_| REJECTED)?;
+    let labelled = label::assign_for_display(&decoded).map_err(|_| REJECTED)?;
     for (axis, wanted) in &axes {
         match at(&labelled.state.properties.bond_codes, axis.bond)?.as_deref() {
             Some(code) if code == *wanted => {}
@@ -171,7 +171,7 @@ pub fn apply_axis_markers(state: &State) -> Result<State, IdentityRejection> {
             _ => return Err(REJECTED),
         }
     }
-    let labelled = label::assign(&decoded, &Default::default()).map_err(|_| REJECTED)?;
+    let labelled = label::assign_for_display(&decoded).map_err(|_| REJECTED)?;
     for (axis, wanted) in &axes {
         if at(&labelled.state.properties.bond_codes, axis.bond)?.as_deref() != Some(*wanted) {
             return Err(REJECTED);

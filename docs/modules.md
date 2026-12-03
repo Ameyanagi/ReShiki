@@ -62,6 +62,7 @@ explains how the crates and modules fit together.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
+- `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
 - `src/app/cycles.rs`: Catalytic cycles
 - `src/app/cycles/layout.rs`: Explicit cycle shapes and their dimensions in Properties.
 - `src/app/depth_appearance.rs`
@@ -88,6 +89,7 @@ explains how the crates and modules fit together.
 - `src/app/figure_panels.rs`: Figure panels (Wrap in panel, titles, dividers) and lasting row, column and grid layouts.
 - `src/app/file_shortcuts.rs`
 - `src/app/files.rs`
+- `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
 - `src/app/frames_import/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
@@ -300,6 +302,7 @@ explains how the crates and modules fit together.
 - `src/assistant/settings.rs`: Catalog-driven assistant choices with an application default and explicit overrides.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
+- `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
 - `src/canvas.rs`: The molecule canvas
@@ -615,6 +618,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/stereo/cip/rules/machine.rs`: Explicit continuations for native recursive comparison and insertion sort.
 - `crates/chemistry/src/stereo/cip/rules/pairing.rs`: Descriptor-pair comparison adapted from RDKit Rule4b.cpp, Rule5New.cpp and Pairlist.h.
 - `crates/chemistry/src/stereo/cip/rules/scalar.rs`
+- `crates/chemistry/src/stereo/cip/rules/subtrees.rs`: Exact equivalence classes of fully expanded, descriptor-free ligand subtrees.
 - `crates/chemistry/src/stereo/cumulene.rs`: Odd cumulene chains with distinguishable ligands at both ends.
 - `crates/chemistry/src/stereo/drawing.rs`: Wedge perception from RDKit Chirality.cpp (2026.03.6).
 - `crates/chemistry/src/stereo/drawing/allene.rs`
@@ -777,6 +781,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
+- `crates/io/src/qcread/cube.rs`: Gaussian cube files store a geometry and one or more sampled scalar fields.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
 - `crates/io/src/qcread/gaussian.rs`: Gaussian log jobs, coordinate steps, and results.
 - `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA and GAMESS input files.
@@ -985,6 +990,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible.rs`: Screen-affine hidden-surface clipping and merged, nested shading regions.
 - `crates/model/src/models3d/surface/visible/coverage.rs`
 - `crates/model/src/models3d/surface/visible/runs.rs`
+- `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
+- `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
@@ -1012,6 +1019,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
+- `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.
 - `crates/model/src/rear_opacity.rs`: Transparency for view-occluded cage/atom/bond ink, independent of RGB.
 - `crates/model/src/rear_opacity/clip.rs`: Clipping and tessellation for rear-opacity paint in drawing coordinates.
 - `crates/model/src/rear_opacity/ink.rs`: Resolve alpha-affected ink once

@@ -5,6 +5,8 @@
 //! molecule; a formula match alone never chooses between structural isomers.
 use reshiki::document::{Document, Point};
 use reshiki::reactions::{self, Participant, Reaction};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod chemistry;
@@ -180,7 +182,18 @@ pub(in crate::app::xtb::ts) struct Plan {
     pub notes: Vec<String>,
     pub snapshot: String,
     pub cyclic: bool,
+    pub(super) cycle: Option<u64>,
+    pub(super) reference: Option<RestingState>,
     balance_notes: Vec<BalanceNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RestingState {
+    Level(usize),
+    Detached {
+        species: usize,
+        complement: Vec<Term>,
+    },
 }
 
 impl Plan {
@@ -190,14 +203,61 @@ impl Plan {
     }
 
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
-        Self::read_path(doc, selected, false)
+        Self::read_path(doc, selected, false, None)
     }
 
     pub(super) fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
-        Self::read_path(doc, &[arrow], true)
+        Self::read_path(doc, &[arrow], true, None)
     }
 
-    fn read_path(doc: &Document, selected: &[u64], single: bool) -> Result<Self, String> {
+    pub(super) fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
+        let (drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+        Self::read_path(&drawing, &arrows, false, Some(id))
+    }
+
+    pub(in crate::app::xtb::ts) fn resting_fingerprint(
+        doc: &Document,
+        reactions: &[Reaction],
+        cycle: Option<u64>,
+    ) -> Option<String> {
+        if path_resting_states(doc, reactions, reactions::resting_states(doc)).is_empty() {
+            return None;
+        }
+        let mut arrows: Vec<_> = reactions.iter().map(|reaction| reaction.arrow).collect();
+        arrows.dedup();
+        Self::read_path(doc, &arrows, arrows.len() == 1, cycle)
+            .ok()?
+            .resting_source_key()
+    }
+
+    pub(super) fn resting_source_key(&self) -> Option<String> {
+        let description = match self.reference.as_ref()? {
+            RestingState::Level(index) => serde_json::json!(["level", index]),
+            RestingState::Detached {
+                species,
+                complement,
+            } => {
+                let reference = self.species.get(*species)?;
+                let mut terms: Vec<_> = complement
+                    .iter()
+                    .filter_map(|term| {
+                        let species = self.species.get(term.species)?;
+                        Some((resting_species_key(species), term.coefficient))
+                    })
+                    .collect();
+                terms.sort_unstable();
+                serde_json::json!(["detached", resting_species_key(reference), terms])
+            }
+        };
+        Some(format!("{:x}", Sha256::digest(description.to_string())))
+    }
+
+    fn read_path(
+        doc: &Document,
+        selected: &[u64],
+        single: bool,
+        cycle: Option<u64>,
+    ) -> Result<Self, String> {
         let selected: HashSet<_> = selected.iter().copied().collect();
         let mut plan = Self {
             arrows: Vec::new(),
@@ -206,9 +266,14 @@ impl Plan {
             notes: Vec::new(),
             snapshot: String::new(),
             cyclic: false,
+            cycle,
+            reference: None,
             balance_notes: Vec::new(),
         };
+        let marked = reactions::resting_states(doc);
+        let resting_atoms: HashSet<_> = marked.iter().flatten().copied().collect();
         let mut excluded = HashSet::new();
+        let mut reactions = Vec::new();
         for arrow in doc
             .arrows
             .iter()
@@ -227,7 +292,12 @@ impl Plan {
             validate_side(doc, &reaction.products)?;
             let drawn_reactants = plan.read_side(doc, &reaction.reactants)?;
             let drawn_products = plan.read_side(doc, &reaction.products)?;
-            if !reaction.agents.is_empty() || !reaction.annotations.is_empty() {
+            if reaction
+                .agents
+                .iter()
+                .any(|part| part.atoms.iter().any(|id| !resting_atoms.contains(id)))
+                || !reaction.annotations.is_empty()
+            {
                 excluded.insert(reaction.arrow);
             }
             plan.steps.push(Step {
@@ -238,11 +308,16 @@ impl Plan {
                 drawn_reactants,
                 drawn_products,
             });
+            reactions.push(reaction);
         }
         if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
         }
-        let (order, cyclic) = order(&plan.steps)?;
+        let (order, cyclic) = if cycle.is_some() {
+            ((0..plan.steps.len()).collect(), true)
+        } else {
+            order(&plan.steps)?
+        };
         plan.cyclic = cyclic;
         plan.steps = order
             .into_iter()
@@ -264,7 +339,8 @@ impl Plan {
         }
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
-        if !single {
+        let resting = path_resting_states(doc, &reactions, marked);
+        if !single || !resting.is_empty() {
             let drawn_candidates = plan.species.len();
             let candidates = chemistry::candidates()?;
             for index in 0..plan.steps.len() {
@@ -274,12 +350,158 @@ impl Plan {
         for step in &plan.steps {
             plan.notes.extend(step.notes.iter().cloned());
         }
-        plan.snapshot = snapshot(doc, &plan.arrows)?;
+        plan.read_reference(doc, &resting);
+        plan.snapshot = snapshot(doc, &plan.arrows, cycle.is_some())?;
         Ok(plan)
     }
 
+    fn read_reference(&mut self, doc: &Document, marked: &[Vec<u64>]) {
+        if marked.is_empty() {
+            return;
+        }
+        let on_path = self.steps.iter().enumerate().find_map(|(index, step)| {
+            [&step.drawn_reactants, &step.drawn_products]
+                .into_iter()
+                .enumerate()
+                .find_map(|(side, terms)| {
+                    terms
+                        .iter()
+                        .any(|term| marked.contains(&term.atoms))
+                        .then_some(index + side)
+                })
+        });
+        let Some(levels) = self.levels() else {
+            return;
+        };
+        let inventories = {
+            levels
+                .iter()
+                .map(|level| chemistry::inventory(&self.species, level.terms()).ok())
+                .collect::<Option<Vec<_>>>()
+        };
+        let incompatible = "The resting state cannot be the energy zero because its atom inventory or charge differs from the full path, including spectators, and the starting species cannot supply the difference.";
+        let Some(inventories) =
+            inventories.filter(|all| all.array_windows::<2>().all(|[a, b]| a == b))
+        else {
+            self.notes.push("The path does not conserve the same atoms or charge at every minimum. Balance the path to compare energies on a common reference.".into());
+            return;
+        };
+        if let Some(index) = on_path {
+            self.reference = Some(RestingState::Level(index));
+            return;
+        }
+        let Some(initial) = levels.first() else {
+            return;
+        };
+        let mut refusal = incompatible.to_owned();
+        for atoms in marked {
+            let mut reference = match molecule(doc, atoms) {
+                Ok(species) => species,
+                Err(reason) => {
+                    refusal =
+                        format!("Could not prepare the resting state for calculation. {reason}");
+                    continue;
+                }
+            };
+            let complement = if inventories.first() == Some(&reference.composition) {
+                Vec::new()
+            } else {
+                match chemistry::occupied_terms(
+                    &self.species,
+                    initial.terms(),
+                    &reference.composition,
+                ) {
+                    Ok(Some(occupied)) => {
+                        let Some(remaining) = initial.spectators(&occupied) else {
+                            continue;
+                        };
+                        remaining.terms().collect()
+                    }
+                    Ok(None) => continue,
+                    Err(reason) => {
+                        refusal = reason;
+                        continue;
+                    }
+                }
+            };
+            // A separate drawing can represent a different starting conformer.
+            reference.key = format!("resting state: {}", reference.key);
+            let species = self.species.len();
+            self.species.push(reference);
+            self.reference = Some(RestingState::Detached {
+                species,
+                complement,
+            });
+            return;
+        }
+        self.notes.push(format!(
+            "{}. The profile uses the first reactants as zero.",
+            refusal.trim_end_matches('.')
+        ));
+    }
+
+    pub(super) fn detached_reference(&self) -> Option<usize> {
+        match self.reference {
+            Some(RestingState::Detached { species, .. }) => Some(species),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app::xtb::ts) fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
+        let marked = reactions::resting_states(doc);
+        if marked.is_empty() {
+            return false;
+        }
+        let reaction = preview(doc, arrow).unwrap_or_else(|_| Reaction::new(arrow));
+        !path_resting_states(doc, &[reaction], marked).is_empty()
+    }
+
     pub fn current(&self, doc: &Document) -> bool {
-        snapshot(doc, &self.arrows).as_ref() == Ok(&self.snapshot)
+        if let Some(id) = self.cycle {
+            reshiki::cycles::steps::calculation_reactions(doc, id)
+                .is_ok_and(|(drawing, _)| self.current_cycle(&drawing))
+        } else {
+            snapshot(doc, &self.arrows, false).as_ref() == Ok(&self.snapshot)
+        }
+    }
+
+    pub(super) fn current_cycle(&self, drawing: &Document) -> bool {
+        let arrows: Vec<_> = drawing.arrows.iter().map(|arrow| arrow.id).collect();
+        snapshot(drawing, &arrows, true).as_ref() == Ok(&self.snapshot)
+    }
+
+    pub(super) fn changed_message(&self) -> &'static str {
+        if self.cycle.is_some() {
+            "The catalytic cycle changed. Calculate it again."
+        } else {
+            "The scheme changed. Select its arrows and calculate again."
+        }
+    }
+
+    /// Keep the review and worker IDs stable within a run. Their source is
+    /// still the same authored cycle and ordinal step even if new drawing
+    /// objects change the IDs the adapter would allocate now.
+    pub(super) fn source_document<'a>(
+        &self,
+        doc: &'a Document,
+    ) -> Result<Cow<'a, Document>, String> {
+        let Some(id) = self.cycle else {
+            return Ok(Cow::Borrowed(doc));
+        };
+        let (mut drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+        if arrows.len() != self.arrows.len() {
+            return Err("The catalytic cycle changed. Calculate it again.".into());
+        }
+        for ((arrow, reaction), &id) in drawing
+            .arrows
+            .iter_mut()
+            .zip(&mut drawing.reactions)
+            .zip(&self.arrows)
+        {
+            arrow.id = id;
+            reaction.arrow = id;
+        }
+        Ok(Cow::Owned(drawing))
     }
 
     pub fn refresh_calculations(&mut self, doc: &Document) {
@@ -506,6 +728,8 @@ impl Plan {
         if !self.current(doc) {
             return Err("The reaction scheme changed; review the selected arrows again".into());
         }
+        let drawing = self.source_document(doc)?;
+        let doc = &drawing;
         let step = self.steps.get(index).ok_or("Unknown reaction step")?;
         let count = |side: &[Term]| {
             side.iter()
@@ -807,7 +1031,7 @@ fn validate_side(doc: &Document, participants: &[Participant]) -> Result<(), Str
 /// Scheme inference treats molecules above or below the shaft as agents even
 /// when they sit in its left or right half. Explicitly assigned roles win.
 pub(in crate::app::xtb::ts) fn preview(doc: &Document, arrow: u64) -> Result<Reaction, String> {
-    let mut reaction = reactions::preview(doc, arrow).map_err(str::to_owned)?;
+    let mut reaction = reactions::calculation_preview(doc, arrow).map_err(str::to_owned)?;
     if doc.reactions.iter().any(|reaction| reaction.arrow == arrow) {
         return Ok(reaction);
     }
@@ -853,6 +1077,80 @@ pub(in crate::app::xtb::ts) fn preview(doc: &Document, arrow: u64) -> Result<Rea
         *side = participants;
     }
     Ok(reaction)
+}
+
+fn path_resting_states(doc: &Document, path: &[Reaction], marked: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let contains =
+        |term: &Participant, atoms: &[u64]| atoms.iter().all(|atom| term.atoms.contains(atom));
+    let belongs = |reaction: &Reaction, atoms: &[u64]| {
+        reaction
+            .reactants
+            .iter()
+            .chain(&reaction.products)
+            .chain(&reaction.agents)
+            .any(|term| contains(term, atoms))
+    };
+    let selected = |arrow: u64| path.iter().any(|reaction| reaction.arrow == arrow);
+    marked
+        .into_iter()
+        .filter(|atoms| {
+            if path.iter().any(|reaction| {
+                reaction
+                    .reactants
+                    .iter()
+                    .chain(&reaction.products)
+                    .any(|term| contains(term, atoms))
+            }) {
+                return true;
+            }
+            // Explicit roles are a stronger association than page coordinates.
+            let mut owners = doc
+                .reactions
+                .iter()
+                .filter(|reaction| belongs(reaction, atoms))
+                .peekable();
+            if owners.peek().is_some() {
+                return owners.any(|reaction| selected(reaction.arrow));
+            }
+            let center = reshiki::editing::center(doc, atoms);
+            doc.arrows
+                .iter()
+                .filter(|arrow| super::super::review::reaction_arrow(doc, arrow.id))
+                .filter_map(|arrow| {
+                    let start = arrow.start;
+                    let end = arrow.end;
+                    let length = start.distance(end);
+                    if length == 0. {
+                        return None;
+                    }
+                    let t = ((center.x - start.x) * (end.x - start.x)
+                        + (center.y - start.y) * (end.y - start.y))
+                        / length.powi(2);
+                    let distance = center.distance(start.lerp(end, t.clamp(0., 1.)));
+                    (distance <= (3. * length).max(6. * doc.drawing_style.bond_length_world))
+                        .then_some((distance, arrow.id))
+                })
+                .min_by(|(a, _), (b, _)| a.total_cmp(b))
+                .is_some_and(|(_, owner)| selected(owner))
+        })
+        .collect()
+}
+
+fn resting_species_key(species: &Species) -> (String, i32, u32) {
+    let mut groups = BTreeMap::new();
+    let ids: Vec<_> = species
+        .calculation
+        .atoms
+        .iter()
+        .map(|atom| atom.id)
+        .collect();
+    let chemistry =
+        reshiki::science::baseline_with_stereo_groups(&species.calculation, &ids, |mut group| {
+            let next = groups.len() as u32 + 1;
+            group.number = *groups.entry(group).or_insert(next);
+            group
+        });
+    (chemistry, species.charge, species.multiplicity)
 }
 
 type DrawnInstances = BTreeSet<Vec<u64>>;
@@ -1113,10 +1411,15 @@ fn path_order(
     Ok((order, cyclic))
 }
 
-fn snapshot(doc: &Document, arrows: &[u64]) -> Result<String, String> {
+fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, String> {
     let mut entries = Vec::new();
-    for &arrow in arrows {
-        let reaction = preview(doc, arrow)?;
+    let mut path = Vec::new();
+    for (index, &arrow) in arrows.iter().enumerate() {
+        let mut reaction = preview(doc, arrow)?;
+        path.push(reaction.clone());
+        if detached {
+            reaction.arrow = index as u64 + 1;
+        }
         let mut atoms: Vec<_> = reaction
             .reactants
             .iter()
@@ -1156,5 +1459,12 @@ fn snapshot(doc: &Document, arrows: &[u64]) -> Result<String, String> {
             conditions,
         ]));
     }
-    serde_json::to_string(&entries).map_err(|error| error.to_string())
+    let resting = path_resting_states(doc, &path, reactions::resting_states(doc))
+        .into_iter()
+        .map(|atoms| {
+            let baseline = reshiki::science::baseline(doc, &atoms);
+            (atoms, baseline)
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&(entries, resting)).map_err(|error| error.to_string())
 }
