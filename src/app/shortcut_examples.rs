@@ -66,6 +66,11 @@ impl App {
     pub(super) fn open_scan_example(&mut self, example: ScanExample) -> Task<Message> {
         self.help_open = false;
         self.commands.open = false;
+        if !super::xtb::available() {
+            self.status = "Scan examples need the xTB build".into();
+            self.error = false;
+            return Task::none();
+        }
         // The bundled maps are the lesson: open them as pinned, not as old numbers.
         let pin = |doc: &mut Document| {
             for atom in doc.atoms.iter_mut().filter(|a| a.map_num != 0) {

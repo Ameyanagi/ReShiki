@@ -133,7 +133,7 @@ struct Sizes {
 }
 
 impl Palette {
-    fn clear_result(&mut self) {
+    pub(in crate::app::xtb) fn clear_result(&mut self) {
         self.ts_views
             .retain(|view| view.result.iter().any(|weak| weak.strong_count() > 0));
         if self.is_showing_ts() {
@@ -445,7 +445,8 @@ impl App {
             .ts_sessions
             .get(&stored.result)
             .map(|ts| ts.as_ref());
-        let is_ts = ts::is_ts(&stored.result);
+        // A scan is judged like a path: its arrow, reactants, product and map.
+        let is_ts = ts::is_ts(&stored.result) || ts::wh::is_scan(&stored.result);
         let arrow = if is_ts {
             match ts::saved_search(&stored.result) {
                 Some(search) => search
@@ -545,6 +546,11 @@ impl App {
             }
             let result = Arc::clone(result);
             self.xtb_follow_result(&result);
+        } else if let Some(result) = self.xtb_scan_for(arrow) {
+            if palette.follows(&result) {
+                return false;
+            }
+            self.xtb_follow_result(&result);
         } else if showing_ts || failed {
             if palette.result.is_empty() {
                 return false;
@@ -611,9 +617,11 @@ impl App {
     /// every frame (no freshness or frame hashing).
     fn xtb_newest(&self) -> Option<(usize, &Stored)> {
         if let Some(arrow) = self.xtb_selected_reaction() {
-            let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
-                return None;
+            let found = match self.xtb_ts_card_result(arrow) {
+                ts::card::ArrowResult::Found(result) => Some(result),
+                _ => None,
             };
+            let scan = self.xtb_scan_for(arrow);
             return self
                 .tab
                 .doc
@@ -621,7 +629,12 @@ impl App {
                 .results
                 .iter()
                 .enumerate()
-                .rfind(|(_, stored)| Arc::ptr_eq(&stored.result, result));
+                .rfind(|(_, stored)| {
+                    found.is_some_and(|r| Arc::ptr_eq(&stored.result, r))
+                        || scan
+                            .as_ref()
+                            .is_some_and(|r| Arc::ptr_eq(&stored.result, r))
+                });
         }
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
     }

@@ -1308,6 +1308,10 @@ impl App {
 
     /// Cancel stops the worker (or the model generation) and applies nothing.
     pub(super) fn xtb_cancel(&mut self) -> Task<Message> {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if self.xtb_scan_running() {
+            return self.xtb_scan_action(ts::wh::Action::Cancel);
+        }
         if self.xtb_scheme_running() {
             return self.xtb_scheme_action(ts::scheme::Action::Cancel);
         }

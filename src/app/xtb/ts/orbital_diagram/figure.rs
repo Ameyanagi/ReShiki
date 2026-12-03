@@ -394,18 +394,36 @@ pub(crate) fn build(
             ),
         ));
     }
+    // A scan's highlight keeps the track's occupation style: solid, thin or dashed.
     for &(_, track, hue) in legend.iter().rev() {
-        let commands = polylines(&mut std::iter::once(track_line(track)));
-        if !commands.is_empty() {
-            graphics.push(pen(
-                id(),
-                commands,
-                style(
-                    Color::Palette(hue, Row::Strong),
-                    line_width * 2.,
-                    LinePattern::Solid,
-                ),
-            ));
+        let line = track_line(track);
+        let mut runs: Vec<(u8, Vec<(f32, f64)>)> = vec![];
+        for (k, pair) in line.windows(2).enumerate() {
+            let &[a, b] = pair else { continue };
+            let class = if scan {
+                symmetry::electrons_class(plot.electrons(view.light, track, k))
+            } else {
+                2
+            };
+            match runs.last_mut() {
+                Some((c, run)) if *c == class => run.push(b),
+                _ => runs.push((class, vec![a, b])),
+            }
+        }
+        for (class, run) in runs {
+            let commands = polylines(&mut std::iter::once(run));
+            let (width, pattern) = match class {
+                2 => (line_width * 2., LinePattern::Solid),
+                1 => (line_width * 1.2, LinePattern::Solid),
+                _ => (line_width * 1.4, LinePattern::Dashed),
+            };
+            if !commands.is_empty() {
+                graphics.push(pen(
+                    id(),
+                    commands,
+                    style(Color::Palette(hue, Row::Strong), width, pattern),
+                ));
+            }
         }
     }
     let r = pt(3.);
@@ -475,7 +493,7 @@ pub(crate) fn build(
                     ],
                     amber(line_width * 1.3),
                 ));
-                let text = format!("{ev:.2} eV");
+                let text = format!("{ev:.2}\u{a0}eV");
                 let w = layout(&text, &tick_format).width;
                 let tx = if cx > (left + right) / 2. {
                     cx - pt(3.) - w / 2.
@@ -558,7 +576,7 @@ pub(crate) fn build(
                 LinePattern::Solid,
             ),
         ));
-        let text = format!("{name} · {}", plot.occupancy_word(track));
+        let text = format!("{name} · {}", plot.occupancy_word(track, view.light));
         let w = layout(&text, &tick_format).width;
         annotations.push(annotation(
             id(),

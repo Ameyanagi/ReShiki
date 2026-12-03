@@ -6,6 +6,7 @@ use iced::futures::channel::mpsc;
 use iced::widget::{column, row, text};
 use iced::{Element, Task};
 use reshiki::qcdata::walsh::MAX_SAMPLES;
+use reshiki::qcdata::{TransitionStateContext, TransitionStateMapping};
 use reshiki_xtb_jobs::wh::Scan;
 use reshiki_xtb_worker::client::Cancel;
 use std::sync::Arc;
@@ -25,6 +26,8 @@ pub(crate) fn send(action: Action) -> Message {
 
 pub(in crate::app::xtb) struct Active {
     pub(super) serial: u64,
+    /// The arrow's identity at launch: a result is current only while it still holds.
+    identity: Option<(TransitionStateContext, TransitionStateMapping)>,
     epoch: u64,
     pub(super) cancel: Cancel,
     pub(super) progress: (usize, usize),
@@ -41,13 +44,19 @@ impl App {
         self.tab.xtb.scan.is_some()
     }
 
-    /// Start a scan of the reaction as drawn. The drawing must already hold the map.
-    pub(in crate::app::xtb) fn xtb_scan_begin(&mut self, arrow: u64) -> Task<Message> {
+    /// Start a scan of the reaction as drawn, with the reviewed species charges.
+    /// The drawing must already hold the map.
+    pub(in crate::app::xtb) fn xtb_scan_begin(
+        &mut self,
+        arrow: u64,
+        charges: Vec<(Vec<u64>, i32)>,
+    ) -> Task<Message> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cancel = Cancel::default();
         self.tab.xtb.scan = Some(Active {
             serial,
+            identity: self.xtb_path_identity(arrow),
             epoch: self.tab.file_epoch,
             cancel: cancel.clone(),
             progress: (0, MAX_SAMPLES),
@@ -70,10 +79,11 @@ impl App {
                     let scan = std::env::current_exe()
                         .map_err(|e| e.to_string())
                         .and_then(|exe| {
-                            reshiki_xtb_jobs::wh::calculate(
+                            reshiki_xtb_jobs::wh::calculate_charged(
                                 &exe,
                                 &doc,
                                 arrow,
+                                &charges,
                                 &cancel,
                                 |done, total| {
                                     if tx
@@ -119,7 +129,7 @@ impl App {
                     return Task::none();
                 }
                 match scan {
-                    Ok(scan) => self.xtb_scan_store(&scan),
+                    Ok(scan) => self.xtb_scan_store(&scan, active.identity.clone()),
                     Err(error) => {
                         self.status = format!("Scan failed: {error}");
                         self.error = true;
@@ -131,14 +141,27 @@ impl App {
     }
 
     /// Attach the scan to the product as one Undo step and open its Path tab.
-    pub(in crate::app) fn xtb_scan_store(&mut self, scan: &Scan) {
+    /// The launch identity replaces the engine's own record so freshness reads both
+    /// endpoints, the arrow and its map exactly as for a transition-state path.
+    pub(in crate::app) fn xtb_scan_store(
+        &mut self,
+        scan: &Scan,
+        identity: Option<(TransitionStateContext, TransitionStateMapping)>,
+    ) {
         let mut doc = self.tab.doc.clone();
-        if let Err(error) = reshiki::science::attach(
-            &mut doc,
-            &scan.launch,
-            scan.frames.clone(),
-            scan.result.clone(),
-        ) {
+        let mut result = scan.result.clone();
+        if let Some(search) = result
+            .run
+            .as_mut()
+            .and_then(|r| r.transition_state.as_mut())
+            && let Some((context, mapping)) = identity
+        {
+            search.context = Some(context);
+            search.mapping = mapping;
+        }
+        if let Err(error) =
+            reshiki::science::attach(&mut doc, &scan.launch, scan.frames.clone(), result)
+        {
             self.status = format!("The scan could not be stored: {error}");
             self.error = true;
             return;
@@ -161,6 +184,8 @@ impl App {
         if self.tabs.temporary_depth == 0 {
             self.tab.xtb.palette.collapsed = false;
         }
+        // Open on Canonical, where the verdict and the light switch are.
+        self.tab.xtb.orbital_diagram = Default::default();
         self.xtb_show_result(&result);
         self.tab.xtb.palette.view = View::Path;
         self.status = super::super::orbital_diagram::Plot::of(&result)

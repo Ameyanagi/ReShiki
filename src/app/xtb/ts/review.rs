@@ -1662,6 +1662,16 @@ pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanEr
     ts_plan::plan(&source, arrow)
 }
 
+/// Each reviewed species' atoms and net charge, as the scan's endpoints use them.
+pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
+    species::validate(&dialog.inputs)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.atoms.is_empty())
+        .map(|s| (s.atoms, s.charge))
+        .collect()
+}
+
 pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);
     if drawn.is_ok() {
@@ -2259,9 +2269,11 @@ impl App {
         Task::none()
     }
 
-    /// Write the reviewed map to the drawing, as Run does, then scan its forming bonds.
+    /// Write the reviewed map to the drawing, as Run does, then scan its forming bonds
+    /// with the reviewed species charges.
     fn xtb_review_scan(&mut self, dialog: Dialog) -> Task<Message> {
         let arrow = dialog.arrow;
+        let charges = scan_charges(&dialog);
         let candidate =
             dialog
                 .detached(&self.tab.doc)
@@ -2282,9 +2294,12 @@ impl App {
             Err(error) => return self.review_error(error),
         }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        return self.xtb_scan_begin(arrow);
+        return self.xtb_scan_begin(arrow, charges);
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        Task::none()
+        {
+            let _ = charges;
+            Task::none()
+        }
     }
 
     /// `shown`: the user ran it from the sheet, rather than it starting directly.

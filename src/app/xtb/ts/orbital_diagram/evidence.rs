@@ -101,7 +101,7 @@ async fn manual_claisen_orbital_diagram_png() {
             "{:>8} → {:<8} score {score:.5} Eh · {} · end {:?}",
             plot.frontier_name(0, t.levels[0] as usize),
             plot.frontier_name(plot.samples() - 1, *t.levels.last().unwrap() as usize),
-            plot.describe(id),
+            plot.describe(id, false),
             t.end_character.as_ref().map(|c| (c.kind, &c.name, c.pair)),
         ));
     }
@@ -116,7 +116,7 @@ async fn manual_claisen_orbital_diagram_png() {
         ranked
             .iter()
             .map(|&(id, _)| id)
-            .find(|&id| (plot.occupancy_word(id) == "occupied") == occupied)
+            .find(|&id| (plot.occupancy_word(id, false) == "occupied") == occupied)
     };
     let full = plot.all_range();
     let mut chart = Chart {

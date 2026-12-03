@@ -125,12 +125,12 @@ fn labels_come_from_structured_character() {
     };
     assert_eq!(path_plot.track_name(HOMO), "π C1=C2 → σ C1–C6");
     assert_eq!(
-        path_plot.describe(HOMO),
+        path_plot.describe(HOMO, false),
         "π C1=C2 → σ C1–C6 · occupied · moves 3.0 eV · 71% on reacting atoms"
     );
     assert_eq!(path_plot.track_name(HOMO + 1), "LUMO");
     assert_eq!(path_plot.track_name(HOMO - 2), "HOMO−2");
-    assert_eq!(path_plot.occupancy_word(HOMO + 1), "empty");
+    assert_eq!(path_plot.occupancy_word(HOMO + 1, false), "empty");
     assert_eq!(
         path_plot.crossing_text(0),
         "Possible avoided crossing · π C1=C2 → σ C1–C6 ↔ LUMO · ΔE 0.80 eV"
@@ -1238,7 +1238,7 @@ fn scan_uses_decreasing_angstroms_for_the_axis_and_midpoint() {
     assert_eq!(plot.span, (3.6, 1.5));
     assert_eq!(
         plot.axis_labels(),
-        ["R · 3.60 Å", "Forming distance (Å)", "P · 1.50 Å"]
+        ["R · 3.60\u{a0}Å", "Forming distance (Å)", "P · 1.50\u{a0}Å"]
     );
     assert_eq!(plot.reference_label(), "Midpoint");
     let axes = Axes::new(Size::new(500., 200.), plot.span, (-10., 10.));
@@ -1270,7 +1270,7 @@ fn projected_product_axis_and_energy_use_the_same_endpoint_label() {
     );
     path.orbitals.publish(Arc::new(d));
     let plot = Plot::new(path).unwrap();
-    assert_eq!(plot.axis_labels()[2], "P (symmetrized) · 1.50 Å");
+    assert_eq!(plot.axis_labels()[2], "P (symmetrized) · 1.50\u{a0}Å");
     let unit = crate::appearance::EnergyUnit::KcalPerMol;
     let rows = super::super::view::path_rows(&result, None, unit, None);
     assert!(rows.contains(&(

@@ -48,9 +48,30 @@ pub fn calculate(
     cancel: &Cancel,
     progress: impl FnMut(usize, usize),
 ) -> Result<Scan, String> {
+    calculate_charged(executable, doc, arrow, &[], cancel, progress)
+}
+
+/// As [`calculate`], with reviewed net charges for species given by their drawing atoms.
+/// A species not listed keeps the sum of its drawn atom charges.
+pub fn calculate_charged(
+    executable: &Path,
+    doc: &Document,
+    arrow: u64,
+    charges: &[(Vec<u64>, i32)],
+    cancel: &Cancel,
+    progress: impl FnMut(usize, usize),
+) -> Result<Scan, String> {
     let started = std::time::Instant::now();
     let input = prepare(doc, arrow, cancel, |ids, forming_maps| {
-        endpoints::load(executable, doc, ids, forming_maps, cancel, true)
+        endpoints::load(
+            executable,
+            doc,
+            ids,
+            charge_of(charges, ids),
+            forming_maps,
+            cancel,
+            true,
+        )
     })?;
     let samples = walsh::sample(
         executable,
@@ -154,6 +175,13 @@ pub fn settings() -> XtbSettings {
         convergence: None,
         fixed_atoms: vec![],
     }
+}
+
+/// The reviewed charge of the species made of exactly these atoms.
+fn charge_of(charges: &[(Vec<u64>, i32)], ids: &[u64]) -> Option<i32> {
+    charges.iter().find_map(|(atoms, charge)| {
+        (atoms.len() == ids.len() && atoms.iter().all(|a| ids.contains(a))).then_some(*charge)
+    })
 }
 
 fn check(cancel: &Cancel) -> Result<(), String> {

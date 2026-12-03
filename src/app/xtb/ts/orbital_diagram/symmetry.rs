@@ -145,7 +145,8 @@ impl Plot {
             .unwrap_or(0.)
     }
 
-    /// The engine's verdict, with labels over the named mirrors when they still differ.
+    /// The engine's verdict with its labels read over the named mirrors, as the legend
+    /// shows them.
     pub(crate) fn verdict(&self, light: bool) -> Verdict {
         let mut verdict = self.diagram.scan_verdict(Self::configuration(light));
         if let Verdict::Forbidden {
@@ -165,10 +166,7 @@ impl Plot {
             if let (Some(a), Some(b)) = (
                 self.label(*occupied_track, k),
                 self.label(*virtual_track, k),
-            ) && a != b
-                && !a.contains('?')
-                && !b.contains('?')
-            {
+            ) {
                 *occupied_label = a;
                 *virtual_label = b;
             }
@@ -176,8 +174,23 @@ impl Plot {
         verdict
     }
 
+    /// The verdict line. Numbers keep their units on the same line; a forbidden pair
+    /// the named mirrors cannot tell apart says so.
     pub(crate) fn verdict_text(&self, light: bool) -> String {
-        self.verdict(light).text(Self::configuration(light))
+        let verdict = self.verdict(light);
+        let mut text = verdict.text(Self::configuration(light));
+        if let Verdict::Forbidden {
+            occupied_label,
+            virtual_label,
+            ..
+        } = &verdict
+            && (occupied_label == virtual_label
+                || occupied_label.contains('?')
+                || virtual_label.contains('?'))
+        {
+            text.push_str(" · the shown mirrors do not tell this pair apart");
+        }
+        with_units(&text)
     }
 
     /// Where the verdict shows on the diagram. The gap is marked for the ground state only.
@@ -324,6 +337,59 @@ impl Chart {
         }
     }
 
+    /// A selected or pinned scan track over its lines, in its occupation style.
+    pub(super) fn draw_scan_track(
+        &self,
+        frame: &mut Frame,
+        axes: &Axes,
+        id: usize,
+        color: Color,
+        width: f32,
+    ) {
+        let plot = &self.plot;
+        let track = plot.track(id);
+        let point = |k: usize| {
+            Point::new(
+                axes.x(plot.coordinate(k)),
+                axes.y(plot.track_energy(track, k)),
+            )
+        };
+        let mut k = 1;
+        while k < plot.samples() {
+            let class = electrons_class(plot.electrons(self.light, id, k - 1));
+            let start = k - 1;
+            while k < plot.samples()
+                && electrons_class(plot.electrons(self.light, id, k - 1)) == class
+            {
+                k += 1;
+            }
+            let path = Path::new(|p| {
+                p.move_to(point(start));
+                for j in start + 1..k {
+                    p.line_to(point(j));
+                }
+            });
+            let stroke = Stroke::default()
+                .with_color(color)
+                .with_width(if class == 2 { width } else { width * 0.6 })
+                .with_line_join(canvas::LineJoin::Round);
+            frame.stroke(
+                &path,
+                if class == 0 {
+                    Stroke {
+                        line_dash: canvas::LineDash {
+                            segments: &[4., 3.],
+                            offset: 0,
+                        },
+                        ..stroke
+                    }
+                } else {
+                    stroke
+                },
+            );
+        }
+    }
+
     /// The verdict's circled crossing, or the smallest gap as a bracket with its value.
     pub(super) fn draw_mark(&self, frame: &mut Frame, axes: &Axes, amber: Color) {
         let plot = &self.plot;
@@ -353,7 +419,7 @@ impl Chart {
                 frame.stroke(&bracket, stroke);
                 let left = x > axes.plot.center_x();
                 frame.fill_text(Text {
-                    content: format!("{ev:.2} eV"),
+                    content: format!("{ev:.2}\u{a0}eV"),
                     position: Point::new(if left { x - 6. } else { x + 6. }, (y0 + y1) / 2.),
                     color: amber,
                     size: super::FONT.into(),
@@ -431,9 +497,18 @@ pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'s
         rows = rows.push(text(LIGHT_NOTE).size(11).style(muted));
     }
     for (label, note) in super::super::saved_search(result).map_or(&[][..], |s| &s.diagnostics) {
-        rows = rows.push(text(format!("{label}: {note}")).size(11).style(muted));
+        rows = rows.push(
+            text(with_units(&format!("{label}: {note}")))
+                .size(11)
+                .style(muted),
+        );
     }
     rows.into()
+}
+
+/// Keep a number and its unit together: "2.27 Å" never wraps before the unit.
+pub(crate) fn with_units(text: &str) -> String {
+    text.replace(" Å", "\u{a0}Å").replace(" eV", "\u{a0}eV")
 }
 
 /// How a track segment is drawn: its label, then its electrons class.

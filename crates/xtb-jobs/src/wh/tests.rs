@@ -11,7 +11,7 @@ fn bundled_maps_build_rigid_symmetric_paths_from_the_stored_conformers() {
         let doc = Document::from_json(example).unwrap();
         let cancel = Cancel::default();
         let input = prepare(&doc, doc.reactions[0].arrow, &cancel, |ids, maps| {
-            endpoints::load(Path::new("unused"), &doc, ids, maps, &cancel, false)
+            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)
         })
         .unwrap();
         assert_eq!(input.forming.len(), 2);
@@ -222,7 +222,8 @@ fn projected_product_records_largest_displacement_in_angstroms() {
     let cancel = Cancel::default();
     let mut original = Vec::new();
     let input = prepare(&doc, doc.reactions[0].arrow, &cancel, |ids, maps| {
-        let mut species = endpoints::load(Path::new("unused"), &doc, ids, maps, &cancel, false)?;
+        let mut species =
+            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)?;
         if original.is_empty() {
             let h = species.frame.numbers.iter().position(|&z| z == 1).unwrap();
             species.frame.positions_angstrom[h][0] += 0.1;
@@ -250,4 +251,30 @@ fn projected_product_records_largest_displacement_in_angstroms() {
             ))
         );
     }
+}
+
+#[test]
+fn reviewed_charges_reach_the_species_they_name() {
+    let doc = Document::from_json(EXAMPLES[1]).unwrap();
+    let rxn = &doc.reactions[0];
+    let product = rxn.products[0].atoms.clone();
+    // Doubly charged keeps the closed shell the scan needs.
+    let charges = [(product.clone(), 2)];
+    assert_eq!(charge_of(&charges, &product), Some(2));
+    assert_eq!(charge_of(&charges, &product[1..]), None);
+    let cancel = Cancel::default();
+    let input = prepare(&doc, rxn.arrow, &cancel, |ids, maps| {
+        endpoints::load(
+            Path::new("unused"),
+            &doc,
+            ids,
+            charge_of(&charges, ids),
+            maps,
+            &cancel,
+            false,
+        )
+    })
+    .unwrap();
+    assert_eq!(input.product.charge, 2);
+    assert_eq!(input.launch.frame.charge, 2);
 }

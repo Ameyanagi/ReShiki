@@ -327,7 +327,7 @@ fn the_engine_verdict_is_shown_with_its_mark() {
     );
     assert!(
         plot.verdict_text(false)
-            .contains("occupied SA, crosses empty AS at 2.27 Å")
+            .contains("occupied SA, crosses empty AS at 2.27\u{a0}Å")
     );
     assert!(matches!(
         plot.mark(&verdict, false),
@@ -343,7 +343,7 @@ fn the_engine_verdict_is_shown_with_its_mark() {
     );
     assert_eq!(
         plot.verdict_text(false),
-        "Symmetry-allowed · every occupied orbital stays occupied (smallest gap 2.89 eV)"
+        "Symmetry-allowed · every occupied orbital stays occupied (smallest gap 2.89\u{a0}eV)"
     );
     let Some(symmetry::Mark::Gap { sample, ev }) = plot.mark(&verdict, false) else {
         panic!("the smallest gap is marked")
@@ -711,4 +711,216 @@ fn a_symmetrized_product_is_named_on_the_axis_and_under_the_verdict() {
             "atoms moved up to 0.03 Å".to_owned()
         )]
     );
+}
+
+#[test]
+fn a_scan_finishing_in_a_background_tab_lands_in_its_own_tab() {
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+    let scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    let origin = app.tab.id;
+    app.add_tab();
+    assert_ne!(app.tab.id, origin);
+    for action in [
+        Action::Progress(serial, 30, 30),
+        Action::Done(serial, Ok(Arc::new(scan))),
+    ] {
+        let _ = app.update(Message::Tab(
+            origin,
+            Box::new(Message::Xtb(XtbAction::Ts(TsAction::Scan(action)))),
+        ));
+    }
+    let background = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
+    assert!(background.xtb.scan.is_none());
+    assert_eq!(background.doc.science.results.len(), 1);
+    assert!(app.tab.doc.science.results.is_empty());
+}
+
+#[test]
+fn editing_a_reactant_the_map_or_the_arrow_outdates_the_scan() {
+    let fresh = || {
+        let (mut app, result) = scanned(ScanExample::Cycloaddition);
+        send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+        (app, result)
+    };
+    let current = |app: &App| {
+        let stored = &app.tab.doc.science.results[0];
+        app.xtb_stored_current((0, stored))
+    };
+    let (app, _) = fresh();
+    assert!(current(&app));
+    assert!(app.outdated_orbital_diagrams().is_empty());
+    type Edit = fn(&mut Document);
+    let edits: [(&str, Edit); 3] = [
+        ("a reactant atom", |doc| {
+            let id = doc.reactions[0].reactants[0].atoms[0];
+            doc.atom_mut(id).unwrap().element = "N".into();
+        }),
+        // Trade map numbers across the reactants, so other bonds form.
+        ("the map", |doc| {
+            let [a, b] = [0, 1].map(|r| doc.reactions[0].reactants[r].atoms[0]);
+            let (ma, mb) = (doc.atom(a).unwrap().map_num, doc.atom(b).unwrap().map_num);
+            doc.atom_mut(a).unwrap().map_num = mb;
+            doc.atom_mut(b).unwrap().map_num = ma;
+        }),
+        ("the arrow", |doc| {
+            let arrow = doc.reactions[0].arrow;
+            doc.arrows.retain(|a| a.id != arrow);
+            doc.reactions.clear();
+        }),
+    ];
+    for (what, edit) in edits {
+        let (mut app, _) = fresh();
+        let before = app.tab.doc.clone();
+        edit(&mut app.tab.doc);
+        app.changed(before);
+        assert!(!current(&app), "{what}");
+        assert!(!app.outdated_orbital_diagrams().is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn reviewed_charges_go_to_the_scan() {
+    let mut app = opened(ScanExample::DielsAlder);
+    let reaction = &app.tab.doc.reactions[0];
+    let last = reaction.reactants.len() + reaction.products.len() - 1;
+    for index in [0, last] {
+        send(
+            &mut app,
+            TsAction::ReviewSheet(review::Action::Charge(index, "2".into())),
+        );
+    }
+    let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    let charges = review::scan_charges(dialog);
+    let product = &app.tab.doc.reactions[0].products[0].atoms;
+    assert!(
+        charges.iter().any(|(atoms, charge)| *charge == 2
+            && atoms.len() == product.len()
+            && atoms.iter().all(|a| product.contains(a))),
+        "{charges:?}"
+    );
+    assert_eq!(charges.iter().filter(|(_, c)| *c == 2).count(), 2);
+}
+
+#[test]
+fn a_selected_orbital_keeps_its_occupation_in_light() {
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let plot = Plot::of(&result).unwrap();
+    let homo = plot.diagram.scan_homo().unwrap();
+    let lumo = plot.track_at(0, homo + 1).unwrap();
+    assert!(plot.describe(lumo, false).contains(" · empty · "));
+    assert!(plot.describe(lumo, true).contains(" · one electron · "));
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Select(Some(lumo))),
+    );
+    // The status line follows the switch.
+    assert_eq!(app.status, plot.verdict_text(true));
+    let before = app.tab.doc.graphics.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let texts: Vec<_> = app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.ends_with(" · one electron")),
+        "{texts:?}"
+    );
+    // The highlight is not one thick solid line: its one-electron runs are thin.
+    let highlight: Vec<_> = app.tab.doc.graphics[before..]
+        .iter()
+        .filter(|g| {
+            g.style.stroke
+                == reshiki::palette::Color::Palette(
+                    reshiki::palette::Hue::Blue,
+                    reshiki::palette::Row::Strong,
+                )
+        })
+        .map(|g| g.style.width_pt)
+        .collect();
+    assert!(highlight.len() > 1, "{highlight:?}");
+}
+
+#[test]
+fn escape_cancels_a_running_scan() {
+    let mut app = opened(ScanExample::Cycloaddition);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let cancel = app.tab.xtb.scan.as_ref().unwrap().cancel.clone();
+    let _ = app.update(Message::Escape);
+    assert!(cancel.is_cancelled());
+    assert!(!app.xtb_scan_running());
+}
+
+#[test]
+fn a_new_scan_opens_on_canonical_and_the_arrow_reaches_it_again() {
+    let mut app = opened(ScanExample::Cycloaddition);
+    app.tab.xtb.orbital_diagram.localized = true;
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().unwrap().serial;
+    let scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    assert!(!app.tab.xtb.orbital_diagram.localized);
+    let result = app.tab.doc.science.results[0].result.clone();
+    let arrow = app.tab.doc.reactions[0].arrow;
+    assert_eq!(
+        app.xtb_scan_for(arrow).as_ref().map(Arc::as_ptr),
+        Some(Arc::as_ptr(&result))
+    );
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![])));
+    app.tab.xtb.palette.clear_result();
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![arrow])));
+    assert!(
+        app.xtb_shown()
+            .is_some_and(|s| Arc::ptr_eq(&s.stored.result, &result))
+    );
+}
+
+#[test]
+fn numbers_keep_their_units_on_one_line() {
+    let (_, result) = scanned(ScanExample::Cycloaddition);
+    let plot = Plot::of(&result).unwrap();
+    let text = plot.verdict_text(false);
+    assert!(
+        text.contains("2.27\u{a0}Å") && !text.contains(" Å"),
+        "{text}"
+    );
+    assert!(plot.axis_labels()[0].ends_with("3.60\u{a0}Å"));
+}
+
+#[test]
+fn example_labels_do_not_overlap() {
+    for example in ScanExample::ALL {
+        let app = opened(example);
+        let boxes: Vec<_> = app
+            .tab
+            .doc
+            .annotations
+            .iter()
+            .map(|a| {
+                let c = a.corners();
+                (a.text.clone(), c[0], c[2])
+            })
+            .collect();
+        for (i, (a, lo, hi)) in boxes.iter().enumerate() {
+            for (b, lo2, hi2) in &boxes[i + 1..] {
+                let apart = hi.x <= lo2.x || hi2.x <= lo.x || hi.y <= lo2.y || hi2.y <= lo.y;
+                assert!(
+                    apart,
+                    "{}: {a:?} {lo:?}–{hi:?} overlaps {b:?} {lo2:?}–{hi2:?}",
+                    example.name()
+                );
+            }
+        }
+    }
 }

@@ -791,6 +791,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 ))
                 | Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Event(_),
+                ))
+                | Action::Ts(super::xtb::ts::Action::Scan(
+                    super::xtb::ts::wh::Action::Progress(..) | super::xtb::ts::wh::Action::Done(..),
                 )) => Some(Completion::Xtb),
                 Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Next(_),

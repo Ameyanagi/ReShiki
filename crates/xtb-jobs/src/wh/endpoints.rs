@@ -27,16 +27,18 @@ pub(super) fn load(
     executable: &Path,
     doc: &Document,
     ids: &[u64],
+    charge: Option<i32>,
     forming_maps: &[[u32; 2]],
     cancel: &Cancel,
     optimize: bool,
 ) -> Result<Species, String> {
     check(cancel)?;
-    let charge = ids
-        .iter()
-        .filter_map(|&id| doc.atom(id))
-        .map(|a| a.charge)
-        .sum();
+    let charge = charge.unwrap_or_else(|| {
+        ids.iter()
+            .filter_map(|&id| doc.atom(id))
+            .map(|a| a.charge)
+            .sum()
+    });
     if ids
         .iter()
         .filter_map(|&id| doc.atom(id))

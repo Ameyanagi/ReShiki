@@ -222,13 +222,13 @@ impl Plot {
     pub(crate) fn axis_labels(&self) -> [String; 3] {
         if self.diagram.symmetry.is_some() {
             [
-                format!("{} · {:.2} Å", self.ends[0], self.coordinate(0)),
+                format!("{} · {:.2}\u{a0}Å", self.ends[0], self.coordinate(0)),
                 match &self.bond {
                     Some(bond) => format!("Forming {bond} distance (Å)"),
                     None => "Forming distance (Å)".into(),
                 },
                 format!(
-                    "{} · {:.2} Å",
+                    "{} · {:.2}\u{a0}Å",
                     self.ends[1],
                     self.coordinate(self.samples() - 1)
                 ),
@@ -435,10 +435,10 @@ impl Plot {
         }
     }
 
-    /// The selected orbital's one-line summary.
-    pub(crate) fn describe(&self, id: usize) -> String {
+    /// The selected orbital's one-line summary, in the shown configuration.
+    pub(crate) fn describe(&self, id: usize, light: bool) -> String {
         let track = &self.track(id);
-        let mut parts = vec![self.track_name(id), self.occupancy_word(id).into()];
+        let mut parts = vec![self.track_name(id), self.occupancy_word(id, light).into()];
         let (lo, hi) = (0..self.samples())
             .map(|k| self.track_energy(track, k))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), e| {
@@ -454,8 +454,15 @@ impl Plot {
         parts.join(" · ")
     }
 
-    /// Occupancy at the saddle.
-    pub(crate) fn occupancy_word(&self, id: usize) -> &'static str {
+    /// Occupancy at the saddle, or at a scan's midpoint in its shown configuration.
+    pub(crate) fn occupancy_word(&self, id: usize, light: bool) -> &'static str {
+        if self.is_scan() {
+            return match symmetry::electrons_class(self.electrons(light, id, self.ts)) {
+                2 => "occupied",
+                1 => "one electron",
+                _ => "empty",
+            };
+        }
         let track = &self.track(id);
         if self.occupied(self.ts, self.level(track, self.ts)) {
             "occupied"
@@ -933,6 +940,11 @@ impl Chart {
                 .into_iter()
                 .filter_map(|(id, color, width)| Some((id?, color, width)))
             {
+                // A scan's highlight keeps the track's occupation style.
+                if plot.is_scan() {
+                    self.draw_scan_track(frame, &axes, id, color, width);
+                    continue;
+                }
                 let track = &plot.track(id);
                 let line = Path::new(|p| {
                     p.move_to(point(0, plot.track_energy(track, 0)));
@@ -1217,7 +1229,14 @@ impl App {
             }
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
-            Action::Light(on) => view.light = on,
+            Action::Light(on) => {
+                view.light = on;
+                // The status line repeats the verdict the panel now shows.
+                if plot.is_scan() {
+                    self.status = plot.verdict_text(on);
+                    self.error = false;
+                }
+            }
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1403,7 +1422,7 @@ impl App {
         });
         let infos: Vec<_> = [(view.selected, false), (view.pinned, true)]
             .into_iter()
-            .filter_map(|(id, pinned)| Some((chart.plot.describe(id?), pinned)))
+            .filter_map(|(id, pinned)| Some((chart.plot.describe(id?, chart.light), pinned)))
             .collect();
         let scan = chart
             .plot
