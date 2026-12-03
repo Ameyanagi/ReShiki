@@ -143,6 +143,7 @@ pub(super) struct Dialog {
     template: Template,
     method: String,
     basis: String,
+    method_basis_edited: bool,
     metal_basis: String,
     metal_basis_substitution: Option<&'static str>,
     solvation: Solvation,
@@ -238,6 +239,7 @@ impl Dialog {
             template: default.clone(),
             method: String::new(),
             basis: String::new(),
+            method_basis_edited: false,
             metal_basis: String::new(),
             metal_basis_substitution: None,
             solvation: Solvation::GasPhase,
@@ -268,6 +270,7 @@ impl Dialog {
         let used_method_basis = self.uses_method_basis();
         self.method = template.method.clone();
         self.basis = template.basis.clone();
+        self.method_basis_edited = false;
         self.metal_basis = template.metal_basis.clone();
         self.metal_basis_substitution = None;
         self.substitute_metal_basis();
@@ -360,8 +363,12 @@ impl Dialog {
 
     fn field(&mut self, field: Field) -> &mut String {
         match field {
-            Field::Method => &mut self.method,
+            Field::Method => {
+                self.method_basis_edited = true;
+                &mut self.method
+            }
             Field::Basis => {
+                self.method_basis_edited = true;
                 self.replaced_basis = None;
                 &mut self.basis
             }
@@ -460,6 +467,7 @@ impl Dialog {
         Ok(Settings {
             program: self.program,
             job: self.job,
+            excited_states: self.template.excited_states.clone(),
             method: self.method.clone(),
             basis: if self.uses_method_basis() {
                 String::new()
@@ -741,10 +749,16 @@ impl App {
             Action::Job(job) => {
                 if dialog.offers_job(job) {
                     dialog.job = job;
+                    if job == Job::ExcitedStates && !dialog.method_basis_edited {
+                        let defaults = qc_input::excited_states_template();
+                        dialog.method = defaults.method;
+                        dialog.basis = defaults.basis;
+                    }
                 }
             }
             Action::Template(choice) => {
                 dialog.apply(choice.0);
+                dialog.method_basis_edited = true;
             }
             Action::Source(choice) => {
                 dialog.source.set(choice.index);
@@ -784,6 +798,7 @@ impl App {
                         basis: dialog.basis.clone(),
                         metal_basis: dialog.metal_basis.clone(),
                         job: settings.job,
+                        excited_states: settings.excited_states,
                         cores: settings.cores,
                         memory_gb: settings.memory_gb,
                         extra: settings.extra,
@@ -1386,7 +1401,12 @@ impl App {
             )),
             column![
                 text("Task").size(11).style(muted_text),
-                job_row(&[Job::SinglePoint, Job::Optimize, Job::OptFreq]),
+                job_row(&[
+                    Job::SinglePoint,
+                    Job::Optimize,
+                    Job::OptFreq,
+                    Job::ExcitedStates
+                ]),
                 job_row(&[
                     Job::TransitionState,
                     Job::Qst2,

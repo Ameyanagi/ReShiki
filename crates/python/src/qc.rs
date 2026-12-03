@@ -271,6 +271,7 @@ fn file_data(file: &qcread::QcFile) -> Value {
             qcread::JobKind::Optimization => "optimization",
             qcread::JobKind::Frequencies => "frequencies",
             qcread::JobKind::Scan => "scan",
+            qcread::JobKind::ExcitedStates => "excited_states",
             qcread::JobKind::Other => "other",
         };
         let steps: Vec<_> = job.steps.iter().map(|step| json!({
@@ -359,6 +360,7 @@ impl HessianData {
             dipole_e_bohr: None,
             bond_orders: Vec::new(),
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: self.frequencies.as_ref().map(|frequencies| Vibrations {
                 frequencies_cm1: frequencies.clone(),
                 ir_intensities_km_mol: Vec::new(),
@@ -380,6 +382,8 @@ struct InputOptions {
     geometry: GeometryData,
     program: qc_input::Program,
     job: String,
+    #[serde(default)]
+    excited_states: qc_input::ExcitedStateSettings,
     method: String,
     basis: String,
     cores: u32,
@@ -403,6 +407,7 @@ fn input_data(options_json: &str) -> Result<String, String> {
     let settings = qc_input::Settings {
         program: options.program,
         job,
+        excited_states: options.excited_states,
         method: options.method,
         basis: options.basis,
         metal_basis: String::new(),

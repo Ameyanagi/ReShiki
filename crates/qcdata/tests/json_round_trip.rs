@@ -163,6 +163,7 @@ fn imported() -> (Frame, CalcResult) {
             alpha: set(1.0),
             beta: Beta::Unrestricted(set(0.93)),
         }),
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-12.44, 1642.928, 3699.1728],
             ir_intensities_km_mol: vec![0.01728, 43.162, 122.057],

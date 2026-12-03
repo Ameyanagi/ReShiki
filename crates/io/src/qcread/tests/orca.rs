@@ -1389,3 +1389,356 @@ fn too_many_job_banners_are_refused_before_parsing() {
         Err(crate::qcread::Error::Unsupported(_))
     ));
 }
+
+// Handwritten ORCA 6.1.1 records. The LENGTH-gauge spectrum and NTO headings
+// follow the ORCA 6.1 manual, §§ 5.6 and 5.14.
+fn td_output(coordinates: &str, body: &str) -> String {
+    format!(
+        "                         * O   R   C   A *\nProgram Version 6.1.1\nINPUT FILE\n|  1> ! wB97X-D3 def2-TZVP\n|  2> %tddft NRoots 3 end\n|  3> * xyz 0 1\n****END OF INPUT****\n\nCARTESIAN COORDINATES (ANGSTROEM)\n---------------------------------\n{coordinates}\n\n{body}\nFINAL SINGLE POINT ENERGY -29.400\n****ORCA TERMINATED NORMALLY****\n"
+    )
+}
+
+#[test]
+fn orca_td_reads_v6_manifolds_with_strengths_and_nto_evidence() {
+    let source = td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT EXCITED STATES (SINGLETS)
+STATE  1: E= 0.147 au 4.000 eV  32262.2 cm**-1 <S**2> = 0.000000 Mult 1
+ 0a -> 1a : 0.8700 (c= -0.910)
+STATE  2: E= 0.184 au 5.000 eV  40327.7 cm**-1 <S**2> = 0.000000 Mult 1
+ 0a -> 2a : 0.9900
+
+TD-DFT EXCITED STATES (TRIPLETS)
+STATE  3: E= 0.110 au 3.000 eV  24196.6 cm**-1 <S**2> = 2.000000 Mult 3
+ 0a -> 3a : 0.9700
+
+NATURAL TRANSITION ORBITALS FOR STATE   2
+ 0a -> 2a : n= 0.997
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+--------------------
+ Transition          Energy  Energy Wavelength fosc(D2) D2   DX    DY    DZ
+                     (eV)    (cm-1) (nm)                (au**2) (au) (au) (au)
+--------------------
+ 0-1 Ag -> 2-1 Au     5.000001 40327.7 248.0 0.25 0.9  0.7 -0.3 0.2
+ 0-1A -> 1-1A         4.000012 32262.2 310.0 0.06 0.2  0.2  0.4 0.1
+
+CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+--------------------
+ Transition          Energy  Energy Wavelength R         MX    MY    MZ
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 -0.73    0.6  -0.4  0.1
+
+CD SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 -0.64    0.6  -0.4  0.1
+
+ABSORPTION SPECTRUM VIA TRANSITION VELOCITY DIPOLE MOMENTS
+ 0-1A -> 1-1A        4.000012 32262.2 310.0 0.99 0.2  0.2  0.4 0.1
+",
+    );
+    let file = parsed(&source);
+    let job = &file.jobs[0];
+    assert_eq!(job.kind, JobKind::ExcitedStates);
+    let states = &job.result.as_ref().unwrap().excited_states;
+    assert_eq!(states.len(), 3);
+    let first = &states[0];
+    assert_eq!(first.oscillator_strength, Some(0.06));
+    assert_eq!(first.transition_dipole_e_bohr, Some([0.2, 0.4, 0.1]));
+    assert_eq!(first.rotatory_strength_1e40_cgs, Some(-0.73));
+    assert_eq!(
+        serde_json::to_value(first).unwrap()["rotatory_strength_velocity_1e40_cgs"],
+        -0.64
+    );
+    close(first.energy_ev, 4.000012, 1e-9);
+    assert_eq!(first.configurations[0].from.index, 0);
+    assert_eq!(first.configurations[0].weight, Some(0.87));
+    assert_eq!(first.configurations[0].coefficient, Some(-0.91));
+    assert!(states[1].has_nto);
+    assert_eq!(states[1].label.as_deref(), Some("Singlet-Au"));
+    assert_eq!(states[2].multiplicity, Some(3));
+    assert_eq!(states[2].oscillator_strength, None);
+    assert!(!states[2].has_nto);
+    // A nonstandard restart of numbering in the triplet manifold is ambiguous.
+    let repeated = parsed(&source.replace("STATE  3: E= 0.110", "STATE  2: E= 0.110"));
+    let states = &repeated.jobs[0].result.as_ref().unwrap().excited_states;
+    assert!(states[1].has_nto);
+    assert!(!states[2].has_nto);
+}
+
+#[test]
+fn orca_tda_retains_open_shell_pairs_with_no_absorption_table() {
+    let file = parsed(&td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT/TDA EXCITED STATES
+STATE  1: E= 0.184 au 5.000 eV 40327.7 cm**-1 <S**2> = 0.790000
+ 1a -> 2a : 0.31 (c= +0.56)
+ 0b -> 1b : 0.68 (c=-0.82)
+",
+    ));
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.multiplicity, None);
+    assert_eq!(state.oscillator_strength, None);
+    close(state.wavelength_nm.unwrap(), 247.9685, 0.001);
+    assert_eq!(
+        state.configurations[1].from.spin,
+        Some(reshiki_qcdata::Spin::Beta)
+    );
+    assert_eq!(state.configurations[1].coefficient, Some(-0.82));
+}
+
+#[test]
+fn orca_td_pairs_a_molden_companion_and_reads_numeric_absorption_rows() {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formaldehyde.out");
+    let molden = fixture("orca/orca611_h2co_tddft.molden");
+    std::fs::write(path.with_extension("molden"), &molden).unwrap();
+    let companion = read("formaldehyde.molden", &molden).unwrap();
+    let frame = &companion.jobs[0].result_step().unwrap().frame;
+    let mut coordinates = String::new();
+    for (symbol, &[x, y, z]) in ["C", "O", "H", "H"]
+        .into_iter()
+        .zip(&frame.positions_angstrom)
+    {
+        writeln!(coordinates, "{symbol} {x:.6} {y:.6} {z:.6}").unwrap();
+    }
+    let alpha = &companion.jobs[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .orbitals
+        .as_ref()
+        .unwrap()
+        .alpha;
+    let mut spectrum = String::from("ORBITAL ENERGIES\nNO OCC E(Eh) E(eV)\n");
+    for (i, (&eh, &occ)) in alpha
+        .energies_hartree
+        .iter()
+        .zip(&alpha.occupations)
+        .enumerate()
+    {
+        writeln!(spectrum, "{i} {occ:.4} {eh:.6} 0.0").unwrap();
+    }
+    let text = td_output(
+        &coordinates,
+        &format!(
+            "{spectrum}
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+ 7a -> 8a : 0.9824 (c= 0.99116)
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+ State Energy Wavelength fosc T2 TX TY TZ
+       (cm-1) (nm)           (au**2) (au) (au) (au)
+ 1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
+"
+        ),
+    );
+    let file = crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap();
+    let result = file.jobs[0].result.as_ref().unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    assert!(result.orbitals.as_ref().unwrap().basis.is_some());
+    assert_eq!(result.excited_states[0].oscillator_strength, Some(0.025));
+    assert_eq!(
+        result.excited_states[0].configurations[0].from.row_index(),
+        7
+    );
+    assert!(matches!(
+        &result.provenance.source,
+        Source::Imported { file_name, .. } if file_name == "formaldehyde.out"
+    ));
+}
+
+#[test]
+fn orca_td_reads_the_orca5_cd_table_and_reports_separate_solvent_shifts() {
+    // ORCA 5.0's Electronic Circular Dichroism tutorial shows a numeric CD table.
+    let text = td_output(
+        "He 0.0 0.0 0.0",
+        "
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+ 0a -> 1a : 0.89
+
+CD SPECTRUM
+ State Energy Wavelength R MX MY MZ
+       (cm-1) (nm) (1e40*cgs) (au) (au) (au)
+ 1 32262.2 310.0 0.61 0.1 -0.3 0.2
+
+CALCULATED SOLVENT SHIFTS
+CPCM MODEL
+",
+    )
+    .replace("Program Version 6.1.1", "Program Version 5.0.4");
+    let file = parsed(&text);
+    let state = &file.jobs[0].result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.rotatory_strength_1e40_cgs, Some(0.61));
+    assert_eq!(state.energy_ev, 4.0);
+    assert!(
+        file.warnings
+            .iter()
+            .any(|warning| warning.contains("linear-response energies"))
+    );
+}
+
+/// A formaldehyde TD output beside the Molden companion, printing `printed`
+/// of its orbital energies (ORCA's default prints the occupied levels and
+/// ten virtuals), with the first one shifted by `shift` hartree.
+fn default_print_pair(printed: Option<usize>, shift: f64) -> crate::qcread::QcFile {
+    default_print_pair_with(printed, shift, " 7a -> 8a : 0.9824 (c= 0.99116)")
+}
+
+fn default_print_pair_with(
+    printed: Option<usize>,
+    shift: f64,
+    pair: &str,
+) -> crate::qcread::QcFile {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formaldehyde.out");
+    let molden = fixture("orca/orca611_h2co_tddft.molden");
+    std::fs::write(path.with_extension("molden"), &molden).unwrap();
+    let companion = read("formaldehyde.molden", &molden).unwrap();
+    let frame = &companion.jobs[0].result_step().unwrap().frame;
+    let mut coordinates = String::new();
+    for (symbol, &[x, y, z]) in ["C", "O", "H", "H"]
+        .into_iter()
+        .zip(&frame.positions_angstrom)
+    {
+        writeln!(coordinates, "{symbol} {x:.6} {y:.6} {z:.6}").unwrap();
+    }
+    let alpha = &companion.jobs[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .orbitals
+        .as_ref()
+        .unwrap()
+        .alpha;
+    let mut spectrum = String::new();
+    if let Some(printed) = printed {
+        spectrum.push_str("ORBITAL ENERGIES\nNO OCC E(Eh) E(eV)\n");
+        for (i, (&eh, &occ)) in alpha
+            .energies_hartree
+            .iter()
+            .zip(&alpha.occupations)
+            .enumerate()
+            .take(printed)
+        {
+            let eh = if i == 0 { eh + shift } else { eh };
+            writeln!(spectrum, "{i} {occ:.4} {eh:.6} 0.0").unwrap();
+        }
+    }
+    let text = td_output(
+        &coordinates,
+        &format!(
+            "{spectrum}
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE 1: E= 0.147 au 4.000 eV 32262.2 cm**-1 <S**2> = 0.000000
+{pair}
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+ State Energy Wavelength fosc T2 TX TY TZ
+       (cm-1) (nm)           (au**2) (au) (au) (au)
+ 1     32262.2 310.0 0.025 0.1 0.2 0.1 0.3
+"
+        ),
+    );
+    crate::qcread::read_with_companions(&path, text.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_default_print_output_pairs_its_molden_by_the_printed_orbitals() {
+    // Eight occupied levels and ORCA's ten printed virtuals.
+    let file = default_print_pair(Some(18), 0.);
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let result = file.jobs[0].result.as_ref().unwrap();
+    let orbitals = result.orbitals.as_ref().unwrap();
+    assert!(orbitals.basis.is_some());
+    assert!(orbitals.alpha.energies_hartree.len() > 18);
+
+    // A printed level that differs still refuses the companion, saying so.
+    let file = default_print_pair(Some(18), 0.01);
+    assert!(
+        file.jobs[0]
+            .result
+            .as_ref()
+            .unwrap()
+            .orbitals
+            .as_ref()
+            .unwrap()
+            .basis
+            .is_none()
+    );
+    assert!(
+        file.warnings
+            .iter()
+            .any(|w| w.contains("Its alpha orbital energies differ from the output")),
+        "{:?}",
+        file.warnings
+    );
+}
+
+#[test]
+fn an_output_without_orbital_energies_pairs_by_geometry_with_a_note() {
+    let file = default_print_pair(None, 0.);
+    let result = file.jobs[0].result.as_ref().unwrap();
+    assert!(result.orbitals.as_ref().unwrap().basis.is_some());
+    assert!(
+        file.warnings.iter().any(|w| w
+            == "Orbital companion formaldehyde.molden: matched by geometry, charge and multiplicity only · the output prints no orbital energies"),
+        "{:?}",
+        file.warnings
+    );
+}
+
+#[test]
+fn range_separated_and_other_common_functionals_name_the_method() {
+    for (keyword, method) in [
+        ("CAM-B3LYP", "CAM-B3LYP"),
+        ("wB97X-D", "wB97X-D"),
+        ("LC-wPBE", "LC-wPBE"),
+        ("B3PW91", "B3PW91"),
+        ("M062X", "M062X"),
+        ("BHandHLYP", "BHandHLYP"),
+    ] {
+        let text = td_output("He 0.0 0.0 0.0", "").replace(
+            "! wB97X-D3 def2-TZVP",
+            &format!("! {keyword} def2-SVPD TightSCF"),
+        );
+        let file = parsed(&text);
+        let job = &file.jobs[0];
+        assert_eq!(job.method.as_deref(), Some(method), "{keyword}");
+        assert_eq!(job.basis.as_deref(), Some("def2-SVPD"), "{keyword}");
+    }
+}
+
+#[test]
+fn a_companion_must_hold_every_printed_pair_in_its_spin() {
+    // A restricted Molden has no beta set for an explicit beta pair.
+    for (printed, pair) in [
+        (Some(18), " 7b -> 8b : 0.9824"),
+        (None, " 7b -> 8b : 0.9824"),
+    ] {
+        let file = default_print_pair_with(printed, 0., pair);
+        let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
+        assert!(
+            orbitals.is_none_or(|o| o.basis.is_none()),
+            "{printed:?}: {:?}",
+            file.warnings
+        );
+        assert!(
+            file.warnings.iter().any(|w| w.contains("beta")),
+            "{:?}",
+            file.warnings
+        );
+    }
+    // Without printed energies, a pair past the companion's orbitals still refuses it.
+    let file = default_print_pair_with(None, 0., " 7a -> 500a : 0.9824");
+    let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
+    assert!(
+        orbitals.is_none_or(|o| o.basis.is_none()),
+        "{:?}",
+        file.warnings
+    );
+}

@@ -202,9 +202,9 @@ impl App {
         if self.refuse_model_view_geometry() {
             return;
         }
-        let part = editing::selection(&self.tab.doc, &self.tab.selected);
         let before = self.tab.doc.clone();
-        self.tab.selected = editing::append(&mut self.tab.doc, &part, Point::new(28.0, 28.0));
+        let ids = self.tab.selected.clone();
+        self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
         self.changed(before);
         self.tool = Tool::Select;
     }

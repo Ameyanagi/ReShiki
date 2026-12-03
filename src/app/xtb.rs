@@ -34,6 +34,7 @@ pub(super) use source::Source;
 pub(super) mod state;
 mod tone;
 pub(super) mod ts;
+pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
@@ -90,6 +91,7 @@ pub(crate) enum Action {
     Conformers(conformers::Action),
     Ts(ts::Action),
     Vibrations(vibrations::Action),
+    UvVis(uv_vis::Action),
     #[cfg(not(target_arch = "wasm32"))]
     Event(u64, run::Event),
     #[cfg(not(target_arch = "wasm32"))]
@@ -171,6 +173,7 @@ pub(crate) struct State {
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
     pub(super) vibrations: vibrations::State,
+    pub(super) uv_vis: uv_vis::State,
     /// What this session knows about stored results' runs, by result.
     infos: Vec<(Weak<CalcResult>, Arc<RunInfo>)>,
 }
@@ -537,6 +540,7 @@ impl App {
                 return task;
             }
             Action::Vibrations(action) => return self.xtb_vibrations_action(action),
+            Action::UvVis(action) => return self.xtb_uv_action(action),
             Action::Conformers(action) => return self.xtb_conformers(action),
             Action::Ts(action) => return self.xtb_ts_action(action),
             #[cfg(not(target_arch = "wasm32"))]

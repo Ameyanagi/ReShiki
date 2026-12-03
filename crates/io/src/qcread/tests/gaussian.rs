@@ -659,3 +659,243 @@ fn job_limit_counts_invocations_without_geometry() {
         );
     }
 }
+
+// Handwritten Gaussian 16 Rev A.03 log records, following the Gaussian TD keyword reference.
+const TD_STEP: &str = "
+ Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          2           0        0.000000    0.000000    0.000000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RwB97XD) =  -2.900000     A.U. after   8 cycles
+";
+
+fn td_log(route: &str, body: &str) -> String {
+    format!(
+        " Entering Gaussian System\n Gaussian 16:  ES64L-G16RevA.03\n #p wB97XD/def2TZVP {route}\n ----\n Charge = 0 Multiplicity = 1\n{TD_STEP}{body}\n Normal termination of Gaussian 16 at Wed Dec 2 00:00:00 2026.\n"
+    )
+}
+
+#[test]
+fn gaussian_td_uses_the_last_block_and_its_length_gauge_properties() {
+    let source = td_log(
+        "TD=(NStates=2)",
+        "
+ Ground to excited state transition electric dipole moments (Au):
+       state          X           Y           Z        Dip. S.      Osc.
+         1       -0.9       0.2       0.3         0.94        0.04
+         2        0.9       0.3       0.2         0.94        0.04
+ Excitation energies and oscillator strengths:
+ Excited State   1:   Singlet-A   3.2500 eV  381.49 nm  f=0.0400  <S**2>=0.000
+      1 -> 2         0.70000
+ Excited State   2:   Singlet-B   3.6500 eV  339.68 nm  f=0.0400  <S**2>=0.000
+      1 -> 3         0.70000
+ Ground to excited state transition electric dipole moments (Au):
+       state          X           Y           Z        Dip. S.      Osc.
+         1        0.1      -0.2       0.3         0.14        0.0123
+ <0|r|b> * <b|rxdel|0> (Au), Rotatory Strengths (R) in cgs (10**-40 erg-esu-cm/Gauss)
+       state          XX          YY          ZZ          R(length)
+         1        0.12       0.10      -0.62       -0.40
+       state          XX          YY          ZZ          R(velocity)  E-M Angle
+         1        0.12       0.10      -0.52       -0.30        90.0
+         Total R(velocity) tensor for State= 1
+         1       1.00000D+00 2.00000D+00 3.00000D+00
+ Excitation energies and oscillator strengths:
+ Excited State   1:   Singlet-A   4.1234 eV  300.67 nm  f=0.0123  <S**2>=0.000
+      1 -> 2         0.72000
+      1 <- 2        -1.2D-01
+",
+    );
+    let file = read("helium.log", source.as_bytes()).unwrap();
+    let job = &file.jobs[0];
+    assert_eq!(job.kind, JobKind::ExcitedStates);
+    let states = &job.result.as_ref().unwrap().excited_states;
+    assert_eq!(states.len(), 1);
+    let state = &states[0];
+    assert_eq!(state.label.as_deref(), Some("Singlet-A"));
+    assert_eq!(state.multiplicity, Some(1));
+    assert_eq!(state.energy_ev, 4.1234);
+    assert_eq!(state.wavelength_nm, Some(300.67));
+    assert_eq!(state.oscillator_strength, Some(0.0123));
+    assert_eq!(state.transition_dipole_e_bohr, Some([0.1, -0.2, 0.3]));
+    assert_eq!(state.rotatory_strength_1e40_cgs, Some(-0.4));
+    assert_eq!(
+        serde_json::to_value(state).unwrap()["rotatory_strength_velocity_1e40_cgs"],
+        -0.3
+    );
+    assert!((state.configurations[0].weight.unwrap_or_default() - 1.0368).abs() < 1e-12);
+    assert!((state.configurations[1].weight.unwrap_or_default() - 0.0288).abs() < 1e-12);
+    assert_eq!(state.configurations[0].from.index, 0);
+    assert_eq!(state.configurations[0].to.index, 1);
+    assert_eq!(
+        state.configurations[1].direction,
+        reshiki_qcdata::ExcitationDirection::DeExcitation
+    );
+    assert_eq!(state.configurations[1].coefficient, Some(-0.12));
+}
+
+#[test]
+fn gaussian_tda_parses_triplets_and_unrestricted_configurations() {
+    let source = td_log(
+        "TDA=(Triplets,NStates=1)",
+        "
+ Excited State   1:   Triplet-A''  5.0000 eV  247.97 nm  f=0.0000  <S**2>=2.000
+      45A -> 46A       0.67
+      45B -> 47B      -0.21
+",
+    );
+    let file = read("helium.log", source.as_bytes()).unwrap();
+    let job = &file.jobs[0];
+    let state = &job.result.as_ref().unwrap().excited_states[0];
+    assert_eq!(state.multiplicity, Some(3));
+    assert_eq!(state.oscillator_strength, Some(0.0));
+    assert_eq!(state.transition_dipole_e_bohr, None);
+    let beta = &state.configurations[1];
+    assert_eq!(beta.from.spin, Some(reshiki_qcdata::Spin::Beta));
+    assert_eq!(beta.to.index, 46);
+    assert_eq!(beta.coefficient, Some(-0.21));
+    assert_eq!(beta.weight, Some(0.21_f64.powi(2)));
+}
+
+#[test]
+fn gaussian_td_opt_keeps_the_spectrum_at_its_result_geometry() {
+    let source = td_log(
+        "Opt TD",
+        &format!(
+            "
+ Excited State 1: Singlet-A 3.0000 eV 413.28 nm f=0.1
+ {}
+ Excited State 1: Singlet-A 4.0000 eV 309.96 nm f=0.2
+ Optimization completed.
+",
+            TD_STEP.replace("0.000000", "0.100000")
+        ),
+    );
+    let file = read("helium.log", source.as_bytes()).unwrap();
+    let job = &file.jobs[0];
+    assert_eq!(job.kind, JobKind::Optimization);
+    assert_eq!(job.steps.len(), 2);
+    assert_eq!(job.result_step().unwrap().frame, job.steps[1].frame);
+    assert_eq!(
+        job.result.as_ref().unwrap().excited_states[0].energy_ev,
+        4.0
+    );
+}
+
+#[test]
+fn gaussian_td_pairs_only_a_matching_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("water.log");
+    let checkpoint = fixture("cclib/g09_water_mp2.fchk");
+    std::fs::write(path.with_extension("fchk"), &checkpoint).unwrap();
+    let saved = read("water.fchk", &checkpoint).unwrap();
+    let frame = &saved.jobs[0].result_step().unwrap().frame;
+    let energies = &saved.jobs[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .orbitals
+        .as_ref()
+        .unwrap()
+        .alpha
+        .energies_hartree;
+    let orbital_row = |label: &str, energies: &[f64]| {
+        let mut row = format!(" Alpha {label} eigenvalues -- ");
+        for e in energies {
+            write!(row, "{e:10.5}").unwrap();
+        }
+        row
+    };
+    let occupied = orbital_row("occ.", &energies[..5]);
+    let virtuals = orbital_row("virt.", &energies[5..]);
+    let transition = "Excited State 1: Singlet-A 4.0000 eV 309.96 nm f=0.25\n5 -> 6 0.7";
+    let mut coordinates = String::new();
+    use std::fmt::Write as _;
+    for (i, (&n, &[x, y, z])) in frame
+        .numbers
+        .iter()
+        .zip(&frame.positions_angstrom)
+        .enumerate()
+    {
+        writeln!(coordinates, " {} {n} 0 {x:.6} {y:.6} {z:.6}", i + 1).unwrap();
+    }
+    let source = td_log("TD", &format!("{occupied}\n{virtuals}\n{transition}")).replace(
+        "      1          2           0        0.000000    0.000000    0.000000\n",
+        &coordinates,
+    );
+    let file = crate::qcread::read_with_companions(&path, source.as_bytes()).unwrap();
+    let result = file.jobs[0].result.as_ref().unwrap();
+    assert_eq!(result.energy_hartree, Some(-2.9));
+    assert!(result.orbitals.as_ref().unwrap().basis.is_some());
+    assert_eq!(result.excited_states[0].configurations[0].to.row_index(), 5);
+    assert!(matches!(
+        &result.provenance.source,
+        reshiki_qcdata::Source::Imported { file_name, .. } if file_name == "water.log"
+    ));
+
+    let wrong = td_log(
+        "TD",
+        "Excited State 1: Singlet-A 4.0000 eV 309.96 nm f=0.25",
+    );
+    let file = crate::qcread::read_with_companions(&path, wrong.as_bytes()).unwrap();
+    assert!(file.jobs[0].result.as_ref().unwrap().orbitals.is_none());
+    assert_eq!(file.warnings.len(), 1);
+    assert!(file.warnings[0].contains("geometry"));
+
+    let shifted = orbital_row("virt.", &[energies[5] + 0.01, energies[6]]);
+    let shortened = orbital_row("virt.", &energies[5..6]);
+    for (case, reason) in [
+        (source.replace(&virtuals, &shifted), "orbital energies"),
+        (source.replace(&virtuals, &shortened), "orbital count"),
+        (
+            source.replace(&format!("{occupied}\n{virtuals}\n"), ""),
+            "orbital energies",
+        ),
+        (
+            source
+                .replace(&format!("{occupied}\n{virtuals}\n"), "")
+                .replace("Charge = 0", "Charge = 2"),
+            "charge or multiplicity",
+        ),
+    ] {
+        let file = crate::qcread::read_with_companions(&path, case.as_bytes()).unwrap();
+        let orbitals = file.jobs[0].result.as_ref().unwrap().orbitals.as_ref();
+        assert!(orbitals.is_none_or(|orbitals| orbitals.basis.is_none()));
+        assert!(
+            file.warnings.iter().any(|warning| warning.contains(reason)),
+            "{:?}",
+            file.warnings
+        );
+    }
+}
+
+#[test]
+fn gaussian_td_warns_when_the_route_requests_state_specific_solvation() {
+    let transition = "Excited State 1: Singlet-A 4.0000 eV 309.96 nm f=0.25";
+    for route in [
+        "TD SCRF=(PCM,ExternalIteration,Solvent=Water)",
+        "TD SCRF = (SMD, CorrectedLR)",
+        "TD SCRF=CorrectedLR",
+    ] {
+        let file = read("helium.log", td_log(route, transition).as_bytes()).unwrap();
+        assert!(
+            file.warnings
+                .iter()
+                .any(|warning| warning.contains("linear-response energies")),
+            "{:?}",
+            file.warnings
+        );
+    }
+    let ordinary = read(
+        "helium.log",
+        td_log(
+            "TD SCRF=(SMD,Solvent=Water)",
+            "Excited State 1: Singlet-A 4.0000 eV 309.96 nm f=0.25",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert!(ordinary.warnings.is_empty());
+}

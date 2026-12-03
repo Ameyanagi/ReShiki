@@ -45,6 +45,7 @@ fn source() -> Source {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-350.],
             ir_intensities_km_mol: vec![],

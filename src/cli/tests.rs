@@ -3670,7 +3670,7 @@ fn export_input_rejects_invalid_options_before_reading() {
         ),
         (
             &["--job", "invalid"],
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts",
+            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states",
         ),
         (&["--template", "0"], "--template must be from 1 to 3"),
         (&["--template", "4"], "--template must be from 1 to 3"),

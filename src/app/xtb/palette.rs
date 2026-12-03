@@ -41,6 +41,7 @@ pub(crate) enum Action {
     Exported(Result<Option<crate::app::figure_export::Saved>, String>),
     IrcExported(Result<Option<crate::app::figure_export::Saved>, String>),
     IrExported(Result<Option<std::path::PathBuf>, String>),
+    UvExported(Result<Option<crate::app::figure_export::Saved>, String>),
     CopyLog,
     Labels(bool),
     PlaceCharges,
@@ -1012,17 +1013,27 @@ impl App {
                     Ok(Some(saved)) => saved.details.clone(),
                     _ => vec![],
                 };
+                self.xtb_palette_exported(result.map(|saved| saved.map(|s| s.path)), &details, None)
+            }
+            Action::IrcExported(result) => {
+                self.xtb_palette_exported(result.map(|saved| saved.map(|s| s.path)), &[], None);
+                return crate::app::focus_drawing();
+            }
+            Action::IrExported(result) => {
+                self.xtb_palette_exported(result, &[], Some("IR spectrum"))
+            }
+            Action::UvExported(result) => {
+                // A capped picture's note travels with the export's details.
+                let details = match &result {
+                    Ok(Some(saved)) => saved.details.clone(),
+                    _ => vec![],
+                };
                 self.xtb_palette_exported(
                     result.map(|saved| saved.map(|s| s.path)),
                     &details,
-                    false,
+                    Some("UV-Vis spectrum"),
                 )
             }
-            Action::IrcExported(result) => {
-                self.xtb_palette_exported(result.map(|saved| saved.map(|s| s.path)), &[], false);
-                return crate::app::focus_drawing();
-            }
-            Action::IrExported(result) => self.xtb_palette_exported(result, &[], true),
             Action::Labels(on) => self.tab.xtb.palette.labels = on,
             Action::PlaceCharges => {
                 if self.xtb_failed().is_none() {

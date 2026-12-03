@@ -101,8 +101,12 @@ fn geometry(frame: &Frame) -> Geometry<'_> {
 }
 
 fn settings(program: Program, job: Job) -> Settings {
-    let mut settings =
-        Settings::from_template(&builtin_templates()[0], program, 0, 1, "water".into());
+    let template = if job == Job::ExcitedStates {
+        excited_states_template()
+    } else {
+        builtin_templates()[0].clone()
+    };
+    let mut settings = Settings::from_template(&template, program, 0, 1, "water".into());
     settings.job = job;
     // The first template's def2-SVP is unavailable in GAMESS built-in bases.
     if program == Program::Gamess {
@@ -143,6 +147,7 @@ fn result(frame: &Frame) -> CalcResult {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-412.3, 1600.0, 3700.0],
             ir_intensities_km_mol: vec![],
@@ -318,4 +323,97 @@ fn composite_and_open_shell_goldens() {
         };
         assert!(output.main.text.contains(keyword));
     }
+}
+
+#[test]
+fn excited_states_writers_have_program_specific_defaults() {
+    let frame = water();
+    for (program, expected) in [
+        (
+            Program::Gaussian,
+            "%nprocshared=8\n%mem=16GB\n%chk=water.chk\n#p wB97XD/Def2TZVP TD=(NStates=10)",
+        ),
+        (
+            Program::Orca,
+            "# water\n! wB97X-D3 def2-TZVP\n%pal nprocs 8 end\n%maxcore 1536\n%output\n  Print[P_OrbEn] 2\nend\n%tddft\n  NRoots 10\n  TDA false\nend",
+        ),
+    ] {
+        let settings =
+            Settings::from_template(&excited_states_template(), program, 0, 1, "water".into());
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(
+            output.main.text.starts_with(expected),
+            "{}",
+            output.main.text
+        );
+    }
+}
+
+#[test]
+fn excited_states_writers_combined_with_solvation_and_metal_basis() {
+    let mut frame = water();
+    frame.numbers[0] = 46;
+    let template = excited_states_template();
+    for (program, route, basis) in [
+        (
+            Program::Gaussian,
+            "#p wB97XD/GenECP TDA=(50-50,NStates=3) SCRF=(SMD,Solvent=Water)",
+            "Pd 0\nDef2SVP\n****",
+        ),
+        (
+            Program::Orca,
+            "! wB97X-D3 def2-TZVP",
+            "NewGTO Pd \"def2-SVP\" end",
+        ),
+    ] {
+        let mut settings = Settings::from_template(&template, program, 0, 1, "palladium".into());
+        settings.excited_states = ExcitedStateSettings {
+            n_states: 3,
+            tda: true,
+            triplets: true,
+            nto_states: if program == Program::Orca {
+                vec![1, 3]
+            } else {
+                Vec::new()
+            },
+        };
+        settings.metal_basis = "def2-SVP".into();
+        settings.solvation = Solvation::Smd(Solvent::Water);
+        let output = write(&settings, &geometry(&frame), "pd", GENERATOR).unwrap();
+        assert!(
+            output.main.text.lines().any(|line| line == route),
+            "{}",
+            output.main.text
+        );
+        assert!(output.main.text.contains(basis), "{}", output.main.text);
+        if program == Program::Orca {
+            assert!(
+                output
+                    .main
+                    .text
+                    .contains("%cpcm\n  smd true\n  SMDsolvent \"Water\"\nend")
+            );
+            assert!(output.main.text.contains("%tddft\n  NRoots 3\n  TDA true\n  Triplets true\n  DoNTO true\n  NTOStates 1,3\nend"));
+        }
+    }
+}
+
+#[test]
+fn excited_states_writer_rejects_invalid_root_options() {
+    let frame = water();
+    let mut settings = Settings::from_template(
+        &excited_states_template(),
+        Program::Orca,
+        0,
+        1,
+        "water".into(),
+    );
+    settings.excited_states.n_states = 0;
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
+    settings.excited_states = ExcitedStateSettings::default();
+    settings.excited_states.nto_states = vec![11];
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
+    settings.program = Program::Gaussian;
+    settings.excited_states.nto_states = vec![1];
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
 }

@@ -43,6 +43,7 @@ pub(crate) enum View {
     Conformers,
     Path,
     Vibrations,
+    UvVis,
     Steps,
     Orbitals,
     Log,
@@ -61,6 +62,9 @@ impl View {
         }
         if result.vibrations.is_some() {
             views.push(Self::Vibrations);
+        }
+        if !result.excited_states.is_empty() {
+            views.push(Self::UvVis);
         }
         if result.task == Task::Optimize && energies(result).len() > 1 {
             views.push(Self::Steps);
@@ -82,6 +86,7 @@ impl View {
             Self::Conformers => "Conformers",
             Self::Path => "Path",
             Self::Vibrations => "Vibrations",
+            Self::UvVis => "UV-Vis",
             Self::Steps => "Steps",
             Self::Orbitals => "Orbitals",
             Self::Log => "Log",

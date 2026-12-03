@@ -6,11 +6,13 @@ mod basis;
 mod capabilities;
 /// Serde codecs for compact floating-point arrays.
 pub mod compact;
+mod excited;
 mod frame;
 mod irc;
 mod molden;
 mod result;
 mod structure;
+pub mod uv_vis;
 /// Thermochemistry, IR spectra, and normal-mode geometries.
 pub mod vibrational;
 pub mod walsh;
@@ -22,6 +24,7 @@ pub use basis::{
 pub use capabilities::{
     Capabilities, OrbitalRequest, SolventSupport, XtbMethod, check_calculation,
 };
+pub use excited::{ExcitationConfiguration, ExcitationDirection, ExcitedState, OrbitalRef};
 pub use frame::{Frame, FrameHash, Trajectory};
 pub use irc::{IrcEndpoint, IrcPath, IrcRelaxedEnd};
 pub use molden::{

@@ -1159,6 +1159,9 @@ impl App {
         if let Some(ir) = self.ir_figure_card() {
             body = body.push(card(container(ir).padding(12)));
         }
+        if let Some(uv) = self.uv_figure_card() {
+            body = body.push(card(container(uv).padding(12)));
+        }
         if let Some(mo) = self.mo_diagram_card() {
             body = body.push(card(container(mo).padding(12)));
         }

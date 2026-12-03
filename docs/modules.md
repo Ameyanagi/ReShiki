@@ -293,6 +293,10 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/walsh.rs`: Independent, cancelable orbital jobs.
 - `src/app/xtb/ts/wh.rs`: Woodward–Hoffmann forming-bond scans from the reaction review, shown on the Path tab.
 - `src/app/xtb/ts/wh/job.rs`: The scan's background job, one per document, canceled when dropped.
+- `src/app/xtb/uv_vis.rs`: The UV-Vis tab
+- `src/app/xtb/uv_vis/figure.rs`: A UV-Vis spectrum built from editable drawing objects
+- `src/app/xtb/uv_vis/plot.rs`: Axes, curve and sticks of a UV-Vis plot, shared by the tab's chart and the placed or exported figure.
+- `src/app/xtb/uv_vis/view.rs`: The UV-Vis tab's widgets
 - `src/app/xtb/vibrations.rs`: The Vibrations tab
 - `src/app/xtb/vibrations/figure.rs`: An infrared spectrum built from editable drawing objects.
 - `src/app/xtb/vibrations/mode_list.rs`
@@ -786,11 +790,13 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
 - `crates/io/src/qcread/cube.rs`: Gaussian cube files store a geometry and one or more sampled scalar fields.
+- `crates/io/src/qcread/excited.rs`: Shared conventions for reading electronic excitations.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
 - `crates/io/src/qcread/gaussian.rs`: Gaussian log jobs, coordinate steps, and results.
 - `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA and GAMESS input files.
 - `crates/io/src/qcread/molden.rs`: Molden records, converted at the boundary to the canonical AO convention.
 - `crates/io/src/qcread/orca.rs`: ORCA output read job by job into geometries, energies, orbital levels and vibrations.
+- `crates/io/src/qcread/orca_excited.rs`: ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`
@@ -955,6 +961,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/table/clip.rs`: Pointer geometry clips ink before applying the editor's pick radius.
 - `crates/model/src/graphics/table/editor.rs`: Original empty grids for the native table tool.
 - `crates/model/src/graphics/tlc.rs`: Native TLC plate geometry.
+- `crates/model/src/graphics/uv_figure.rs`: Stored parameters for a placed UV–visible spectrum figure.
 - `crates/model/src/grouping.rs`: Persistent, nested logical groups, represented as laminar sets of object IDs.
 - `crates/model/src/haworth.rs`: Haworth drawing geometry and chemically defined carbohydrate templates.
 - `crates/model/src/haworth/interchange.rs`: Recognize the tested five/six-member Haworth convention at file boundaries.
@@ -1149,12 +1156,14 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.
 - `crates/qcdata/src/frame.rs`: Exact molecular frames, their SHA-256 identity, and trajectories.
 - `crates/qcdata/src/irc.rs`: Ordered intrinsic reaction coordinates, including the scalar data kept in light saves.
 - `crates/qcdata/src/lib.rs`: Quantum chemistry data, canonical orbital conventions, and storage formats.
 - `crates/qcdata/src/molden.rs`: Conversion between Molden and canonical atomic-orbital order and normalization.
 - `crates/qcdata/src/result.rs`: Calculation results, settings, provenance, and the saved (light) form.
 - `crates/qcdata/src/structure.rs`: Conservative geometry observations, independent of numerical convergence.
+- `crates/qcdata/src/uv_vis.rs`: UV–visible line broadening and spectrum CSV export.
 - `crates/qcdata/src/vibrational.rs`
 - `crates/qcdata/src/vibrational/symmetry.rs`
 - `crates/qcdata/src/walsh.rs`: Sampled xTB valence spectra on an ordered intrinsic reaction coordinate.

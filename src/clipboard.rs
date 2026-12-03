@@ -417,6 +417,54 @@ pub async fn copy(
     Ok(outcome)
 }
 
+/// Copy image of a made figure, with plain text such as its data table, so
+/// a document receives the picture and a spreadsheet the numbers.
+pub async fn copy_image_with_text(
+    engine: LocalEngine,
+    figure: Document,
+    pictures: Pictures,
+    text: String,
+) -> Result<CopyOutcome, String> {
+    let (outcome, representations) =
+        prepare_image_with_text(engine, figure, pictures, text).await?;
+    invoke("write", &representations).await?;
+    Ok(outcome)
+}
+
+async fn prepare_image_with_text(
+    engine: LocalEngine,
+    figure: Document,
+    pictures: Pictures,
+    text: String,
+) -> Result<(CopyOutcome, Vec<Representation>), String> {
+    if text.len() > LIMIT {
+        return Err("Clipboard text exceeds 64 MB".into());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let prepared = worker::prepare(&figure, true, pictures).await?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let prepared = None;
+    let (outcome, mut representations) = match prepared {
+        Some(prepared) => prepared,
+        None => {
+            prepare_copy_with_limit(
+                engine,
+                figure,
+                true,
+                cfg!(target_arch = "wasm32"),
+                payload::EMBED_LIMIT,
+                pictures,
+            )
+            .await?
+        }
+    };
+    representations.push(Representation::new(
+        "public.utf8-plain-text",
+        text.as_bytes(),
+    ));
+    Ok((outcome, representations))
+}
+
 #[cfg(test)]
 async fn prepare_copy(
     engine: LocalEngine,

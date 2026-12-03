@@ -41,6 +41,28 @@ pub(super) fn format_keeps(format: &str) -> &'static str {
     }
 }
 
+/// Placed spectrum settings a ChemDraw file does not keep: the figures stay
+/// as lines and text.
+pub(super) fn figure_settings_lost<'a>(
+    format: &str,
+    doc: &'a reshiki::document::Document,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let chemdraw = matches!(format, "cdxml" | "cdx");
+    [
+        (
+            doc.graphics.iter().any(|g| g.ir.is_some()),
+            "IR figure settings",
+        ),
+        (
+            doc.graphics.iter().any(|g| g.uv.is_some()),
+            "UV-Vis figure settings",
+        ),
+    ]
+    .into_iter()
+    .filter(move |(present, _)| chemdraw && *present)
+    .map(|(_, what)| what)
+}
+
 /// What the first Save of a ChemDraw file says: what keeping the format loses
 /// from the file (`loss`) and from the drawing, or what the format keeps when
 /// that is nothing.
@@ -78,9 +100,7 @@ pub(super) fn keep_format_text(
         if reshiki::arrows::shapes_notice(doc).is_some() {
             lost.push("editable arrow looks and callouts".into());
         }
-        if matches!(format, "cdxml" | "cdx") && doc.graphics.iter().any(|g| g.ir.is_some()) {
-            lost.push("IR figure settings".into());
-        }
+        lost.extend(figure_settings_lost(format, doc).map(String::from));
     }
     // ReShiki reads panels and purpose back from its own CDXML only.
     if format == "cdx" && doc.graphics.iter().any(|g| g.panel.is_some()) {
@@ -563,6 +583,9 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
 /// Read a calculation once, then choose a job or step when there is a choice.
 fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, String> {
     let name = super::import::name(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = reshiki::qcread::read_with_companions(path, contents).map_err(|e| e.to_string())?;
+    #[cfg(target_arch = "wasm32")]
     let file = reshiki::qcread::read(&name, contents).map_err(|e| e.to_string())?;
     prepare_qc_file(name, file)
 }
@@ -585,6 +608,7 @@ pub(super) fn has_calculated_results(result: &reshiki::qcdata::CalcResult) -> bo
         || result.vibrations.is_some()
         || result.orbitals.is_some()
         || !result.charges.is_empty()
+        || !result.excited_states.is_empty()
 }
 
 /// Open a job at its result's geometry, or open an explicitly picked step.
@@ -991,6 +1015,10 @@ impl super::App {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let path = saved.path;
+                // Save As in ChemDraw format writes figures as plain lines and text.
+                let lost: Vec<_> = kept_format(&path)
+                    .map(|format| figure_settings_lost(format, &snapshot).collect())
+                    .unwrap_or_default();
                 // Continue the save dialog's action only when nothing is left unsaved.
                 self.tab.mark_saved(snapshot);
                 if self
@@ -1021,6 +1049,10 @@ impl super::App {
                 } else {
                     "Document saved".into()
                 };
+                if !lost.is_empty() {
+                    self.status
+                        .push_str(&format!(" · ChemDraw keeps no {}", lost.join(" or ")));
+                }
                 self.error = false;
                 if rebound_export.is_err() {
                     self.status
@@ -1105,6 +1137,10 @@ impl super::App {
                     && (!calculation || has_calculated_results(&stored.result))
                 {
                     let result = stored.result.clone();
+                    self.tab
+                        .xtb
+                        .uv_vis
+                        .remember_companions(&result, &batch.warnings);
                     self.xtb_show_result(&result);
                     if path
                         .extension()

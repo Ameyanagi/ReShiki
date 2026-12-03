@@ -290,8 +290,9 @@ impl App {
             content =
                 content.push(text(results::headline(&shown.stored.result, shown.frame)).size(12));
         }
-        // The Conformers table lists every energy; its rows need the room.
-        if !matches!(view, View::Conformers | View::Path) {
+        // The Conformers table lists every energy; its rows need the room, as
+        // the docked UV-Vis chart needs it for its axes.
+        if !matches!(view, View::Conformers | View::Path) && (inspector || view != View::UvVis) {
             content = content.extend(key_tiles(&shown, inspector, false));
         }
         // The semi-empirical caveat is about xTB, not imported results.
@@ -317,6 +318,7 @@ impl App {
         let body = match view {
             View::Summary => summary(&shown, inspector, false),
             View::Vibrations => self.xtb_vibrations(&shown, inspector),
+            View::UvVis => self.xtb_uv_vis(&shown, inspector),
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
@@ -812,6 +814,11 @@ impl App {
                                 .then(|| send(Action::PlaceCharges)),
                         ),
                     );
+            }
+            View::UvVis => {
+                actions = actions.push(footer_note(
+                    "Sticks show oscillator strengths (right axis); the curve is ε (left axis).",
+                ));
             }
             View::Vibrations => {
                 actions = actions.push(footer_note(

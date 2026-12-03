@@ -1396,3 +1396,33 @@ fn a_hidden_irc_field_does_not_block_other_tasks() {
         Err("IRC points must be a whole number.".into())
     );
 }
+
+#[test]
+fn excited_states_task_applies_the_default_level_and_keeps_user_edits() {
+    for program in [Program::Gaussian, Program::Orca] {
+        let mut app = model_dialog();
+        send(&mut app, Action::Program(program));
+        send(&mut app, Action::Solvation(Solvation::Cpcm(Solvent::Water)));
+        send(&mut app, Action::Job(Job::ExcitedStates));
+        let text = preview(&app).unwrap();
+        let (method, roots) = if program == Program::Gaussian {
+            ("wB97XD/Def2TZVP", "TD=(NStates=10)")
+        } else {
+            ("wB97X-D3 def2-TZVP", "NRoots 10")
+        };
+        assert!(text.contains(method), "{text}");
+        assert!(text.contains(roots), "{text}");
+        assert!(text.contains("Water"), "{text}");
+
+        send(&mut app, Action::Job(Job::SinglePoint));
+        send(&mut app, Action::Field(Field::Method, "CAM-B3LYP".into()));
+        send(&mut app, Action::Field(Field::Basis, "6-31G(d)".into()));
+        send(&mut app, Action::Job(Job::ExcitedStates));
+        let text = preview(&app).unwrap();
+        assert!(
+            text.contains("CAM-B3LYP") && text.contains("6-31G(d)"),
+            "{text}"
+        );
+        assert!(text.contains(roots), "{text}");
+    }
+}

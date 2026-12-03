@@ -155,7 +155,7 @@ impl State {
     }
 }
 
-fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
+pub(crate) fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
     if let Some(first) = list.iter().position(|id| old.contains(id)) {
         list.retain(|id| !old.contains(id));
         list.splice(first..first, new.iter().copied());
