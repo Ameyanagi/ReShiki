@@ -1622,3 +1622,106 @@ async fn placed_figure_drag_matches_whole_preview() {
         assert!(state.gesture.is_none() && !state.scene.borrow().retains_figure());
     }
 }
+
+// Visual review fixture: a selected arrow and shape surround an unselected
+// arrow, so the outer transform frame alone cannot identify the selection.
+fn outline_review_drawing() -> (Document, [u64; 2]) {
+    use reshiki::arrows::{ArrowStyle, Preset};
+    use reshiki::document::Arrow;
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle};
+    let mut doc = Document::default();
+    for (id, y) in [(1, -55.), (2, 0.)] {
+        doc.arrows.push(Arrow::new(
+            id,
+            World::new(-130., y),
+            World::new(100., y),
+            Preset::Forward,
+            ArrowStyle::default(),
+        ));
+    }
+    doc.graphics.push(Graphic::dragged(
+        3,
+        GraphicKind::Ellipse,
+        World::new(45., 43.),
+        World::new(125., 87.),
+        GraphicStyle::default(),
+        BracketSides::Both,
+        false,
+    ));
+    (doc, [1, 3])
+}
+
+#[tokio::test]
+#[ignore = "Selection outline visual review and drag timing on a headless renderer"]
+async fn manual_object_outline_review() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let (doc, ids) = outline_review_drawing();
+    let bounds = Rectangle::with_size(iced::Size::new(420., 300.));
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.selected = &ids;
+    canvas.camera = Camera {
+        center: World::default(),
+        zoom: 1.,
+    };
+    let point = Point::new(190., 95.);
+    let mut state = State {
+        cursor: Some(point),
+        ..Default::default()
+    };
+    let image = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+    if let Some(path) = std::env::var_os("RESHIKI_OUTLINE_REVIEW_PNG") {
+        image::save_buffer(path, &image, 420, 300, image::ColorType::Rgba8).unwrap();
+    }
+    let green_at = |x: usize, y: usize| {
+        (y - 3..=y + 3).any(|y| {
+            (x - 3..=x + 3).any(|x| {
+                let offset = (y * 420 + x) * 4;
+                let [r, g, b] = image[offset..offset + 3] else {
+                    unreachable!()
+                };
+                g.saturating_sub(r) > 14 && b.saturating_sub(r) > 8
+            })
+        })
+    };
+    for arrow in &doc.arrows {
+        let (lo, _) = arrow.bounds();
+        let top = (canvas.camera.screen(lo, bounds).y - 3.).round() as usize;
+        assert_eq!(green_at(160, top), ids.contains(&arrow.id));
+    }
+    let (lo, hi) = doc.graphics[0].bounds();
+    let left = (canvas.camera.screen(lo, bounds).x - 3.).round() as usize;
+    let top = (canvas.camera.screen(lo, bounds).y - 3.).round() as usize;
+    let middle = canvas.camera.screen(lo.lerp(hi, 0.5), bounds);
+    assert!(green_at(left, middle.y.round() as usize));
+    assert!(green_at(middle.x.round() as usize, top));
+    state.gesture = Some(Gesture::Move {
+        start: canvas.camera.world(point, bounds),
+        ids: ids.to_vec(),
+        clicked: vec![ids[0]],
+    });
+    println!("PERF,workload,iterations,median_ms,p95_ms,mean_ms");
+    let cached = state.object_outlines.borrow().gpu_batches();
+    measure("arrow_shape_partial_drag", 100, |i| {
+        let at = point + Vector::new(16. + i as f32, 8.);
+        state.cursor = Some(at);
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+    });
+    assert_eq!(
+        state.object_outlines.borrow().gpu_batches(),
+        cached,
+        "the moving outlines must reuse their tessellated geometry"
+    );
+}

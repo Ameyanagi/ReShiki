@@ -307,3 +307,42 @@ fn selection_halo_uses_atom_centers_when_only_the_offset_rail_is_visible() {
     assert!(start.y > start.x && end.y > end.x);
     assert_eq!(Markers::new(&doc, &[a, b]).bonds, [(first, last)]);
 }
+
+#[test]
+fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
+    use reshiki::{
+        arrows::{ArrowStyle, Preset},
+        document::Arrow,
+        graphics::{Graphic, GraphicKind},
+    };
+    let mut doc = Document::default();
+    doc.arrows.push(Arrow::new(
+        1,
+        World::new(0., 0.),
+        World::new(90., 30.),
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    ));
+    doc.arrows.push(Arrow::new(
+        2,
+        World::new(20., 15.),
+        World::new(70., 15.),
+        Preset::Forward,
+        ArrowStyle::default(),
+    ));
+    doc.graphics.push(Graphic::dragged(
+        3,
+        GraphicKind::Ellipse,
+        World::new(30., 0.),
+        World::new(70., 40.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    let selected = Markers::object_outlines(&doc, &[1, 3]);
+    assert_eq!(
+        selected.artwork,
+        [doc.arrows[0].bounds(), doc.graphics[0].bounds()]
+    );
+    assert!(!Markers::object_outlines(&doc, &[99]).has_object_outlines());
+}

@@ -1325,6 +1325,8 @@ impl MoleculeCanvas<'_> {
             ids: selected,
             translation: cached,
             figure_camera,
+            artwork_offset,
+            memo,
             ink: rotation_ink,
         } = selection;
         if let Some(target) = self.graphics.table_cell
@@ -1381,6 +1383,27 @@ impl MoleculeCanvas<'_> {
             return;
         }
         if self.tool.selects() && self.optimizer.is_none() {
+            if !selected.is_empty() && (!preview.graphics.is_empty() || !preview.arrows.is_empty())
+            {
+                let outlines = if artwork_offset.is_some() {
+                    state.scene.borrow_mut().object_outlines(self.doc, selected)
+                } else if let Some(memo) = memo {
+                    memo.object_outlines(selected)
+                } else {
+                    markers::Markers::object_outlines(preview, selected).into()
+                };
+                if outlines.has_object_outlines() {
+                    let offset = artwork_offset.unwrap_or_default();
+                    let camera = Camera {
+                        center: self.camera.center.offset(-offset.x, -offset.y),
+                        ..self.camera
+                    };
+                    state
+                        .object_outlines
+                        .borrow_mut()
+                        .draw_markers(frame, outlines, camera, bounds);
+                }
+            }
             if let Some(camera) = figure_camera
                 && let Some(geometry) = &state.scene.borrow().moved_geometry
             {

@@ -3,6 +3,9 @@
 use super::{Document, Tool, World};
 use iced::Vector;
 use reshiki::chains::BondDrawing;
+mod spectrum;
+use spectrum::spectrum_at;
+pub(super) use spectrum::{SpectrumFrame, spectrum_frames};
 mod table;
 use table::CellClips;
 mod target_cache;
@@ -78,14 +81,15 @@ pub(super) fn selection_hit_cached(
 ) -> SelectionHit {
     let foreground_orbital = cache.foreground_orbital(doc);
     let captions = cache.caption_sizes(doc);
+    let spectra = cache.spectrum_frames(doc);
     hit_selection_with_object(doc, p, r, |clips| {
         hit_object_with_cycles(
             doc,
-            p,
-            r,
+            (p, r),
             foreground_orbital,
             clips,
             captions.as_deref(),
+            Some(&spectra),
             |graphic| cache.cycle_hit(doc, graphic, p, r),
         )
     })
@@ -381,18 +385,24 @@ fn hit_object_in_cells(
     clips: &CellClips<'_>,
     captions: Option<&CaptionSizes>,
 ) -> Option<u64> {
-    hit_object_with_cycles(doc, p, r, foreground_orbital, clips, captions, |g| {
-        reshiki::cycles::hit(doc, g, p, r)
-    })
+    hit_object_with_cycles(
+        doc,
+        (p, r),
+        foreground_orbital,
+        clips,
+        captions,
+        None,
+        |g| reshiki::cycles::hit(doc, g, p, r),
+    )
 }
 
 fn hit_object_with_cycles(
     doc: &Document,
-    p: World,
-    r: f32,
+    (p, r): (World, f32),
     foreground_orbital: bool,
     clips: &CellClips<'_>,
     captions: Option<&CaptionSizes>,
+    spectra: Option<&[SpectrumFrame]>,
     mut cycle_hit: impl FnMut(&reshiki::graphics::Graphic) -> bool,
 ) -> Option<u64> {
     let mark = || {
@@ -521,23 +531,28 @@ fn hit_object_with_cycles(
             }
         })
         .or_else(|| {
-            // Empty cell surfaces select their table only after actual ink.
-            // Keep bond/model targets ahead of this structural fallback too.
-            let table = doc
-                .graphics
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| {
-                    reshiki::graphics::table::cell_frames(g).any(|frame| frame.contains(p))
-                })
-                .max_by_key(|(i, g)| (g.layer, *i))
-                .map(|(_, g)| g.id)?;
+            // Transparent plot interiors and empty table cells are lower
+            // priority than actual ink, including bonds and model frames.
+            let spectrum = match spectra {
+                Some(frames) => spectrum_at(frames, p, clips),
+                None => spectrum_at(&spectrum_frames(doc), p, clips),
+            };
+            let surface = spectrum.or_else(|| {
+                doc.graphics
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| {
+                        reshiki::graphics::table::cell_frames(g).any(|frame| frame.contains(p))
+                    })
+                    .max_by_key(|(i, g)| (g.layer, *i))
+                    .map(|(_, g)| g.id)
+            })?;
             if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_some()
                 || model_frame_hit(doc, p, clips).is_some()
             {
                 return None;
             }
-            Some(table)
+            Some(surface)
         })
 }
 

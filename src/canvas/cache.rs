@@ -22,6 +22,8 @@ pub(super) struct SceneCache {
     ids: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
+    object_outlines: Option<Rc<super::markers::Markers>>,
+    spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
     whole: bool,
     copy: Option<Rc<Document>>,
     /// Keyed by the dragged IDs alone: hovering reads the selection box of
@@ -169,6 +171,8 @@ impl SceneCache {
             self.ids.clear();
             self.selection = None;
             self.markers = None;
+            self.object_outlines = None;
+            self.spectrum_frames = None;
             self.whole = false;
             self.copy = None;
             self.guides = None;
@@ -280,6 +284,7 @@ impl SceneCache {
             self.ids = ids.to_vec();
             self.selection = None;
             self.markers = None;
+            self.object_outlines = None;
             self.copy = None;
             let selected: HashSet<_> = ids.iter().copied().collect();
             let all = doc.all_ids();
@@ -355,6 +360,20 @@ impl SceneCache {
         self.document(doc);
         self.opacity
             .get_or_insert_with(|| Rc::new(Paint::new(&reshiki::models3d::drawn(doc))))
+            .clone()
+    }
+
+    pub fn object_outlines(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
+        self.selected(doc, ids);
+        self.object_outlines
+            .get_or_insert_with(|| Rc::new(super::markers::Markers::object_outlines(doc, ids)))
+            .clone()
+    }
+
+    pub fn spectrum_frames(&mut self, doc: &Document) -> Rc<[super::hit::SpectrumFrame]> {
+        self.document(doc);
+        self.spectrum_frames
+            .get_or_insert_with(|| super::hit::spectrum_frames(doc).into())
             .clone()
     }
 

@@ -12,6 +12,7 @@ pub(super) struct Markers {
     atoms: Vec<(u64, World)>,
     /// Each selected caption's turned box, clipped when owned by a table cell.
     captions: Vec<CaptionOutline>,
+    artwork: Vec<(World, World)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,6 +31,33 @@ impl CaptionOutline {
 }
 
 impl Markers {
+    /// Artwork whose ink has no atom or caption marker. The extents stay in
+    /// drawing coordinates, so the tessellated layer can pan or drag as a unit.
+    pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let text = doc.drawing_style.text_style();
+        let artwork = doc
+            .arrows
+            .iter()
+            .filter(|a| selected.contains(&a.id))
+            .map(|a| a.bounds())
+            .chain(
+                doc.graphics
+                    .iter()
+                    .filter(|g| selected.contains(&g.id))
+                    .map(|g| g.bounds_with_text_style(&text)),
+            )
+            .collect();
+        Self {
+            artwork,
+            ..Default::default()
+        }
+    }
+
+    pub fn has_object_outlines(&self) -> bool {
+        !self.artwork.is_empty()
+    }
+
     pub fn text_hover(
         doc: &Document,
         id: u64,
@@ -122,6 +150,7 @@ impl Markers {
                 })
                 .filter(|caption| !caption.points().is_empty())
                 .collect(),
+            artwork: Vec::new(),
         }
     }
 
@@ -199,6 +228,23 @@ impl Markers {
             }
         }
         if selected {
+            const PAD: f32 = 3.;
+            for &(lo, hi) in &self.artwork {
+                let lo = camera.screen(lo, bounds);
+                let hi = camera.screen(hi, bounds);
+                if visible(lo, hi, PAD + 1.) {
+                    let path = Path::rectangle(
+                        Point::new(lo.x - PAD, lo.y - PAD),
+                        Size::new(hi.x - lo.x + 2. * PAD, hi.y - lo.y + 2. * PAD),
+                    );
+                    frame.stroke(
+                        &path,
+                        Stroke::default()
+                            .with_width(1.)
+                            .with_color(Color::from_rgb8(103, 187, 155)),
+                    );
+                }
+            }
             for caption in &self.captions {
                 let mut points = caption.points().iter().map(|p| camera.screen(*p, bounds));
                 let Some(first) = points.next() else {
