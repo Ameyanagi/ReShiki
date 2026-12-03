@@ -1,8 +1,27 @@
-//! Choose a nearby, legible starting projection when Apply has no explicit view.
-use reshiki::{crossings::projection_defects, document::Document, geometry::ViewFrame};
+//! Choose a legible starting projection before the optimizer shows its preview.
+use reshiki::{
+    crossings::projection_defects,
+    document::Document,
+    geometry::{Conformer, Prepared, ViewFrame},
+};
+
+const MAX_SEARCH_ATOMS: usize = 96;
+const MAX_SEARCH_BONDS: usize = 144;
+
+pub(super) fn starting_view(prepared: &Prepared, conformer: &Conformer) -> Option<ViewFrame> {
+    let ids = prepared.ids();
+    if ids.len() > MAX_SEARCH_ATOMS {
+        return None;
+    }
+    let fitted = prepared.view_frame(conformer).ok()?;
+    let drawing = prepared.document(conformer, &fitted).ok()?;
+    let candidate = best_frame(&drawing, ids, &fitted)?;
+    prepared.document(conformer, &candidate).ok()?;
+    Some(candidate)
+}
 
 // Try close orientations first, so an equal score keeps the view closest to
-// the one the user saw. Widen only to a small neighborhood of the fit.
+// the fitted orientation. Widen only to a small neighborhood of the fit.
 const TILTS: [(f64, f64); 16] = [
     (12., 0.),
     (-12., 0.),
@@ -22,13 +41,14 @@ const TILTS: [(f64, f64); 16] = [
     (-24., -24.),
 ];
 
-pub(super) fn best_frame(
-    drawing: &Document,
-    ids: &[u64],
-    displayed: &ViewFrame,
-) -> Option<ViewFrame> {
+fn best_frame(drawing: &Document, ids: &[u64], displayed: &ViewFrame) -> Option<ViewFrame> {
     // The candidate scoring only needs this molecule's atoms and bond ink.
     let mut molecule = reshiki::editing::selection(drawing, ids);
+    if molecule.bonds.len() > MAX_SEARCH_BONDS {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let start = iced::time::Instant::now();
     let mut best_score = projection_defects(&molecule);
     if best_score == (0, 0) {
         return None;
@@ -40,6 +60,11 @@ pub(super) fn best_frame(
         .collect();
     let mut best = None;
     for (x, y) in TILTS {
+        #[cfg(target_arch = "wasm32")]
+        if start.elapsed() >= std::time::Duration::from_millis(40) {
+            break;
+        }
+
         let mut candidate = displayed.clone();
         candidate.rotate(x, y);
         for (atom, &position) in molecule.atoms.iter_mut().zip(&positions) {
@@ -63,7 +88,7 @@ mod tests {
     use reshiki::geometry::Point3;
 
     #[test]
-    fn c60_apply_improves_rail_visibility_with_a_rigid_view_rotation() {
+    fn c60_starting_view_improves_rail_visibility_with_a_rigid_rotation() {
         let before = Document::from_json(include_bytes!(
             "../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
         ))
@@ -75,8 +100,13 @@ mod tests {
             depth_center: 0.,
             units_per_angstrom: 1.,
         };
+        let started = std::time::Instant::now();
         let best = best_frame(&before, &before.all_ids(), &displayed)
             .expect("a nearby frame gives C60 a clearer starting view");
+        println!(
+            "C60 initial view search took {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.
+        );
         let mut after = before.clone();
         for atom in &mut after.atoms {
             (atom.position, atom.depth) =

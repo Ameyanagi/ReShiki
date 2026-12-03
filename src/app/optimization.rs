@@ -90,6 +90,7 @@ pub(crate) enum Action {
     DepthEnhancement(bool),
     ClearDepthAppearance,
     WorkerDone(Key, Result<Arc<Optimized>, String>),
+    LegibleViewReady(Key, Arc<Optimized>, ViewFrame),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +250,6 @@ pub(super) struct Session {
     pin_ids: Vec<u64>,
     conformer: Option<Conformer>,
     frame: Option<ViewFrame>,
-    view_changed: bool,
     preview: Document,
     original: bool,
     phase: Phase,
@@ -340,7 +340,6 @@ impl Session {
         self.pin_ids.clear();
         self.conformer = None;
         self.frame = None;
-        self.view_changed = false;
         self.original = false;
         self.running = false;
         self.pending = false;
@@ -460,24 +459,6 @@ impl Session {
         Ok(())
     }
 
-    fn improve_apply_view(&mut self) {
-        if self.view_changed || !self.pins.is_empty() {
-            return;
-        }
-        let candidate = self
-            .frame
-            .as_ref()
-            .and_then(|frame| legibility::best_frame(&self.preview, self.prepared.ids(), frame));
-        if let Some(candidate) = candidate {
-            let original = self.frame.replace(candidate);
-            // Retain the already validated preview if a trial view falls
-            // outside the drawing's coordinate range.
-            if self.render().is_err() {
-                self.frame = original;
-            }
-        }
-    }
-
     fn abort(&mut self) {
         if let Some(flight) = self.flight.take() {
             flight.handle.abort();
@@ -515,6 +496,7 @@ impl Session {
         let key = self.key();
         let prepared = self.prepared.clone();
         let field = self.field;
+        let search_view = work == Work::Generate && self.initial_pins.is_empty();
         let pins = self.constraints();
         let fixed = pins.clone();
         let drag = self.drag.map(|drag| (drag.atom, drag.target));
@@ -541,9 +523,21 @@ impl Session {
                         "Missing optimization coordinates",
                     )),
                 };
-                result.map(Arc::new).map_err(|e| e.to_string())
+                let result = result.map(Arc::new).map_err(|e| e.to_string());
+                if search_view && let Ok(calculated) = &result {
+                    let calculated = calculated.clone();
+                    let projected = calculated.clone();
+                    if let Ok(Some(frame)) = reshiki::task::spawn_blocking(move || {
+                        legibility::starting_view(&prepared, &projected.conformer)
+                    })
+                    .await
+                    {
+                        return Action::LegibleViewReady(key, calculated, frame);
+                    }
+                }
+                Action::WorkerDone(key, result)
             },
-            move |result| Message::Optimization(Action::WorkerDone(key, result)),
+            Message::Optimization,
         );
         let (task, handle) = task.abortable();
         self.flight = Some(Flight {
@@ -748,7 +742,6 @@ impl App {
                 pin_ids: vec![],
                 conformer: None,
                 frame: None,
-                view_changed: false,
                 original: false,
                 phase: Phase::Preparing,
                 running: false,
@@ -799,7 +792,14 @@ impl App {
             self.cancel_optimization();
             return Task::none();
         }
-        if let Action::WorkerDone(key, result) = action {
+        let completion = match &action {
+            Action::WorkerDone(key, result) => Some((*key, result.clone(), None)),
+            Action::LegibleViewReady(key, result, frame) => {
+                Some((*key, Ok(result.clone()), Some(frame.clone())))
+            }
+            _ => None,
+        };
+        if let Some((key, result, nearby)) = completion {
             if !session.accepts(key, self.tab.id, self.tab.file_epoch, self.tab.revision) {
                 return Task::none();
             }
@@ -839,8 +839,11 @@ impl App {
                 self.error = true;
                 return Task::none();
             }
+            let turned_for_legibility = session.frame.is_none() && nearby.is_some();
             if session.frame.is_none() {
-                match session.prepared.view_frame(&result.conformer) {
+                let frame =
+                    nearby.map_or_else(|| session.prepared.view_frame(&result.conformer), Ok);
+                match frame {
                     Ok(frame) => session.frame = Some(frame),
                     Err(error) => {
                         session.phase = Phase::Failed;
@@ -911,7 +914,6 @@ impl App {
                 return Task::none();
             }
             if flight.work == Work::Apply {
-                session.improve_apply_view();
                 let relaxed = session.mode == Mode::Relaxed;
                 let document = session.preview.clone();
                 self.cancel_optimization();
@@ -953,6 +955,9 @@ impl App {
                 (Mode::Strict, false) => "Pin or drag atoms · Enter to apply · Esc to cancel",
             }
             .into();
+            if turned_for_legibility {
+                self.status.push_str(" · Turned for legibility");
+            }
             self.error = false;
             return session.next_with_status(&mut self.status);
         }
@@ -1083,14 +1088,11 @@ impl App {
             Action::Rotate(x, y) => {
                 if let Some(frame) = &mut session.frame {
                     frame.rotate(x, y);
-                    session.view_changed |=
-                        (x.is_finite() && y.is_finite()) && (x != 0. || y != 0.);
                 }
             }
             Action::Roll(degrees) => {
                 if let Some(frame) = &mut session.frame {
                     frame.roll(degrees);
-                    session.view_changed |= degrees.is_finite() && degrees != 0.;
                 }
             }
             Action::DepthEnhancement(enabled) => {
@@ -1105,7 +1107,12 @@ impl App {
                 session.depth_scopes = session.preview.depth_appearance.clone();
                 session.depth_enhancement = false;
             }
-            Action::Begin | Action::Cancel | Action::WorkerDone(..) => return Task::none(),
+            Action::Begin
+            | Action::Cancel
+            | Action::WorkerDone(..)
+            | Action::LegibleViewReady(..) => {
+                return Task::none();
+            }
         }
         if let Err(error) = session.render() {
             session.notice = Some(error);
@@ -1199,8 +1206,6 @@ impl App {
             Edit::RelaxRotate { session: id, x, y } if id == session.id => {
                 if let Some(frame) = &mut session.frame {
                     frame.rotate(x, y);
-                    session.view_changed |=
-                        (x.is_finite() && y.is_finite()) && (x != 0. || y != 0.);
                 }
             }
             Edit::RelaxDragStart { .. }

@@ -56,11 +56,14 @@ impl Rail {
         )
     }
 }
+type RailFilter = (Rail, Option<(Rail, f32)>);
+
 pub(crate) struct Rails {
     strokes: Vec<Rail>,
     /// Strokes a gap can cut one at a time. Hashes and hollow wedges draw
     /// their ink across the bond, so every gap cuts all of it.
     separate: bool,
+    filters: std::cell::OnceCell<Vec<RailFilter>>,
 }
 impl Rails {
     /// The band of offsets the strokes' ink covers, each by its own width.
@@ -74,19 +77,25 @@ impl Rails {
         })
     }
     /// Each stroke with its gap filter; a single rail needs none.
-    fn filters(&self) -> Vec<(Rail, Option<(Rail, f32)>)> {
-        let mut nearest = f32::INFINITY;
-        for (i, a) in self.strokes.iter().enumerate() {
-            for b in self.strokes.iter().skip(i + 1) {
-                let apart = (a.offset.0 - b.offset.0).abs() + (a.offset.1 - b.offset.1).abs();
-                nearest = nearest.min(apart * 0.5);
-            }
-        }
-        let filter = self.separate && self.strokes.len() > 1;
-        self.strokes
+    fn filters(&self) -> impl Iterator<Item = RailFilter> + '_ {
+        self.filters
+            .get_or_init(|| {
+                let mut nearest = f32::INFINITY;
+                for (i, a) in self.strokes.iter().enumerate() {
+                    for b in self.strokes.iter().skip(i + 1) {
+                        let apart =
+                            (a.offset.0 - b.offset.0).abs() + (a.offset.1 - b.offset.1).abs();
+                        nearest = nearest.min(apart * 0.5);
+                    }
+                }
+                let filter = self.separate && self.strokes.len() > 1;
+                self.strokes
+                    .iter()
+                    .map(|r| (*r, filter.then_some((*r, nearest * 0.5))))
+                    .collect()
+            })
             .iter()
-            .map(|r| (*r, filter.then_some((*r, nearest * 0.5))))
-            .collect()
+            .copied()
     }
 }
 /// Resolves where the scene puts each bond's rails, lazily: most crossings
@@ -208,6 +217,7 @@ impl<'d> Sides<'d> {
         Rails {
             strokes,
             separate: !matches!(display, "hash" | "hashed" | "hollow_wedge"),
+            filters: Default::default(),
         }
     }
     /// An automatic double bond's inner rail within its projected face:
@@ -471,6 +481,9 @@ pub(crate) fn gaps_with_opacity(
     let level = |index: usize| levels.get(index).copied().flatten();
     let first_depth = level(0);
     let spatial = first_depth.is_none() || levels.iter().any(|&z| z != first_depth);
+    let envelopes: Vec<FrontEnvelopes> = (0..doc.bonds.len()).map(|_| Default::default()).collect();
+    let front_ink = |front: Segment| Some((front, rail(front.0)?, envelopes.get(front.0)?));
+    let can_narrow = spatial && style.crossing_clearance_pt > MIN_CROSSING_CLEARANCE_PT;
     let mut fronts = std::collections::HashMap::<usize, Vec<Segment>>::new();
     let mut budget = 200_000_usize;
     'sweep: for (rank, &(i, a, b)) in segments.iter().enumerate() {
@@ -516,21 +529,14 @@ pub(crate) fn gaps_with_opacity(
                 continue;
             }
             for (rear, front) in [((i, a, b), (j, c, d)), ((j, c, d), (i, a, b))] {
-                let (Some(under), Some(over)) = (rail(rear.0), rail(front.0)) else {
+                let (Some(under), Some(over)) = (rail(rear.0), front_ink(front)) else {
                     continue;
                 };
-                let found = occlusion(
-                    doc,
-                    graph,
-                    opacity,
-                    (rear, under),
-                    (front, over),
-                    Clearance::Padded,
-                );
+                let found = occlusion(doc, graph, opacity, (rear, under), over, Clearance::Padded);
                 if !found.is_empty()
                     && let Some(list) = gaps.get_mut(rear.0)
                 {
-                    if spatial && doc.bonds.get(rear.0).is_some_and(solid_projection_bond) {
+                    if can_narrow && doc.bonds.get(rear.0).is_some_and(solid_projection_bond) {
                         fronts.entry(rear.0).or_default().push(front);
                     }
                     list.extend(found);
@@ -573,7 +579,7 @@ pub(crate) fn gaps_with_opacity(
         }
         let exact = fronts
             .into_iter()
-            .filter_map(|front| Some((front, rail(front.0)?)))
+            .filter_map(front_ink)
             .flat_map(|front| {
                 occlusion(
                     doc,
@@ -581,7 +587,7 @@ pub(crate) fn gaps_with_opacity(
                     opacity,
                     ((index, from, to), under),
                     front,
-                    Clearance::Ink,
+                    Clearance::Minimum,
                 )
             })
             .collect::<Vec<_>>();
@@ -600,8 +606,12 @@ type Segment = (usize, Point, Point);
 #[derive(Clone, Copy)]
 enum Clearance {
     Padded,
-    Ink,
+    Minimum,
 }
+
+// A little room for the rendered edge at the half-point clearance boundary.
+const MIN_CROSSING_CLEARANCE_PT: f32 = 0.501;
+type FrontEnvelopes = std::cell::OnceCell<Vec<(Envelope, f32)>>;
 
 fn solid_projection_bond(bond: &crate::document::Bond) -> bool {
     matches!(bond.order, 1 | 2)
@@ -680,7 +690,7 @@ fn occlusion(
     graph: &crate::scene::graph::Graph<'_>,
     opacity: &crate::rear_opacity::Paint,
     ((rear, from, to), under): (Segment, &Rails),
-    ((front, over_from, over_to), over): (Segment, &Rails),
+    ((front, over_from, over_to), over, envelopes): (Segment, &Rails, &FrontEnvelopes),
     clearance: Clearance,
 ) -> Vec<Gap> {
     let (Some(rear_bond), Some(front_bond)) = (doc.bonds.get(rear), doc.bonds.get(front)) else {
@@ -697,7 +707,7 @@ fn occlusion(
     let ink = overshoot(&doc.drawing_style, front_bond);
     let crossing_gap = match clearance {
         Clearance::Padded => crossing_gap(&doc.drawing_style, ink),
-        Clearance::Ink => ink,
+        Clearance::Minimum => ink.max(doc.drawing_style.world(MIN_CROSSING_CLEARANCE_PT)),
     };
     let along = Point::new(
         (over_to.x - over_from.x) / front_length,
@@ -716,33 +726,26 @@ fn occlusion(
             )
         })
     };
-    let envelopes = match clearance {
-        Clearance::Padded => {
-            // Ordinary crossings clear the space between the front rails.
-            // A wider rail also clears by its own width.
-            let thinnest = over
-                .strokes
-                .iter()
-                .map(|r| r.width)
-                .fold(f32::INFINITY, f32::min);
-            let mut envelopes = vec![(
-                Envelope::new(over.strokes.iter().flat_map(ends).collect()),
-                thinnest,
-            )];
-            envelopes.extend(
-                over.strokes
-                    .iter()
-                    .filter(|r| r.width > thinnest)
-                    .map(|r| (Envelope::new(ends(r).to_vec()), r.width)),
-            );
-            envelopes
-        }
-        Clearance::Ink => over
+    // Keep the combined front hull at either clearance. Rear ink never
+    // appears between the rails of a front double bond.
+    let envelopes = envelopes.get_or_init(|| {
+        let thinnest = over
             .strokes
             .iter()
-            .map(|r| (Envelope::new(ends(r).to_vec()), r.width))
-            .collect(),
-    };
+            .map(|r| r.width)
+            .fold(f32::INFINITY, f32::min);
+        let mut envelopes = vec![(
+            Envelope::new(over.strokes.iter().flat_map(ends).collect()),
+            thinnest,
+        )];
+        envelopes.extend(
+            over.strokes
+                .iter()
+                .filter(|r| r.width > thinnest)
+                .map(|r| (Envelope::new(ends(r).to_vec()), r.width)),
+        );
+        envelopes
+    });
     let mut spans = vec![];
     for (rail, filter) in under.filters() {
         // The rail's centerline, linear in the distance `s` along the bond.
@@ -757,7 +760,7 @@ fn occlusion(
                 && opacity.bond(front_bond, front_t) >= 1.
         };
         let range = (rail.span.0 - rail.width, rail.span.1 + rail.width);
-        for (envelope, width) in &envelopes {
+        for (envelope, width) in envelopes {
             let radius = (width + rail.width) * 0.5 + crossing_gap;
             let Some((low, high, _)) = envelope.span(point(0.), direction, range, radius) else {
                 continue;

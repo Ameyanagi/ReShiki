@@ -1733,3 +1733,76 @@ fn a_generation_answered_in_uff_keeps_the_session_on_uff() {
         "MMFF stays offered after it failed"
     );
 }
+
+#[test]
+fn review_c60_apply_preserves_the_previewed_orientation() {
+    let (mut app, _, _, _) = drawing();
+    app.tab.doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    app.tab.selected = app.tab.doc.all_ids();
+    let _ = app.optimization_action(Action::Begin);
+    let session = app.tab.optimization.as_mut().unwrap();
+    let key = session.flight.as_ref().expect("C60 generation").key;
+    let mut calculated = result(session);
+    calculated.conformer = Conformer {
+        positions: session
+            .prepared
+            .ids()
+            .iter()
+            .map(|&id| {
+                let atom = app.tab.doc.atom(id).unwrap();
+                Point3 {
+                    x: f64::from(atom.position.x),
+                    y: -f64::from(atom.position.y),
+                    z: f64::from(atom.depth),
+                }
+            })
+            .collect(),
+        original_atom_count: 60,
+        hydrogen_parents: vec![],
+    };
+    let _ = app.optimization_action(Action::WorkerDone(key, Ok(Arc::new(calculated))));
+    // Exercise an already displayed projection which still has room for
+    // improvement. Apply must use it exactly as shown.
+    let session = app.tab.optimization.as_mut().unwrap();
+    session.frame = Some(ViewFrame {
+        rotation: Default::default(),
+        model_center: Point3::default(),
+        drawing_center: Point::default(),
+        depth_center: 0.,
+        units_per_angstrom: 1.,
+    });
+    session.render().unwrap();
+    let displayed = session.preview.clone();
+    let _ = app.optimization_action(Action::Apply);
+    finish(&mut app);
+    assert_eq!(app.tab.doc, displayed);
+}
+
+#[test]
+fn a_legible_starting_view_is_announced_once_before_apply() {
+    let (mut app, a, b, _) = drawing();
+    app.tab.selected = vec![a, b];
+    let _ = app.optimization_action(Action::Begin);
+    let session = app.tab.optimization.as_ref().unwrap();
+    let key = session.flight.as_ref().unwrap().key;
+    let calculated = result(session);
+    let mut turned = session.prepared.view_frame(&calculated.conformer).unwrap();
+    turned.rotate(12., 0.);
+    let coordinates = turned.project(calculated.conformer.positions[1]);
+    let _ = app.optimization_action(Action::LegibleViewReady(key, Arc::new(calculated), turned));
+    let session = app.tab.optimization.as_ref().unwrap();
+    let atom = session.preview.atom(b).unwrap();
+    assert_eq!((atom.position, atom.depth), coordinates);
+    assert!(app.status.ends_with("Turned for legibility"));
+
+    let _ = app.optimization_action(Action::Start);
+    finish(&mut app);
+    assert!(!app.status.contains("Turned for legibility"));
+    let preview = app.tab.optimization.as_ref().unwrap().preview.clone();
+    let _ = app.optimization_action(Action::Apply);
+    finish(&mut app);
+    assert_eq!(app.tab.doc, preview);
+}
