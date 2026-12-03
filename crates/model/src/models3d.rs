@@ -695,7 +695,7 @@ impl Model3d {
             turning: false,
             overlay: vec![],
         };
-        model.capture_generated(doc);
+        model.freeze_generated(doc);
         model.fit(doc);
         model
     }
@@ -2219,6 +2219,7 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     crystal::inherit_distance_bonds(doc, before);
     let present: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
     let models = std::mem::take(&mut doc.models);
+    let mut diagram_signatures = Vec::new();
     doc.models = models
         .into_iter()
         .filter_map(|mut model| {
@@ -2229,16 +2230,7 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 .then_some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
-                let mut baseline = old.cloned().unwrap_or_else(|| model.clone());
-                baseline.capture_generated(if old.is_some() { before } else { doc });
-                if model.generated.is_none() && baseline.generated.is_some() {
-                    model.atoms = baseline.atoms;
-                    model.hydrogens = baseline.hydrogens;
-                    model.generated = baseline.generated;
-                }
-                if model.fingerprint.is_none() {
-                    model.fingerprint = baseline.fingerprint;
-                }
+                model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
             }
             prune_sources(&mut model, &present);
             if model.linked_atoms.is_empty() {
@@ -2259,6 +2251,17 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             Some(model)
         })
         .collect();
+    for (graphic, picture, view) in diagram_signatures {
+        if let Some(snapshot) = doc
+            .graphics
+            .get_mut(graphic)
+            .and_then(|graphic| graphic.mo.as_mut())
+            .and_then(|mo| mo.pictures.get_mut(picture))
+            .and_then(|picture| picture.figure.snapshot.as_mut())
+        {
+            snapshot.view = view;
+        }
+    }
     require_version(doc);
 }
 

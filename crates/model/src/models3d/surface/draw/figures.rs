@@ -139,6 +139,52 @@ fn mo_surfaces(doc: &Document) -> usize {
         .count()
 }
 
+#[test]
+fn legacy_conversion_resigns_only_matching_orbital_views() {
+    let _guard = lock_registry();
+    let original = Document::from_json(include_bytes!(
+        "../../../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    assert!(original.models[0].generated.is_none());
+    assert_eq!(mo_surfaces(&original), 4);
+    for rotated in [false, true] {
+        let mut edited = original.clone();
+        edited.canvas_theme = CanvasTheme::Dark;
+        if rotated {
+            let model = &mut edited.models[0];
+            model.rotation = crate::models3d::turn(model.rotation, 50., 30., false);
+        }
+        let diagram = edited.graphics.iter().find(|g| g.mo.is_some()).unwrap().id;
+        edited.translate(&[diagram], 24., 8.);
+        let _ = crate::transaction::reconcile(&mut edited, original.clone()).unwrap();
+        assert!(edited.models[0].generated.is_some());
+        assert_eq!(mo_surfaces(&edited), if rotated { 0 } else { 4 });
+        for (before, after) in original.graphics.iter().zip(&edited.graphics) {
+            let Some(before) = before.mo.as_ref() else {
+                continue;
+            };
+            for (before, after) in before.pictures.iter().zip(after.mo_picture_models(&edited)) {
+                let saved = before.figure.snapshot.as_ref().unwrap();
+                let converted = after.surface.as_ref().unwrap().snapshot.as_ref().unwrap();
+                assert_eq!(converted.shapes, saved.shapes);
+                if rotated {
+                    assert_eq!(
+                        converted.view, saved.view,
+                        "stale snapshots keep their original key"
+                    );
+                } else {
+                    assert_ne!(converted.view, saved.view);
+                    assert_eq!(
+                        converted.view,
+                        view_signature_on(&edited, &after, CanvasTheme::Light)
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn register_mo_picture(doc: &Document, index: usize) {
     let small = doc.graphics[0].mo_picture_models(doc).nth(index).unwrap();
     register(key(doc, &small).unwrap(), two_lobes());
