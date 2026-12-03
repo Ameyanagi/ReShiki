@@ -41,15 +41,22 @@ impl CaptionOutline {
 }
 
 impl Markers {
-    /// One outline for each selected group and for standalone arrows and graphics.
+    /// In a multi-selection, outline each selected group and standalone arrow or graphic.
     /// The extents stay in drawing coordinates so the layer can pan or drag as a unit.
     pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {
+        if ids.len() < 2 {
+            return Self::default();
+        }
         let selected: HashSet<_> = ids.iter().copied().collect();
         let groups = outlined_groups(doc, ids);
         let grouped: HashSet<_> = groups
             .iter()
             .flat_map(|group| group.members.iter().copied())
             .collect();
+        // A selected group counts once, even though its members all have selected IDs.
+        if groups.len() + selected.difference(&grouped).take(2).count() < 2 {
+            return Self::default();
+        }
         let group_bounds = if groups.is_empty() {
             Vec::new()
         } else {

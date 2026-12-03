@@ -1685,6 +1685,29 @@ async fn manual_object_outline_review() {
     if let Some(path) = std::env::var_os("RESHIKI_OUTLINE_REVIEW_PNG") {
         image::save_buffer(path, &image, 420, 300, image::ColorType::Rgba8).unwrap();
     }
+    if let Some(directory) = std::env::var_os("RESHIKI_SINGLE_OUTLINE_PNG_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        for (file, id) in [("single-arrow.png", ids[0]), ("single-ellipse.png", ids[1])] {
+            let selected = [id];
+            let mut single = tests::chain_canvas(&doc, ChainMode::Straight);
+            single.tool = Tool::Select;
+            single.selected = &selected;
+            single.camera = canvas.camera;
+            let state = State {
+                cursor: Some(Point::new(15., 15.)),
+                ..Default::default()
+            };
+            let pixels = drag_pixels(&single, &state, &mut renderer, bounds, true);
+            image::save_buffer(
+                directory.join(file),
+                &pixels,
+                420,
+                300,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
     let green_at = |x: usize, y: usize| {
         (y - 3..=y + 3).any(|y| {
             (x - 3..=x + 3).any(|x| {

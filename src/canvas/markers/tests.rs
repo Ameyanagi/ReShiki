@@ -351,6 +351,8 @@ fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
         [doc.arrows[0].bounds(), doc.graphics[0].bounds()]
     );
     assert!(!Markers::object_outlines(&doc, &[99]).has_object_outlines());
+    assert!(!Markers::object_outlines(&doc, &[1]).has_object_outlines());
+    assert!(!Markers::object_outlines(&doc, &[3]).has_object_outlines());
 
     let mut separate = doc.graphics[0].clone();
     separate.id = 4;
@@ -366,6 +368,7 @@ fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
         });
     }
     let outer = reshiki::scene::selection_bounds(&doc, &[1, 2, 3]).unwrap();
+    assert!(!Markers::object_outlines(&doc, &[1, 2, 3]).has_object_outlines());
     assert_eq!(
         Markers::object_outlines(&doc, &[1, 2, 3, 4]).artwork,
         [separate_bounds, outer],
@@ -379,20 +382,24 @@ fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
 
 #[test]
 fn review_grouped_figures_have_one_outline_each() {
-    let doc = crate::canvas::placed_figures();
+    let mut doc = crate::canvas::placed_figures();
+    let other = doc.add_atom("C", World::new(100., 100.));
     for graphic in doc
         .graphics
         .iter()
         .filter(|g| g.ir.is_some() || g.uv.is_some() || g.energy_profile.is_some())
     {
-        let ids = doc.expand_groups(&[graphic.id]);
-        let outlines = Markers::object_outlines(&doc, &ids);
+        let mut ids = doc.expand_groups(&[graphic.id]);
         assert!(Markers::new(&doc, &ids).captions.is_empty());
-        let expected = reshiki::scene::selections_ink_bounds(&doc, &[ids])
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        assert_eq!(outlines.artwork, expected, "figure {}", graphic.id);
+        assert!(!Markers::object_outlines(&doc, &ids).has_object_outlines());
+        let expected = reshiki::scene::selection_bounds(&doc, &ids).unwrap();
+        ids.push(other);
+        assert_eq!(
+            Markers::object_outlines(&doc, &ids).artwork,
+            [expected],
+            "figure {}",
+            graphic.id
+        );
     }
 }
 
@@ -420,8 +427,10 @@ fn a_group_outline_includes_its_3d_only_model_and_caption() {
         layout: None,
     });
 
+    let other = doc.add_atom("C", World::new(180., 0.));
+    let [a, b, caption] = ids;
     assert_eq!(
-        Markers::object_outlines(&doc, &ids).artwork,
+        Markers::object_outlines(&doc, &[a, b, caption, other]).artwork,
         [polygon_bounds(&corners)]
     );
 }
