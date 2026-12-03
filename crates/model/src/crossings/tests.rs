@@ -1685,6 +1685,71 @@ fn assign_junction_owners(doc: &Document, inks: &mut [Ink]) {
 }
 
 #[test]
+fn saved_c60_joined_front_vertex_and_clean_projected_rails() {
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    doc.depth_appearance.clear();
+    let paint = crate::rear_opacity::Paint::new(&doc);
+    let sides = super::Sides::new(&doc);
+    let top = &doc.bonds[10];
+    assert_eq!((top.a, top.b), (11, 12));
+    let rails = sides.rails(top, &paint).strokes.len();
+    tag(&mut doc);
+    let mut failures = Vec::new();
+    if rails != 1 {
+        failures.push(format!("the top (11–12) has {rails} touching rails"));
+    }
+    for (surface, render) in [
+        (
+            "canvas",
+            crate::scene::primitives as fn(&Document) -> Vec<Primitive>,
+        ),
+        ("SVG", crate::scene::vector_primitives),
+    ] {
+        let mut painted = inks(&render(&doc));
+        assign_junction_owners(&doc, &mut painted);
+        let vertex = doc.atom(17).unwrap().position;
+        for (index, bond) in doc
+            .bonds
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.a == 17 || b.b == 17)
+        {
+            let other = doc
+                .atom(if bond.a == 17 { bond.b } else { bond.a })
+                .unwrap()
+                .position;
+            let probe = vertex.lerp(other, 1. / vertex.distance(other));
+            if !painted
+                .iter()
+                .any(|ink| ink.owner == Some(index) && ink.shape.distance(probe) <= 0.05)
+            {
+                failures.push(format!(
+                    "{surface}: {}–{} falls short of vertex 17",
+                    bond.a, bond.b
+                ));
+            }
+        }
+        for (bond, point) in [
+            (81, Point::new(112.436, 75.076)),
+            (54, Point::new(58.647, 100.102)),
+        ] {
+            if painted
+                .iter()
+                .any(|ink| ink.owner == Some(bond) && ink.shape.covers(point))
+            {
+                failures.push(format!(
+                    "{surface}: an isolated rear rail fragment remains on bond {bond}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn saved_c60_outline_stays_whole_and_rear_ink_keeps_clearance() {
     let mut doc = Document::from_json(include_bytes!(
         "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
@@ -1698,20 +1763,20 @@ fn saved_c60_outline_stays_whole_and_rear_ink_keeps_clearance() {
     let rim = [
         35, 34, 33, 14, 13, 30, 29, 28, 27, 26, 25, 24, 23, 42, 41, 40, 39, 38, 37, 36,
     ];
+    let sides = super::Sides::new(&doc);
+    let opacity = crate::rear_opacity::Paint::new(&doc);
     let mut broken = vec![];
     for (&a, &b) in rim.iter().zip(rim.iter().cycle().skip(1)) {
-        let (index, _) = doc
+        let (index, bond) = doc
             .bonds
             .iter()
             .enumerate()
             .find(|(_, bond)| (bond.a == a && bond.b == b) || (bond.a == b && bond.b == a))
             .unwrap();
-        if !gaps[index].is_empty() {
-            let fronts = gaps[index]
-                .iter()
-                .filter_map(|g| g.front)
-                .collect::<std::collections::BTreeSet<_>>();
-            broken.push((index, a, b, fronts));
+        let rails = sides.rails(bond, &opacity);
+        let backbone = rails.backbone(cages.outward(index).unwrap()).unwrap();
+        if gaps[index].iter().any(|g| super::cuts_rail(g, *backbone)) {
+            broken.push((a, b));
         }
     }
     let minimum = doc.drawing_style.world(0.5);
@@ -1745,66 +1810,70 @@ fn saved_c60_outline_stays_whole_and_rear_ink_keeps_clearance() {
         let mut checked = 0;
         let mut touching = 0;
         let mut too_close = vec![];
-        for (r, rear) in doc.bonds.iter().enumerate() {
-            let (a, b, ..) = ends(&doc, r);
-            for (f, front) in doc.bonds.iter().enumerate() {
-                if r == f
-                    || [rear.a, rear.b].contains(&front.a)
-                    || [rear.a, rear.b].contains(&front.b)
+        let mut exposed = 0;
+        let mut disconnected = vec![];
+        for (index, bond) in doc.bonds.iter().enumerate() {
+            let (a, b, ..) = ends(&doc, index);
+            let joined = |other: &crate::document::Bond| {
+                [bond.a, bond.b].contains(&other.a) || [bond.a, bond.b].contains(&other.b)
+            };
+            for (at, other, id) in [(a, b, bond.a), (b, a, bond.b)] {
+                let probe = at.lerp(other, 1. / at.distance(other));
+                let z = depth_near(&doc, index, probe);
+                // The saved cage is centered at z = 0. The front hemisphere
+                // and the protected outline carry the exposed junctions.
+                if (z < 0. && cages.outward(index).is_none()) || owners[index].is_empty() {
+                    continue;
+                }
+                if doc.bonds.iter().enumerate().any(|(front, over)| {
+                    !joined(over)
+                        && owners[front].iter().any(|ink| {
+                            let (_, rim) = cages.outlines(index, front);
+                            (rim || depth_near(&doc, front, probe) > z)
+                                && ink.shape.distance(probe)
+                                    < minimum + doc.drawing_style.line_width()
+                        })
+                }) {
+                    continue;
+                }
+                exposed += 1;
+                if !owners[index]
+                    .iter()
+                    .any(|ink| ink.shape.distance(probe) <= 0.05)
+                {
+                    disconnected.push((bond.a, bond.b, id));
+                }
+            }
+            for (other, over) in doc.bonds.iter().enumerate().skip(index + 1) {
+                if joined(over) {
+                    continue;
+                }
+                let (c, d, ..) = ends(&doc, other);
+                if !super::centerlines_cross(a, b, c, d)
+                    && [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
+                        .into_iter()
+                        .all(|(p, q, r)| crate::graphics::segment_distance(p, q, r) > reach)
                 {
                     continue;
                 }
-                let (c, d, ..) = ends(&doc, f);
-                let (rear_is_outline, front_is_outline) = cages.outlines(r, f);
-                let candidates = [
-                    (a, crate::graphics::segment_distance(a, c, d)),
-                    (b, crate::graphics::segment_distance(b, c, d)),
-                    (c, crate::graphics::segment_distance(c, a, b)),
-                    (d, crate::graphics::segment_distance(d, a, b)),
-                ];
-                if rear_is_outline {
-                    continue;
-                }
-                let behind =
-                    |p| front_is_outline || depth_near(&doc, r, p) < depth_near(&doc, f, p) - 0.001;
-                let interior = if super::centerlines_cross(a, b, c, d) {
-                    let (ab, cd, ac) = (super::delta(a, b), super::delta(c, d), super::delta(a, c));
-                    let t = super::cross(ac, cd) / super::cross(ab, cd);
-                    behind(a.lerp(b, t))
-                } else {
-                    false
-                };
-                if !interior
-                    && !candidates
-                        .iter()
-                        .any(|&(p, distance)| distance <= reach && behind(p))
-                {
-                    continue;
-                }
-                let gap = ink_gap(&owners[r], &owners[f]);
+                let gap = ink_gap(&owners[index], &owners[other])
+                    .min(ink_gap(&owners[other], &owners[index]));
                 checked += 1;
                 if gap <= 0.001 {
                     touching += 1;
                 }
                 if gap < minimum - 0.001 {
-                    let ra = super::delta(a, b);
-                    let fa = super::delta(c, d);
-                    let sine = super::cross(ra, fa).abs() / (a.distance(b) * c.distance(d));
-                    let actual = gaps[r].iter().any(|g| g.front == Some(f));
-                    too_close.push((
-                        r,
-                        f,
-                        (rear.a, rear.b),
-                        (front.a, front.b),
-                        gap,
-                        sine.asin().to_degrees(),
-                        actual,
-                    ));
+                    too_close.push(((bond.a, bond.b), (over.a, over.b), gap));
                 }
             }
         }
+        println!("{name}: {exposed} exposed endpoints, disconnected {disconnected:?}");
+        assert!(
+            disconnected.is_empty(),
+            "{name}: disconnected endpoints {disconnected:?}"
+        );
         println!(
-            "{name}: {checked} ordinary pairs, {touching} touching, {} below 0.5 pt",
+            "{name}: {checked} nonincident near pairs, {touching} touching, {} below 0.5 pt",
             too_close.len()
         );
         println!("{name} below 0.5 pt: {too_close:?}");
@@ -1827,6 +1896,10 @@ fn c60_crossing_clearance_keeps_the_same_bonds_on_canvas_and_in_export() {
     // bond's identity color. This does not change the crossing depths.
     doc.depth_appearance.clear();
     tag(&mut doc);
+    let gaps = super::gaps(&doc);
+    let sides = super::Sides::new(&doc);
+    let opacity = crate::rear_opacity::Paint::new(&doc);
+    let mut intervals = Vec::new();
     let mut visible = None;
     for render in [crate::scene::primitives, crate::scene::vector_primitives] {
         let mut painted = inks(&render(&doc));
@@ -1838,13 +1911,38 @@ fn c60_crossing_clearance_keeps_the_same_bonds_on_canvas_and_in_export() {
             .iter()
             .enumerate()
             .filter(|(i, _)| !owners.contains(i))
-            .map(|(_, bond)| (bond.a, bond.b))
+            .map(|(i, bond)| {
+                let masks = gaps[i]
+                    .iter()
+                    .filter(|gap| gap.front.is_some())
+                    .copied()
+                    .collect::<Vec<_>>();
+                let rails = sides.rails(bond, &opacity);
+                let tails = rails
+                    .strokes
+                    .iter()
+                    .map(|&rail| {
+                        let span = super::painted_span(&sides, &opacity, bond, rail);
+                        let remaining = super::longest_run(rail, span, &masks, &mut intervals);
+                        (remaining, super::fragment_minimum(rail, span))
+                    })
+                    .collect::<Vec<_>>();
+                let covering = masks
+                    .iter()
+                    .filter_map(|gap| gap.front)
+                    .map(|j| (doc.bonds[j].a, doc.bonds[j].b))
+                    .collect::<std::collections::BTreeSet<_>>();
+                ((bond.a, bond.b), tails, covering)
+            })
             .collect();
         println!(
             "C60 visible bonds: {} of 90; hidden {missing:?}",
             owners.len()
         );
-        assert_eq!(owners.len(), 86);
+        assert_eq!(
+            missing.iter().map(|(atoms, ..)| *atoms).collect::<Vec<_>>(),
+            [(10, 11), (44, 45), (26, 10), (53, 36)]
+        );
         if let Some(expected) = visible.replace(owners.clone()) {
             assert_eq!(owners, expected);
         }

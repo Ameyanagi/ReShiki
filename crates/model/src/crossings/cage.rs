@@ -16,11 +16,11 @@ pub(crate) struct Cages {
 #[derive(Clone, Copy)]
 struct CageBond {
     component: u64,
-    rim: bool,
+    outward: Option<f32>,
 }
 
 impl Cages {
-    pub(super) fn new(doc: &Document, graph: &Graph<'_>) -> Self {
+    pub(crate) fn new(doc: &Document, graph: &Graph<'_>) -> Self {
         let mut result = Self::default();
         let mut visited = HashSet::new();
         let depth_threshold = doc.drawing_style.bond_length_world * MIN_DEPTH_RATIO;
@@ -74,13 +74,15 @@ impl Cages {
                 if let Some(slot) = result.bonds.get_mut(index)
                     && let Some((a, b)) = graph.ends(index)
                 {
-                    let rim = closed_edges(&hull).any(|((p, _), (q, _))| {
-                        crate::graphics::segment_distance(a, p, q) <= epsilon
-                            && crate::graphics::segment_distance(b, p, q) <= epsilon
+                    let outward = closed_edges(&hull).find_map(|((p, _), (q, _))| {
+                        let on_edge = crate::graphics::segment_distance(a, p, q) <= epsilon
+                            && crate::graphics::segment_distance(b, p, q) <= epsilon;
+                        let parallel = (q.x - p.x) * (b.x - a.x) + (q.y - p.y) * (b.y - a.y);
+                        on_edge.then_some(-parallel.signum())
                     });
                     *slot = Some(CageBond {
                         component: seed.id,
-                        rim,
+                        outward,
                     });
                 }
             }
@@ -94,13 +96,23 @@ impl Cages {
         self.bond(a)
             .zip(self.bond(b))
             .filter(|(a, b)| a.component == b.component)
-            .map_or((false, false), |(a, b)| (a.rim, b.rim))
+            .map_or((false, false), |(a, b)| {
+                (a.outward.is_some(), b.outward.is_some())
+            })
     }
 
     pub(super) fn outline_component(&self, bond: usize) -> Option<u64> {
         self.bond(bond)
-            .filter(|bond| bond.rim)
+            .filter(|bond| bond.outward.is_some())
             .map(|bond| bond.component)
+    }
+
+    pub(super) fn outward(&self, index: usize) -> Option<f32> {
+        self.bond(index)?.outward
+    }
+
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        self.bond(index).is_some()
     }
 
     fn bond(&self, index: usize) -> Option<CageBond> {

@@ -48,6 +48,7 @@ pub(crate) struct FaceIndex<'d> {
     depth: OnceCell<bool>,
     neighbors: OnceCell<BTreeMap<u64, Vec<u64>>>,
     graph: OnceCell<super::graph::Graph<'d>>,
+    cages: OnceCell<crate::crossings::Cages>,
     memo: RefCell<FaceMemo>,
     ring_centers: RefCell<HashMap<(u64, u64), Option<Point>>>,
 }
@@ -160,6 +161,7 @@ impl<'d> FaceIndex<'d> {
             depth: OnceCell::new(),
             neighbors: OnceCell::new(),
             graph: OnceCell::new(),
+            cages: OnceCell::new(),
             memo: RefCell::new(HashMap::new()),
             ring_centers: RefCell::new(HashMap::new()),
         }
@@ -173,6 +175,11 @@ impl<'d> FaceIndex<'d> {
     pub(crate) fn graph(&self) -> &super::graph::Graph<'d> {
         self.graph
             .get_or_init(|| super::graph::Graph::new(self.doc))
+    }
+
+    pub(crate) fn cages(&self) -> &crate::crossings::Cages {
+        self.cages
+            .get_or_init(|| crate::crossings::Cages::new(self.doc, self.graph()))
     }
 
     /// The first atom with this ID, like [`Document::atom`].
@@ -407,7 +414,21 @@ impl FaceIndex<'_> {
         let d = offset * face.side;
         let tangent_length = face.tangent.distance(Point::default());
         let gap = cross_xy(face.tangent, face.inward).abs() * d.abs() / tangent_length.max(0.001);
-        if gap < doc.drawing_style.line_width() / 2. {
+        let style = &doc.drawing_style;
+        let main_half = if bond.base_display() == "bold" {
+            style.world(style.bold_width_pt) * 0.5
+        } else {
+            style.line_width() * 0.5
+        };
+        // At a shallow cage edge the inner rail can double the backbone.
+        // Collapse it if there's no clear spacing between the projected ink.
+        if gap < style.line_width() * 0.5
+            || (gap
+                < main_half + half_width + style.world(crate::crossings::MIN_CROSSING_CLEARANCE_PT)
+                && self.graph().bonds(bond.a).any(|(index, edge)| {
+                    (edge.a == bond.b || edge.b == bond.b) && self.cages().contains(index)
+                }))
+        {
             return Some(None);
         }
         let first = start.offset(

@@ -4,6 +4,7 @@ use crate::{
     scene::Primitive,
 };
 mod cage;
+pub(crate) use cage::Cages;
 mod depth;
 pub use depth::bond_over;
 mod ring_strokes;
@@ -79,6 +80,20 @@ impl Rails {
             )
         })
     }
+    /// The hull edge is the unshifted rail of an asymmetric bond, or
+    /// the outward rail of an explicitly centered one.
+    fn backbone(&self, outward: f32) -> Option<&Rail> {
+        self.strokes
+            .iter()
+            .find(|rail| rail.offset == (0., 0.))
+            .or_else(|| {
+                self.strokes.iter().max_by(|a, b| {
+                    (outward * (a.offset.0 + a.offset.1))
+                        .total_cmp(&(outward * (b.offset.0 + b.offset.1)))
+                })
+            })
+    }
+
     /// Each stroke with its gap filter; a single rail needs none.
     fn filters(&self) -> impl Iterator<Item = RailFilter> + '_ {
         self.filters
@@ -496,16 +511,34 @@ fn crossing_plan(
     let level = |index: usize| levels.get(index).copied().flatten();
     let first_depth = level(0);
     let spatial = first_depth.is_none() || levels.iter().any(|&z| z != first_depth);
+    let flat_cages = Cages::default();
     let cages = if spatial {
-        cage::Cages::new(doc, graph)
+        sides.faces().cages()
     } else {
-        cage::Cages::default()
+        &flat_cages
     };
     let envelopes: Vec<FrontEnvelopes> = (0..doc.bonds.len()).map(|_| Default::default()).collect();
-    let front_ink = |front: Segment| Some((front, rail(front.0)?, envelopes.get(front.0)?));
+    let front_ink = |front: Segment| {
+        Some((
+            front,
+            rail(front.0)?.strokes.as_slice(),
+            envelopes.get(front.0)?,
+        ))
+    };
+    let backbone_envelopes = std::cell::OnceCell::<Vec<FrontEnvelopes>>::new();
+    let backbone_ink = |front: Segment| {
+        let backbone = rail(front.0)?.backbone(cages.outward(front.0)?)?;
+        let envelopes = backbone_envelopes
+            .get_or_init(|| (0..doc.bonds.len()).map(|_| Default::default()).collect());
+        Some((
+            front,
+            std::slice::from_ref(backbone),
+            envelopes.get(front.0)?,
+        ))
+    };
     let can_narrow = spatial && style.crossing_clearance_pt > MIN_CROSSING_CLEARANCE_PT;
     let mut fronts = std::collections::HashMap::<usize, Vec<Segment>>::new();
-    let mut outline_gaps = Vec::new();
+    let mut outline_gaps = std::collections::HashMap::<usize, Vec<Gap>>::new();
     let mut depth_order = (paint && spatial).then(Vec::new);
     let mut budget = 200_000_usize;
     'sweep: for (rank, &(i, a, b)) in segments.iter().enumerate() {
@@ -560,30 +593,48 @@ fn crossing_plan(
                 order.push((rear, front, along_rear, i_outline || j_outline));
             }
             if i_outline || j_outline {
-                // Both outline bonds belong to the foreground. Where just
-                // one is on the outline, cut only the interior bond.
-                let (rear, front) = if i_outline {
-                    ((j, c, d), (i, a, b))
-                } else {
-                    ((i, a, b), (j, c, d))
-                };
-                if !(i_outline && j_outline)
-                    && let (Some(under), Some(over)) = (rail(rear.0), front_ink(front))
-                {
-                    let parallel = cross(delta(a, b), delta(c, d)).abs()
-                        < 0.25881905 * a.distance(b) * c.distance(d); // sin(15°)
-                    let cuts = occlusion(
-                        doc,
-                        graph,
-                        opacity,
-                        (rear, under),
-                        over,
-                        Clearance::Foreground {
-                            discard_stubs: parallel,
-                        },
-                    );
+                for (rear, front, rear_outline, front_outline) in [
+                    ((i, a, b), (j, c, d), i_outline, j_outline),
+                    ((j, c, d), (i, a, b), j_outline, i_outline),
+                ] {
+                    let (Some(under), Some(over)) = (rail(rear.0), front_ink(front)) else {
+                        continue;
+                    };
+                    // Only the outside rail has outline priority. A receding
+                    // inner rail must still clear a nearer bond or junction.
+                    if !rear_outline
+                        && front_outline
+                        && let Some(backbone) = backbone_ink(front)
+                    {
+                        let cuts = occlusion(
+                            doc,
+                            graph,
+                            opacity,
+                            (rear, under),
+                            backbone,
+                            Clearance::Foreground,
+                        );
+                        if !cuts.is_empty() {
+                            outline_gaps.entry(rear.0).or_default().extend(cuts);
+                        }
+                    }
+                    // The outline mask already accounts for a single front
+                    // contour rail, and a single rear contour rail is whole.
+                    if (rear_outline && under.strokes.len() <= 1)
+                        || (!rear_outline && front_outline && over.1.len() <= 1)
+                    {
+                        continue;
+                    }
+                    let mut cuts =
+                        occlusion(doc, graph, opacity, (rear, under), over, Clearance::Minimum);
+                    if rear_outline
+                        && let Some(backbone) =
+                            cages.outward(rear.0).and_then(|side| under.backbone(side))
+                    {
+                        cuts.retain(|gap| !cuts_rail(gap, *backbone));
+                    }
                     if !cuts.is_empty() {
-                        outline_gaps.push((rear.0, cuts));
+                        outline_gaps.entry(rear.0).or_default().extend(cuts);
                     }
                 }
                 continue;
@@ -631,19 +682,30 @@ fn crossing_plan(
         else {
             continue;
         };
+        let Some(bond) = doc.bonds.get(index) else {
+            continue;
+        };
+        let outline = outline_gaps.get(&index).map_or(&[][..], Vec::as_slice);
+        let mut padded = gaps.clone();
+        padded.extend_from_slice(outline);
         let mut short = under
             .strokes
             .iter()
             .copied()
             .filter(|stroke| {
-                longest_run(*stroke, stroke.span, gaps, &mut intervals) + 0.0001
-                    < useful_length(*stroke)
+                let (span, minimum) = if cages.contains(index) {
+                    let span = painted_span(&sides, opacity, bond, *stroke);
+                    (span, fragment_minimum(*stroke, span))
+                } else {
+                    (stroke.span, useful_length(*stroke))
+                };
+                longest_run(*stroke, span, &padded, &mut intervals) + 0.0001 < minimum
             })
             .collect::<Vec<_>>();
         if short.is_empty() {
             continue;
         }
-        let exact = fronts
+        let mut exact = fronts
             .into_iter()
             .filter_map(front_ink)
             .flat_map(|front| {
@@ -657,10 +719,19 @@ fn crossing_plan(
                 )
             })
             .collect::<Vec<_>>();
+        let measured = exact.len();
+        exact.extend_from_slice(outline);
         short.retain(|&stroke| {
-            longest_run(stroke, stroke.span, &exact, &mut intervals)
-                > longest_run(stroke, stroke.span, gaps, &mut intervals)
+            if cages.contains(index) {
+                let span = painted_span(&sides, opacity, bond, stroke);
+                longest_run(stroke, span, &exact, &mut intervals) + 0.0001
+                    >= fragment_minimum(stroke, span)
+            } else {
+                longest_run(stroke, stroke.span, &exact, &mut intervals)
+                    > longest_run(stroke, stroke.span, gaps, &mut intervals)
+            }
         });
+        exact.truncate(measured);
         let needs_exact = |gap: &Gap| short.iter().any(|stroke| cuts_rail(gap, *stroke));
         gaps.retain(|gap| !needs_exact(gap));
         gaps.extend(exact.into_iter().filter(needs_exact));
@@ -686,7 +757,7 @@ fn crossing_plan(
                 visible.push((rear, front));
             }
         }
-        let order = depth::paint_order(doc, graph, &cages, &edges, &visible);
+        let order = depth::paint_order(doc, graph, cages, &edges, &visible);
         if opacity.has_visibility() {
             let mut ranks = vec![0; doc.bonds.len()];
             for (rank, bonds) in order.iter().enumerate() {
@@ -717,15 +788,27 @@ fn crossing_plan(
                         opacity,
                         ((rear, a, b), under),
                         over,
-                        Clearance::Foreground {
-                            discard_stubs: false,
-                        },
+                        Clearance::Foreground,
                     ));
                 }
             }
         }
         order
     });
+    for (index, cuts) in gaps
+        .iter_mut()
+        .enumerate()
+        .filter(|(index, cuts)| !cuts.is_empty() && cages.contains(*index))
+    {
+        let (Some(bond), Some(rails), Some(ends)) =
+            (doc.bonds.get(index), rail(index), graph.ends(index))
+        else {
+            continue;
+        };
+        if solid_projection_bond(bond) {
+            discard_stubs(&sides, opacity, bond, rails, ends, cuts, &mut intervals);
+        }
+    }
     (gaps, paint_order)
 }
 
@@ -735,11 +818,11 @@ type Segment = (usize, Point, Point);
 enum Clearance {
     Padded,
     Minimum,
-    Foreground { discard_stubs: bool },
+    Foreground,
 }
 
 // A little room for the rendered edge at the half-point clearance boundary.
-const MIN_CROSSING_CLEARANCE_PT: f32 = 0.501;
+pub(crate) const MIN_CROSSING_CLEARANCE_PT: f32 = 0.501;
 type FrontEnvelopes = std::cell::OnceCell<Vec<(Envelope, f32)>>;
 
 fn solid_projection_bond(bond: &crate::document::Bond) -> bool {
@@ -755,10 +838,13 @@ fn cuts_rail(gap: &Gap, rail: Rail) -> bool {
     gap.rail.is_none_or(|(target, _)| target == rail)
 }
 
-/// A disappearing rail and one that's reduced to a dot both need the tight
-/// mask. A naturally short rail can count its full available length.
+/// A short rail outside a cage may still be the full drawn bond.
 fn useful_length(rail: Rail) -> f32 {
     (2. * rail.width).min(rail.span.1 - rail.span.0)
+}
+
+fn fragment_minimum(rail: Rail, span: (f32, f32)) -> f32 {
+    (rail.width * 2.).max((span.1 - span.0) / 3.)
 }
 
 fn longest_run(
@@ -782,6 +868,70 @@ fn longest_run(
     longest.max(end - start)
 }
 
+/// Reject short pieces of actual rear ink, after every crossing has been
+/// applied. A completely hidden rail must not keep its small junction caps.
+fn discard_stubs(
+    sides: &Sides<'_>,
+    opacity: &crate::rear_opacity::Paint,
+    bond: &crate::document::Bond,
+    rails: &Rails,
+    (from, to): (Point, Point),
+    gaps: &mut Vec<Gap>,
+    intervals: &mut Vec<(f32, f32)>,
+) {
+    let length = from.distance(to);
+    if length < 0.001 {
+        return;
+    }
+    let axis = Point::new((to.x - from.x) / length, (to.y - from.y) / length);
+    let mut hidden = Vec::new();
+    for (rail, filter) in rails.filters() {
+        let span = painted_span(sides, opacity, bond, rail);
+        let minimum = fragment_minimum(rail, span);
+        let mut cut = false;
+        for gap in gaps.iter_mut().filter(|gap| cuts_rail(gap, rail)) {
+            if gap.low < span.1 && gap.high > span.0 {
+                gap.min = gap.min.max(minimum);
+                cut = true;
+            }
+        }
+        if cut && longest_run(rail, span, gaps, intervals) + 0.0001 < minimum {
+            hidden.push(Gap {
+                origin: from,
+                axis,
+                low: f32::NEG_INFINITY,
+                high: f32::INFINITY,
+                rail: filter,
+                min: minimum,
+                #[cfg(test)]
+                front: None,
+            });
+        }
+    }
+    if hidden.len() == rails.strokes.len()
+        && let Some(gap) = hidden.first_mut()
+    {
+        gap.rail = None;
+        hidden.truncate(1);
+    }
+    gaps.extend(hidden);
+}
+
+fn painted_span(
+    sides: &Sides<'_>,
+    opacity: &crate::rear_opacity::Paint,
+    bond: &crate::document::Bond,
+    rail: Rail,
+) -> (f32, f32) {
+    if bond.order == 1 {
+        crate::scene::bond_segment_with_faces(sides.faces(), bond, Some(opacity))
+            .and_then(|points| sides.rail_from_points(bond, points, rail.width))
+            .map_or((0., 0.), |stroke| stroke.span)
+    } else {
+        rail.span
+    }
+}
+
 /// Counts foreshortened or occluded bonds, then indistinct double rails, in
 /// one projection of a molecule. Smaller pairs are more legible.
 pub fn projection_defects(doc: &Document) -> (usize, usize) {
@@ -798,17 +948,7 @@ pub fn projection_defects(doc: &Document) -> (usize, usize) {
         let visible = |rail: Rail, intervals: &mut Vec<_>| {
             // The single rail keeps its original identity for matching gaps.
             // Only the portion outside the atom labels contributes to its score.
-            let span = if bond.order == 1 {
-                let Some(stroke) =
-                    crate::scene::bond_segment_with_faces(sides.faces(), bond, Some(&opacity))
-                        .and_then(|points| sides.rail_from_points(bond, points, rail.width))
-                else {
-                    return false;
-                };
-                stroke.span
-            } else {
-                rail.span
-            };
+            let span = painted_span(&sides, &opacity, bond, rail);
             longest_run(rail, span, &gaps, intervals) >= 2. * rail.width
         };
         let readable = rails.strokes.iter().any(|&r| visible(r, &mut intervals));
@@ -836,7 +976,7 @@ fn occlusion(
     graph: &crate::scene::graph::Graph<'_>,
     opacity: &crate::rear_opacity::Paint,
     ((rear, from, to), under): (Segment, &Rails),
-    ((front, over_from, over_to), over, envelopes): (Segment, &Rails, &FrontEnvelopes),
+    ((front, over_from, over_to), over, envelopes): (Segment, &[Rail], &FrontEnvelopes),
     clearance: Clearance,
 ) -> Vec<Gap> {
     let (Some(rear_bond), Some(front_bond)) = (doc.bonds.get(rear), doc.bonds.get(front)) else {
@@ -846,7 +986,7 @@ fn occlusion(
     // interval. A conventional knockout would erase its faint base or make
     // the transparent case wider than the physical occlusion.
     let (length, front_length) = (from.distance(to), over_from.distance(over_to));
-    let foreground = matches!(clearance, Clearance::Foreground { .. });
+    let foreground = matches!(clearance, Clearance::Foreground);
     if length < 0.001 || front_length < 0.001 || !foreground && opacity.manages_bond(rear_bond) {
         return vec![];
     }
@@ -854,7 +994,7 @@ fn occlusion(
     let ink = overshoot(&doc.drawing_style, front_bond);
     let crossing_gap = match clearance {
         Clearance::Padded => crossing_gap(&doc.drawing_style, ink),
-        Clearance::Minimum | Clearance::Foreground { .. } => {
+        Clearance::Minimum | Clearance::Foreground => {
             ink.max(doc.drawing_style.world(MIN_CROSSING_CLEARANCE_PT))
         }
     };
@@ -878,18 +1018,13 @@ fn occlusion(
     // Keep the combined front hull at either clearance. Rear ink never
     // appears between the rails of a front double bond.
     let envelopes = envelopes.get_or_init(|| {
-        let thinnest = over
-            .strokes
-            .iter()
-            .map(|r| r.width)
-            .fold(f32::INFINITY, f32::min);
+        let thinnest = over.iter().map(|r| r.width).fold(f32::INFINITY, f32::min);
         let mut envelopes = vec![(
-            Envelope::new(over.strokes.iter().flat_map(ends).collect()),
+            Envelope::new(over.iter().flat_map(ends).collect()),
             thinnest,
         )];
         envelopes.extend(
-            over.strokes
-                .iter()
+            over.iter()
                 .filter(|r| r.width > thinnest)
                 .map(|r| (Envelope::new(ends(r).to_vec()), r.width)),
         );
@@ -914,13 +1049,8 @@ fn occlusion(
             let Some((low, high, _)) = envelope.span(point(0.), direction, range, radius) else {
                 continue;
             };
-            if let Clearance::Foreground { discard_stubs } = clearance {
-                let min = if discard_stubs {
-                    (2. * rail.width).max((rail.span.1 - rail.span.0) / 3.)
-                } else {
-                    rail.width
-                };
-                spans.push((low, high, filter, min));
+            if foreground {
+                spans.push((low, high, filter, rail.width));
                 continue;
             }
             // Depth is linear in s between the points where either bond's
