@@ -395,10 +395,123 @@ fn claisen_irc_reports_added_full_and_light_saved_sizes() {
         full_bytes - light_bytes
     );
     assert!(added_full < 40_000);
-    assert!(added_light < 12_000);
+    // Include the 30 sampled geometries retained for on-demand orbital calculations.
+    assert!(added_light < 20_000);
+    let mut scalar = result.light(&[]);
+    details(&mut scalar)
+        .irc
+        .as_mut()
+        .unwrap()
+        .orbital_geometries
+        .clear();
+    assert!(scalar.saved_bytes(0, &[]) - baseline_light_bytes < 12_000);
     assert!(added_full > added_light);
     assert_eq!(
         result.heavy_bytes(),
         serde_json::to_vec_pretty(&result).unwrap().len() - light_bytes
     );
+}
+
+#[test]
+fn orbital_samples_survive_light_save_without_tracing_the_path_again() {
+    let (_, mut result) = fixture();
+    let path = details(&mut result).irc.as_ref().unwrap();
+    let samples = path.orbital_sample_indices();
+    assert_eq!(samples.len(), path.steps().min(30));
+    assert_eq!(samples.first(), Some(&0));
+    assert_eq!(samples.last(), Some(&(path.steps() - 1)));
+    assert!(samples.contains(&path.ts_index));
+    assert!(samples.windows(2).all(|w| w[0] < w[1]));
+    let mut light = result.light(&[]);
+    let path = details(&mut result).irc.as_ref().unwrap();
+    let reduced = details(&mut light).irc.as_ref().unwrap();
+    assert!(!reduced.has_frames());
+    for i in samples {
+        assert_eq!(reduced.orbital_frame(i), path.frame(i));
+    }
+}
+
+#[test]
+fn orbital_targets_follow_arc_length_and_concentrate_near_the_saddle() {
+    let (_, mut result) = fixture();
+    let path = details(&mut result).irc.as_mut().unwrap();
+    let ts = path.ts_index as f64;
+    // The right branch stores many more trace frames per unit distance.
+    for (i, x) in path.arc_lengths_sqrt_amu_bohr.iter_mut().enumerate() {
+        let d = i as f64 - ts;
+        *x = if d < 0. { d } else { d / 3. };
+    }
+    let selected = path.orbital_sample_indices();
+    let at = selected.iter().position(|&i| i == path.ts_index).unwrap();
+    assert!(
+        (20..=23).contains(&at),
+        "longer branch gets more intervals: {at}"
+    );
+    let arc = &path.arc_lengths_sqrt_amu_bohr;
+    let near = arc[selected[at]] - arc[selected[at - 2]];
+    let far = arc[selected[2]] - arc[selected[0]];
+    assert!(
+        near < far,
+        "the saddle's two intervals {near} vs the end's {far}"
+    );
+}
+
+#[test]
+fn older_sample_counts_and_scf_noise_survive_and_only_bad_orbitals_are_dropped() {
+    use reshiki_qcdata::walsh::{OrbitalFrame, Spectrum, WalshDiagram};
+    let (_, mut result) = fixture();
+    let path = details(&mut result).irc.as_ref().unwrap();
+    let mut diagram = WalshDiagram::new(
+        [0, path.ts_index, path.steps() - 1]
+            .map(|path_index| OrbitalFrame {
+                path_index,
+                coordinate: path.arc_lengths_sqrt_amu_bohr[path_index],
+                basis: None,
+                channels: vec![Spectrum {
+                    energies_hartree: vec![0., 1.],
+                    occupations: vec![2.0000008, -0.0000006],
+                    shared_beta: vec![],
+                    coefficients: vec![],
+                }],
+            })
+            .into(),
+    );
+    path.orbitals.publish(std::sync::Arc::new(diagram.clone()));
+    path.validate().unwrap();
+    assert!(path.orbitals.get().is_some());
+    diagram.frames[0].channels[0].occupations[0] = 3.;
+    path.orbitals.publish(std::sync::Arc::new(diagram));
+    path.validate().unwrap();
+    assert!(path.orbitals.is_empty());
+    assert!(path.orbitals.warning().is_some());
+    let mut json = serde_json::to_value(path).unwrap();
+    json["orbitals"] = serde_json::json!({"frames":false});
+    let recovered: IrcPath = serde_json::from_value(json).unwrap();
+    recovered.validate().unwrap();
+    assert!(recovered.orbitals.is_empty());
+    assert!(recovered.orbitals.warning().is_some());
+    assert_eq!(recovered.steps(), path.steps());
+    let mut wire = serde_json::to_value(&result).unwrap();
+    wire["run"]["transition_state"]["irc"]["orbitals"] = serde_json::json!({"frames":false});
+    let mut reopened: CalcResult = serde_json::from_value(wire).unwrap();
+    let search = details(&mut reopened);
+    assert!(search.irc.as_ref().unwrap().orbitals.is_empty());
+    assert!(
+        search
+            .diagnostics
+            .iter()
+            .any(|(_, message)| message.contains("Discarded invalid path orbital diagram"))
+    );
+}
+
+#[test]
+fn equal_spectra_with_distinct_cache_publications_have_different_identity() {
+    use reshiki_qcdata::walsh::{OrbitalCache, WalshDiagram};
+    let a = OrbitalCache::default();
+    let b = OrbitalCache::default();
+    for c in [&a, &b] {
+        c.publish(std::sync::Arc::new(WalshDiagram::new(vec![])));
+    }
+    assert_eq!(a, a.clone());
+    assert_ne!(a, b);
 }

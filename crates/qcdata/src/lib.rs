@@ -13,6 +13,7 @@ mod result;
 mod structure;
 /// Thermochemistry, IR spectra, and normal-mode geometries.
 pub mod vibrational;
+pub mod walsh;
 
 pub use basis::{
     BasisSet, Beta, OrbitalSet, Orbitals, Shell, Spin, canonical_cartesian_order,

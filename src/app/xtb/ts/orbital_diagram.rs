@@ -1,0 +1,1336 @@
+//! Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
+//! Reactant left, product right. Solid lines keep energy order; dashed lines
+//! follow orbital character where it differs.
+use super::{Action as TsAction, irc};
+use crate::app::energy_plot::profile::{LEFT, RIGHT};
+use crate::app::workspace::accessible_command;
+use crate::app::{App, Message};
+use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
+use iced::widget::{column, row, text};
+use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
+use reshiki::qcdata::walsh::{
+    CharacterTrack, CrossingKind, OrbitalKind, OrbitalLabel, WalshDiagram,
+};
+use reshiki::qcdata::{CalcResult, HARTREE_TO_EV, IrcPath};
+use std::sync::Arc;
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+mod evidence;
+pub(crate) mod figure;
+pub(in crate::app::xtb) mod surfaces;
+// Uses the xTB path fixtures.
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+mod tests;
+
+/// Levels below the HOMO and above the LUMO in the frontier window.
+const FRONTIER: usize = 4;
+/// Narrowest energy window, in eV.
+const MIN_WINDOW: f64 = 0.4;
+const PICK: f32 = 6.;
+const TOP: f32 = 8.;
+const BOTTOM: f32 = 18.;
+const FONT: f32 = 10.;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Action {
+    /// The visible energy window in eV. None shows every valence level.
+    Range(Option<(f64, f64)>),
+    Frontier,
+    /// Select a character track, or clear the selection.
+    Select(Option<usize>),
+    /// Keep the selected track highlighted for comparison, or release the pin.
+    Pin,
+    Unpin,
+    Place,
+    Export(&'static str),
+    /// The settle timer: the sync after it draws a resting frame in full detail.
+    Settle,
+    /// A path orbital's meshes finished building, or could not be built.
+    Surface(String, Result<surfaces::Built, String>),
+    /// The reactant, TS and product thumbnail scenes are ready.
+    Pictures(Result<surfaces::Pictures, String>),
+}
+
+fn send(action: Action) -> Message {
+    Message::Xtb(crate::app::xtb::Action::Ts(TsAction::OrbitalDiagram(
+        action,
+    )))
+}
+
+/// What the Path tab shows for one path's diagram. A different path starts fresh.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct View {
+    cache: reshiki::qcdata::walsh::OrbitalCache,
+    pub(super) range: Option<(f64, f64)>,
+    pub(super) selected: Option<usize>,
+    pub(super) pinned: Option<usize>,
+}
+
+impl View {
+    fn of(&self, path: &IrcPath) -> Self {
+        if self.cache.shares(&path.orbitals) {
+            self.clone()
+        } else {
+            Self {
+                cache: path.orbitals.clone(),
+                ..Self::default()
+            }
+        }
+    }
+}
+
+/// Spectra and tracks of the first spin channel, in eV.
+#[derive(Clone, Debug)]
+pub(crate) struct Plot {
+    pub diagram: Arc<WalshDiagram>,
+    /// Sample index of the saddle.
+    pub ts: usize,
+    /// Coordinate range of the whole IRC, so the x axis matches the profile above.
+    pub span: (f64, f64),
+    /// "R", "P" or "End" at each branch.
+    pub ends: [&'static str; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hit {
+    Track(usize),
+    Crossing(usize),
+}
+
+// The only indexing into the diagram. Saved diagrams passed `WalshDiagram::validate`
+// and computed ones are built the same way: every frame has the first channel with
+// `levels()` energies and occupations, every track one rank below `levels()` per
+// frame, and crossings name existing samples and tracks. Callers keep `sample` below
+// `samples()`, `rank` below `levels()` and ids from `tracks()` or `crossings()`.
+#[allow(clippy::indexing_slicing)]
+impl Plot {
+    pub(crate) fn samples(&self) -> usize {
+        self.diagram.frames.len()
+    }
+
+    pub(crate) fn levels(&self) -> usize {
+        self.diagram.frames[0].channels[0].energies_hartree.len()
+    }
+
+    pub(crate) fn coordinate(&self, sample: usize) -> f64 {
+        self.diagram.frames[sample].coordinate
+    }
+
+    pub(crate) fn energy(&self, sample: usize, rank: usize) -> f64 {
+        self.diagram.frames[sample].channels[0].energies_hartree[rank] * HARTREE_TO_EV
+    }
+
+    fn occupied(&self, sample: usize, rank: usize) -> bool {
+        let s = &self.diagram.frames[sample].channels[0];
+        s.occupations[rank] + s.shared_beta.get(rank).copied().unwrap_or(0.) > 0.5
+    }
+
+    pub(crate) fn unrestricted(&self) -> bool {
+        self.diagram.frames[0].channels.len() == 2
+    }
+
+    /// Energy-order rank of a track at a sample.
+    pub(crate) fn level(&self, track: &CharacterTrack, sample: usize) -> usize {
+        track.levels[sample] as usize
+    }
+
+    pub(crate) fn track(&self, id: usize) -> &CharacterTrack {
+        &self.diagram.tracks[id]
+    }
+
+    pub(crate) fn crossing(&self, index: usize) -> &reshiki::qcdata::walsh::Crossing {
+        &self.diagram.crossings[index]
+    }
+}
+
+impl Plot {
+    pub(crate) fn new(path: &IrcPath) -> Option<Self> {
+        let diagram = path.orbitals.get()?;
+        let ts = diagram
+            .frames
+            .iter()
+            .position(|f| f.path_index == path.ts_index)?;
+        let first = diagram.frames.first()?.coordinate;
+        let last = diagram.frames.last()?.coordinate;
+        let arc = &path.arc_lengths_sqrt_amu_bohr;
+        let span = (
+            arc.first().copied().unwrap_or(first).min(first),
+            arc.last().copied().unwrap_or(last).max(last),
+        );
+        let ends = path.reached.map(|r| match r {
+            reshiki::qcdata::IrcEndpoint::Reactant => "R",
+            reshiki::qcdata::IrcEndpoint::Product => "P",
+            reshiki::qcdata::IrcEndpoint::Other => "End",
+        });
+        let levels = diagram
+            .frames
+            .first()?
+            .channels
+            .first()?
+            .energies_hartree
+            .len();
+        (span.1 > span.0 && levels > 1).then_some(Self {
+            diagram,
+            ts,
+            span,
+            ends,
+        })
+    }
+
+    pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
+        (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
+    }
+
+    pub(crate) fn tracks(&self) -> impl Iterator<Item = (usize, &CharacterTrack)> {
+        self.diagram
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.channel == 0)
+    }
+
+    /// The track at a rank of the first spin channel.
+    pub(crate) fn track_at(&self, sample: usize, rank: usize) -> Option<usize> {
+        self.tracks()
+            .find(|(_, t)| self.level(t, sample) == rank)
+            .map(|(id, _)| id)
+    }
+
+    pub(crate) fn track_energy(&self, track: &CharacterTrack, sample: usize) -> f64 {
+        self.energy(sample, self.level(track, sample))
+    }
+
+    pub(crate) fn all_range(&self) -> (f64, f64) {
+        self.window(0..self.levels())
+    }
+
+    /// HOMO−4 to LUMO+4 at every sample.
+    pub(crate) fn frontier_range(&self) -> (f64, f64) {
+        let Some(homo) = self.homo(self.ts) else {
+            return self.all_range();
+        };
+        self.window(homo.saturating_sub(FRONTIER)..(homo + FRONTIER + 2).min(self.levels()))
+    }
+
+    fn window(&self, ranks: std::ops::Range<usize>) -> (f64, f64) {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for k in 0..self.samples() {
+            for r in ranks.clone() {
+                lo = lo.min(self.energy(k, r));
+                hi = hi.max(self.energy(k, r));
+            }
+        }
+        let pad = ((hi - lo) * 0.04).max(0.1);
+        (lo - pad, hi + pad)
+    }
+
+    /// Crossings worth circling: sampled degeneracies are not encounters.
+    pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
+        self.diagram
+            .crossings
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.channel == 0 && c.kind != CrossingKind::Degenerate)
+            .map(|(i, _)| i)
+    }
+
+    fn crossing_point(&self, index: usize) -> (f64, f64) {
+        let c = &self.crossing(index);
+        let [a, b] = c.tracks.map(|t| self.track_energy(self.track(t), c.sample));
+        (self.coordinate(c.sample), (a + b) / 2.)
+    }
+
+    /// "HOMO−1" or "LUMO+2" by energy order at a sample.
+    pub(crate) fn frontier_name(&self, sample: usize, rank: usize) -> String {
+        let Some(homo) = self.homo(sample) else {
+            return format!("MO {}", rank + 1);
+        };
+        match rank.cmp(&homo) {
+            std::cmp::Ordering::Equal => "HOMO".into(),
+            std::cmp::Ordering::Less => format!("HOMO−{}", homo - rank),
+            std::cmp::Ordering::Greater if rank == homo + 1 => "LUMO".into(),
+            std::cmp::Ordering::Greater => format!("LUMO+{}", rank - homo - 1),
+        }
+    }
+
+    /// "π C1=C2 → σ C1–C6", or the reactant frontier name without character.
+    pub(crate) fn track_name(&self, id: usize) -> String {
+        let track = &self.track(id);
+        match (&track.start_character, &track.end_character) {
+            (Some(a), Some(b)) if bond_name(a) != bond_name(b) => {
+                format!("{} → {}", bond_name(a), bond_name(b))
+            }
+            (Some(a), _) | (None, Some(a)) => bond_name(a),
+            (None, None) => track.character.as_ref().map_or_else(
+                || self.frontier_name(0, self.level(track, 0)),
+                |c| bond_name(c),
+            ),
+        }
+    }
+
+    /// The selected orbital's one-line summary.
+    pub(crate) fn describe(&self, id: usize) -> String {
+        let track = &self.track(id);
+        let mut parts = vec![self.track_name(id), self.occupancy_word(id).into()];
+        let (lo, hi) = (0..self.samples())
+            .map(|k| self.track_energy(track, k))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), e| {
+                (lo.min(e), hi.max(e))
+            });
+        parts.push(format!("moves {:.1} eV", hi - lo));
+        if let Some(c) = &track.character {
+            parts.push(format!(
+                "{:.0}% on reacting atoms",
+                c.reacting_weight * 100.
+            ));
+        }
+        parts.join(" · ")
+    }
+
+    /// Occupancy at the saddle.
+    pub(crate) fn occupancy_word(&self, id: usize) -> &'static str {
+        let track = &self.track(id);
+        if self.occupied(self.ts, self.level(track, self.ts)) {
+            "occupied"
+        } else {
+            "empty"
+        }
+    }
+
+    pub(crate) fn crossing_text(&self, index: usize) -> String {
+        let c = &self.crossing(index);
+        let kind = match c.kind {
+            CrossingKind::AvoidedCandidate => "Possible avoided crossing",
+            CrossingKind::UnresolvedExchange => "Order swap",
+            CrossingKind::Degenerate => "Degenerate",
+        };
+        format!(
+            "{kind} · {} ↔ {} · ΔE {:.2} eV",
+            self.track_name(c.tracks[0]),
+            self.track_name(c.tracks[1]),
+            c.gap_hartree * HARTREE_TO_EV
+        )
+    }
+}
+
+/// π bonds read as double bonds: "π C1=C2".
+fn bond_name(label: &OrbitalLabel) -> String {
+    if matches!(label.kind, OrbitalKind::Pi | OrbitalKind::PiStar) {
+        label.name.replace('–', "=")
+    } else {
+        label.name.clone()
+    }
+}
+
+/// Plot area and energy window, shared by drawing and picking.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Axes {
+    pub plot: Rectangle,
+    pub span: (f64, f64),
+    pub range: (f64, f64),
+}
+
+impl Axes {
+    pub(crate) fn new(size: Size, span: (f64, f64), range: (f64, f64)) -> Self {
+        Self {
+            plot: Rectangle::new(
+                Point::new(LEFT, TOP),
+                Size::new(
+                    (size.width - LEFT - RIGHT).max(1.),
+                    (size.height - TOP - BOTTOM).max(1.),
+                ),
+            ),
+            span,
+            range,
+        }
+    }
+    pub(crate) fn x(&self, coordinate: f64) -> f32 {
+        self.plot.x
+            + ((coordinate - self.span.0) / (self.span.1 - self.span.0)) as f32 * self.plot.width
+    }
+    pub(crate) fn y(&self, energy: f64) -> f32 {
+        self.plot.y + self.plot.height
+            - ((energy - self.range.0) / (self.range.1 - self.range.0)) as f32 * self.plot.height
+    }
+    fn energy(&self, y: f32) -> f64 {
+        self.range.0
+            + f64::from((self.plot.y + self.plot.height - y) / self.plot.height)
+                * (self.range.1 - self.range.0)
+    }
+    fn coordinate(&self, x: f32) -> f64 {
+        self.span.0 + f64::from((x - self.plot.x) / self.plot.width) * (self.span.1 - self.span.0)
+    }
+}
+
+/// Zoom the window around `energy`, within the full range.
+pub(crate) fn zoomed(
+    range: (f64, f64),
+    full: (f64, f64),
+    energy: f64,
+    factor: f64,
+) -> Option<(f64, f64)> {
+    let width = ((range.1 - range.0) * factor).max(MIN_WINDOW);
+    if width >= full.1 - full.0 {
+        return None;
+    }
+    let at = (energy - range.0) / (range.1 - range.0);
+    Some(clamped(
+        (energy - width * at, energy + width * (1. - at)),
+        full,
+    ))
+}
+
+fn clamped((lo, hi): (f64, f64), full: (f64, f64)) -> (f64, f64) {
+    let shift = (full.0 - lo).max(0.) + (full.1 - hi).min(0.);
+    (lo + shift, hi + shift)
+}
+
+fn distance_to_segment(p: Point, a: Point, b: Point) -> f32 {
+    let ab = b - a;
+    let length = ab.x * ab.x + ab.y * ab.y;
+    let t = if length > 0. {
+        (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / length).clamp(0., 1.)
+    } else {
+        0.
+    };
+    p.distance(a + ab * t)
+}
+
+const TIP_LINE: f32 = 14.;
+/// Conservative width of one character of the 10 px UI font.
+const TIP_CHAR: f32 = FONT * 0.62;
+
+/// Wrap a tooltip at spaces to the panel width; return its box and lines.
+pub(crate) fn tooltip_layout(content: &str, width: f32) -> (Size, Vec<String>) {
+    let columns = (((width - 14.) / TIP_CHAR).floor() as usize).max(8);
+    let mut lines: Vec<String> = vec![];
+    for word in content.split(' ') {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= columns => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let size = Size::new(
+        (longest as f32 * TIP_CHAR + 10.).min(width - 4.),
+        TIP_LINE * lines.len() as f32 + 4.,
+    );
+    (size, lines)
+}
+
+/// Above and right of the pointer, flipped and clamped to stay inside the canvas.
+pub(crate) fn tooltip_origin(point: Point, size: Size, bounds: Size) -> Point {
+    let x = if point.x + 10. + size.width <= bounds.width - 2. {
+        point.x + 10.
+    } else {
+        point.x - 10. - size.width
+    };
+    let y = if point.y - 8. - size.height >= 2. {
+        point.y - 8. - size.height
+    } else {
+        point.y + 16.
+    };
+    Point::new(
+        x.clamp(2., (bounds.width - size.width - 2.).max(2.)),
+        y.clamp(2., (bounds.height - size.height - 2.).max(2.)),
+    )
+}
+
+/// The canvas and everything it needs, rebuilt with each view.
+pub(crate) struct Chart {
+    pub plot: Plot,
+    pub range: (f64, f64),
+    pub full: (f64, f64),
+    pub selected: Option<usize>,
+    pub pinned: Option<usize>,
+    /// Coordinate of the frame shown by the path scrubber.
+    pub cursor: Option<f64>,
+    /// IRC frame coordinates a click can seek to; empty without frames.
+    pub frames: Vec<f64>,
+    pub stale: bool,
+    /// Whether the window is HOMO−4 … LUMO+4.
+    pub frontier: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ChartState {
+    drag: Option<Drag>,
+    /// Plain scrolling scrolls the panel; ⌘ or Ctrl zooms the plot.
+    modifiers: iced::keyboard::Modifiers,
+    cache: canvas::Cache,
+    key: std::cell::Cell<Option<Key>>,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    start: Point,
+    range: (f64, f64),
+    moved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Key {
+    diagram: usize,
+    range: [u64; 2],
+    selected: Option<usize>,
+    pinned: Option<usize>,
+    size: [u32; 2],
+    /// Every palette colour, so a theme of the same darkness still redraws.
+    palette: u64,
+    stale: bool,
+}
+
+impl Chart {
+    pub(crate) fn axes(&self, size: Size) -> Axes {
+        Axes::new(size, self.plot.span, self.range)
+    }
+
+    /// Crossing circles win over lines; otherwise the nearest visible line within
+    /// reach wins. A solid energy-order segment belongs to the track at that rank
+    /// on its nearer sample; a dashed segment belongs to its own track.
+    pub(crate) fn pick(&self, axes: &Axes, point: Point) -> Option<Hit> {
+        if !axes.plot.contains(point) {
+            return None;
+        }
+        let plot = &self.plot;
+        for i in plot.crossings() {
+            let (x, e) = plot.crossing_point(i);
+            if Point::new(axes.x(x), axes.y(e)).distance(point) <= 8. {
+                return Some(Hit::Crossing(i));
+            }
+        }
+        let at = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
+        let mut best: Option<(f32, usize)> = None;
+        let mut consider = |d: f32, id: Option<usize>| {
+            if let Some(id) = id
+                && d <= PICK
+                && best.is_none_or(|(nearest, _)| d < nearest)
+            {
+                best = Some((d, id));
+            }
+        };
+        for k in 1..plot.samples() {
+            let (x0, x1) = (axes.x(plot.coordinate(k - 1)), axes.x(plot.coordinate(k)));
+            if point.x < x0.min(x1) - PICK || point.x > x0.max(x1) + PICK {
+                continue;
+            }
+            let nearer = if (point.x - x0).abs() <= (point.x - x1).abs() {
+                k - 1
+            } else {
+                k
+            };
+            for rank in 0..plot.levels() {
+                let d = distance_to_segment(
+                    point,
+                    at(k - 1, plot.energy(k - 1, rank)),
+                    at(k, plot.energy(k, rank)),
+                );
+                if d <= PICK {
+                    consider(d, plot.track_at(nearer, rank));
+                }
+            }
+            for (id, track) in plot.tracks() {
+                if plot.level(track, k - 1) != plot.level(track, k) {
+                    let d = distance_to_segment(
+                        point,
+                        at(k - 1, plot.track_energy(track, k - 1)),
+                        at(k, plot.track_energy(track, k)),
+                    );
+                    consider(d, Some(id));
+                }
+            }
+        }
+        best.map(|(_, id)| Hit::Track(id))
+    }
+
+    pub(crate) fn hover_text(&self, axes: &Axes, point: Point) -> Option<String> {
+        Some(match self.pick(axes, point)? {
+            Hit::Crossing(i) => self.plot.crossing_text(i),
+            Hit::Track(id) => {
+                let track = &self.plot.track(id);
+                format!(
+                    "{} · {}",
+                    self.plot.frontier_name(0, self.plot.level(track, 0)),
+                    self.plot.track_name(id)
+                )
+            }
+        })
+    }
+
+    /// The IRC frame nearest a click, for the shared scrubber.
+    pub(crate) fn seek(&self, axes: &Axes, x: f32) -> Option<usize> {
+        let coordinate = axes.coordinate(x);
+        self.frames
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                (a.1 - coordinate)
+                    .abs()
+                    .total_cmp(&(b.1 - coordinate).abs())
+            })
+            .map(|(i, _)| i)
+    }
+
+    fn key(&self, size: Size, theme: &Theme) -> Key {
+        Key {
+            diagram: Arc::as_ptr(&self.plot.diagram) as usize,
+            range: [self.range.0.to_bits(), self.range.1.to_bits()],
+            selected: self.selected,
+            pinned: self.pinned,
+            size: [size.width.to_bits(), size.height.to_bits()],
+            palette: {
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::hash::DefaultHasher::new();
+                format!("{:?}", theme.palette()).hash(&mut hash);
+                hash.finish()
+            },
+            stale: self.stale,
+        }
+    }
+
+    fn draw_static(&self, frame: &mut Frame, theme: &Theme) {
+        let axes = self.axes(frame.size());
+        let muted = crate::appearance::muted(theme);
+        let ink = if self.stale {
+            muted
+        } else {
+            theme.palette().text
+        };
+        let accent = crate::appearance::readable(
+            theme.palette().primary,
+            &[theme.palette().background],
+            reshiki::color_contrast::TEXT_TARGET,
+        );
+        let amber = crate::appearance::readable(
+            theme.palette().warning,
+            &[theme.palette().background],
+            reshiki::color_contrast::TEXT_TARGET,
+        );
+        let grid = Color { a: 0.22, ..muted };
+        let label = |frame: &mut Frame, content: String, at: Point, color, align| {
+            frame.fill_text(Text {
+                content,
+                position: at,
+                color,
+                size: FONT.into(),
+                align_x: align,
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+        };
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(8., axes.plot.center_y()));
+            frame.rotate(-std::f32::consts::FRAC_PI_2);
+            label(
+                frame,
+                "E (eV)".into(),
+                Point::ORIGIN,
+                muted,
+                iced::alignment::Horizontal::Center.into(),
+            );
+        });
+        let (_, _, ticks) = crate::app::energy_plot::scale::nice_scale(self.range.0, self.range.1);
+        let mut last = f32::INFINITY;
+        for tick in ticks
+            .into_iter()
+            .filter(|t| (self.range.0..=self.range.1).contains(t))
+        {
+            let y = axes.y(tick);
+            frame.stroke(
+                &Path::line(
+                    Point::new(axes.plot.x, y),
+                    Point::new(axes.plot.x + axes.plot.width, y),
+                ),
+                Stroke::default().with_color(grid).with_width(0.7),
+            );
+            if last - y >= 12. {
+                label(
+                    frame,
+                    format!("{tick:.1}").replace('-', "−"),
+                    Point::new(LEFT - 7., y),
+                    muted,
+                    iced::alignment::Horizontal::Right.into(),
+                );
+                last = y;
+            }
+        }
+        let bottom = axes.plot.y + axes.plot.height + 9.;
+        for (x, text, align) in [
+            (
+                axes.plot.x,
+                self.plot.ends[0],
+                iced::alignment::Horizontal::Left,
+            ),
+            (axes.x(0.), "TS‡", iced::alignment::Horizontal::Center),
+            (
+                axes.plot.x + axes.plot.width,
+                self.plot.ends[1],
+                iced::alignment::Horizontal::Right,
+            ),
+        ] {
+            label(
+                frame,
+                text.into(),
+                Point::new(x, bottom),
+                muted,
+                align.into(),
+            );
+        }
+        let plot = &self.plot;
+        let point = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
+        frame.with_clip(axes.plot, |frame| {
+            if let Some(homo) = plot.homo(0).filter(|&h| h + 1 < plot.levels()) {
+                let band = Path::new(|p| {
+                    p.move_to(point(0, plot.energy(0, homo)));
+                    for k in 1..plot.samples() {
+                        p.line_to(point(k, plot.energy(k, plot.homo(k).unwrap_or(homo))));
+                    }
+                    for k in (0..plot.samples()).rev() {
+                        let lumo = plot.homo(k).unwrap_or(homo) + 1;
+                        p.line_to(point(k, plot.energy(k, lumo.min(plot.levels() - 1))));
+                    }
+                    p.close();
+                });
+                frame.fill(&band, Color { a: 0.10, ..accent });
+            }
+            for rank in 0..plot.levels() {
+                for k in 1..plot.samples() {
+                    let occupied = plot.occupied(k - 1, rank);
+                    frame.stroke(
+                        &Path::line(
+                            point(k - 1, plot.energy(k - 1, rank)),
+                            point(k, plot.energy(k, rank)),
+                        ),
+                        Stroke::default()
+                            .with_color(if occupied {
+                                ink
+                            } else {
+                                Color { a: 0.55, ..muted }
+                            })
+                            .with_width(if occupied { 1.2 } else { 1. }),
+                    );
+                }
+            }
+            let dashed = |color: Color, width: f32| Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[3., 2.],
+                    offset: 0,
+                },
+                ..Stroke::default().with_color(color).with_width(width)
+            };
+            for (_, track) in plot.tracks() {
+                for k in 1..plot.samples() {
+                    if plot.level(track, k - 1) != plot.level(track, k) {
+                        frame.stroke(
+                            &Path::line(
+                                point(k - 1, plot.track_energy(track, k - 1)),
+                                point(k, plot.track_energy(track, k)),
+                            ),
+                            dashed(Color { a: 0.8, ..accent }, 0.9),
+                        );
+                    }
+                }
+            }
+            for (id, color, width) in [(self.pinned, amber, 2.2), (self.selected, accent, 2.6)]
+                .into_iter()
+                .filter_map(|(id, color, width)| Some((id?, color, width)))
+            {
+                let track = &plot.track(id);
+                let line = Path::new(|p| {
+                    p.move_to(point(0, plot.track_energy(track, 0)));
+                    for k in 1..plot.samples() {
+                        p.line_to(point(k, plot.track_energy(track, k)));
+                    }
+                });
+                frame.stroke(
+                    &line,
+                    Stroke::default()
+                        .with_color(color)
+                        .with_width(width)
+                        .with_line_join(canvas::LineJoin::Round),
+                );
+            }
+            for i in plot.crossings() {
+                let (x, e) = plot.crossing_point(i);
+                let circle = Path::circle(Point::new(axes.x(x), axes.y(e)), 5.5);
+                let stroke = Stroke::default().with_color(amber).with_width(1.3);
+                frame.stroke(
+                    &circle,
+                    if plot.crossing(i).kind == CrossingKind::AvoidedCandidate {
+                        stroke
+                    } else {
+                        Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[2., 2.],
+                                offset: 0,
+                            },
+                            ..stroke
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    /// The scrubber's frame line, drawn above the cached diagram.
+    fn draw_cursor(&self, frame: &mut Frame, theme: &Theme) {
+        let Some(cursor) = self.cursor else {
+            return;
+        };
+        let axes = self.axes(frame.size());
+        let x = axes.x(cursor);
+        let accent = crate::appearance::readable(
+            theme.palette().primary,
+            &[theme.palette().background],
+            reshiki::color_contrast::TEXT_TARGET,
+        );
+        frame.stroke(
+            &Path::line(
+                Point::new(x, axes.plot.y),
+                Point::new(x, axes.plot.y + axes.plot.height),
+            ),
+            Stroke::default()
+                .with_color(Color { a: 0.7, ..accent })
+                .with_width(1.2),
+        );
+    }
+
+    fn draw_hover(&self, frame: &mut Frame, theme: &Theme, point: Point) {
+        let axes = self.axes(frame.size());
+        let Some(content) = self.hover_text(&axes, point) else {
+            return;
+        };
+        let (size, lines) = tooltip_layout(&content, frame.width());
+        let origin = tooltip_origin(point, size, frame.size());
+        frame.fill_rectangle(origin, size, theme.palette().background);
+        frame.stroke(
+            &Path::rectangle(origin, size),
+            Stroke::default()
+                .with_color(crate::appearance::muted(theme))
+                .with_width(0.8),
+        );
+        for (i, line) in lines.into_iter().enumerate() {
+            frame.fill_text(Text {
+                content: line,
+                position: origin + iced::Vector::new(5., 9. + TIP_LINE * i as f32),
+                color: theme.palette().text,
+                size: FONT.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+    }
+}
+
+impl canvas::Program<Message> for Chart {
+    type State = ChartState;
+
+    fn update(
+        &self,
+        state: &mut ChartState,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let axes = self.axes(bounds.size());
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) = event {
+            state.modifiers = *modifiers;
+            return None;
+        }
+        let iced::Event::Mouse(event) = event else {
+            return None;
+        };
+        match event {
+            mouse::Event::CursorMoved { .. } => {
+                if let (Some(drag), Some(at)) = (&mut state.drag, cursor.position_in(bounds)) {
+                    let dy = at.y - drag.start.y;
+                    drag.moved |= dy.abs() > 3.;
+                    if drag.moved {
+                        let shift =
+                            f64::from(dy / axes.plot.height) * (drag.range.1 - drag.range.0);
+                        let range =
+                            clamped((drag.range.0 + shift, drag.range.1 + shift), self.full);
+                        return Some(canvas::Action::publish(send(Action::Range(Some(range)))));
+                    }
+                }
+                Some(canvas::Action::request_redraw())
+            }
+            mouse::Event::CursorLeft => Some(canvas::Action::request_redraw()),
+            mouse::Event::WheelScrolled { delta } => {
+                if !(state.modifiers.command() || state.modifiers.control()) {
+                    return None;
+                }
+                let at = cursor.position_in(bounds)?;
+                let lines = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => f64::from(*y),
+                    mouse::ScrollDelta::Pixels { y, .. } => f64::from(*y) / 40.,
+                };
+                // Showing every level already: let the panel scroll instead.
+                if lines <= 0. && self.range == self.full {
+                    return None;
+                }
+                let range = zoomed(
+                    self.range,
+                    self.full,
+                    axes.energy(at.y),
+                    0.85_f64.powf(lines),
+                );
+                Some(canvas::Action::publish(send(Action::Range(range))).and_capture())
+            }
+            // Movement decides: a drag pans; a click selects a line or seeks.
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let at = cursor.position_in(bounds)?;
+                state.drag = Some(Drag {
+                    start: at,
+                    range: self.range,
+                    moved: false,
+                });
+                Some(canvas::Action::capture())
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                let drag = state.drag.take()?;
+                if drag.moved {
+                    return Some(canvas::Action::capture());
+                }
+                let message = match self.pick(&axes, drag.start) {
+                    Some(Hit::Track(id)) => {
+                        send(Action::Select((self.selected != Some(id)).then_some(id)))
+                    }
+                    Some(Hit::Crossing(_)) => return Some(canvas::Action::capture()),
+                    None => Message::Xtb(crate::app::xtb::Action::Ts(TsAction::IrcSeek(
+                        self.seek(&axes, drag.start.x)?,
+                    ))),
+                };
+                Some(canvas::Action::publish(message).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &ChartState,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.drag.is_some_and(|d| d.moved) {
+            return mouse::Interaction::Grabbing;
+        }
+        match cursor.position_in(bounds) {
+            Some(at) if self.pick(&self.axes(bounds.size()), at).is_some() => {
+                mouse::Interaction::Pointer
+            }
+            Some(_) => mouse::Interaction::Grab,
+            None => mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &ChartState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let key = self.key(bounds.size(), theme);
+        if state.key.get() != Some(key) {
+            state.cache.clear();
+            state.key.set(Some(key));
+        }
+        let fixed = state.cache.draw(renderer, bounds.size(), |frame| {
+            self.draw_static(frame, theme)
+        });
+        let mut hover = Frame::new(renderer, bounds.size());
+        self.draw_cursor(&mut hover, theme);
+        if let Some(at) = cursor.position_in(bounds).filter(|_| state.drag.is_none()) {
+            self.draw_hover(&mut hover, theme, at);
+        }
+        vec![fixed, hover.into_geometry()]
+    }
+}
+
+impl App {
+    /// The shown result, its attachment and its path.
+    fn xtb_orbital_path(&self) -> Option<(Arc<CalcResult>, u64, &IrcPath)> {
+        let stored = self.xtb_shown()?.stored;
+        Some((
+            stored.result.clone(),
+            stored.attachment,
+            irc::saved(&stored.result)?,
+        ))
+    }
+
+    pub(super) fn xtb_orbital_diagram_action(&mut self, action: Action) -> Task {
+        match action {
+            Action::Surface(key, built) => {
+                self.xtb_path_surface_built(key, built);
+                return iced::Task::none();
+            }
+            Action::Settle => return iced::Task::none(),
+            Action::Pictures(pictures) => {
+                self.xtb_path_pictures(pictures);
+                return iced::Task::none();
+            }
+            _ => {}
+        }
+        let Some((result, attachment, path)) = self.xtb_orbital_path() else {
+            return iced::Task::none();
+        };
+        let Some(plot) = Plot::new(path) else {
+            return iced::Task::none();
+        };
+        let mut view = self.tab.xtb.orbital_diagram.of(path);
+        match action {
+            Action::Range(range) => view.range = range,
+            // From any other window Frontier zooms in; from the frontier it shows all.
+            Action::Frontier => {
+                let frontier = plot.frontier_range();
+                view.range = (view.range != Some(frontier)).then_some(frontier);
+            }
+            Action::Select(id) => {
+                view.selected = id.filter(|&i| plot.diagram.tracks.get(i).is_some());
+                if view.selected.is_some() && view.selected == view.pinned {
+                    view.pinned = None;
+                }
+            }
+            // Pinning the selection replaces an earlier pin.
+            Action::Pin => {
+                if let Some(id) = view.selected.take() {
+                    view.pinned = Some(id);
+                }
+            }
+            Action::Unpin => view.pinned = None,
+            Action::Place => {
+                self.tab.xtb.orbital_diagram = view.clone();
+                self.xtb_place_orbital_diagram(&result, attachment, &plot, &view);
+                // The path timeline keeps arrow keys while focused: hand them back.
+                return crate::app::focus_drawing();
+            }
+            Action::Surface(..) | Action::Settle | Action::Pictures(..) => {}
+            Action::Export(format) => {
+                self.tab.xtb.orbital_diagram = view.clone();
+                return self.xtb_export_orbital_diagram(&result, &plot, &view, format);
+            }
+        }
+        self.tab.xtb.orbital_diagram = view;
+        iced::Task::none()
+    }
+
+    /// The canvas program for a result's path, with the frame shown by the scrubber.
+    pub(super) fn xtb_orbital_chart(
+        &self,
+        result: &CalcResult,
+        cursor: Option<usize>,
+        interactive: bool,
+        stale: bool,
+    ) -> Option<(Chart, View)> {
+        let path = irc::saved(result)?;
+        let plot = Plot::new(path)?;
+        let view = self.tab.xtb.orbital_diagram.of(path);
+        let full = plot.all_range();
+        let chart = Chart {
+            cursor: cursor.and_then(|f| path.arc_lengths_sqrt_amu_bohr.get(f).copied()),
+            range: view.range.unwrap_or(full),
+            full,
+            selected: view.selected,
+            pinned: view.pinned,
+            frames: if path.has_frames() && interactive {
+                path.arc_lengths_sqrt_amu_bohr.clone()
+            } else {
+                vec![]
+            },
+            stale,
+            frontier: view.range == Some(plot.frontier_range()),
+            plot,
+        };
+        Some((chart, view))
+    }
+
+    /// The diagram section under the Path tab's energy profile.
+    pub(in crate::app::xtb) fn xtb_orbital_diagram(
+        &self,
+        result: &Arc<CalcResult>,
+        cursor: Option<usize>,
+        height: f32,
+        interactive: bool,
+        stale: bool,
+    ) -> Option<Element<'static, Message>> {
+        let (chart, view) = self.xtb_orbital_chart(result, cursor, interactive, stale)?;
+        let frontier = chart.frontier;
+        let command = |id: &'static str, name: &'static str, label: &'static str, action| {
+            accessible_command(id, name, label)
+                .padding([2, 6])
+                .style(crate::app::workspace::control(false))
+                .on_press_maybe(interactive.then(|| send(action)))
+        };
+        let mut title = String::from("Orbitals");
+        if chart.plot.unrestricted() {
+            title.push_str(" (α)");
+        }
+        // Two short rows fit the 320 pt inspector.
+        let header = column![
+            row![
+                text(title).size(12).width(Length::Fill),
+                accessible_command(
+                    "xtb-orbitals-frontier",
+                    "Zoom to HOMO−4 … LUMO+4",
+                    "Frontier"
+                )
+                .padding([2, 6])
+                .checked(frontier)
+                .style(crate::app::workspace::control(frontier))
+                .on_press(send(Action::Frontier)),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+            row![
+                command(
+                    "xtb-orbitals-place",
+                    "Place the orbital diagram in the drawing",
+                    "Place in drawing",
+                    Action::Place
+                ),
+                command(
+                    "xtb-orbitals-export-svg",
+                    "Export the orbital diagram as SVG",
+                    "SVG…",
+                    Action::Export("svg")
+                ),
+                command(
+                    "xtb-orbitals-export-png",
+                    "Export the orbital diagram as PNG",
+                    "PNG…",
+                    Action::Export("png")
+                ),
+            ]
+            .spacing(4)
+            .wrap(),
+        ]
+        .spacing(4);
+        let ends = chart.plot.ends;
+        let mut thumbnails = view.selected.and_then(|track| {
+            self.tab.xtb.path_surfaces.thumbnails(
+                &chart.plot.diagram,
+                track,
+                self.tab.xtb.orbitals.appearance().0,
+            )
+        });
+        let infos: Vec<_> = [(view.selected, false), (view.pinned, true)]
+            .into_iter()
+            .filter_map(|(id, pinned)| Some((chart.plot.describe(id?), pinned)))
+            .collect();
+        let name = format!(
+            "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
+            chart.plot.levels(),
+            chart.plot.crossings().count()
+        );
+        let mut section = column![
+            header,
+            reshiki::accessibility::image(
+                "xtb-orbitals-diagram",
+                name,
+                iced::widget::Canvas::new(chart)
+                    .width(Length::Fill)
+                    .height(height),
+            )
+        ]
+        .spacing(4);
+        let hint = infos.is_empty();
+        for (info, pinned) in infos {
+            let (button, label) = if pinned {
+                ("Unpin", "Release the pinned orbital")
+            } else {
+                ("Pin to compare", "Keep this orbital highlighted")
+            };
+            section = section.push(
+                row![
+                    text(info).size(12).width(Length::Fill),
+                    accessible_command(
+                        if pinned {
+                            "xtb-orbitals-unpin"
+                        } else {
+                            "xtb-orbitals-pin"
+                        },
+                        label,
+                        button
+                    )
+                    .padding([2, 6])
+                    .on_press(send(if pinned {
+                        Action::Unpin
+                    } else {
+                        Action::Pin
+                    })),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            );
+            if let Some(thumbnails) = thumbnails.take().filter(|_| !pinned) {
+                section = section.push(reshiki::accessibility::image(
+                    "xtb-orbitals-thumbnails",
+                    "The selected orbital at the reactant, transition state and product",
+                    iced::widget::Canvas::new(surfaces::Strip {
+                        thumbnails,
+                        labels: [ends[0], "TS‡", ends[1]],
+                    })
+                    .width(Length::Fill)
+                    .height(78),
+                ));
+            }
+        }
+        if hint {
+            section = section.push(
+                text(if cfg!(target_os = "macos") {
+                    "Click a line to see its orbital. Drag to pan, ⌘-scroll to zoom."
+                } else {
+                    "Click a line to see its orbital. Drag to pan, Ctrl-scroll to zoom."
+                })
+                .size(11)
+                .style(crate::app::workspace::muted_text),
+            );
+        }
+        Some(section.into())
+    }
+}
+
+type Task = iced::Task<Message>;
+
+impl App {
+    fn xtb_place_orbital_diagram(
+        &mut self,
+        result: &CalcResult,
+        attachment: u64,
+        plot: &Plot,
+        view: &View,
+    ) {
+        let doc = &self.tab.doc;
+        // Below everything already drawn, aligned with its left edge.
+        let at = reshiki::scene::selection_bounds(doc, &doc.all_ids()).map_or(
+            reshiki::document::Point::default(),
+            |(lo, hi)| {
+                reshiki::document::Point::new(lo.x, hi.y + doc.drawing_style.bond_length_world)
+            },
+        );
+        let figure = figure::build(
+            doc,
+            plot,
+            view,
+            (reshiki::science::result_key(result), attachment),
+            at,
+        );
+        let before = doc.clone();
+        let members = figure.group.members.clone();
+        figure.add_to(&mut self.tab.doc);
+        self.changed(before);
+        if self.error {
+            return;
+        }
+        self.set_selection(members);
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        {
+            self.reveal_if_clipped(lo, hi);
+        }
+        self.tool = crate::canvas::Tool::Select;
+        self.xtb_set_palette_status(
+            crate::app::xtb::palette::StatusKind::Palette,
+            "Placed the orbital diagram · ⌘Z undoes",
+            false,
+        );
+    }
+
+    fn xtb_export_orbital_diagram(
+        &self,
+        result: &CalcResult,
+        plot: &Plot,
+        view: &View,
+        format: &'static str,
+    ) -> Task {
+        use crate::app::figure_export::{Kind, Prepared};
+        let source = &self.tab.doc;
+        let mut doc = reshiki::document::Document {
+            drawing_style: source.drawing_style.clone(),
+            canvas_theme: source.canvas_theme,
+            color_theme: source.color_theme,
+            custom_theme: source.custom_theme.clone(),
+            ..Default::default()
+        };
+        figure::build(
+            &doc,
+            plot,
+            view,
+            (reshiki::science::result_key(result), 0),
+            reshiki::document::Point::default(),
+        )
+        .add_to(&mut doc);
+        let engine = self.engine.clone();
+        let appearance = &self.appearance;
+        let render_format = if format == "svg" && !appearance.export_svg_live_text {
+            "svg-office"
+        } else {
+            format
+        };
+        let editable = appearance.export_editable_drawing;
+        let dpi = appearance.export_dpi.get();
+        let background = appearance
+            .export_background
+            .paper(appearance.custom_background);
+        Task::perform(
+            async move {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::after_paint().await;
+                #[cfg(target_arch = "wasm32")]
+                use reshiki::browser_render::publication;
+                #[cfg(not(target_arch = "wasm32"))]
+                use reshiki::export::publication;
+                let exported = publication(
+                    &engine,
+                    doc,
+                    render_format,
+                    false,
+                    editable,
+                    background,
+                    dpi,
+                    reshiki::export::FILE_PIXELS,
+                )
+                .await?;
+                Ok(Prepared::new(
+                    exported.bytes,
+                    format,
+                    Some("Orbital diagram".into()),
+                    exported.details,
+                    Kind::Xtb,
+                ))
+            },
+            |result: Result<Prepared, String>| match result {
+                Ok(export) => Message::ExportReady(export),
+                Err(error) => Message::Xtb(crate::app::xtb::Action::Palette(
+                    crate::app::xtb::palette::Action::Exported(Err(error)),
+                )),
+            },
+        )
+    }
+
+    /// Placed diagrams whose path result is gone or no longer matches the drawing.
+    /// Only the result stored with the original attachment counts; a repeated
+    /// calculation elsewhere has the same key but describes other atoms.
+    pub(in crate::app) fn outdated_orbital_diagrams(&self) -> Vec<u64> {
+        let doc = &self.tab.doc;
+        doc.graphics
+            .iter()
+            .filter_map(|g| {
+                let link = g.orbital_path.as_deref()?;
+                let current = doc.science.results.iter().enumerate().any(|(i, s)| {
+                    s.attachment == link.attachment
+                        && irc::saved(&s.result).is_some_and(|p| !p.orbitals.is_empty())
+                        && reshiki::science::result_key(&s.result) == link.result
+                        && self.xtb_stored_current((i, s))
+                });
+                (!current).then_some(g.id)
+            })
+            .collect()
+    }
+}

@@ -26,19 +26,25 @@ pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod job;
+pub(in crate::app) mod orbital_diagram;
 pub(in crate::app) mod profile;
 mod refine;
 pub(in crate::app) mod review;
 pub(in crate::app) mod scheme;
 pub(in crate::app) mod thumbnails;
 pub(super) mod view;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app) mod walsh;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    Walsh(walsh::Action),
     Card(card::Action),
+    OrbitalDiagram(orbital_diagram::Action),
     Scheme(scheme::Action),
     PlaceEnergyProfile(Option<u64>),
     EditEnergyProfile(u64, profile::Edit),
@@ -631,6 +637,7 @@ impl App {
         match action {
             Action::Scheme(action) => self.xtb_scheme_action(action),
             Action::Card(action) => self.xtb_ts_card_action(action),
+            Action::OrbitalDiagram(action) => self.xtb_orbital_diagram_action(action),
             Action::PlaceEnergyProfile(arrow) => {
                 self.xtb_place_energy_profile(arrow);
                 Task::none()
@@ -639,6 +646,8 @@ impl App {
                 self.xtb_edit_energy_profile(id, edit);
                 Task::none()
             }
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::Walsh(action) => self.xtb_walsh_action(action),
             Action::Calculate(arrow) => self
                 .xtb_calculate_referenced_reaction(arrow)
                 .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
@@ -938,6 +947,7 @@ impl App {
             return Task::none();
         };
         let request = live.request.clone();
+        self.tab.xtb.walsh.rerun(request.arrow);
         let plan = &request.plan;
         // Hydrogen interactions (order 0) are not covalent bonds.
         let drawn_bonds: Vec<_> = self
@@ -1077,9 +1087,16 @@ impl App {
                     energy_serial: None,
                     source_epoch: Some(run.revision.0),
                 };
+                let mut paths = Vec::new();
+                if irc::saved(&pending.result).is_some() {
+                    paths.push(Arc::new(pending.result.clone()));
+                }
+                if let Some(discovered) = &session.extras.discovered_path {
+                    paths.extend(discovered.segments.iter().map(|s| s.ts.clone()));
+                }
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                return Task::none();
+                return self.xtb_queue_orbitals(paths, Some(request.arrow));
             }
             Event::Done(Err(failure)) => {
                 let current = run.revision == (self.tab.file_epoch, self.tab.revision);

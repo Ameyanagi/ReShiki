@@ -785,6 +785,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 Action::TsEvent(..)
+                | Action::Ts(super::xtb::ts::Action::Walsh(
+                    super::xtb::ts::walsh::Action::Done(..)
+                    | super::xtb::ts::walsh::Action::Progress(..),
+                ))
                 | Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Event(_),
                 )) => Some(Completion::Xtb),
@@ -823,6 +827,12 @@ fn completion(message: &Message) -> Option<Completion> {
                     | super::xtb::palette::Action::IrcExported(..)
                     | super::xtb::palette::Action::IrExported(..),
                 ) => Some(Completion::Xtb),
+                // Path orbital work finishes in the drawing that asked for it.
+                Action::Ts(super::xtb::ts::Action::OrbitalDiagram(
+                    super::xtb::ts::orbital_diagram::Action::Surface(..)
+                    | super::xtb::ts::orbital_diagram::Action::Pictures(..)
+                    | super::xtb::ts::orbital_diagram::Action::Settle,
+                )) => Some(Completion::Xtb),
                 Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,
                 Action::Vibrations(super::xtb::VibrationsAction::CaptionCopied(..)) => {
                     Some(Completion::Clipboard)

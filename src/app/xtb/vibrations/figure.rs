@@ -29,7 +29,13 @@ const VERTICAL: f32 = -90.;
 // The ordinary SVG scene extends four points past the marks on each side.
 const EXPORT_PAD_PT: f32 = 4.;
 
-fn annotation(id: u64, text: String, format: TextFormat, centre: Point, angle: f32) -> Annotation {
+pub(crate) fn annotation(
+    id: u64,
+    text: String,
+    format: TextFormat,
+    centre: Point,
+    angle: f32,
+) -> Annotation {
     let (width, height) = {
         let measured = layout(&text, &format);
         (measured.width, measured.height)

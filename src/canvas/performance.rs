@@ -977,6 +977,33 @@ fn placed_figures() -> Document {
     doc
 }
 
+/// The placed figures plus a real GFN2 Claisen orbital correlation diagram below them.
+fn placed_orbital_diagram() -> Document {
+    let mut doc = placed_figures();
+    let figure = Document::from_json(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-orbital-diagram.rsk"
+    ))
+    .unwrap();
+    let first = doc.next_id();
+    let (dx, dy) = (-200., 930.);
+    for mut g in figure.graphics {
+        g.id += first;
+        g.origin = g.origin.offset(dx, dy);
+        doc.graphics.push(g);
+    }
+    for mut a in figure.annotations {
+        a.id += first;
+        a.position = a.position.offset(dx, dy);
+        doc.annotations.push(a);
+    }
+    for mut group in figure.groups {
+        group.id += first;
+        group.members.iter_mut().for_each(|id| *id += first);
+        doc.groups.push(group);
+    }
+    doc
+}
+
 fn placed_cube_figure() -> Document {
     use reshiki::models3d::surface::{
         draw,
@@ -1073,6 +1100,8 @@ enum FigureTarget {
     Cube,
     Repeat,
     Pan,
+    /// Only in [`placed_orbital_diagram`].
+    Orbital,
 }
 
 impl FigureTarget {
@@ -1124,6 +1153,17 @@ impl FigureTarget {
             Self::Model | Self::Cube => {
                 reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap()
             }
+            Self::Orbital => {
+                let g = doc
+                    .graphics
+                    .iter()
+                    .find(|g| g.orbital_path.is_some())
+                    .unwrap();
+                let reshiki::graphics::PathCommand::Move(p) = g.path[0] else {
+                    unreachable!()
+                };
+                p.offset(g.origin.x + 40., g.origin.y)
+            }
             Self::Pan => World::new(490., 190.),
         }
     }
@@ -1156,6 +1196,11 @@ impl FigureTarget {
                 assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
                 assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
             }
+            (Some(Gesture::Move { ids, .. }), Self::Orbital) => {
+                let group = canvas.doc.groups.last().unwrap();
+                assert_eq!(ids.len(), group.members.len());
+                assert!(ids.iter().all(|i| group.members.contains(i)));
+            }
             (
                 Some(Gesture::Move { ids, .. }),
                 Self::Mo | Self::Repeat | Self::Profile | Self::LinkedMo | Self::LinkedProfile,
@@ -1183,6 +1228,8 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
             target.start(doc)
         } else if target.linked() {
             World::new(-250., -310.)
+        } else if target == FigureTarget::Orbital {
+            World::new(190., 1000.)
         } else {
             World::new(490., 245.)
         },
@@ -1234,13 +1281,21 @@ async fn manual_placed_figure_drag() {
     .await
     .expect("Headless renderer");
     let doc = placed_figures();
+    let orbital = placed_orbital_diagram();
     let cube = placed_cube_figure();
     println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
     println!(
         "PERF,workload,warm_moves,first_ms,median_ms,p95_ms,max_ms,scene_builds,mo_layouts,tile_renders,vector_primitives_built,legend_builds,cube_geometry_matches"
     );
-    for target in FigureTarget::FIGURES.into_iter().chain([Repeat, Pan, Cube]) {
-        let drawing = if target == Cube { &cube } else { &doc };
+    for target in FigureTarget::FIGURES
+        .into_iter()
+        .chain([Repeat, Pan, Orbital, Cube])
+    {
+        let drawing = match target {
+            Orbital => &orbital,
+            Cube => &cube,
+            _ => &doc,
+        };
         let (mut canvas, bounds) = figure_canvas(drawing, target);
         let mut state = State::default();
         // The user can already see the drawing when they press. This prepares
@@ -1313,7 +1368,7 @@ async fn manual_placed_figure_drag() {
             (target, edit),
             (Model | Cube, Some(Edit::MoveModelView(..)))
                 | (
-                    Mo | Ir | Profile | Repeat | LinkedMo | LinkedProfile,
+                    Mo | Ir | Profile | Repeat | LinkedMo | LinkedProfile | Orbital,
                     Some(Edit::Move(..))
                 )
                 | (Pan, _)
@@ -1397,6 +1452,7 @@ async fn placed_figure_drag_matches_whole_preview() {
     .await
     .expect("Headless renderer");
     let doc = placed_figures();
+    let orbital = placed_orbital_diagram();
     let mut stale = doc.clone();
     stale
         .graphics
@@ -1408,7 +1464,10 @@ async fn placed_figure_drag_matches_whole_preview() {
     for (doc, target) in FigureTarget::FIGURES
         .map(|target| (&doc, target))
         .into_iter()
-        .chain([(&stale, FigureTarget::LinkedProfile)])
+        .chain([
+            (&stale, FigureTarget::LinkedProfile),
+            (&orbital, FigureTarget::Orbital),
+        ])
     {
         let (mut canvas, bounds) = figure_canvas(doc, target);
         canvas.smart_guides = target == FigureTarget::Mo;

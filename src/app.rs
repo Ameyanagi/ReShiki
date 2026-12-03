@@ -640,6 +640,8 @@ impl App {
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
         self.tab.file_epoch = self.next_epoch();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.tab.xtb.stop_path_orbitals();
         self.tab.stereo_notes.clear();
         self.tab.equipment_authoring = None;
         self.tab.tube_bend = None;
@@ -1097,6 +1099,8 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
@@ -1342,6 +1346,7 @@ impl App {
             task,
             self.render_png_preview(),
             self.xtb_orbitals_sync(),
+            self.xtb_path_orbitals_sync(),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background
@@ -1834,7 +1839,8 @@ fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
 /// Hydrogen labels are a computed display cache, not unsaved drawing edits.
 fn same_drawing(a: &Document, b: &Document) -> bool {
     // The canvas brightness is view state: saved with the file, never a change.
-    a.version == b.version
+    a.science.orbital_revision == b.science.orbital_revision
+        && a.version == b.version
         && a.color_theme == b.color_theme
         && a.custom_theme == b.custom_theme
         && a.drawing_style == b.drawing_style

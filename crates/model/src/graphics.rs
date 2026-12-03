@@ -357,6 +357,18 @@ fn zero_depth(value: &[f32; 3]) -> bool {
     *value == [0.; 3]
 }
 
+/// The calculation a placed orbital correlation diagram was drawn from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitalPathLink {
+    /// [`crate::science::result_key`] of the reaction path result.
+    pub result: String,
+    /// The science attachment the result was stored with. Links written before
+    /// it was recorded read as 0, which no attachment uses: they show Outdated.
+    #[serde(default)]
+    pub attachment: u64,
+}
+
 /// An affine frame preserves rotated and reflected shapes without flattening them.
 // The remote derive supplies wire helpers; arc.rs adds the compatible path fallback.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,6 +398,9 @@ pub struct Graphic {
     /// Original IR bands and presentation parameters for a spectrum pen path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir: Option<Box<IrFigure>>,
+    /// The reaction path result of a placed orbital correlation diagram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbital_path: Option<Box<OrbitalPathLink>>,
     pub id: u64,
     pub kind: GraphicKind,
     pub origin: Point,
@@ -536,6 +551,7 @@ impl Graphic {
                 mo: None,
                 energy_profile: None,
                 ir: None,
+                orbital_path: None,
                 id,
                 kind,
                 origin: start,
@@ -595,6 +611,7 @@ impl Graphic {
             mo: None,
             energy_profile: None,
             ir: None,
+            orbital_path: None,
             id,
             kind,
             origin,
@@ -1009,6 +1026,11 @@ impl Graphic {
         }
         if self.ir.is_some() && self.kind != GraphicKind::Path {
             return Err("IR figure parameters require a pen path".into());
+        }
+        if self.orbital_path.as_ref().is_some_and(|link| {
+            self.kind != GraphicKind::Path || link.result.is_empty() || link.result.len() > 64
+        }) {
+            return Err("An orbital diagram link requires a pen path and a result key".into());
         }
         if self.superscript.is_some() && !self.kind.brackets() {
             return Err("A superscript requires a bracket graphic".into());

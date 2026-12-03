@@ -35,6 +35,9 @@ pub const LIGHTER_BYTES: usize = 5_000_000;
 /// without calculations, and then absent from the file.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Science {
+    /// In-memory publication stamp captured by document and asynchronous save snapshots.
+    #[serde(skip)]
+    pub orbital_revision: u64,
     /// Every stored geometry, at most once per hash.
     pub frames: Vec<Arc<Frame>>,
     /// Links from frames to drawing atoms.
@@ -271,6 +274,12 @@ where
 }
 
 impl Science {
+    pub fn mark_orbitals_changed(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.orbital_revision = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty() && self.results.is_empty() && self.attachments.is_empty()
     }
@@ -371,6 +380,7 @@ impl Science {
             })
             .collect();
         Self {
+            orbital_revision: self.orbital_revision,
             frames: self.frames.clone(),
             attachments: self.attachments.clone(),
             results,
@@ -516,8 +526,8 @@ impl Science {
     }
 
     /// Take in an inserted drawing's data, its atom IDs already remapped;
-    /// its attachments get new IDs.
-    pub(crate) fn extend(&mut self, other: Self) {
+    /// its attachments get new IDs, returned as old → new.
+    pub(crate) fn extend(&mut self, other: Self) -> HashMap<u64, u64> {
         let mut hashes: HashSet<FrameHash> = self.frames.iter().map(|f| f.hash()).collect();
         for frame in other.frames {
             if hashes.insert(frame.hash()) {
@@ -537,6 +547,7 @@ impl Science {
                 });
             }
         }
+        ids
     }
 }
 
@@ -611,6 +622,7 @@ impl<'de> Deserialize<'de> for Science {
         ROOM.set((MAX_SCIENCE_BYTES, MAX_SCIENCE_RECORDS));
         let wire = Wire::deserialize(deserializer)?;
         let science = Self {
+            orbital_revision: 0,
             frames: wire.frames,
             attachments: wire.attachments,
             results: wire.results,
@@ -1051,6 +1063,15 @@ pub fn attach(
         .ok_or(ScienceError::Unknown)?;
     check_result(link, &launch.frame, &result, &frame)?;
     let keep_full = std::mem::take(&mut result.keep_full);
+    if result
+        .run
+        .as_ref()
+        .and_then(|r| r.transition_state.as_ref())
+        .and_then(|s| s.irc.as_ref())
+        .is_some_and(|p| !p.orbitals.is_empty())
+    {
+        science.mark_orbitals_changed();
+    }
     science.results.push(Stored {
         attachment,
         keep_full,
@@ -1300,7 +1321,14 @@ pub(crate) fn for_figures_from(
             }
         }
     }
-    if molecules.is_empty() {
+    // A placed orbital diagram names its path result and attachment exactly.
+    let paths: Vec<_> = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.orbital_path.as_deref())
+        .map(|link| (link.result.as_str(), link.attachment))
+        .collect();
+    if molecules.is_empty() && paths.is_empty() {
         return Science::default();
     }
     let results: Vec<_> = source
@@ -1309,15 +1337,18 @@ pub(crate) fn for_figures_from(
         .filter_map(|stored| {
             let attachment = source.attachment(stored.attachment)?;
             let key = result_key(&stored.result);
-            let linked = molecules.get(key.as_str())?;
-            let belongs = linked.iter().any(|atoms| {
-                attachment.atoms.iter().any(Option::is_some)
-                    && attachment
-                        .atoms
-                        .iter()
-                        .flatten()
-                        .all(|id| atoms.contains(id))
-            });
+            let path = paths.contains(&(key.as_str(), stored.attachment));
+            let belongs = path
+                || molecules.get(key.as_str()).is_some_and(|linked| {
+                    linked.iter().any(|atoms| {
+                        attachment.atoms.iter().any(Option::is_some)
+                            && attachment
+                                .atoms
+                                .iter()
+                                .flatten()
+                                .all(|id| atoms.contains(id))
+                    })
+                });
             belongs.then(|| Stored {
                 attachment: stored.attachment,
                 keep_full: false,
@@ -1331,6 +1362,7 @@ pub(crate) fn for_figures_from(
         .collect();
     let attachments: HashSet<u64> = results.iter().map(|stored| stored.attachment).collect();
     let mut science = Science {
+        orbital_revision: 0,
         frames: source.frames.clone(),
         attachments: source
             .attachments

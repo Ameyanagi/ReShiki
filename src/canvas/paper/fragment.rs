@@ -330,7 +330,9 @@ fn free_artwork(doc: &Document, ids: &[u64]) -> bool {
             group.layout.is_none()
                 && group.members.len() == ids.len()
                 && group.members.iter().all(selected)
-        }) && artwork.clone().any(|g| g.ir.is_some())
+        }) && artwork
+            .clone()
+            .any(|g| g.ir.is_some() || g.orbital_path.is_some())
             && artwork.all(|g| matches!(g.kind, GraphicKind::Line | GraphicKind::Path))
             && !doc.atoms.iter().any(|a| selected(&a.id))
             && !doc.arrows.iter().any(|a| selected(&a.id))
