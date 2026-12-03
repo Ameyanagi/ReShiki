@@ -215,7 +215,11 @@ impl Markers {
         bounds: Rectangle,
         nmr_ids: &[u64],
     ) {
-        if !self.bonds.is_empty() || !self.atoms.is_empty() || !self.captions.is_empty() {
+        if !self.bonds.is_empty()
+            || !self.atoms.is_empty()
+            || !self.captions.is_empty()
+            || !self.artwork.is_empty()
+        {
             self.draw_with_nmr(frame, camera, bounds, true, nmr_ids);
             frame.split();
         }
