@@ -924,3 +924,24 @@ fn example_labels_do_not_overlap() {
         }
     }
 }
+
+#[test]
+fn selecting_another_arrow_without_a_result_leaves_the_scan() {
+    let (mut app, result) = scanned(ScanExample::Cycloaddition);
+    let (claisen, _) = super::super::card::tests::claisen();
+    let before = app.tab.doc.clone();
+    reshiki::editing::append(
+        &mut app.tab.doc,
+        &claisen,
+        reshiki::document::Point::new(0., 600.),
+    );
+    app.changed(before);
+    let other = app.tab.doc.reactions.last().unwrap().arrow;
+    assert_ne!(other, app.tab.doc.reactions[0].arrow);
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![other])));
+    assert!(
+        !app.xtb_shown()
+            .is_some_and(|s| Arc::ptr_eq(&s.stored.result, &result)),
+        "the dock still shows the other reaction's scan"
+    );
+}

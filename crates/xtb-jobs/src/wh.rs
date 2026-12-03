@@ -62,7 +62,7 @@ pub fn calculate_charged(
     progress: impl FnMut(usize, usize),
 ) -> Result<Scan, String> {
     let started = std::time::Instant::now();
-    let input = prepare(doc, arrow, cancel, |ids, forming_maps| {
+    let input = prepare(doc, arrow, charges, cancel, |ids, forming_maps| {
         endpoints::load(
             executable,
             doc,
@@ -205,6 +205,7 @@ struct Input {
 fn prepare(
     doc: &Document,
     arrow: u64,
+    charges: &[(Vec<u64>, i32)],
     cancel: &Cancel,
     mut load: impl FnMut(&[u64], &[[u32; 2]]) -> Result<Species, String>,
 ) -> Result<Input, String> {
@@ -220,9 +221,45 @@ fn prepare(
     let parts: [Vec<u64>; 2] = parts
         .try_into()
         .map_err(|_| "Scan forming bonds needs two reactants for now")?;
-    let plan = ts_plan::plan(doc, arrow).map_err(|e| e.to_string())?;
+    // Charges are checked below on the reviewed values, not as drawn.
+    let plan = ts_plan::plan_for_review(doc, arrow).map_err(|e| e.to_string())?;
     if plan.shape.1 != 1 {
         return Err("The scan needs one product molecule".into());
+    }
+    let charge = |ids: &[u64]| {
+        charge_of(charges, ids).unwrap_or_else(|| {
+            ids.iter()
+                .filter_map(|&id| doc.atom(id))
+                .map(|a| a.charge)
+                .sum()
+        })
+    };
+    let product_ids = ids(&rxn.products);
+    if charge(&parts[0]) + charge(&parts[1]) != charge(&product_ids) {
+        return Err("Total charge differs between reactants and products".into());
+    }
+    // Every endpoint is a closed shell: an even electron count at its reviewed charge.
+    for species in [&parts[0], &parts[1], &product_ids] {
+        let m = reshiki_model::chemistry::document::prepare(&reshiki_model::editing::selection(
+            doc, species,
+        ))
+        .map_err(|e| e.to_string())?;
+        let electrons = m
+            .state
+            .graph
+            .atoms
+            .iter()
+            .zip(&m.state.valences)
+            .map(|(a, v)| {
+                i64::from(a.atomic_number)
+                    + i64::from(a.explicit_hydrogens)
+                    + i64::from(v.implicit_hydrogens)
+            })
+            .sum::<i64>()
+            - i64::from(charge(species));
+        if electrons % 2 != 0 {
+            return Err("The teaching scan requires closed-shell endpoints".into());
+        }
     }
     // The TS planner starts from the single product. Reverse its edits to scan
     // in the reaction arrow direction.
@@ -239,7 +276,7 @@ fn prepare(
     if maps.is_empty() {
         return Err("The map has no forming bonds".into());
     }
-    let mut product = load(&ids(&rxn.products), &maps)?;
+    let mut product = load(&product_ids, &maps)?;
     let index = |m| {
         product
             .sites
@@ -267,6 +304,7 @@ fn prepare(
     check(cancel)?;
     let second = load(&second, &maps)?;
     check(cancel)?;
+
     let optimized = product.frame.positions_angstrom.clone();
     let start = geometry::place(&mut product, [&first, &second], &forming)?;
     let displacement = optimized

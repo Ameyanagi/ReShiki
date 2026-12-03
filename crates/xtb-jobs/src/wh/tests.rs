@@ -10,7 +10,7 @@ fn bundled_maps_build_rigid_symmetric_paths_from_the_stored_conformers() {
     for example in EXAMPLES {
         let doc = Document::from_json(example).unwrap();
         let cancel = Cancel::default();
-        let input = prepare(&doc, doc.reactions[0].arrow, &cancel, |ids, maps| {
+        let input = prepare(&doc, doc.reactions[0].arrow, &[], &cancel, |ids, maps| {
             endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)
         })
         .unwrap();
@@ -207,9 +207,13 @@ fn refuse_one_or_three_reactant_molecules_before_loading_geometry() {
             doc.bonds
                 .retain(|b| !([b.a, b.b].contains(&1) && [b.a, b.b].contains(&3)));
         }
-        let error = prepare(&doc, doc.reactions[0].arrow, &Cancel::default(), |_, _| {
-            panic!("loaded geometry")
-        })
+        let error = prepare(
+            &doc,
+            doc.reactions[0].arrow,
+            &[],
+            &Cancel::default(),
+            |_, _| panic!("loaded geometry"),
+        )
         .err()
         .unwrap();
         assert_eq!(error, "Scan forming bonds needs two reactants for now");
@@ -221,7 +225,7 @@ fn projected_product_records_largest_displacement_in_angstroms() {
     let doc = Document::from_json(EXAMPLES[0]).unwrap();
     let cancel = Cancel::default();
     let mut original = Vec::new();
-    let input = prepare(&doc, doc.reactions[0].arrow, &cancel, |ids, maps| {
+    let input = prepare(&doc, doc.reactions[0].arrow, &[], &cancel, |ids, maps| {
         let mut species =
             endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)?;
         if original.is_empty() {
@@ -259,11 +263,11 @@ fn reviewed_charges_reach_the_species_they_name() {
     let rxn = &doc.reactions[0];
     let product = rxn.products[0].atoms.clone();
     // Doubly charged keeps the closed shell the scan needs.
-    let charges = [(product.clone(), 2)];
+    let charges = [(product.clone(), 2), (rxn.reactants[1].atoms.clone(), 2)];
     assert_eq!(charge_of(&charges, &product), Some(2));
     assert_eq!(charge_of(&charges, &product[1..]), None);
     let cancel = Cancel::default();
-    let input = prepare(&doc, rxn.arrow, &cancel, |ids, maps| {
+    let input = prepare(&doc, rxn.arrow, &charges, &cancel, |ids, maps| {
         endpoints::load(
             Path::new("unused"),
             &doc,
@@ -277,4 +281,52 @@ fn reviewed_charges_reach_the_species_they_name() {
     .unwrap();
     assert_eq!(input.product.charge, 2);
     assert_eq!(input.launch.frame.charge, 2);
+}
+
+/// Prepare a drawing with reviewed charges, as `calculate_charged` loads it.
+fn prepare_charged(doc: &Document, charges: &[(Vec<u64>, i32)]) -> Result<Input, String> {
+    let cancel = Cancel::default();
+    prepare(
+        doc,
+        doc.reactions[0].arrow,
+        charges,
+        &cancel,
+        |ids, maps| {
+            endpoints::load(
+                Path::new("unused"),
+                doc,
+                ids,
+                charge_of(charges, ids),
+                maps,
+                &cancel,
+                false,
+            )
+        },
+    )
+}
+
+#[test]
+fn reviewed_charges_are_checked_after_they_apply() {
+    let doc = Document::from_json(EXAMPLES[1]).unwrap();
+    let rxn = &doc.reactions[0];
+    let product = rxn.products[0].atoms.clone();
+    let ethylene = rxn.reactants[1].atoms.clone();
+    let butadiene = rxn.reactants[0].atoms.clone();
+    // Balanced reviewed overrides apply to the neutral drawing.
+    let input = prepare_charged(&doc, &[(ethylene.clone(), 2), (product.clone(), 2)]).unwrap();
+    assert_eq!(input.product.charge, 2);
+    // A product-only override does not make a charged path from neutral fragments.
+    assert_eq!(
+        prepare_charged(&doc, &[(product.clone(), 2)])
+            .err()
+            .as_deref(),
+        Some("Total charge differs between reactants and products")
+    );
+    // Odd electron counts are refused on the reviewed values too.
+    assert_eq!(
+        prepare_charged(&doc, &[(butadiene, 1), (product, 1)])
+            .err()
+            .as_deref(),
+        Some("The teaching scan requires closed-shell endpoints")
+    );
 }

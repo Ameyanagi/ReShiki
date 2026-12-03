@@ -156,11 +156,12 @@ impl Palette {
         self.hovered_bond = None;
     }
 
+    /// Whether the palette shows a reaction path: a search or a forming-bond scan.
     fn is_showing_ts(&self) -> bool {
         self.result
             .iter()
             .filter_map(Weak::upgrade)
-            .any(|result| ts::is_ts(&result))
+            .any(|result| ts::is_ts(&result) || ts::wh::is_scan(&result))
     }
 
     fn follows(&self, result: &Arc<CalcResult>) -> bool {
