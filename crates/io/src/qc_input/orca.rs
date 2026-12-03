@@ -135,6 +135,23 @@ fn has_auxiliary_basis(keywords: &str) -> bool {
         })
 }
 
+fn extra_directives(extra: &str) -> impl Iterator<Item = usize> {
+    let mut quoted = false;
+    let mut comment = false;
+    let mut token_start = true;
+    extra.char_indices().filter_map(move |(index, c)| {
+        let directive = c == '%' && token_start && !quoted && !comment;
+        match c {
+            '\n' | '\r' => comment = false,
+            '#' if !quoted => comment = !comment,
+            '"' if !comment => quoted = !quoted,
+            _ => {}
+        }
+        token_start = c.is_ascii_whitespace();
+        directive.then_some(index)
+    })
+}
+
 pub(super) fn warn_about_method(
     settings: &Settings,
     method: &Method,
@@ -201,10 +218,12 @@ pub(super) fn write(
     if !method.builtin_basis && !basis.is_empty() {
         let _ = write!(text, " {basis}");
     }
-    let extra = single_line(settings.extra.trim());
+    let extra = settings.extra.trim();
+    let mut directives = extra_directives(extra).peekable();
+    let keywords = single_line(extra[..directives.peek().copied().unwrap_or(extra.len())].trim());
     if method.requires_single_point()
         && !has_auxiliary_basis(&basis)
-        && !has_auxiliary_basis(&extra)
+        && !has_auxiliary_basis(&keywords)
     {
         text.push_str(" AutoAux");
     }
@@ -230,8 +249,8 @@ pub(super) fn write(
     if let Solvation::Cpcm(solvent) = settings.solvation {
         let _ = write!(text, " CPCM({solvent})");
     }
-    if !extra.is_empty() {
-        let _ = write!(text, " {extra}");
+    if !keywords.is_empty() {
+        let _ = write!(text, " {keywords}");
     }
     text.push('\n');
 
@@ -335,6 +354,10 @@ pub(super) fn write(
     } else {
         frame
     };
+    while let Some(start) = directives.next() {
+        let end = directives.peek().copied().unwrap_or(extra.len());
+        let _ = writeln!(text, "{}", extra[start..end].trim_end());
+    }
     let _ = writeln!(
         text,
         "\n* xyz {} {}",

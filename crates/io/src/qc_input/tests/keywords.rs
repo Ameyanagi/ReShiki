@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn orca_extra_keywords_keep_directives_off_the_simple_input_line() {
+    let frame = water();
+    let mut settings = settings(Program::Orca, Job::SinglePoint);
+    settings.extra =
+        "TightSCF\nDefGrid3 %scf\n  MaxIter 100\nend %output Print[P_OrbEn] 2 end".into();
+    let output = write(&settings, &geometry(&frame), "water", "tests").unwrap();
+    assert!(output.main.text.contains(" SP TightSCF DefGrid3\n"));
+    assert!(
+        output
+            .main
+            .text
+            .contains("%scf\n  MaxIter 100\nend\n%output Print[P_OrbEn] 2 end\n\n* xyz")
+    );
+
+    settings.extra = "%basis\n  GTOName \"a %basis file\" # %scf\nend".into();
+    let output = write(&settings, &geometry(&frame), "water", "tests").unwrap();
+    assert!(output.main.text.contains(" SP\n"));
+    assert!(output.main.text.contains(&settings.extra));
+}
+
+#[test]
 fn semiempirical_methods_omit_the_basis() {
     let frame = water();
     let geometry = geometry(&frame);
