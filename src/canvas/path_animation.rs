@@ -106,6 +106,9 @@ struct Bar {
     speed: Rectangle,
 }
 
+/// Where the object's title row ends below its frame's top, in pixels.
+pub(in crate::canvas) const TITLE_BOTTOM_PX: f32 = 24.;
+
 /// Screen pixels the object needs before it shows a bar.
 const MIN_BAR: Size = Size::new(150., 90.);
 const BAR_HEIGHT: f32 = 30.;
@@ -460,6 +463,22 @@ mod tests {
     fn drawing() -> (reshiki::document::Document, u64) {
         let doc = reshiki::document::Document::default();
         super::super::performance::with_path_animation(&doc, World::new(0., 0.))
+    }
+
+    #[test]
+    fn the_outdated_badge_sits_under_the_title_row() {
+        let lo = Point::new(100., 200.);
+        // `badge` draws its box from 4 px above the anchor moved by (14, 18).
+        let top = |anchor: Point| anchor.y + 18. - 4.;
+        assert!(
+            top(super::super::paper::outdated_badge_anchor(lo, true)) >= lo.y + TITLE_BOTTOM_PX
+        );
+        // Text 11 px tall from 7 px down ends above the title row's bottom.
+        assert!(lo.y + 7. + 11. * 1.3 <= lo.y + TITLE_BOTTOM_PX);
+        // Other outdated frames keep their corner badge.
+        assert!(
+            top(super::super::paper::outdated_badge_anchor(lo, false)) < lo.y + TITLE_BOTTOM_PX
+        );
     }
 
     #[test]

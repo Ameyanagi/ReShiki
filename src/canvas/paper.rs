@@ -18,6 +18,8 @@ mod overlays;
 #[cfg(test)]
 mod review_tests;
 pub(super) use overlays::OrbitGuideCache;
+#[cfg(test)]
+pub(super) use overlays::outdated_badge_anchor;
 pub(crate) use overlays::{BondChangeKind, BondChangeMark, draw_bond_changes};
 mod placement;
 #[cfg(test)]

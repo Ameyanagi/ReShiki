@@ -336,7 +336,10 @@ impl App {
             return;
         }
         self.select_placed_figure(vec![id]);
-        self.status = "Placed the path animation · ⌘Z undoes".into();
+        self.status = format!(
+            "Placed the path animation · {} undoes",
+            crate::app::shortcuts::undo_key()
+        );
     }
 
     /// The object's bar and turn drag on the canvas.

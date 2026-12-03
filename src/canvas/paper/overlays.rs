@@ -223,11 +223,15 @@ impl MoleculeCanvas<'_> {
         preview: &Document,
         bounds: Rectangle,
     ) {
-        let figures = self
-            .outdated_figures
-            .iter()
-            .filter_map(|id| Some(preview.graphics.iter().find(|g| g.id == *id)?.bounds()));
-        for (lo, hi) in self.outdated_frames(preview).chain(figures) {
+        let figures = self.outdated_figures.iter().filter_map(|id| {
+            let g = preview.graphics.iter().find(|g| g.id == *id)?;
+            let (lo, hi) = g.bounds();
+            Some((lo, hi, g.path_animation.is_some()))
+        });
+        let models = self
+            .outdated_frames(preview)
+            .map(|(lo, hi)| (lo, hi, false));
+        for (lo, hi, titled) in models.chain(figures) {
             let lo = self.camera.screen(lo, bounds);
             let hi = self.camera.screen(hi, bounds);
             let size = iced::Size::new(hi.x - lo.x, hi.y - lo.y);
@@ -240,7 +244,7 @@ impl MoleculeCanvas<'_> {
             badge(
                 frame,
                 bounds,
-                lo - Vector::new(4., 9.),
+                outdated_badge_anchor(lo, titled),
                 "Outdated · drawing changed".into(),
                 false,
             );
@@ -1996,6 +2000,17 @@ mod result_label_tests {
 }
 
 /// A one-line label beside the pointer at `p`, kept inside the canvas.
+/// Where an Outdated badge goes for a frame whose top-left is `lo`: at the
+/// corner, or under a path animation's title row so it never covers it.
+pub(in crate::canvas) fn outdated_badge_anchor(lo: Point, titled: bool) -> Point {
+    let below = if titled {
+        crate::canvas::path_animation::TITLE_BOTTOM_PX - 5.
+    } else {
+        -9.
+    };
+    lo + Vector::new(-4., below)
+}
+
 fn badge(
     frame: &mut layered::Frame<'_>,
     bounds: Rectangle,
