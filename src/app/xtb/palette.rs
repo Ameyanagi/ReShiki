@@ -19,6 +19,8 @@ use std::{
 pub(crate) enum Action {
     /// Open the palette on the newest result of the card's molecule.
     Show,
+    /// Open this reaction path: the "Scan · TS path" switch.
+    Path(Arc<CalcResult>),
     Close,
     Collapse,
     Previous,
@@ -92,8 +94,6 @@ pub(crate) struct Palette {
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     hovered_bond: Option<hover::Preview>,
-    /// The reaction path shown last for each arrow: its search or its scan.
-    path_shown: Vec<(u64, Weak<CalcResult>)>,
 }
 
 struct Step {
@@ -175,13 +175,6 @@ impl Palette {
         self.open = true;
         self.previous = false;
         self.live_ts = None;
-        if (ts::is_ts(result) || ts::wh::is_scan(result))
-            && let Some(arrow) = ts::saved_search(result).and_then(|s| s.arrow)
-        {
-            self.path_shown
-                .retain(|(a, weak)| *a != arrow && weak.strong_count() > 0);
-            self.path_shown.push((arrow, Arc::downgrade(result)));
-        }
         let same = self.follows(result);
         if same && ts::is_ts(result) {
             return false;
@@ -550,17 +543,20 @@ impl App {
         {
             return false;
         }
-        if let Some(result) = self.xtb_scan_preferred(arrow) {
+        // Without a new selection, the scan or search of this arrow the user chose stays.
+        if !selection_changed
+            && (self
+                .xtb_scan_for(arrow)
+                .is_some_and(|scan| palette.follows(&scan))
+                || matches!(self.xtb_ts_card_display_result(arrow),
+                    ts::card::ArrowResult::Found(search) if palette.follows(search)))
+        {
+            return false;
+        }
+        if let Some(result) = self.xtb_arrow_result(arrow) {
             if palette.follows(&result) {
                 return false;
             }
-            self.xtb_follow_result(&result);
-        } else if let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow)
-        {
-            if palette.follows(result) {
-                return false;
-            }
-            let result = Arc::clone(result);
             self.xtb_follow_result(&result);
         } else if showing_ts || failed {
             if palette.result.is_empty() {
@@ -628,14 +624,7 @@ impl App {
     /// every frame (no freshness or frame hashing).
     fn xtb_newest(&self) -> Option<(usize, &Stored)> {
         if let Some(arrow) = self.xtb_selected_reaction() {
-            let wanted = match (
-                self.xtb_scan_preferred(arrow),
-                self.xtb_ts_card_result(arrow),
-            ) {
-                (Some(scan), _) => scan,
-                (None, ts::card::ArrowResult::Found(result)) => Arc::clone(result),
-                (None, _) => return None,
-            };
+            let wanted = self.xtb_arrow_result(arrow)?;
             return self
                 .tab
                 .doc
@@ -648,29 +637,36 @@ impl App {
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
     }
 
-    /// The arrow's scan when it should open rather than its search: there is no
-    /// search, the scan was shown last, or neither was shown and the scan is newer.
-    fn xtb_scan_preferred(&self, arrow: u64) -> Option<Arc<CalcResult>> {
-        let scan = self.xtb_scan_for(arrow)?;
-        let ts::card::ArrowResult::Found(search) = self.xtb_ts_card_display_result(arrow) else {
-            return Some(scan);
+    /// What an arrow opens on: of its search and its scan, the newest current one;
+    /// an outdated result wins only when neither is current. A search and its
+    /// refinements count as one result, finished with the last of them and shown
+    /// through the card's preferred source.
+    pub(in crate::app::xtb) fn xtb_arrow_result(&self, arrow: u64) -> Option<Arc<CalcResult>> {
+        let search = match self.xtb_ts_card_display_result(arrow) {
+            ts::card::ArrowResult::Found(result) => Some(Arc::clone(result)),
+            _ => None,
+        };
+        let scan = self.xtb_scan_for(arrow);
+        let (Some(search), Some(scan)) = (&search, &scan) else {
+            return search.or(scan);
         };
         let results = &self.tab.doc.science.results;
-        let index = |r: &Arc<CalcResult>| results.iter().position(|s| Arc::ptr_eq(&s.result, r));
-        let shown = self
-            .tab
-            .xtb
-            .palette
-            .path_shown
-            .iter()
-            .find(|(a, _)| *a == arrow)
-            .map(|(_, weak)| weak);
-        let prefer = match shown {
-            Some(weak) if is(weak, &scan) => true,
-            Some(weak) if is(weak, search) => false,
-            _ => index(&scan) > index(search),
+        let finished = |members: &[&Arc<CalcResult>]| {
+            results
+                .iter()
+                .rposition(|s| members.iter().any(|m| Arc::ptr_eq(&s.result, m)))
         };
-        prefer.then_some(scan)
+        let lineage = self
+            .xtb_ts_linked_pair(search)
+            .map_or_else(|| vec![search], |pair| pair.to_vec());
+        let rank = |result: &Arc<CalcResult>, members: &[&Arc<CalcResult>]| {
+            (!self.xtb_ts_result_stale(result), finished(members))
+        };
+        Some(if rank(scan, &[scan]) > rank(search, &lineage) {
+            Arc::clone(scan)
+        } else {
+            Arc::clone(search)
+        })
     }
 
     fn xtb_newest_for(&self, target: &HashSet<u64>) -> Option<(usize, &Stored)> {
@@ -931,6 +927,20 @@ impl App {
                 self.tab.xtb.palette.open = true;
                 self.tab.xtb.palette.collapsed = false;
                 self.tab.xtb.palette.view = View::Path;
+            }
+            Action::Path(result) => {
+                if self
+                    .tab
+                    .doc
+                    .science
+                    .results
+                    .iter()
+                    .any(|s| Arc::ptr_eq(&s.result, &result))
+                {
+                    self.xtb_show_result(&result);
+                    self.tab.xtb.palette.view = View::Path;
+                    self.tab.xtb.palette.collapsed = false;
+                }
             }
             Action::Show => {
                 self.tab.xtb.palette.previous = false;

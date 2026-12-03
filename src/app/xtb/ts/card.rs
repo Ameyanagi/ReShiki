@@ -880,10 +880,10 @@ impl App {
         if self.xtb_show_live_path(arrow) {
             return true;
         }
-        let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+        // The arrow's search or scan, whichever the palette opens it on.
+        let Some(result) = self.xtb_arrow_result(arrow) else {
             return false;
         };
-        let result = Arc::clone(result);
         self.xtb_open_saved_path(&result);
         true
     }

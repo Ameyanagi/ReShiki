@@ -29,6 +29,57 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
     }
 }
 
+impl App {
+    /// "Scan · TS path" when the shown arrow has both, so the other is one click away.
+    pub(in crate::app::xtb) fn xtb_path_switch(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Element<'static, Message>> {
+        use super::super::ts;
+        let result = &shown.stored.result;
+        let scan_shown = ts::wh::is_scan(result);
+        if !scan_shown && !ts::is_ts(result) {
+            return None;
+        }
+        let arrow = ts::saved_search(result)?.arrow?;
+        let ts::card::ArrowResult::Found(search) = self.xtb_ts_card_display_result(arrow) else {
+            return None;
+        };
+        let scan = self.xtb_scan_for(arrow)?;
+        let choice = |id: &'static str,
+                      name: &'static str,
+                      label: &'static str,
+                      target: std::sync::Arc<reshiki::qcdata::CalcResult>,
+                      active: bool| {
+            accessible_command(id, name, label)
+                .padding([2, 6])
+                .checked(active)
+                .style(control(active))
+                .on_press_maybe((!active).then(|| send(Action::Path(target))))
+        };
+        Some(
+            row![
+                choice(
+                    "xtb-path-switch-scan",
+                    "Show the forming-bond scan",
+                    "Scan",
+                    scan,
+                    scan_shown
+                ),
+                choice(
+                    "xtb-path-switch-ts",
+                    "Show the transition-state path",
+                    "TS path",
+                    std::sync::Arc::clone(search),
+                    !scan_shown
+                ),
+            ]
+            .spacing(1)
+            .into(),
+        )
+    }
+}
+
 fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Palette(action))
 }
@@ -278,6 +329,9 @@ impl App {
 
         // A failed rerun stays above the scrolling body, before its previous result.
         let mut dock = column![header].spacing(4);
+        if let Some(switch) = self.xtb_path_switch(&shown) {
+            dock = dock.push(switch);
+        }
         if let Some(failed) = failed.filter(|failed| failed.ts().is_some()) {
             dock = dock.push(self.xtb_failure_card(failed, inspector));
             dock = dock.push(line(

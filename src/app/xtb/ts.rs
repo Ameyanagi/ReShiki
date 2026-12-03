@@ -777,7 +777,7 @@ impl App {
         super::available() && !self.xtb_running() && shown.arrow.is_some()
     }
 
-    fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
+    pub(in crate::app::xtb) fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
         self.xtb_ts_result_stale_in(&self.tab.doc, result)
     }
 

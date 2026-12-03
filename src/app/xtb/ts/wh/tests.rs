@@ -988,7 +988,8 @@ fn a_finished_scan_stays_shown_over_a_saved_search() {
 }
 
 #[test]
-fn reselecting_the_arrow_opens_the_path_viewed_last() {
+fn reselecting_opens_the_newest_path_and_the_switch_opens_the_other() {
+    use crate::app::xtb::palette::Action as PaletteAction;
     let (mut app, search, scan) = scanned_after_a_saved_search();
     let arrow = app.tab.doc.reactions[0].arrow;
     let reselect = |app: &mut App| {
@@ -997,13 +998,28 @@ fn reselecting_the_arrow_opens_the_path_viewed_last() {
     };
     reselect(&mut app);
     assert!(shows(&app, &scan));
-    app.xtb_show_result(&search);
-    reselect(&mut app);
+    let shown = app.xtb_shown().unwrap();
+    assert!(
+        app.xtb_path_switch(&shown).is_some(),
+        "both paths: the switch shows"
+    );
+    // "TS path" opens the search; it stays until the arrow is selected anew.
+    let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Path(
+        search.clone(),
+    ))));
     assert!(shows(&app, &search));
+    assert_eq!(
+        app.tab.xtb.palette.view,
+        crate::app::xtb::results::View::Path
+    );
+    app.drawing_revised(false);
+    assert!(shows(&app, &search));
+    reselect(&mut app);
+    assert!(shows(&app, &scan));
 }
 
 #[test]
-fn show_results_opens_the_path_viewed_last() {
+fn show_results_opens_the_newest_path() {
     use crate::app::xtb::palette::Action as PaletteAction;
     let (mut app, _, scan) = scanned_after_a_saved_search();
     let palette = |app: &mut App, action| {
@@ -1013,4 +1029,78 @@ fn show_results_opens_the_path_viewed_last() {
     palette(&mut app, PaletteAction::Show);
     assert!(app.tab.xtb.palette.open);
     assert!(shows(&app, &scan));
+}
+
+/// The results card with the "Scan · TS path" switch, at the inspector's 288 pt.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter; set RESHIKI_WH_EVIDENCE_DIR for a PNG"]
+async fn the_path_switch_sits_in_the_results_card() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    use iced::{Rectangle, Size, Theme, mouse};
+    let (app, _, _) = scanned_after_a_saved_search();
+    let width = 288.;
+    let mut view: Element<'_, Message> =
+        iced::widget::container(app.xtb_inspector_palette().unwrap())
+            .width(width)
+            .style(|theme: &Theme| iced::widget::container::Style {
+                background: Some(theme.palette().background.into()),
+                ..Default::default()
+            })
+            .into();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut tree = Tree::new(view.as_widget());
+    let node = view.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(Size::ZERO, Size::new(width, 3000.)),
+    );
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+            self.0.push((content.to_owned(), bounds));
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    let find = |label: &str| texts.0.iter().find(|(t, _)| t == label).map(|(_, b)| *b);
+    let (scan, search) = (find("Scan").unwrap(), find("TS path").unwrap());
+    assert!(
+        (scan.y - search.y).abs() < 1. && scan.x < search.x,
+        "one row"
+    );
+    for (text, bounds) in &texts.0 {
+        assert!(bounds.x + bounds.width <= width + 0.5, "{text}: {bounds:?}");
+    }
+    let Some(dir) = std::env::var_os("RESHIKI_WH_EVIDENCE_DIR") else {
+        return;
+    };
+    let size = Size::new(width, node.size().height.min(520.));
+    renderer.reset(Rectangle::with_size(size));
+    view.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(size),
+    );
+    let physical = Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+    let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+    image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+        .unwrap()
+        .save(std::path::Path::new(&dir).join("ui-dock-switch.png"))
+        .unwrap();
 }
