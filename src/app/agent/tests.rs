@@ -884,6 +884,30 @@ async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_answered_before_it_arrives_goes_on_at_once() {
+    let mut agent = Agent::new(chain());
+    let front = tab_key(&agent.app.tab);
+    let store = Arc::clone(&agent.store);
+    let call = agent.spawn("document_list", json!({}));
+    let listed = agent
+        .pump(call, |app, kind, when| {
+            // As a click on a banner an earlier call left would.
+            if kind == Kind::Consent && when == When::Before {
+                assert!(store.allow(&[front], Access::Read));
+            }
+            if kind == Kind::Consent && when == When::After {
+                assert!(app.agent.prompt().is_none(), "no banner for it");
+            }
+        })
+        .await;
+    assert_eq!(
+        listed["value"]["documents"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn denying_in_the_banner_shares_nothing() {
     let mut agent = Agent::new(chain());
     let call = agent.spawn("document_list", json!({}));

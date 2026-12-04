@@ -605,7 +605,8 @@ impl App {
     fn agent_request(&mut self, store: Arc<CompositeStore>, request: Request) -> Task<Message> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if matches!(request, Request::Closed) {
-            return self.agent_action(Action::Disconnect(store.principal().clone()));
+            let task = self.agent_action(Action::Disconnect(store.principal().clone()));
+            return Task::batch([task, self.accessibility_refresh()]);
         }
         // A request queued before Disconnect ends with its dropped ticket.
         if store.is_disconnected() {
@@ -628,7 +629,11 @@ impl App {
                 return self.accessibility_refresh();
             }
             Request::Consent(ticket) => {
-                if let Some(connection) = self.agent.find(store.principal()) {
+                // Already answered, through a banner its earlier, cancelled
+                // call left on screen: the call goes on with that answer.
+                if store.consent() != Consent::Pending {
+                    ticket.answer(Ok(()));
+                } else if let Some(connection) = self.agent.find(store.principal()) {
                     connection.asking = Some(ticket);
                     connection.prompt = None;
                     self.agent.scope = Sharing::ThisTab;
