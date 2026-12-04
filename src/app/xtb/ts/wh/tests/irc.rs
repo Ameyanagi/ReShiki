@@ -1257,3 +1257,104 @@ fn the_screen_reader_counts_only_the_rings_in_view() {
     let name = symmetric.accessible_name(false, above);
     assert!(name.contains("· 0 filled–empty crossings"), "{name}");
 }
+
+#[test]
+fn a_search_without_a_path_offers_orbitals_along_the_path() {
+    // The thermal [2+2] has no clean saddle: the search keeps only its NEB band, so
+    // there is no IRC to draw orbitals on. Its Path tab offers the scan in one click.
+    let (mut app, result) = scanned_with(ScanExample::Cycloaddition, |scan| {
+        as_path(scan, |_, _| {});
+        let search = scan
+            .result
+            .run
+            .as_mut()
+            .and_then(|r| r.transition_state.as_mut())
+            .unwrap();
+        search.irc = None;
+    });
+    assert!(super::super::super::irc::saved(&result).is_none());
+    assert!(app.xtb_orbital_chart(&result, None, true, false).is_none());
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let shown = app.xtb_shown().unwrap();
+    assert_eq!(app.xtb_follow_orbitals_offer(&shown), Some(arrow));
+    send(&mut app, TsAction::FollowOrbitals(arrow));
+    assert!(app.xtb_scan_running(), "{}", app.status);
+}
+
+/// The [2+2] search without a path, its Path tab in the 288 pt inspector: the offer
+/// fits, and with RESHIKI_WH_EVIDENCE_DIR set it is saved as a PNG.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_offer_fits_the_inspector() {
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{Layout, Renderer as _, layout, renderer::Headless};
+    use iced::{Rectangle, Size, Theme, mouse};
+    let (app, _) = scanned_with(ScanExample::Cycloaddition, |scan| {
+        as_path(scan, |_, _| {});
+        let search = scan
+            .result
+            .run
+            .as_mut()
+            .and_then(|r| r.transition_state.as_mut())
+            .unwrap();
+        search.irc = None;
+    });
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let width = 288.;
+    let shown = app.xtb_shown().unwrap();
+    let mut view: Element<'_, Message> = iced::widget::container(app.xtb_ts_path(&shown, true))
+        .width(width)
+        .style(|theme: &Theme| iced::widget::container::Style {
+            background: Some(theme.palette().background.into()),
+            ..Default::default()
+        })
+        .into();
+    let mut tree = Tree::new(view.as_widget());
+    let limits = layout::Limits::new(Size::ZERO, Size::new(width, 4000.));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+            self.0.push((content.to_owned(), bounds));
+        }
+    }
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    assert!(texts.0.iter().any(|(t, _)| t == "Orbitals along the path"));
+    for (text, bounds) in &texts.0 {
+        assert!(bounds.x + bounds.width <= width + 0.5, "{text}: {bounds:?}");
+    }
+    let Some(dir) = std::env::var_os("RESHIKI_WH_EVIDENCE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = node.size();
+    renderer.reset(Rectangle::with_size(size));
+    view.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(size),
+    );
+    let physical = Size::new((size.width * 2.) as u32, (size.height * 2.) as u32);
+    let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+    image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+        .unwrap()
+        .save(dir.join("neb-only-2+2-path.png"))
+        .unwrap();
+}
