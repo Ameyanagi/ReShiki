@@ -41,7 +41,17 @@ pub(super) fn segment<'a>(
 
 impl App {
     /// Predict: the NMR · xTB switch above its page.
+    #[cfg(test)]
     pub(in crate::app) fn predict_inspector(&self) -> Element<'_, Message> {
+        self.predict_inspector_parts().0
+    }
+
+    /// The Predict page, and the xTB Path tab's Play and slider for the
+    /// inspector to pin below its scroll area.
+    pub(in crate::app) fn predict_inspector_parts(
+        &self,
+    ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
+        let mut pinned = None;
         let page = self.xtb.page;
         let switch = row([(Page::Nmr, "NMR", "nmr"), (Page::Xtb, "xTB", "xtb")].map(
             |(choice, name, id)| {
@@ -67,7 +77,13 @@ impl App {
                         None => self.xtb_card(),
                     }
                 };
-                content = match self.xtb_inspector_palette() {
+                let palette = self
+                    .xtb_inspector_palette_parts()
+                    .map(|(palette, transport)| {
+                        pinned = transport;
+                        palette
+                    });
+                content = match palette {
                     // Keep the failed calculation's diagnosis above an older result.
                     Some(palette)
                         if self.xtb_cycle_setup_error().is_some()
@@ -83,7 +99,7 @@ impl App {
                 };
             }
         }
-        content.into()
+        (content.into(), pinned)
     }
 
     /// "Show results" when the palette could show something it does not.

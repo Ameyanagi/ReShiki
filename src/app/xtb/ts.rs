@@ -72,6 +72,7 @@ pub(crate) enum Action {
     IrcStep(i32),
     IrcMode(crate::app::animation::PlaybackMode),
     IrcSpeed(crate::app::animation::PlaybackSpeed),
+    IrcView(irc::viewer::Action),
     ExportIrc,
     Export,
     Tick,
@@ -795,6 +796,10 @@ impl App {
             }
             Action::IrcSpeed(speed) => {
                 self.xtb_irc_speed(speed);
+                Task::none()
+            }
+            Action::IrcView(action) => {
+                self.xtb_irc_viewer_action(action);
                 Task::none()
             }
             Action::ExportIrc => self.xtb_export_irc(),

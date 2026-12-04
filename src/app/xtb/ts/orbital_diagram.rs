@@ -1460,8 +1460,9 @@ impl App {
                 .shown()
                 .is_some_and(|orbital| surfaces::row(&plot.diagram, orbital, 0).is_some())
             && self.xtb_irc_frame().is_none()
+            && let Some(frame) = self.xtb_irc_shown_frame()
         {
-            self.xtb_seek_irc(0);
+            self.xtb_seek_irc(frame);
         }
         labels
     }
