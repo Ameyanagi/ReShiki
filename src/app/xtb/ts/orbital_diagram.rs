@@ -392,8 +392,10 @@ impl Plot {
             .collect()
     }
 
-    /// What a screen reader hears for the diagram, counting the rings this view draws.
+    /// What a screen reader hears for the diagram, counting the rings this view draws
+    /// inside the visible energy window.
     pub(crate) fn accessible_name(&self, light: bool, range: (f64, f64)) -> String {
+        let shown = |energy: f64| (range.0.min(range.1)..=range.0.max(range.1)).contains(&energy);
         if self.is_scan() {
             format!(
                 "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
@@ -404,13 +406,18 @@ impl Plot {
             format!(
                 "Orbital correlation diagram · {} levels · colored by mirror symmetry · {} filled–empty crossings of different symmetry circled · {note}",
                 self.levels(),
-                self.symmetry_crossings().len()
+                self.symmetry_crossings()
+                    .iter()
+                    .filter(|r| shown(r.energy))
+                    .count()
             )
         } else {
             format!(
                 "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
                 self.levels(),
-                self.crossings().count()
+                self.crossings()
+                    .filter(|&i| shown(self.crossing_point(i).1))
+                    .count()
             )
         }
     }
@@ -469,13 +476,13 @@ impl Plot {
     }
 
     /// Crossings worth circling: sampled degeneracies are not encounters, and neither
-    /// is an exchange on a step either line does not carry over. A scan circles only
-    /// its verdict's crossing, and the Symmetry view its `symmetry_crossings`.
+    /// is an exchange on a step either line does not carry over. The tracker moves a
+    /// crossing from the step that produced it down the narrowing gap to its smallest
+    /// sample, so the whole stretch where the gap narrows toward the circle must carry
+    /// over. A scan circles only its verdict's crossing, and the Symmetry view its
+    /// `symmetry_crossings`.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
         let scan = self.is_scan();
-        let carried = move |track: usize, sample: usize| {
-            (sample.max(1)..=(sample + 1).min(self.samples() - 1)).all(|k| self.joined(track, k))
-        };
         self.diagram
             .crossings
             .iter()
@@ -485,9 +492,26 @@ impl Plot {
                     && self.path_labels.is_none()
                     && c.channel == 0
                     && c.kind != CrossingKind::Degenerate
-                    && c.tracks.iter().all(|&t| carried(t, c.sample))
+                    && self.carried_around(c.tracks, c.sample)
             })
             .map(|(i, _)| i)
+    }
+
+    /// Whether both lines carry over every step of the stretch where their gap narrows
+    /// toward `sample`, and the steps on either side of it.
+    fn carried_around(&self, tracks: [usize; 2], sample: usize) -> bool {
+        let n = self.samples();
+        let [a, b] = tracks.map(|t| self.track(t));
+        let gap = |k: usize| (self.track_energy(a, k) - self.track_energy(b, k)).abs();
+        let mut first = sample.saturating_sub(1);
+        while first > 0 && gap(first - 1) > gap(first) {
+            first -= 1;
+        }
+        let mut last = (sample + 1).min(n - 1);
+        while last + 1 < n && gap(last + 1) > gap(last) {
+            last += 1;
+        }
+        (first + 1..=last).all(|k| tracks.iter().all(|&t| self.joined(t, k)))
     }
 
     pub(crate) fn crossing_point(&self, index: usize) -> (f64, f64) {

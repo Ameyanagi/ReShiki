@@ -1149,8 +1149,29 @@ fn no_circle_sits_on_the_broken_first_step() {
         .crossings()
         .filter(|&i| first(energy.crossing_point(i).0))
         .collect();
-    // Of the tracker's 51 circles, those across a broken step go: 19 at R.
-    assert_eq!((before, energy.crossings().count()), (51, 30));
+    assert_eq!(before, 51);
+    // The tracker moves a crossing from the step that made it down the narrowing gap:
+    // no circle's narrowing stretch may hold a step either line does not carry over.
+    let broken = |t: usize, k: usize| !energy.joined(t, k);
+    for i in energy.crossings() {
+        let c = energy.crossing(i);
+        let [a, b] = c.tracks.map(|t| energy.track(t));
+        let gap = |k: usize| (energy.track_energy(a, k) - energy.track_energy(b, k)).abs();
+        let mut first = c.sample.saturating_sub(1);
+        while first > 0 && gap(first - 1) > gap(first) {
+            first -= 1;
+        }
+        let mut last = (c.sample + 1).min(energy.samples() - 1);
+        while last + 1 < energy.samples() && gap(last + 1) > gap(last) {
+            last += 1;
+        }
+        for k in first + 1..=last {
+            assert!(
+                c.tracks.iter().all(|&t| !broken(t, k)),
+                "{c:?} across step {k}"
+            );
+        }
+    }
     for &i in &near_r {
         let c = energy.crossing(i);
         for &t in &c.tracks {
@@ -1210,4 +1231,29 @@ fn no_circle_sits_on_the_broken_first_step() {
             .count();
         assert_eq!(rings, expected, "symmetry {on}");
     }
+}
+
+#[test]
+fn the_screen_reader_counts_only_the_rings_in_view() {
+    // Zoomed to the frontier, a screen reader hears the circles it can see.
+    let mut energy = diels_alder_irc();
+    energy.path_labels = None;
+    let window = energy.frontier_range();
+    let all = energy.crossings().count();
+    let seen = energy
+        .crossings()
+        .filter(|&i| (window.0..=window.1).contains(&energy.crossing_point(i).1))
+        .count();
+    assert!(seen < all, "{seen} of {all}");
+    let name = energy.accessible_name(false, window);
+    assert!(
+        name.contains(&format!("· {seen} crossings circled")),
+        "{name}"
+    );
+    // The Symmetry view's ring, scrolled out of the window, is not counted.
+    let symmetric = labelled(ScanExample::Cycloaddition, |_, _| {});
+    let ring = symmetric.symmetry_crossings()[0];
+    let above = (ring.energy + 1., ring.energy + 5.);
+    let name = symmetric.accessible_name(false, above);
+    assert!(name.contains("· 0 filled–empty crossings"), "{name}");
 }
