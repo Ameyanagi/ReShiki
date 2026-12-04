@@ -173,7 +173,9 @@ impl Asking {
         match self.store.tabs.consent(&req) {
             Ok(()) => {
                 self.settled = true;
-                self.store.check_call(true).map(drop)
+                // Not a new request: a tab revoked since the answer leaves
+                // the next document call to ask again.
+                self.store.check_call(false).map(drop)
             }
             Err(error) if error.kind == ErrorKind::Timeout => {
                 self.settled = true;
@@ -255,7 +257,8 @@ impl CompositeStore {
         Some(state)
     }
 
-    /// Applies the revocations the UI thread queued.
+    /// Applies the revocations the UI thread queued. With no tab left, the
+    /// next document call asks the user again.
     fn settle(&self, state: &mut State) {
         let revoked =
             std::mem::take(&mut *self.revoked.lock().unwrap_or_else(PoisonError::into_inner));
@@ -268,6 +271,9 @@ impl CompositeStore {
                     state.scratch = None;
                 }
             }
+        }
+        if state.consent == Consent::Allowed && state.grants.is_empty() {
+            state.consent = Consent::Unrequested;
         }
     }
 

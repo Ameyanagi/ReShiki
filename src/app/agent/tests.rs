@@ -964,6 +964,13 @@ async fn the_access_list_revokes_disconnects_and_escape_returns_to_the_drawing()
             .revoke_tab(tab_key(&agent.app.tabs.background[0]))
             .is_none()
     );
+    // With no tab left, the agent's next document call asks again.
+    let _ = agent
+        .app
+        .update(Message::Agent(Action::Revoke(who.clone(), front)));
+    let listed = agent.allow(Some(Access::Read), false).await;
+    assert_eq!(code(&listed), "ok");
+    assert_eq!(agent.app.agent_shared(front), Some(Access::Read));
     // Disconnected from the other tab, the front one's kept status goes too:
     // brought back, it never claims access that ended.
     bring_forward(&mut agent.app, back);
