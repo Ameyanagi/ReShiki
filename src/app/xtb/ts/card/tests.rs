@@ -88,6 +88,16 @@ impl ViewHarness {
         }
     }
 
+    /// Choose a select's option by name, as assistive technology does.
+    pub fn choose(&self, mut view: Element<'_, Message>, id: &str, name: &str) -> Option<Message> {
+        let mut set = reshiki::accessibility::SetValue::<Message>::new(id, name.into());
+        self.operate(&mut view, &mut operation::black_box(&mut set));
+        match Operation::finish(&set) {
+            operation::Outcome::Some(message) => Some(message),
+            _ => None,
+        }
+    }
+
     pub fn activate(&self, mut view: Element<'_, Message>, id: &str) -> Option<Message> {
         let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
         self.operate(&mut view, &mut operation::black_box(&mut activate));
@@ -194,7 +204,7 @@ fn pairs(bonds: &[[MappedAtom; 2]]) -> Vec<String> {
 }
 
 #[test]
-fn a_level_chosen_on_the_card_is_the_drawings_level_and_the_cards() {
+fn a_level_chosen_on_the_card_is_the_drawings_level_only() {
     let (doc, arrow) = claisen();
     let mut app = app(doc, arrow);
     assert_eq!(app.xtb_level(), Level::gas(XtbMethod::Gfn2Xtb));
@@ -206,10 +216,10 @@ fn a_level_chosen_on_the_card_is_the_drawings_level_and_the_cards() {
     let _ = app.update(Message::Xtb(XtbAction::Level(water)));
     assert_eq!(app.xtb_level(), water);
     assert_eq!(app.tab.doc.calc_level, Some(water.to_doc()));
-    // The card follows, so the next new drawing starts from it.
-    assert_eq!(app.xtb.settings.method, XtbMethod::GXtb);
-    assert_eq!(app.xtb.settings.solvent, Some("water"));
-    // The drawing's level wins over the card's.
+    // The Settings default for new drawings stays as it was.
+    assert_eq!(app.xtb.settings.method, XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.solvent, None);
+    // The drawing's level wins over the default.
     app.xtb.settings.method = XtbMethod::GfnFf;
     assert_eq!(app.xtb_level(), water);
     // Choosing a level is no Undo step, and Undo keeps it.
@@ -844,4 +854,39 @@ async fn a_conformer_minimizer_fixes_the_level_lines_method() {
             footer.texts
         );
     }
+}
+
+/// With an xTB minimizer showing GFN2-xTB, the Level line's Solvent still
+/// keeps the drawing's saved method.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_lines_solvent_keeps_the_saved_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::GXtb));
+    if !xtb::available() {
+        return;
+    }
+    let message = ui
+        .choose(app.xtb_run_footer().unwrap(), "xtb-level-solvent", "Water")
+        .expect("the Level line's Solvent menu");
+    let _ = app.update(message);
+    assert_eq!(
+        app.xtb_level(),
+        Level {
+            method: XtbMethod::GXtb,
+            solvent: Some("water"),
+        }
+    );
 }

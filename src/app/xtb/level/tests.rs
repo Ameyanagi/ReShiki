@@ -95,7 +95,7 @@ fn a_drawing_without_a_level_starts_from_the_cards_settings() {
 }
 
 #[test]
-fn a_chosen_level_stays_with_its_drawing_and_starts_the_next_new_one() {
+fn a_chosen_level_stays_with_this_drawing_only() {
     let (mut app, _) = App::new();
     let _ = app.update(Message::Xtb(XtbAction::Level(WATER)));
     assert_eq!(app.tab.doc.calc_level, Some(WATER.to_doc()));
@@ -109,11 +109,14 @@ fn a_chosen_level_stays_with_its_drawing_and_starts_the_next_new_one() {
     let _ = app.update(Message::Undo);
     assert!(app.tab.doc.atoms.is_empty());
     assert_eq!(app.xtb_level(), gas);
-    // A new drawing starts from the last choice, without a level of its own.
+    // The Settings default for new drawings is untouched: a new drawing
+    // starts from it, not from this drawing's choice.
     let _ = app.update(Message::Xtb(XtbAction::Level(WATER)));
+    assert_eq!(app.xtb.settings.method, XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.solvent, None);
     let _ = app.update(Message::New);
     assert_eq!(app.tab.doc.calc_level, None);
-    assert_eq!(app.xtb_level(), WATER);
+    assert_eq!(app.xtb_level(), Level::gas(XtbMethod::Gfn2Xtb));
 }
 
 #[test]

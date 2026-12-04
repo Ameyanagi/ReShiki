@@ -69,6 +69,14 @@ impl Level {
         }
     }
 
+    /// The level a run actually has: GFN-FF in the gas phase.
+    pub(crate) fn effective(self) -> Self {
+        Self {
+            solvent: self.solvent(),
+            ..self
+        }
+    }
+
     /// The solvent a run uses: none with GFN-FF.
     pub(crate) fn solvent(self) -> Option<&'static str> {
         self.solvent.filter(|_| supports_solvent(self.method))
@@ -116,7 +124,8 @@ impl Level {
 }
 
 impl App {
-    /// This drawing's level; a drawing without one uses the Calculate card's.
+    /// This drawing's level; a drawing without one uses the default for new
+    /// drawings, the Calculate card's own settings.
     pub(crate) fn xtb_level(&self) -> Level {
         self.tab.doc.calc_level.as_ref().map_or(
             Level {
@@ -137,11 +146,9 @@ impl App {
         }
     }
 
-    /// Like the canvas theme, the level is saved with the drawing but is
-    /// no Undo step. The card follows it, so a new drawing starts here.
+    /// Like the canvas theme, the level is saved with this drawing only and
+    /// is no Undo step; the default for new drawings stays as it was.
     pub(crate) fn xtb_set_level(&mut self, level: Level) {
-        self.xtb.settings.method = level.method;
-        self.xtb.settings.solvent = level.solvent;
         self.tab.doc.calc_level = Some(level.to_doc());
     }
 }
@@ -244,20 +251,22 @@ fn solvent<'a>(level: Level, idle: bool) -> Element<'a, Message> {
     if !idle {
         return line(solvent_name(level.solvent), Tone::Muted);
     }
-    crate::appearance::pick_list(
-        std::iter::once(Solvent(None))
-            .chain(SOLVENTS.map(|name| Solvent(Some(name))))
-            .collect::<Vec<_>>(),
-        Some(Solvent(level.solvent)),
-        move |s: Solvent| {
-            Message::Xtb(Action::Level(Level {
-                solvent: s.0,
-                ..level
-            }))
-        },
+    // Solvent alone: the drawing keeps its saved method, even where the
+    // line shows a method a conformer minimizer fixes.
+    let choose = |s: Solvent| Message::Xtb(Action::Solvent(s.0));
+    let options: Vec<_> = std::iter::once(Solvent(None))
+        .chain(SOLVENTS.map(|name| Solvent(Some(name))))
+        .collect();
+    reshiki::accessibility::select(
+        "xtb-level-solvent",
+        "Solvent",
+        options.clone(),
+        Solvent(level.solvent).to_string(),
+        choose,
+        crate::appearance::pick_list(options, Some(Solvent(level.solvent)), choose)
+            .text_size(12)
+            .width(SOLVENT_WIDTH),
     )
-    .text_size(12)
-    .width(SOLVENT_WIDTH)
     .into()
 }
 
@@ -281,18 +290,21 @@ pub(crate) fn molecule_line<'a>(
     advanced: bool,
 ) -> Element<'a, Message> {
     let method: Element<'a, Message> = if idle && locked.is_none() {
-        crate::appearance::pick_list(
+        let choose = |m: Method| Message::Xtb(Action::Method(m.0));
+        reshiki::accessibility::select(
+            "xtb-level-method",
+            "Method",
             METHODS.map(Method).to_vec(),
-            Some(Method(level.method)),
-            move |m: Method| {
-                Message::Xtb(Action::Level(Level {
-                    method: m.0,
-                    ..level
-                }))
-            },
+            level.method.label(),
+            choose,
+            crate::appearance::pick_list(
+                METHODS.map(Method).to_vec(),
+                Some(Method(level.method)),
+                choose,
+            )
+            .text_size(12)
+            .width(Length::Fill),
         )
-        .text_size(12)
-        .width(Length::Fill)
         .into()
     } else {
         line(level.method.label(), Tone::Muted)

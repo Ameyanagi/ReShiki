@@ -677,26 +677,37 @@ mod execution {
 
     /// The same reaction calculated in the gas phase, then in water.
     fn energies_at_two_levels() -> (App, u64, Vec<Species>, Level, Level) {
-        let (mut app, _) = App::new();
-        app.tab.busy = false;
-        let a = app.tab.doc.add_atom("O", Point::default());
-        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
-        let (arrow, species) = reaction(&mut app, a, b);
         let gas = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
         let water = Level {
             solvent: Some("water"),
             ..gas
         };
-        for level in [gas, water] {
+        let (app, arrow, species) = energies_at(&[gas, water]);
+        (app, arrow, species, gas, water)
+    }
+
+    /// The same reaction calculated at each level in turn.
+    fn energies_at(levels: &[Level]) -> (App, u64, Vec<Species>) {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("O", Point::default());
+        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        for &level in levels {
             let _ = app.update(Message::Xtb(xtb::Action::Level(level)));
             let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
             assert_eq!(
                 app.tab.xtb.run.as_ref().unwrap().config.solvent,
-                level.solvent,
+                level.solvent(),
                 "{level:?} runs again rather than reusing the other level"
             );
             for _ in 0..2 {
-                if app.tab.xtb.run.as_ref().unwrap().launch.is_none() {
+                let run = app.tab.xtb.run.as_ref();
+                if run
+                    .unwrap_or_else(|| panic!("{}", app.status))
+                    .launch
+                    .is_none()
+                {
                     model(&mut app);
                 }
                 let mut answer = optimized_method(level.method);
@@ -704,14 +715,84 @@ mod execution {
                     unreachable!()
                 };
                 Arc::get_mut(report).unwrap().computed.settings.solvent =
-                    level.solvent.map(|name| {
+                    level.solvent().map(|name| {
                         reshiki_xtb_jobs::method::solvent(qcdata::SolventModel::Alpb, name)
                     });
+                if level.method == qcdata::XtbMethod::GfnFf {
+                    // GFN-FF results carry the topology they were built on.
+                    Arc::get_mut(report).unwrap().computed.settings.gfnff =
+                        Some(reshiki_xtb_worker::protocol::GfnFfSettings {
+                            reference_positions_bohr: START
+                                .iter()
+                                .map(|xyz| xyz.map(|v| v / qcdata::ANGSTROM_PER_BOHR))
+                                .collect(),
+                            fragment_charges: vec![0],
+                        });
+                }
                 event(&mut app, answer);
             }
             assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
         }
-        (app, arrow, species, gas, water)
+        (app, arrow, species)
+    }
+
+    /// Undo of a species result leaves that level's energy invalid: the card
+    /// falls back to the valid one and links no dead level.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    #[ignore = "Opt-in renderer check: needs a graphics adapter"]
+    async fn an_undone_result_falls_back_without_a_dead_link() {
+        let (mut app, arrow, _, gas, _) = energies_at_two_levels();
+        let _ = app.update(Message::Undo);
+        let status = app
+            .xtb_energy_status(arrow)
+            .expect("the gas energy still shows");
+        assert!(status.ends_with("· GFN2-xTB"), "{status}");
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new().await;
+        let card = ui.inspect(app.xtb_reaction_card(arrow));
+        assert!(
+            card.semantics
+                .nodes
+                .iter()
+                .all(|node| !node.id.starts_with("xtb-energy-also")),
+            "{:?}",
+            card.texts
+        );
+    }
+
+    /// GFN-FF ignores the solvent, so two solvents are one level: the second
+    /// run reuses the first and no Also entry repeats GFN-FF.
+    #[test]
+    fn gfn_ff_in_two_solvents_is_one_level() {
+        let force_field = Level {
+            method: qcdata::XtbMethod::GfnFf,
+            solvent: Some("water"),
+        };
+        let (mut app, arrow, species) = energies_at(&[force_field]);
+        let _ = app.update(Message::Xtb(xtb::Action::Level(Level {
+            solvent: Some("methanol"),
+            ..force_field
+        })));
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
+        assert_eq!(app.tab.xtb.energy_state.summaries.len(), 1);
+        let status = app.xtb_energy_status(arrow).unwrap();
+        assert!(status.ends_with("· GFN-FF"), "{status}");
+    }
+
+    /// After a newer search, only energies calculated with it count: neither
+    /// the shown energy nor Also offers the older standalone ones.
+    #[test]
+    fn energies_before_a_newer_search_are_not_offered() {
+        let (app, arrow, _, gas, _) = energies_at_two_levels();
+        let newer = Arc::clone(&app.tab.doc.science.results[0].result);
+        let doc = &app.tab.doc;
+        let (shown, others) = app.xtb_energy_levels(doc, arrow, Some(&newer));
+        assert!(shown.is_none() && others.is_empty());
+        let (shown, others) = app.xtb_energy_levels(doc, arrow, None);
+        assert!(shown.is_some());
+        assert_eq!(others, [gas]);
     }
 
     #[test]

@@ -473,6 +473,8 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
+    /// Levels with energies the card can show instead, after the same checks.
+    other_levels: Vec<crate::app::xtb::level::Level>,
 }
 
 impl App {
@@ -774,7 +776,7 @@ impl App {
                     || super::saved_search(result).is_none_or(|s| s.refined_from.is_none())
             })
             .and_then(|(result, _)| view::reaction_energy_kcal(result));
-        let (batch, batch_refusal) = self.xtb_endpoint_result(
+        let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
             doc,
             arrow,
             result.filter(|_| endpoint_energy.is_some()),
@@ -788,6 +790,7 @@ impl App {
             batch,
             batch_refusal,
             linked,
+            other_levels,
         }
     }
 
@@ -921,6 +924,7 @@ impl App {
             batch,
             batch_refusal,
             linked,
+            other_levels,
         } = self.xtb_resolve_reaction(doc, arrow, None);
         let batch = batch.map(|batch| batch.totals);
         let barrier_refusal = state
@@ -1320,7 +1324,7 @@ impl App {
         }
         content = content
             .push(self.xtb_scheme_ignored(arrow))
-            .push(self.xtb_energy_feedback(arrow, batch.is_some()))
+            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels))
             .push(horizontal_line());
         let tick = |id, label, checked, action| {
             accessible_checkbox(id, label, checked, idle.then(|| send(action)))
