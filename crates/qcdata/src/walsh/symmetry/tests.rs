@@ -409,7 +409,9 @@ fn a_relaxed_path_keeps_the_scan_labels_and_fades_where_its_geometry_breaks_them
     ));
     let mirrors = d.path_mirrors(&path, &[[0, 1], [2, 3]], 0.05);
     assert!(mirrors.len() >= 2, "{mirrors:?}");
-    let labels = d.label_path(&path, &mirrors, || false).unwrap();
+    let labels = d
+        .label_path(&path, &mirrors, &[[0, 1], [2, 3]], || false)
+        .unwrap();
     let scan = d.symmetry.as_ref().unwrap();
     for (m, mirror) in mirrors.iter().enumerate() {
         let s = scan
@@ -428,7 +430,9 @@ fn a_relaxed_path_keeps_the_scan_labels_and_fades_where_its_geometry_breaks_them
     // a path that leaves the mirror.
     let mut mixed = d.clone();
     mix_frontier(&mut mixed, 10..20);
-    let broken = mixed.label_path(&path, &mirrors, || false).unwrap();
+    let broken = mixed
+        .label_path(&path, &mirrors, &[[0, 1], [2, 3]], || false)
+        .unwrap();
     let faded = |k: usize| {
         (0..mirrors.len()).any(|m| {
             [11, 12]
@@ -449,7 +453,9 @@ fn a_relaxed_path_keeps_the_scan_labels_and_fades_where_its_geometry_breaks_them
         moved_path.trajectory.positions_angstrom[k * width] += 0.5;
         moved_path.trajectory.positions_angstrom[k * width + 1] += 0.4;
     }
-    let drifted = d.label_path(&moved_path, &mirrors, || false).unwrap();
+    let drifted = d
+        .label_path(&moved_path, &mirrors, &[[0, 1], [2, 3]], || false)
+        .unwrap();
     let lost = |k: usize| {
         (0..mirrors.len()).any(|m| {
             [11, 12]
@@ -625,4 +631,92 @@ fn an_equal_mixture_of_sa_and_as_keeps_one_label_per_state() {
     for state in &values {
         assert!((state[0] * state[1] + 1.).abs() < 1e-6, "{values:?}");
     }
+}
+
+/// A scan fixture's frames and orbitals read as a relaxed path: path labels and the
+/// path verdict, the saddle in the middle.
+fn path_verdicts(bytes: &[u8], forming: &[[usize; 2]]) -> [Verdict; 2] {
+    let (path, mut d) = replay(bytes);
+    d.symmetry = None;
+    let mirrors = d.path_mirrors(&path, forming, 0.25);
+    let labels = d.label_path(&path, &mirrors, forming, || false).unwrap();
+    let all: Vec<usize> = (0..mirrors.len()).collect();
+    let saddle = d.frames.len() / 2;
+    [Configuration::Thermal, Configuration::Photoexcited]
+        .map(|config| d.path_verdict(&labels, &all, saddle, config).0)
+}
+
+#[test]
+fn a_relaxed_path_reads_the_woodward_hoffmann_rules() {
+    let [thermal, light] = path_verdicts(
+        include_bytes!("../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"),
+        &[[0, 1], [2, 3]],
+    );
+    assert!(
+        matches!(thermal, Verdict::Forbidden { .. }),
+        "[2+2] thermal: {thermal:?}"
+    );
+    assert!(
+        matches!(light, Verdict::Allowed { .. }),
+        "[2+2] light: {light:?}"
+    );
+    let [thermal, light] = path_verdicts(
+        include_bytes!("../../../tests/fixtures/wh-butadiene-ethylene.json.zlib"),
+        &[[0, 5], [3, 4]],
+    );
+    assert!(
+        matches!(thermal, Verdict::Allowed { .. }),
+        "[4+2] thermal: {thermal:?}"
+    );
+    assert!(
+        matches!(light, Verdict::Forbidden { .. }),
+        "[4+2] light: {light:?}"
+    );
+}
+
+#[test]
+fn the_real_diels_alder_irc_is_allowed() {
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!(
+        "../../../tests/fixtures/wh-diels-alder-irc.json.zlib"
+    ))
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let d: WalshDiagram = serde_json::from_value(v["diagram"].clone()).unwrap();
+    let path: IrcPath = serde_json::from_value(v["path"].clone()).unwrap();
+    let forming = [[0, 5], [3, 4]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let saddle = d
+        .frames
+        .iter()
+        .position(|f| f.path_index == path.ts_index)
+        .unwrap();
+    let all: Vec<usize> = (0..mirrors.len()).collect();
+    let (thermal, range) = d.path_verdict(&labels, &all, saddle, Configuration::Thermal);
+    assert!(matches!(thermal, Verdict::Allowed { .. }), "{thermal:?}");
+    assert!(
+        range.contains(&saddle) && range.end() > range.start(),
+        "{range:?}"
+    );
+}
+
+#[test]
+fn a_saddle_that_loses_its_mirror_gives_no_verdict() {
+    let (path, mut d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    d.symmetry = None;
+    let saddle = d.frames.len() / 2;
+    mix_frontier(&mut d, saddle..saddle + 1);
+    let forming = [[0, 1], [2, 3]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let all: Vec<usize> = (0..mirrors.len()).collect();
+    let (verdict, _) = d.path_verdict(&labels, &all, saddle, Configuration::Thermal);
+    assert_eq!(
+        verdict,
+        Verdict::Unknown {
+            reason: "Symmetry is lost at the saddle".into()
+        }
+    );
 }

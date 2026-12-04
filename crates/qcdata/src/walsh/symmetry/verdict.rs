@@ -1,4 +1,4 @@
-use super::{Parity, ScanSymmetry, WalshDiagram};
+use super::{Parity, PathSymmetry, WalshDiagram};
 use crate::HARTREE_TO_EV;
 use crate::walsh::CharacterTrack;
 
@@ -98,7 +98,11 @@ const ACTIVE_WEIGHT: f32 = 0.10;
 impl WalshDiagram {
     // Rank from electron count, insensitive to Fermi smearing at a crossing.
     fn filled_levels(&self) -> Option<usize> {
-        let first = self.frames.first()?;
+        self.filled_levels_at(0)
+    }
+
+    fn filled_levels_at(&self, sample: usize) -> Option<usize> {
+        let first = self.frames.get(sample)?;
         let [s] = first.channels.as_slice() else {
             return None;
         };
@@ -157,28 +161,106 @@ impl WalshDiagram {
         if !sym.has_forming_weights() {
             return unknown("Recompute the scan orbitals to measure forming-bond participation");
         }
-        let active: Vec<_> = self
-            .tracks
-            .iter()
-            .enumerate()
+        let active: Vec<usize> = (0..self.tracks.len())
             .zip(&sym.forming_weights)
             .filter(|(_, w)| **w >= ACTIVE_WEIGHT)
             .map(|(t, _)| t)
             .collect();
+        let labels = |track: usize, sample: usize| {
+            sym.parities(track, sample)
+                .map(|p| p.map(Parity::symbol).collect::<String>())
+                .unwrap_or_default()
+        };
+        self.correlate(config, h, &active, 0..=self.frames.len() - 1, &labels)
+    }
+
+    /// The Woodward–Hoffmann verdict on a relaxed path: the scan's rule, read on the
+    /// stretch around the saddle where every reacting orbital keeps its labels over
+    /// `mirrors`. Reacting orbitals point along the forming bonds at the saddle.
+    pub fn path_verdict(
+        &self,
+        symmetry: &PathSymmetry,
+        mirrors: &[usize],
+        saddle: usize,
+        config: Configuration,
+    ) -> (Verdict, std::ops::RangeInclusive<usize>) {
+        let unknown = |reason: &str| Verdict::Unknown {
+            reason: reason.into(),
+        };
+        let samples = self.frames.len();
+        let none = saddle..=saddle;
+        let Some(h) = self.filled_levels_at(saddle) else {
+            return (
+                unknown("A closed-shell path with occupied and empty levels is required"),
+                none,
+            );
+        };
+        let active: Vec<usize> = (0..self.tracks.len())
+            .filter(|&t| {
+                symmetry
+                    .forming(t, saddle)
+                    .is_some_and(|w| w >= ACTIVE_WEIGHT)
+            })
+            .collect();
+        if active.is_empty() {
+            return (
+                unknown("No orbital takes part in the forming bonds at the saddle"),
+                none,
+            );
+        }
+        let labels = |track: usize, sample: usize| -> String {
+            mirrors
+                .iter()
+                .map(|&m| symmetry.symbol(track, sample, m).unwrap_or('?'))
+                .collect()
+        };
+        let kept = |k: usize| active.iter().all(|&t| !labels(t, k).contains('?'));
+        if !kept(saddle) {
+            return (unknown("Symmetry is lost at the saddle"), none);
+        }
+        let mut first = saddle;
+        while first > 0 && kept(first - 1) {
+            first -= 1;
+        }
+        let mut last = saddle;
+        while last + 1 < samples && kept(last + 1) {
+            last += 1;
+        }
+        let range = first..=last;
+        (
+            self.correlate(config, h, &active, range.clone(), &labels),
+            range,
+        )
+    }
+
+    /// The shared rule: follow the reacting tracks with different occupations from
+    /// the start to the end of `range` and find the first labelled exchange of a pair
+    /// that ends inverted. `h` is the number of filled levels.
+    fn correlate(
+        &self,
+        config: Configuration,
+        h: usize,
+        active: &[usize],
+        range: std::ops::RangeInclusive<usize>,
+        labels: &dyn Fn(usize, usize) -> String,
+    ) -> Verdict {
+        let unknown = |reason: &str| Verdict::Unknown {
+            reason: reason.into(),
+        };
+        let (start, end) = (*range.start(), *range.end());
+        let active: Vec<_> = active.iter().map(|&t| (t, &self.tracks[t])).collect();
         if active.is_empty() {
             return unknown("No tracked orbital has sufficient forming-bond participation");
         }
         if active.iter().all(|&(i, _)| {
-            (0..self.frames.len()).all(|k| {
-                sym.parities(i, k)
-                    .is_none_or(|mut labels| labels.all(|p| matches!(p, Parity::Mixed(_))))
-            })
+            range
+                .clone()
+                .all(|k| labels(i, k).chars().all(|c| c == '?'))
         }) {
             return unknown("No reacting orbital has a resolved mirror label");
         }
-        let q = |t: &CharacterTrack| config.occupation(t.levels[0] as usize, h);
+        let q = |t: &CharacterTrack| config.occupation(t.levels[start] as usize, h);
         let mut unresolved = false;
-        let product = self.frames.len() - 1;
         let lesser_occupations: &[u8] = match config {
             Configuration::Thermal => &[0],
             Configuration::Photoexcited => &[0, 1],
@@ -190,17 +272,17 @@ impl WalshDiagram {
                     continue;
                 }
                 for &(ui, u) in &active {
-                    if q(u) == lower && t.levels[product] > u.levels[product] {
+                    if q(u) == lower && t.levels[end] > u.levels[end] {
                         inversions.push((ti, t, ui, u));
                     }
                 }
             }
-            for k in 1..self.frames.len() {
+            for k in start + 1..=end {
                 for &(ti, t, ui, u) in &inversions {
                     if t.levels[k - 1] >= u.levels[k - 1] || t.levels[k] <= u.levels[k] {
                         continue;
                     }
-                    if let Some(v) = self.labeled_exchange(sym, k, [ti, ui], [q(t), lower]) {
+                    if let Some(v) = self.labeled_exchange(labels, k, [ti, ui], [q(t), lower]) {
                         return v;
                     }
                     unresolved = true;
@@ -210,20 +292,19 @@ impl WalshDiagram {
         if unresolved {
             return unknown("The exchanging orbitals have no resolved opposite mirror labels");
         }
-        let (smallest_gap_ev, distance_angstrom) = self
-            .frames
+        let (smallest_gap_ev, distance_angstrom) = self.frames[range.clone()]
             .iter()
             .map(|f| {
                 let e = &f.channels[0].energies_hartree;
                 ((e[h] - e[h - 1]) * HARTREE_TO_EV, f.coordinate)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .expect("closed-shell scan");
+            .expect("a nonempty range of closed-shell samples");
         let all_occupied_stay_occupied = self
             .tracks
             .iter()
-            .filter(|t| t.levels[0] < h as u32)
-            .all(|t| t.levels.iter().all(|&rank| rank < h as u32));
+            .filter(|t| t.levels[start] < h as u32)
+            .all(|t| t.levels[range.clone()].iter().all(|&rank| rank < h as u32));
         Verdict::Allowed {
             all_occupied_stay_occupied,
             smallest_gap_ev,
@@ -233,16 +314,11 @@ impl WalshDiagram {
 
     fn labeled_exchange(
         &self,
-        sym: &ScanSymmetry,
+        labels: &dyn Fn(usize, usize) -> String,
         k: usize,
         [ti, ui]: [usize; 2],
         occupations: [u8; 2],
     ) -> Option<Verdict> {
-        let labels = |track, sample| {
-            sym.parities(track, sample)
-                .map(|p| p.map(Parity::symbol).collect::<String>())
-                .unwrap_or_default()
-        };
         let a = labels(ti, k - 1);
         let b = labels(ui, k - 1);
         let distinct = a

@@ -23,6 +23,9 @@ pub struct PathSymmetry {
     expectations: Vec<f32>,
     /// Track-major |⟨ψ(k−1)|ψ(k)⟩| per sample, 1 at the first.
     steps: Vec<f32>,
+    /// Track-major AO population directed along the forming bonds, per sample: how
+    /// much an orbital takes part in the reaction there.
+    forming: Vec<f32>,
     samples: usize,
 }
 
@@ -46,6 +49,16 @@ impl PathSymmetry {
             .copied()
     }
 
+    /// How much of a track's orbital points along the forming bonds at a sample.
+    pub fn forming(&self, track: usize, sample: usize) -> Option<f32> {
+        if sample >= self.samples {
+            return None;
+        }
+        self.forming
+            .get(track.checked_mul(self.samples)? + sample)
+            .copied()
+    }
+
     /// 'S' or 'A', or '?' where the orbital no longer has the plane's symmetry.
     pub fn symbol(&self, track: usize, sample: usize, mirror: usize) -> Option<char> {
         let x = self.expectation(track, sample, mirror)?;
@@ -59,7 +72,7 @@ impl PathSymmetry {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        (self.expectations.len() + self.steps.len()) * 4
+        (self.expectations.len() + self.steps.len() + self.forming.len()) * 4
             + self
                 .mirrors
                 .iter()
@@ -136,6 +149,8 @@ pub(super) struct Reflection {
     map: Vec<ao::ShellMap>,
     /// ⟨χ'_k|ψ_b⟩ for the AOs χ' at the reflected centres.
     images: Vec<Vec<f64>>,
+    /// S·ψ on the geometry itself, and ⟨ψ|ψ⟩.
+    metric: Vec<Vec<f64>>,
     norms: Vec<f64>,
 }
 
@@ -158,6 +173,7 @@ impl Reflection {
         };
         let mut norms = Vec::with_capacity(orbitals.len());
         let mut images = Vec::with_capacity(orbitals.len());
+        let mut metric_rows = Vec::with_capacity(orbitals.len());
         for &c in orbitals {
             if c.is_empty() || metric.len() != c.len() * c.len() {
                 return Err(missing());
@@ -169,10 +185,12 @@ impl Reflection {
             }
             norms.push(norm);
             images.push(times(&crossed, c));
+            metric_rows.push(sc);
         }
         Ok(Self {
             map: ao::reflection_map(basis, plane.normal)?,
             images,
+            metric: metric_rows,
             norms,
         })
     }
@@ -282,6 +300,7 @@ impl WalshDiagram {
         &self,
         path: &IrcPath,
         mirrors: &[Mirror],
+        forming: &[[usize; 2]],
         canceled: impl Fn() -> bool,
     ) -> Result<PathSymmetry, Error> {
         let missing = || Error::Invalid("Missing path geometry or orbital coefficients".into());
@@ -297,6 +316,7 @@ impl WalshDiagram {
             return Err(missing());
         }
         let mut expectations = vec![0_f32; count];
+        let mut participation = vec![0_f32; self.tracks.len() * samples];
         let index = |t: usize, k: usize, m: usize| (t * samples + k) * mirrors.len() + m;
         for (k, f) in self.frames.iter().enumerate() {
             if canceled() {
@@ -320,6 +340,15 @@ impl WalshDiagram {
             for (m, reflection) in reflections.iter().enumerate() {
                 for t in 0..self.tracks.len() {
                     expectations[index(t, k, m)] = reflection.value(&orbitals, t, t) as f32;
+                }
+            }
+            if let Some(reflection) = reflections.first()
+                && !forming.is_empty()
+            {
+                let approach = ao::Approach::new(b, &xyz, forming)?;
+                for (t, c) in orbitals.iter().enumerate() {
+                    participation[t * samples + k] =
+                        approach.population(c, &reflection.metric[t], reflection.norms[t]);
                 }
             }
             for block in self.degenerate_blocks(k) {
@@ -360,6 +389,7 @@ impl WalshDiagram {
             mirrors: mirrors.to_vec(),
             expectations,
             steps,
+            forming: participation,
             samples,
         })
     }

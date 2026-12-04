@@ -18,6 +18,7 @@ use reshiki::qcdata::walsh::{
 use reshiki::qcdata::{CalcResult, HARTREE_TO_EV, IrcPath};
 use std::sync::Arc;
 
+pub(crate) mod correlation;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) mod evidence;
 pub(crate) mod figure;
@@ -71,6 +72,8 @@ pub(crate) enum Action {
     Light(bool),
     /// Color a path's lines by mirror symmetry instead of energy and filling.
     Symmetry(bool),
+    /// Show a path's Woodward–Hoffmann correlation diagram.
+    Correlation(bool),
     /// A path's mirror labels were worked out, or could not be.
     Labels(
         symmetry::Diagram,
@@ -120,6 +123,8 @@ pub(crate) struct View {
     pub(super) light: bool,
     /// A path's lines are colored by mirror symmetry.
     pub(super) symmetry: bool,
+    /// A labelled path shows its Woodward–Hoffmann correlation diagram.
+    pub(super) correlation: bool,
     more_canonical: bool,
     /// Shared by the Canonical and Localized lists, scoped to one result.
     exports: Vec<surfaces::Orbital>,
@@ -872,8 +877,10 @@ pub(crate) struct Chart {
     pub stale: bool,
     /// Whether the window is HOMO−4 … LUMO+4.
     pub frontier: bool,
-    /// A scan shows its photoexcited configuration.
+    /// A scan or a correlation diagram shows its photoexcited configuration.
     pub light: bool,
+    /// A labelled path drawn as its Woodward–Hoffmann correlation diagram.
+    pub correlation: bool,
 }
 
 #[derive(Default)]
@@ -904,6 +911,7 @@ struct Key {
     stale: bool,
     light: bool,
     colored: bool,
+    correlation: bool,
 }
 
 impl Chart {
@@ -1015,6 +1023,7 @@ impl Chart {
             stale: self.stale,
             light: self.light,
             colored: self.plot.colored(),
+            correlation: self.correlation,
         }
     }
 
@@ -1085,6 +1094,26 @@ impl Chart {
             }
         }
         let bottom = axes.plot.y + axes.plot.height + 9.;
+        if self.correlation {
+            let [start, end] = self.plot.ends;
+            for (text, fractions) in [
+                (start, correlation::LEFT_BARS),
+                (end, correlation::RIGHT_BARS),
+            ] {
+                let x = axes.plot.x + axes.plot.width * (fractions.0 + fractions.1) / 2.;
+                label(
+                    frame,
+                    text.into(),
+                    Point::new(x, bottom),
+                    muted,
+                    iced::alignment::Horizontal::Center.into(),
+                );
+            }
+            frame.with_clip(axes.plot, |frame| {
+                self.draw_correlation(frame, theme, &axes, (ink, muted, amber));
+            });
+            return;
+        }
         let labels = self.plot.fitted_axis_labels(
             (
                 axes.plot.x,
@@ -1371,7 +1400,8 @@ impl canvas::Program<Message> for Chart {
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 let drag = state.drag.take()?;
-                if drag.moved {
+                // The correlation diagram has no lines to pick and no frames to seek.
+                if drag.moved || self.correlation {
                     return Some(canvas::Action::capture());
                 }
                 let message = match self.pick(&axes, drag.start) {
@@ -1537,6 +1567,15 @@ impl App {
             Action::Light(on) => view.light = on,
             Action::Symmetry(on) => {
                 view.symmetry = on;
+                view.correlation = false;
+                if on && !stale {
+                    labels = self.xtb_symmetry_begin(&result);
+                }
+            }
+            // The correlation diagram reads the same labels.
+            Action::Correlation(on) => {
+                view.symmetry = on;
+                view.correlation = on;
                 if on && !stale {
                     labels = self.xtb_symmetry_begin(&result);
                 }
@@ -1661,9 +1700,10 @@ impl App {
         };
         let key = symmetry::Diagram(Arc::downgrade(&diagram));
         let path = path.clone();
+        let forming = forming.to_vec();
         let work = move || {
             diagram
-                .label_path(&path, &mirrors, || false)
+                .label_path(&path, &mirrors, &forming, || false)
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         };
@@ -1718,9 +1758,15 @@ impl App {
         let plot = self.xtb_plot(result, stale)?;
         let view = self.tab.xtb.orbital_diagram.of_result(path, result);
         let full = plot.all_range();
+        let correlation = view.correlation && plot.path_labels.is_some();
         let chart = Chart {
             cursor: cursor.and_then(|f| path.orbital_coordinates().get(f).copied()),
-            range: view.range.unwrap_or_else(|| plot.default_range()),
+            range: view.range.unwrap_or_else(|| {
+                correlation
+                    .then(|| plot.correlation_range(view.light))
+                    .flatten()
+                    .unwrap_or_else(|| plot.default_range())
+            }),
             full,
             selected: view.selected,
             pinned: view.pinned,
@@ -1731,7 +1777,8 @@ impl App {
             },
             stale,
             frontier: view.range.unwrap_or_else(|| plot.default_range()) == plot.frontier_range(),
-            light: view.light && plot.is_scan(),
+            light: view.light && (plot.is_scan() || correlation),
+            correlation,
             plot,
         };
         Some((chart, view))
@@ -1803,10 +1850,20 @@ impl App {
         if chart.plot.is_scan() {
             header = header.push(symmetry::light_switch(chart.light));
         } else {
+            let shown = if chart.correlation {
+                symmetry::Coloring::Correlation
+            } else if chart.plot.path_labels.is_some() {
+                symmetry::Coloring::Symmetry
+            } else {
+                symmetry::Coloring::Energy
+            };
             header = header.push(symmetry::symmetry_switch(
-                chart.plot.path_labels.is_some(),
+                shown,
                 &self.xtb_path_labels(result, stale),
             ));
+            if chart.correlation {
+                header = header.push(symmetry::light_switch(chart.light));
+            }
         }
         let header = header.push(
             row![
@@ -1854,11 +1911,35 @@ impl App {
             .into_iter()
             .filter_map(|(id, pinned)| Some((chart.plot.describe(id?, chart.light), pinned)))
             .collect();
-        let scan = chart
-            .plot
-            .colored()
-            .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result));
-        let name = chart.plot.accessible_name(chart.light, chart.range);
+        let scan = if chart.correlation {
+            Some(correlation::below(&chart.plot, chart.light))
+        } else {
+            chart
+                .plot
+                .colored()
+                .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result))
+        };
+        let correlation_shown = chart.correlation;
+        let unresolved = chart.correlation
+            && chart.plot.correlation(chart.light).is_some_and(|c| {
+                matches!(
+                    c.verdict,
+                    reshiki::qcdata::walsh::symmetry::Verdict::Unknown { .. }
+                )
+            });
+        let name = if chart.correlation {
+            chart
+                .plot
+                .correlation(chart.light)
+                .map_or_else(String::new, |c| {
+                    format!(
+                        "Woodward–Hoffmann correlation diagram · {}",
+                        chart.plot.correlation_text(&c, chart.light)
+                    )
+                })
+        } else {
+            chart.plot.accessible_name(chart.light, chart.range)
+        };
         let homo = chart.plot.homo(chart.plot.ts);
         let mut tracks = Vec::new();
         let mut has_other_tracks = false;
@@ -1890,7 +1971,22 @@ impl App {
         if let Some(scan) = scan {
             section = section.push(scan);
         }
-        let hint = infos.is_empty();
+        // Without a verdict on the path, the rigid path gives one.
+        if unresolved && let Some(arrow) = super::saved_search(result).and_then(|s| s.arrow) {
+            section = section.push(
+                accessible_command(
+                    "xtb-wh-follow-orbitals",
+                    "Follow the orbitals from reactants to product on a rigid path",
+                    "Orbitals along the path",
+                )
+                .style(crate::appearance::secondary)
+                .on_press_maybe(interactive.then(|| {
+                    Message::Xtb(crate::app::xtb::Action::Ts(TsAction::FollowOrbitals(arrow)))
+                })),
+            );
+        }
+        // The correlation diagram has no lines to click.
+        let hint = infos.is_empty() && !correlation_shown;
         for (info, pinned) in infos {
             let (button, label) = if pinned {
                 ("Unpin", "Release the pinned orbital")

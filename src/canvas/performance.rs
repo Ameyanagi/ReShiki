@@ -1020,6 +1020,14 @@ fn placed_irc_symmetry_diagram() -> Document {
     ))
 }
 
+/// The placed figures plus the [2+2] Woodward–Hoffmann correlation diagram, where
+/// the Claisen diagram sits in [`placed_orbital_diagram`].
+fn placed_irc_correlation_diagram() -> Document {
+    placed_below(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-irc-correlation-diagram.rsk"
+    ))
+}
+
 fn placed_below(fixture: &[u8]) -> Document {
     let mut doc = placed_figures();
     let figure = Document::from_json(fixture).unwrap();
@@ -1149,6 +1157,8 @@ enum FigureTarget {
     ScanOrbital,
     /// Only in [`placed_irc_symmetry_diagram`].
     IrcSymmetry,
+    /// Only in [`placed_irc_correlation_diagram`].
+    IrcCorrelation,
 }
 
 impl FigureTarget {
@@ -1210,7 +1220,7 @@ impl FigureTarget {
             Self::Model | Self::Cube => {
                 reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap()
             }
-            Self::Orbital | Self::ScanOrbital | Self::IrcSymmetry => {
+            Self::Orbital | Self::ScanOrbital | Self::IrcSymmetry | Self::IrcCorrelation => {
                 let g = doc
                     .graphics
                     .iter()
@@ -1255,7 +1265,11 @@ impl FigureTarget {
             }
             (
                 Some(Gesture::Move { ids, .. }),
-                Self::Uv | Self::Orbital | Self::ScanOrbital | Self::IrcSymmetry,
+                Self::Uv
+                | Self::Orbital
+                | Self::ScanOrbital
+                | Self::IrcSymmetry
+                | Self::IrcCorrelation,
             ) => {
                 let group = canvas.doc.groups.last().unwrap();
                 assert_eq!(ids.len(), group.members.len());
@@ -1292,7 +1306,10 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
             UV_AT.offset(300., 200.)
         } else if matches!(
             target,
-            FigureTarget::Orbital | FigureTarget::ScanOrbital | FigureTarget::IrcSymmetry
+            FigureTarget::Orbital
+                | FigureTarget::ScanOrbital
+                | FigureTarget::IrcSymmetry
+                | FigureTarget::IrcCorrelation
         ) {
             World::new(190., 1000.)
         } else {
@@ -1454,6 +1471,7 @@ async fn manual_placed_figure_drag() {
     let orbital = placed_orbital_diagram();
     let scan = placed_scan_diagram();
     let irc = placed_irc_symmetry_diagram();
+    let wh = placed_irc_correlation_diagram();
     let cube = placed_cube_figure();
     println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
     println!(
@@ -1471,6 +1489,7 @@ async fn manual_placed_figure_drag() {
             Orbital => &orbital,
             ScanOrbital => &scan,
             IrcSymmetry => &irc,
+            IrcCorrelation => &wh,
             Cube => &cube,
             _ => &doc,
         };
@@ -1554,7 +1573,8 @@ async fn manual_placed_figure_drag() {
                         | LinkedProfile
                         | Orbital
                         | ScanOrbital
-                        | IrcSymmetry,
+                        | IrcSymmetry
+                        | IrcCorrelation,
                     Some(Edit::Move(..))
                 )
                 | (Pan, _)

@@ -108,10 +108,15 @@ fn finish(app: &mut App, task: iced::Task<Message>) {
 
 /// [`symmetry`] inside an async test, which already runs a runtime.
 async fn symmetry_async(app: &mut App, on: bool) {
+    view_async(app, DiagramAction::Symmetry(on)).await;
+}
+
+/// Any view switch inside an async test, letting its label job finish.
+async fn view_async(app: &mut App, action: DiagramAction) {
     use iced::futures::StreamExt;
     let mut pending = vec![
         app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
-            DiagramAction::Symmetry(on),
+            action,
         )))),
     ];
     while let Some(task) = pending.pop() {
@@ -136,7 +141,9 @@ fn labelled(example: ScanExample, edit: impl FnOnce(&mut IrcPath, &mut WalshDiag
     let path = search.irc.as_ref().unwrap();
     let diagram = path.orbitals.get().unwrap();
     let mirrors = diagram.path_mirrors(path, &search.forming_bonds, 0.25);
-    let labels = diagram.label_path(path, &mirrors, || false).unwrap();
+    let labels = diagram
+        .label_path(path, &mirrors, &search.forming_bonds, || false)
+        .unwrap();
     let mut plot = Plot::new(path).unwrap();
     plot.mirrors = symmetry::named_mirrors(&mirrors, &search.forming_bonds);
     plot.path_labels = Some(Arc::new(labels));
@@ -661,18 +668,22 @@ async fn real_paths_in_both_views() {
             Labels::Ready(_)
         ));
         eprintln!("{name}: mirror labels {:?}", labels.elapsed());
-        for symmetric in [false, true] {
-            symmetry_async(&mut app, symmetric).await;
+        for (view_name, action) in [
+            ("energy", DiagramAction::Symmetry(false)),
+            ("symmetry", DiagramAction::Symmetry(true)),
+            ("wh", DiagramAction::Correlation(true)),
+        ] {
+            view_async(&mut app, action).await;
             let chart = chart(&app, &result);
             let plot = chart.plot;
             eprintln!(
-                "{name} {}: {:?} · {} tracker crossings, {} symmetry crossings circled",
-                if symmetric { "symmetry" } else { "energy" },
+                "{name} {view_name}: {:?} · {} tracker crossings, {} symmetry crossings circled · WH {:?}",
                 plot.symmetry_note(chart.range),
                 plot.crossings().count(),
-                plot.symmetry_crossings().len()
+                plot.symmetry_crossings().len(),
+                plot.correlation(false)
+                    .map(|c| plot.correlation_text(&c, false))
             );
-            let view_name = if symmetric { "symmetry" } else { "energy" };
             // The figure as Place and Export write it.
             let before = app.tab.doc.clone();
             send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
@@ -770,7 +781,12 @@ fn the_last_four_paths_keep_their_labels() {
     let cache = symmetry::LabelCache::default();
     let labels = Arc::new(
         shown
-            .label_path(path, &shown.path_mirrors(path, forming, 0.25), || false)
+            .label_path(
+                path,
+                &shown.path_mirrors(path, forming, 0.25),
+                forming,
+                || false,
+            )
             .unwrap(),
     );
     // A's labels arrive; B, C and D are shown; A again finds its labels.
@@ -808,7 +824,9 @@ fn diels_alder_irc() -> Plot {
     let (diagram, path) = diels_alder_fixture();
     let forming = [[0, 5], [3, 4]];
     let mirrors = diagram.path_mirrors(&path, &forming, 0.25);
-    let labels = diagram.label_path(&path, &mirrors, || false).unwrap();
+    let labels = diagram
+        .label_path(&path, &mirrors, &forming, || false)
+        .unwrap();
     path.orbitals.publish(Arc::new(diagram));
     let mut plot = Plot::new(&path).unwrap();
     plot.mirrors = symmetry::named_mirrors(&mirrors, &forming);
@@ -923,7 +941,11 @@ async fn manual_symmetry_toggle_redraw() {
     let mut label_times = vec![];
     for _ in 0..5 {
         let started = std::time::Instant::now();
-        std::hint::black_box(diagram.label_path(&path, &mirrors, || false).unwrap());
+        std::hint::black_box(
+            diagram
+                .label_path(&path, &mirrors, &[[0, 5], [3, 4]], || false)
+                .unwrap(),
+        );
         label_times.push(started.elapsed().as_secs_f64() * 1e3);
     }
     label_times.sort_by(f64::total_cmp);
@@ -1395,4 +1417,110 @@ fn each_path_keeps_its_own_view() {
     let (chart, view) = app.xtb_orbital_chart(&a, None, true, false).unwrap();
     assert!(!view.symmetry, "A's controls show Energy");
     assert!(chart.plot.path_labels.is_none(), "and so do its lines");
+}
+
+/// Switch to the Woodward–Hoffmann view, letting the label job finish.
+fn correlation(app: &mut App) {
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Correlation(true),
+    ))));
+    finish(app, task);
+}
+
+#[test]
+fn the_wh_view_finds_the_2_2_forbidden_and_light_allowed() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let chart = chart(&app, &result);
+    assert!(chart.correlation && chart.plot.path_labels.is_some());
+    let c = chart.plot.correlation(false).unwrap();
+    let thermal = chart.plot.correlation_text(&c, false);
+    assert!(
+        thermal.starts_with("Symmetry-forbidden (thermal) · filled"),
+        "{thermal}"
+    );
+    assert!(
+        !thermal.contains('Å'),
+        "a path verdict names no distance: {thermal}"
+    );
+    assert!(
+        chart.plot.correlation_ring(&c).is_some(),
+        "the forbidden crossing is circled"
+    );
+    // Filled lines start filled, empty lines empty: two electrons each on the filled.
+    assert!(c.levels.iter().any(|l| l.electrons == 2) && c.levels.iter().any(|l| l.electrons == 0));
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    let chart = super::chart(&app, &result);
+    assert!(chart.light && chart.correlation);
+    let c = chart.plot.correlation(true).unwrap();
+    let light = chart.plot.correlation_text(&c, true);
+    assert!(light.starts_with("Symmetry-allowed"), "{light}");
+    assert_eq!(c.levels.iter().filter(|l| l.electrons == 1).count(), 2);
+}
+
+#[test]
+fn the_wh_view_finds_the_4_2_allowed_and_light_forbidden() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    assert!(
+        plot.correlation_text(&c, false)
+            .starts_with("Symmetry-allowed")
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+    let c = plot.correlation(true).unwrap();
+    assert!(
+        plot.correlation_text(&c, true)
+            .starts_with("Symmetry-forbidden (qualitative promotion)")
+    );
+}
+
+#[test]
+fn a_saddle_without_its_mirror_gets_no_wh_verdict() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| {
+        let saddle = d.frames.len() / 2;
+        mix_frontier(d, saddle..saddle + 1);
+    });
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "Symmetry is lost at the saddle"
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+}
+
+#[test]
+fn the_switch_moves_between_three_views() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    assert!(chart(&app, &result).correlation);
+    symmetry(&mut app, true);
+    let shown = chart(&app, &result);
+    assert!(!shown.correlation && shown.plot.path_labels.is_some());
+    symmetry(&mut app, false);
+    let shown = chart(&app, &result);
+    assert!(!shown.correlation && shown.plot.path_labels.is_none());
+}
+
+#[test]
+fn place_and_export_draw_the_wh_view() {
+    let (mut app, _) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let before = app.tab.doc.annotations.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let texts: Vec<_> = app.tab.doc.annotations[before..]
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(texts.contains(&"Symmetry-forbidden (thermal)"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.ends_with("↑↓")), "{texts:?}");
+    assert!(texts.contains(&"R") && texts.contains(&"P"), "{texts:?}");
+    let svg = reshiki::scene::svg(&app.tab.doc);
+    assert!(svg.contains("Symmetry-forbidden (thermal)"));
 }

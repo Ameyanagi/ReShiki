@@ -748,6 +748,7 @@ async fn manual_orbital_scrub_timing() {
             stale: false,
             frontier: false,
             light: false,
+            correlation: false,
         };
         let started = std::time::Instant::now();
         std::hint::black_box(chart.draw(
