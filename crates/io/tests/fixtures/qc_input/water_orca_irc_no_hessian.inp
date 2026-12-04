@@ -1,10 +1,11 @@
 # TS guess from the 3D model (ReShiki 0.17.1)
 # water
-! B3LYP D3BJ def2-SVP IRC
+! B3LYP D3BJ def2-SVP IRC TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 %irc
   MaxIter 30
+  InitHess calc_anfreq
 end
 
 * xyz 0 1

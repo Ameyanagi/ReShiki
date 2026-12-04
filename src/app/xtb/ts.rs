@@ -57,6 +57,8 @@ pub(crate) enum Action {
     RefineGxtb(u64, Arc<CalcResult>),
     Review(review::Mode, Option<u64>),
     ReviewMap(u64),
+    /// Follow the orbitals on a rigid path, for a search that found no path to follow.
+    FollowOrbitals(u64),
     ReviewSheet(review::Action),
     Retry(u64, Retry),
     ShowWhere(u64),
@@ -703,6 +705,22 @@ impl App {
                 self.xtb_review_show(review::Mode::TransitionState, Some(arrow))
             }
             Action::ReviewSheet(action) => self.xtb_review_action(action),
+            // The review opens on the arrow's map; when it is ready the scan starts at
+            // once, else the review stays open with its reason.
+            Action::FollowOrbitals(arrow) => {
+                let open = self.xtb_open_scan_review(arrow);
+                let ready = self
+                    .tab
+                    .xtb
+                    .ts_review
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.scan_ready() == Some(Ok(())));
+                if ready {
+                    Task::batch([open, self.xtb_review_action(review::Action::Scan)])
+                } else {
+                    open
+                }
+            }
             Action::Retry(arrow, retry) => {
                 let retry =
                     if retry == Retry::RefineHighest && !self.xtb_ts_refinement_available(arrow) {

@@ -24,27 +24,36 @@ fn ethanol() -> (App, Vec<u64>) {
     (app, vec![a, b, c])
 }
 
-/// Finish the 3D model the dialog asked for, with hydrogens on one atom.
+/// Finish the fake 3D model with an even number of electrons for a neutral singlet.
 fn finish_model(app: &mut App) {
     let job = app.tab.model_job.as_ref().expect("a generation in flight");
     let n = job.prepared.ids().len();
+    let atomic_numbers = job.prepared.ids().iter().map(|&id| {
+        let atom = app.tab.doc.atom(id).unwrap();
+        reshiki::editing::ELEMENTS
+            .iter()
+            .position(|symbol| *symbol == atom.element)
+            .unwrap()
+            + 1
+    });
+    let hydrogen_count = 2 - atomic_numbers.sum::<usize>() % 2;
     let positions = (0..n)
         .map(|i| Point3 {
             x: i as f64 * 1.4,
             y: (i % 2) as f64 * 0.8,
             z: i as f64 * 0.1,
         })
-        .chain([Point3 {
+        .chain((0..hydrogen_count).map(|i| Point3 {
             x: -0.8,
-            y: 0.,
+            y: i as f64,
             z: 0.,
-        }])
+        }))
         .collect();
     let optimized = reshiki::geometry::Optimized {
         conformer: Conformer {
             positions,
             original_atom_count: n,
-            hydrogen_parents: vec![0],
+            hydrogen_parents: vec![0; hydrogen_count],
         },
         ensemble: vec![],
         initial_energy: 1.,
@@ -123,47 +132,18 @@ fn an_iodine_only_molecule_has_a_heavy_atom_basis_row() {
 }
 
 #[test]
-fn switching_programs_replaces_unsupported_heavy_atom_presets() {
+
+fn switching_programs_keeps_the_heavy_atom_basis() {
     let mut app = model_dialog();
-    assert_eq!(
-        GAUSSIAN_METAL_BASIS_PRESETS,
-        [SAME_AS_MAIN, "SDD", "LANL2DZ", "def2-TZVP"]
-    );
-    assert_eq!(
-        ORCA_METAL_BASIS_PRESETS,
-        [SAME_AS_MAIN, "LANL2DZ", "def2-TZVP", "LANL2TZ(f)"]
-    );
-
-    send(&mut app, select_metal_basis_preset("SDD"));
-    send(&mut app, Action::Program(Program::Orca));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.metal_basis, "def2-TZVP");
-    assert_eq!(
-        dialog.metal_basis_substitution,
-        Some("ORCA: no SDD; using def2-TZVP.")
-    );
-
-    send(&mut app, select_metal_basis_preset("LANL2TZ(f)"));
-    assert_eq!(
-        app.qc_export.as_ref().unwrap().metal_basis_substitution,
-        None
-    );
-    send(&mut app, Action::Program(Program::Gaussian));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.metal_basis, "def2-TZVP");
-    assert_eq!(
-        dialog.metal_basis_substitution,
-        Some("Gaussian: no LANL2TZ(f); using def2-TZVP.")
-    );
-
-    send(
-        &mut app,
-        Action::Field(Field::MetalBasis, "UGBS / none".into()),
-    );
-    send(&mut app, Action::Program(Program::Orca));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.metal_basis, "UGBS / none");
-    assert_eq!(dialog.metal_basis_substitution, None);
+    for (from, to, basis) in [
+        (Program::Gaussian, Program::Orca, "SDD"),
+        (Program::Orca, Program::Gaussian, "LANL2TZ(f)"),
+    ] {
+        send(&mut app, Action::Program(from));
+        send(&mut app, select_metal_basis_preset(basis));
+        send(&mut app, Action::Program(to));
+        assert_eq!(app.qc_export.as_ref().unwrap().metal_basis, basis);
+    }
 }
 
 #[test]
@@ -178,11 +158,14 @@ fn dialog_suggests_an_override_when_the_main_basis_lacks_a_heavy_atom() {
     };
     frame.numbers[0] = 46;
     let model = Model::Ready { frame, stale };
-    let output = App::qc_output_for(dialog, source, model, app.appearance.energy_unit).unwrap();
+    let output = app
+        .qc_output_for(dialog, source, model, app.appearance.energy_unit)
+        .unwrap();
     assert!(
         output
             .warnings
-            .contains(&"6-31G(d) has no Pd. Pick a heavy-atom basis.".into())
+            .iter()
+            .any(|note| note == "6-31G(d) has no Pd. Pick a heavy-atom basis.")
     );
 }
 
@@ -203,8 +186,10 @@ fn metal_basis_preview_uses_the_selected_frame_and_electronic_state() {
     frame.numbers[0] = 46;
     let model = Model::Ready { frame, stale };
     assert_eq!(app.qc_metal_elements(dialog, &model), vec![46]);
-    let output = App::qc_output_for(dialog, source, model, app.appearance.energy_unit).unwrap();
-    assert!(output.main.text.contains("#p UB3LYP/GenECP SP\n"));
+    let output = app
+        .qc_output_for(dialog, source, model, app.appearance.energy_unit)
+        .unwrap();
+    assert!(output.main.text.contains("#p UB3LYP/GenECP SP SCF=Tight\n"));
     assert!(output.main.text.contains("\n\n1 2\n"));
     assert!(
         output
@@ -218,157 +203,58 @@ fn metal_basis_preview_uses_the_selected_frame_and_electronic_state() {
 }
 
 #[test]
-fn method_presets_use_each_writers_spelling() {
+
+fn switching_programs_keeps_distinct_omega_methods() {
     let mut app = model_dialog();
-    let cases = [
-        (
-            "B3LYP-D3(BJ)",
-            Some("B3LYP/Def2SVP EmpiricalDispersion=GD3BJ"),
-            "B3LYP D3BJ def2-SVP",
-            Some("DFTTYP=B3LYP"),
-        ),
-        (
-            "ωB97X-D",
-            Some("wB97XD/Def2SVP"),
-            "wB97X-D3 def2-SVP",
-            Some("DFTTYP=WB97X-D"),
-        ),
-        (
-            "PBE0-D3(BJ)",
-            Some("PBE1PBE/Def2SVP EmpiricalDispersion=GD3BJ"),
-            "PBE0 D3BJ def2-SVP",
-            Some("DFTTYP=PBE0"),
-        ),
-        (
-            "M06-2X",
-            Some("M062X/Def2SVP"),
-            "M062X def2-SVP",
-            Some("DFTTYP=M06-2X"),
-        ),
-        (
-            "CAM-B3LYP",
-            Some("CAM-B3LYP/Def2SVP"),
-            "CAM-B3LYP def2-SVP",
-            Some("DFTTYP=CAMB3LYP"),
-        ),
-        ("r2SCAN-3c", None, "r2SCAN-3c", None),
-        ("B97-3c", None, "B97-3c", None),
-        (
-            "HF",
-            Some("HF/Def2SVP"),
-            "HF def2-SVP",
-            Some("SCFTYP=RHF RUNTYP=ENERGY\n"),
-        ),
-        ("MP2", Some("MP2/Def2SVP"), "MP2 def2-SVP", Some("MPLEVL=2")),
-        ("DLPNO-CCSD(T)", None, "DLPNO-CCSD(T) def2-SVP", None),
-    ];
-    assert_eq!(
-        cases.map(|(method, gaussian, _, _)| (method, gaussian.is_none())),
-        METHOD_PRESETS
+    assert!(method_presets(Program::Gaussian).contains(&"ωB97X-D"));
+    assert!(!method_presets(Program::Gaussian).contains(&"ωB97X-D3"));
+    assert!(method_presets(Program::Orca).contains(&"ωB97X-D3"));
+    assert!(!method_presets(Program::Orca).contains(&"ωB97X-D"));
+    send(&mut app, select_method_preset("ωB97X-D"));
+    assert!(preview(&app).unwrap().contains("wB97XD/Def2SVP"));
+    send(&mut app, Action::Program(Program::Orca));
+    assert_eq!(app.qc_export.as_ref().unwrap().method, "ωB97X-D");
+    assert!(
+        preview(&app)
+            .unwrap_err()
+            .contains("Choose a method for ORCA")
     );
-    for (method, gaussian, orca, gamess) in cases {
-        send(&mut app, Action::Program(Program::Orca));
-        let label = method_preset_label(Program::Orca, method);
-        assert!(method_presets(Program::Orca).contains(&label));
-        send(&mut app, select_method_preset(label));
-        let auxiliary = if method == "DLPNO-CCSD(T)" {
-            " AutoAux"
-        } else {
-            ""
-        };
-        let route = format!("! {orca}{auxiliary} SP");
-        let output = app.qc_output().unwrap();
-        assert!(
-            output.main.text.lines().any(|line| line == route),
-            "{route}"
-        );
-        assert!(
-            output
-                .warnings
-                .iter()
-                .all(|warning| !warning.contains("ωB97X-D3"))
-        );
-        send(&mut app, Action::Program(Program::Gaussian));
-        if let Some(gaussian) = gaussian {
-            assert!(
-                preview(&app)
-                    .unwrap()
-                    .lines()
-                    .any(|line| line == format!("#p {gaussian} SP")),
-                "{method}"
-            );
-        } else {
-            assert!(preview(&app).unwrap_err().contains("ORCA"), "{method}");
-        }
-        send(&mut app, Action::Program(Program::Gamess));
-        if let Some(gamess) = gamess {
-            let input = preview(&app).unwrap();
-            assert!(input.contains(gamess), "{method}");
-            assert_eq!(
-                input.contains("$DFT DC=.T. IDCVER=4 $END"),
-                method.ends_with("-D3(BJ)")
-            );
-        } else {
-            assert!(preview(&app).unwrap_err().contains("ORCA"), "{method}");
-        }
-    }
+    send(&mut app, select_method_preset("ωB97X-D3"));
+    assert!(preview(&app).unwrap().contains("wB97X-D3 def2-SVP"));
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(
+        preview(&app)
+            .unwrap_err()
+            .contains("Choose a method for Gaussian")
+    );
 }
 
 #[test]
-fn basis_presets_use_gaussian_aliases_and_gamess_fallback() {
+
+fn basis_presets_keep_the_choice_on_program_switch() {
     let mut app = model_dialog();
     send(&mut app, Action::Field(Field::Method, "HF".into()));
-    for (basis, gaussian) in BASIS_PRESETS.into_iter().zip([
-        "Def2SVP",
-        "Def2TZVP",
-        "Def2TZVPP",
-        "Def2QZVP",
-        "6-31G(d)",
-        "6-31+G(d,p)",
-        "6-311+G(d,p)",
-        "cc-pVDZ",
-        "cc-pVTZ",
-        "aug-cc-pVTZ",
-    ]) {
-        send(&mut app, Action::Program(Program::Gaussian));
-        send(&mut app, Action::BasisPreset(basis));
-        assert!(
-            preview(&app)
-                .unwrap()
-                .contains(&format!("#p HF/{gaussian} SP\n"))
-        );
-        send(&mut app, Action::Program(Program::Orca));
-        assert!(
-            preview(&app)
-                .unwrap()
-                .contains(&format!("! HF {basis} SP\n"))
-        );
-        send(&mut app, Action::Program(Program::Gamess));
-        send(&mut app, Action::BasisPreset(basis));
-        let dialog = app.qc_export.as_ref().unwrap();
-        let note = basis
-            .starts_with("def2-")
-            .then(|| format!("GAMESS: no {basis}; using 6-31G(d)."));
-        assert_eq!(dialog.basis_note(), note);
-        let (keywords, spherical) = match basis {
-            "6-31+G(d,p)" => ("GBASIS=N31 NGAUSS=6 NDFUNC=1 NPFUNC=1 DIFFSP=.TRUE.", false),
-            "6-311+G(d,p)" => (
-                "GBASIS=N311 NGAUSS=6 NDFUNC=1 NPFUNC=1 DIFFSP=.TRUE.",
-                false,
-            ),
-            "cc-pVDZ" => ("GBASIS=CCD", true),
-            "cc-pVTZ" => ("GBASIS=CCT", true),
-            "aug-cc-pVTZ" => ("GBASIS=ACCT", true),
-            _ => ("GBASIS=N31 NGAUSS=6 NDFUNC=1", false),
-        };
-        let input = preview(&app).unwrap();
-        assert!(
-            input.contains(&format!(" $BASIS {keywords} $END\n")),
-            "{basis}"
-        );
-        assert_eq!(input.contains("UNITS=ANGS ISPHER=1 $END"), spherical);
-        assert!(input.lines().all(|line| line.len() <= 80));
-    }
+    send(&mut app, Action::BasisPreset("def2-TZVPP"));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("#p HF/Def2TZVPP SP SCF=Tight")
+    );
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("! HF def2-TZVPP SP TightSCF")
+    );
+    send(&mut app, Action::Program(Program::Gamess));
+    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-TZVPP");
+    assert_eq!(
+        preview(&app).unwrap_err(),
+        "GAMESS: choose a built-in basis."
+    );
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
+    let input = preview(&app).unwrap();
+    assert!(input.contains("GBASIS=CCT") && input.contains("ISPHER=1"));
 }
 
 #[test]
@@ -381,11 +267,19 @@ fn composite_methods_hide_basis_until_the_method_changes() {
         let dialog = app.qc_export.as_ref().unwrap();
         assert!(dialog.uses_method_basis());
         assert!(dialog.settings(None).unwrap().basis.is_empty());
-        assert!(preview(&app).unwrap().contains(&format!("! {method} SP\n")));
+        assert!(
+            preview(&app)
+                .unwrap()
+                .contains(&format!("! {method} SP TightSCF\n"))
+        );
     }
     send(&mut app, Action::Field(Field::Method, "HF".into()));
     assert!(!app.qc_export.as_ref().unwrap().uses_method_basis());
-    assert!(preview(&app).unwrap().contains("! HF def2-TZVP SP\n"));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("! HF def2-TZVP SP TightSCF\n")
+    );
 }
 
 #[test]
@@ -396,13 +290,13 @@ fn semiempirical_methods_hide_basis_without_losing_the_edit() {
             Program::Gaussian,
             "PM7",
             "#p PM7 SP\n",
-            "#p HF/Def2TZVP SP\n",
+            "#p HF/Def2TZVP SP SCF=Tight\n",
         ),
         (
             Program::Orca,
             "GFN2-xTB",
             "! GFN2-xTB SP\n",
-            "! HF def2-TZVP SP\n",
+            "! HF def2-TZVP SP TightSCF\n",
         ),
     ] {
         send(&mut app, Action::Program(program));
@@ -439,10 +333,10 @@ fn leaving_an_orca_composite_template_supplies_a_basis() {
     assert!(
         preview(&app)
             .unwrap()
-            .contains("! B3LYP D3BJ def2-SVP Opt Freq\n")
+            .contains("! B3LYP D3BJ def2-SVP TightOpt Freq TightSCF\n")
     );
     send(&mut app, Action::Field(Field::Basis, " ".into()));
-    assert!(preview(&app).unwrap().contains("! B3LYP D3BJ Opt Freq\n"));
+    assert_eq!(preview(&app).unwrap_err(), "Choose a basis for ORCA.");
 }
 
 #[test]
@@ -458,9 +352,13 @@ fn saving_a_composite_template_keeps_the_users_basis() {
     assert_eq!(saved.basis, "def2-TZVPP");
 
     send(&mut app, Action::Template(Choice(saved)));
-    assert!(preview(&app).unwrap().contains("! B97-3c SP\n"));
+    assert!(preview(&app).unwrap().contains("! B97-3c SP TightSCF\n"));
     send(&mut app, select_method_preset("HF"));
-    assert!(preview(&app).unwrap().contains("! HF def2-TZVPP SP\n"));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("! HF def2-TZVPP SP TightSCF\n")
+    );
 }
 
 #[test]
@@ -485,7 +383,7 @@ fn dl_pno_preset_enables_only_single_point_and_supplies_autoaux() {
         output
             .main
             .text
-            .contains("! DLPNO-CCSD(T) def2-TZVP AutoAux SP\n")
+            .contains("! DLPNO-CCSD(T) def2-TZVP def2-TZVP/C TightPNO SP TightSCF\n")
     );
     assert!(
         output
@@ -496,33 +394,37 @@ fn dl_pno_preset_enables_only_single_point_and_supplies_autoaux() {
 }
 
 #[test]
-fn switching_to_orca_reports_the_final_dlpno_task() {
+
+fn switching_programs_keeps_the_task_until_an_explicit_choice() {
     let mut app = model_dialog();
-    send(
-        &mut app,
-        Action::Field(Field::Method, "DLPNO-CCSD(T)".into()),
+    send(&mut app, Action::Job(Job::Irc));
+    send(&mut app, Action::Program(Program::Gamess));
+    assert_eq!(app.qc_export.as_ref().unwrap().job, Job::Irc);
+    assert!(
+        preview(&app)
+            .unwrap_err()
+            .contains("GAMESS does not offer IRC")
     );
-    send(&mut app, Action::Job(Job::Qst2));
-    send(&mut app, Action::Program(Program::Orca));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.job, Job::SinglePoint);
-    assert_eq!(
-        dialog.message,
-        "ORCA does not offer QST2; switched to Single point."
-    );
+    send(&mut app, Action::Job(Job::SinglePoint));
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
+    assert!(preview(&app).is_ok());
 }
 
 #[test]
 fn open_shell_omega_presets_use_native_spellings() {
     let mut app = model_dialog();
+    send(&mut app, Action::Field(Field::Charge, "1".into()));
     send(&mut app, Action::Field(Field::Multiplicity, "2".into()));
     for (program, label, expected) in [
-        (Program::Gaussian, "ωB97X-D", "#p UwB97XD/Def2SVP SP\n"),
-        (Program::Orca, "ωB97X-D3", "! UKS wB97X-D3 def2-SVP SP\n"),
         (
-            Program::Gamess,
+            Program::Gaussian,
             "ωB97X-D",
-            "SCFTYP=UHF RUNTYP=ENERGY DFTTYP=WB97X-D\n",
+            "#p UwB97XD/Def2SVP SP SCF=Tight\n",
+        ),
+        (
+            Program::Orca,
+            "ωB97X-D3",
+            "! UKS wB97X-D3 def2-SVP SP TightSCF\n",
         ),
     ] {
         send(&mut app, Action::Program(program));
@@ -587,31 +489,36 @@ async fn edits_to_the_orca_omega_preset_use_the_literal_field_value() {
         Key::Named(Named::Backspace),
         Code::Backspace,
         None,
-        "ωB97X-",
+        "ωB97X-D",
     );
     edit(
         &mut app,
         Key::Character("D".into()),
         Code::KeyD,
         Some("D"),
-        "ωB97X-D",
+        "ωB97X-DD",
     );
     edit(
         &mut app,
         Key::Character("3".into()),
         Code::Digit3,
         Some("3"),
-        "ωB97X-D3",
+        "ωB97X-DD3",
     );
     edit(
         &mut app,
         Key::Named(Named::Backspace),
         Code::Backspace,
         None,
-        "ωB97X-D",
+        "ωB97X-DD",
     );
+    send(&mut app, select_method_preset("ωB97X-D"));
     send(&mut app, Action::Program(Program::Gaussian));
-    assert!(preview(&app).unwrap().contains("#p wB97XD/Def2SVP SP\n"));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("#p wB97XD/Def2SVP SP SCF=Tight\n")
+    );
 }
 
 #[test]
@@ -628,19 +535,20 @@ fn typed_method_and_basis_text_pass_through() {
     assert!(
         preview(&app)
             .unwrap()
-            .contains("#p MyCustomMethod/my-CustomBasis SP\n")
+            .contains("#p MyCustomMethod/my-CustomBasis SP SCF=Tight\n")
     );
     send(&mut app, Action::Program(Program::Orca));
     assert!(
         preview(&app)
             .unwrap()
-            .contains("! MyCustomMethod my-CustomBasis SP\n")
+            .contains("! MyCustomMethod my-CustomBasis SP TightSCF\n")
     );
 }
 
 #[test]
 fn solvent_presets_write_program_keywords() {
     let mut app = model_dialog();
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
     for (solvent, gaussian, orca, gamess_smd, gamess_cpcm) in [
         (Solvent::Water, "Water", "Water", "WATER", Some("WATER")),
         (
@@ -725,8 +633,8 @@ fn solvent_presets_write_program_keywords() {
                 .contains(&format!(" $PCM SMD=.TRUE. SOLVNT={gamess_smd} $END\n"))
         );
         send(&mut app, Action::Solvation(Solvation::Cpcm(solvent)));
-        let output = app.qc_output().unwrap();
         if let Some(gamess_cpcm) = gamess_cpcm {
+            let output = app.qc_output().unwrap();
             assert!(
                 output
                     .main
@@ -735,55 +643,47 @@ fn solvent_presets_write_program_keywords() {
             );
         } else {
             assert!(
-                output
-                    .main
-                    .text
-                    .contains(&format!(" $PCM SMD=.TRUE. SOLVNT={gamess_smd} $END\n"))
-            );
-            assert!(
-                output
-                    .warnings
-                    .contains(&format!("GAMESS: SMD used for {solvent}"))
+                preview(&app)
+                    .unwrap_err()
+                    .contains("Choose SMD or another solvent.")
             );
         }
     }
     send(&mut app, Action::Program(Program::Xyz));
     let xyz = qc_input::parse_xyz(&preview(&app).unwrap()).unwrap();
-    assert_eq!(xyz.numbers, [6, 6, 8, 1]);
+    assert_eq!(xyz.numbers, [6, 6, 8, 1, 1]);
 }
 
 #[test]
-fn switching_to_gamess_uses_smd_for_acetonitrile_cpcm() {
+
+fn switching_to_gamess_requires_a_supported_solvation_choice() {
     let mut app = model_dialog();
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
     send(&mut app, Action::Program(Program::Orca));
     send(
         &mut app,
         Action::Solvation(Solvation::Cpcm(Solvent::Acetonitrile)),
     );
     assert!(preview(&app).unwrap().contains("CPCM(Acetonitrile)"));
-
     send(&mut app, Action::Program(Program::Gamess));
-    let dialog = app.qc_export.as_ref().unwrap();
     assert_eq!(
-        dialog.solvation.for_program(dialog.program),
-        Solvation::Smd(Solvent::Acetonitrile)
-    );
-    let output = app.qc_output().unwrap();
-    assert!(
-        output
-            .main
-            .text
-            .contains(" $PCM SMD=.TRUE. SOLVNT=ACETNTRL $END\n")
+        app.qc_export.as_ref().unwrap().solvation,
+        Solvation::Cpcm(Solvent::Acetonitrile)
     );
     assert!(
-        output
-            .warnings
-            .iter()
-            .any(|note| note == "GAMESS: SMD used for Acetonitrile")
+        preview(&app)
+            .unwrap_err()
+            .contains("Choose SMD or another solvent.")
     );
-
-    send(&mut app, Action::Program(Program::Orca));
-    assert!(preview(&app).unwrap().contains("CPCM(Acetonitrile)"));
+    send(
+        &mut app,
+        Action::Solvation(Solvation::Smd(Solvent::Acetonitrile)),
+    );
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains(" $PCM SMD=.TRUE. SOLVNT=ACETNTRL $END")
+    );
 }
 
 #[test]
@@ -806,6 +706,7 @@ fn gas_phase_remembers_the_selected_solvent() {
 #[test]
 fn solvent_picker_respects_manual_solvent_keywords() {
     let mut app = model_dialog();
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
     for (program, extra) in [
         (Program::Gaussian, "SCRF=(SMD,Solvent=Water)"),
         (Program::Orca, "CPCM(Water)"),
@@ -837,15 +738,15 @@ fn opens_without_a_model_and_writes_once_the_model_is_generated() {
     finish_model(&mut app);
     assert_eq!(app.tab.doc.models[0].display, Display::Both);
     let text = preview(&app).unwrap();
-    assert!(text.contains("#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq"));
+    assert!(text.contains("#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=Tight Freq"));
     assert!(text.contains(", MMFF94s force-field model (ReShiki)"));
     assert!(text.contains("\n0 1\n"));
-    // Three drawn atoms and the one generated hydrogen.
+    // Three drawn atoms and two generated hydrogens.
     let atom_lines = text
         .lines()
         .filter(|l| l.starts_with(" C ") || l.starts_with(" O ") || l.starts_with(" H "))
         .count();
-    assert_eq!(atom_lines, 4);
+    assert_eq!(atom_lines, 5);
 }
 
 #[test]
@@ -889,42 +790,20 @@ fn nothing_to_export_reports_instead_of_opening() {
 }
 
 #[test]
-fn programs_jobs_and_bases_follow_the_writers() {
-    let (mut app, _) = ethanol();
-    send(&mut app, Action::Open);
-    send(&mut app, Action::Generate);
-    finish_model(&mut app);
 
+fn gaussian_switches_between_equivalent_b3lyp_variants() {
+    let mut app = model_dialog();
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(preview(&app).unwrap().contains("B3LYP/G D3BJ cc-pVTZ"));
     send(&mut app, Action::Program(Program::Gamess));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.basis, "6-31G(d)");
-    assert_eq!(
-        dialog.basis_note().as_deref(),
-        Some("GAMESS: no def2-SVP; using 6-31G(d).")
-    );
+    assert!(preview(&app).unwrap().contains("DFTTYP=B3LYPV3"));
+    send(&mut app, Action::Program(Program::Gaussian));
     assert!(
         preview(&app)
             .unwrap()
-            .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
+            .contains("B3LYP/cc-pVTZ EmpiricalDispersion=GD3BJ")
     );
-    send(&mut app, Action::Job(Job::Optimize));
-    assert!(app.qc_export.as_ref().unwrap().basis_note().is_some());
-    send(&mut app, Action::Program(Program::Gaussian));
-    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-SVP");
-
-    send(&mut app, Action::Program(Program::Orca));
-    send(&mut app, Action::Job(Job::Irc));
-    send(&mut app, Action::Program(Program::Gamess));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.job, Job::TransitionState);
-    assert!(dialog.message.contains("GAMESS does not offer IRC"));
-
-    send(&mut app, Action::Field(Field::Cores, "x".into()));
-    assert_eq!(preview(&app), Err("Cores must be a whole number.".into()));
-
-    send(&mut app, Action::Field(Field::Basis, "STO-3G".into()));
-    send(&mut app, Action::Program(Program::Orca));
-    assert_eq!(app.qc_export.as_ref().unwrap().basis, "STO-3G");
 }
 
 #[test]
@@ -934,65 +813,49 @@ fn an_explicit_basis_edit_survives_switching_from_gamess() {
     send(&mut app, Action::Program(Program::Gamess));
     send(&mut app, Action::Field(Field::Basis, "6-31G".into()));
     send(&mut app, Action::Field(Field::Basis, "6-31G(d)".into()));
-    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
     send(&mut app, Action::Program(Program::Orca));
     assert_eq!(app.qc_export.as_ref().unwrap().basis, "6-31G(d)");
 }
 
 #[test]
-fn gamess_substitutes_unsupported_and_empty_template_bases() {
-    let (mut app, _) = ethanol();
-    send(&mut app, Action::Open);
-    send(&mut app, Action::Generate);
-    finish_model(&mut app);
+
+fn gamess_recommended_templates_supply_their_basis() {
+    let mut app = model_dialog();
     send(&mut app, Action::Program(Program::Gamess));
-    let [default, ..] = qc_input::builtin_templates();
-    let gamess = Template {
-        name: "GAMESS".into(),
-        basis: String::new(),
-        only: Some(Program::Gamess),
-        ..default.clone()
-    };
-    for (template, note) in [
-        (default, "GAMESS: no def2-SVP; using 6-31G(d)."),
-        (gamess.clone(), "GAMESS: using 6-31G(d)."),
-    ] {
-        send(&mut app, Action::Template(Choice(template)));
-        assert!(
-            preview(&app)
-                .unwrap()
-                .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
-        );
-        assert_eq!(
-            app.qc_export.as_ref().unwrap().basis_note().as_deref(),
-            Some(note)
-        );
-    }
-    let supported = Template {
-        basis: "STO-3G".into(),
-        ..gamess
-    };
-    send(&mut app, Action::Template(Choice(supported)));
-    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
-    assert!(preview(&app).unwrap().contains("GBASIS=STO NGAUSS=3"));
+    let template = qc_input::recommended_templates(Program::Gamess).remove(0);
+    send(&mut app, Action::Template(Choice(template.clone())));
+    assert!(preview(&app).unwrap().contains("GBASIS=CCT"));
+    send(
+        &mut app,
+        Action::Template(Choice(Template {
+            basis: String::new(),
+            ..template
+        })),
+    );
+    assert_eq!(
+        preview(&app).unwrap_err(),
+        "GAMESS: choose a built-in basis."
+    );
 }
 
 #[test]
-fn orca_only_templates_fall_back_on_other_programs() {
-    let (mut app, _) = ethanol();
-    send(&mut app, Action::Open);
+
+fn orca_only_templates_require_a_new_choice_in_gaussian() {
+    let mut app = model_dialog();
     send(&mut app, Action::Program(Program::Orca));
-    let [_, r2scan, _] = qc_input::builtin_templates();
-    send(&mut app, Action::Template(Choice(r2scan)));
-    assert_eq!(app.qc_export.as_ref().unwrap().method, "r2SCAN-3c");
+    let template = qc_input::recommended_templates(Program::Orca).remove(0);
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(preview(&app).unwrap().contains("r2SCAN-3c TightOpt Freq"));
     send(&mut app, Action::Program(Program::Gaussian));
-    let dialog = app.qc_export.as_ref().unwrap();
-    assert_eq!(dialog.method, "B3LYP-D3BJ");
-    assert_eq!(dialog.template.name, "B3LYP-D3BJ/def2-SVP opt+freq");
-    assert_eq!(
-        dialog.message,
-        "r2SCAN-3c opt+freq is for ORCA only; switched to B3LYP-D3BJ/def2-SVP opt+freq."
+    assert_eq!(app.qc_export.as_ref().unwrap().method, "r2SCAN-3c");
+    assert!(
+        preview(&app)
+            .unwrap_err()
+            .contains("Choose a method for Gaussian")
     );
+    let template = qc_input::recommended_templates(Program::Gaussian).remove(0);
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(preview(&app).unwrap().contains("B3LYP/Def2SVP"));
 }
 
 #[test]
@@ -1044,7 +907,7 @@ fn user_templates_are_saved_replaced_and_deleted() {
     assert!(app.appearance.input_templates.is_empty());
     assert_eq!(
         app.qc_export.as_ref().unwrap().template.name,
-        "B3LYP-D3BJ/def2-SVP opt+freq"
+        "Optimize + check minimum"
     );
 }
 
@@ -1090,6 +953,7 @@ fn each_program_has_its_own_default_file_name() {
     send(&mut app, Action::Generate);
     finish_model(&mut app);
     app.qc_export.as_mut().unwrap().name = "ethanol".into();
+    send(&mut app, Action::BasisPreset("cc-pVTZ"));
     for (program, name) in [
         (Program::Gaussian, "ethanol.gjf"),
         (Program::Orca, "ethanol-orca.inp"),
@@ -1249,7 +1113,7 @@ fn xyz_ignores_the_fields_it_disables() {
     send(&mut app, Action::Field(Field::Cores, String::new()));
     send(&mut app, Action::Field(Field::Charge, "-".into()));
     send(&mut app, Action::Program(Program::Xyz));
-    assert!(preview(&app).unwrap().starts_with("4\n"));
+    assert!(preview(&app).unwrap().starts_with("5\n"));
 }
 
 #[test]
@@ -1323,7 +1187,13 @@ fn charge_follows_the_drawing_after_the_model_was_made() {
     assert_eq!(app.qc_export.as_ref().unwrap().charge, "-1");
     send(&mut app, Action::Update);
     finish_model(&mut app);
-    assert!(preview(&app).unwrap().contains("\n-1 1\n"));
+    assert!(
+        preview(&app)
+            .unwrap_err()
+            .contains("do not fit 23 electrons")
+    );
+    send(&mut app, Action::Field(Field::Multiplicity, "2".into()));
+    assert!(preview(&app).unwrap().contains("\n-1 2\n"));
 }
 
 #[test]
@@ -1406,9 +1276,9 @@ fn excited_states_task_applies_the_default_level_and_keeps_user_edits() {
         send(&mut app, Action::Job(Job::ExcitedStates));
         let text = preview(&app).unwrap();
         let (method, roots) = if program == Program::Gaussian {
-            ("wB97XD/Def2TZVP", "TD=(NStates=10)")
+            ("CAM-B3LYP/Def2TZVP", "TD=(NStates=10)")
         } else {
-            ("wB97X-D3 def2-TZVP", "NRoots 10")
+            ("CAM-B3LYP def2-TZVP", "NRoots 10")
         };
         assert!(text.contains(method), "{text}");
         assert!(text.contains(roots), "{text}");
@@ -1424,5 +1294,142 @@ fn excited_states_task_applies_the_default_level_and_keeps_user_edits() {
             "{text}"
         );
         assert!(text.contains(roots), "{text}");
+    }
+}
+
+#[test]
+fn switching_programs_clears_template_extras_and_warns_on_typed_orca_syntax() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    let template = qc_input::recommended_templates(Program::Orca)
+        .into_iter()
+        .find(|template| template.job == Job::ExcitedStates)
+        .unwrap();
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(preview(&app).unwrap().contains("def2/J RIJCOSX"));
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(!preview(&app).unwrap().contains("RIJCOSX"));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("Extra"));
+
+    send(&mut app, Action::Program(Program::Orca));
+    send(
+        &mut app,
+        Action::Field(Field::Extra, "def2/J RIJCOSX".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert_eq!(app.qc_export.as_ref().unwrap().extra, "def2/J RIJCOSX");
+    assert!(
+        app.qc_output()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|note| note.contains("RIJCOSX"))
+    );
+}
+
+#[test]
+fn switching_programs_clears_orca_refinement_template_keywords() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    let template = qc_input::recommended_templates(Program::Orca)
+        .into_iter()
+        .find(|template| template.job == Job::TwoLevel)
+        .unwrap();
+    send(&mut app, Action::Template(Choice(template)));
+    assert!(
+        app.qc_export
+            .as_ref()
+            .unwrap()
+            .refinement
+            .extra
+            .contains("RIJCOSX")
+    );
+    send(&mut app, Action::Field(Field::Method, "HF".into()));
+    send(&mut app, Action::Field(Field::Basis, "def2-SVP".into()));
+    send(
+        &mut app,
+        Action::Field(Field::RefinementMethod, "PBE0".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(!preview(&app).unwrap().contains("RIJCOSX"));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("Extra"));
+
+    send(&mut app, Action::Program(Program::Orca));
+    send(
+        &mut app,
+        Action::Field(Field::RefinementExtra, "def2/J RIJCOSX".into()),
+    );
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(
+        app.qc_output()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|note| note.starts_with("Refine energy ·") && note.contains("RIJCOSX"))
+    );
+}
+
+#[test]
+fn switching_b3lyp_explains_the_spelling_and_offers_a_gaussian_fix() {
+    let mut app = model_dialog();
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(app.qc_export.as_ref().unwrap().message.contains("B3LYP/G"));
+    assert!(preview(&app).unwrap().contains("B3LYP/G D3BJ"));
+    send(&mut app, Action::Field(Field::Method, "B3LYP".into()));
+    send(&mut app, Action::Program(Program::Gaussian));
+    assert!(preview(&app).unwrap_err().contains("VWN3"));
+    let field = app
+        .qc_export
+        .as_ref()
+        .unwrap()
+        .gaussian_b3lyp_fix()
+        .unwrap();
+    send(&mut app, Action::Field(field, GAUSSIAN_B3LYP_D3BJ.into()));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("B3LYP/Def2SVP EmpiricalDispersion=GD3BJ")
+    );
+}
+
+#[test]
+fn only_flexible_or_ionizable_molecules_get_the_geometry_hint() {
+    for (atoms, bonds, expected) in [
+        (&["C", "C", "O"][..], &[(0, 1, 1), (1, 2, 1)][..], None),
+        (
+            &["C", "C", "C", "C"][..],
+            &[(0, 1, 1), (1, 2, 1), (2, 3, 1)][..],
+            Some("Compare conformers."),
+        ),
+        (
+            &["C", "C", "C", "C"][..],
+            &[(0, 1, 1), (1, 2, 1), (2, 3, 1), (3, 0, 1)][..],
+            None,
+        ),
+        (
+            &["C", "C", "O", "O"][..],
+            &[(0, 1, 1), (1, 2, 1), (1, 3, 2)][..],
+            Some("Compare plausible protonation states."),
+        ),
+        (
+            &["C", "C", "O", "N"][..],
+            &[(0, 1, 1), (1, 2, 2), (1, 3, 1)][..],
+            None,
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        let doc = &mut app.tab.doc;
+        let ids: Vec<_> = atoms
+            .iter()
+            .map(|element| doc.add_atom(element, Point::default()))
+            .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(ids[a], ids[b], order, "plain");
+        }
+        assert_eq!(
+            conformer_protomer_hint(doc, &ids),
+            expected,
+            "{atoms:?} {bonds:?}"
+        );
     }
 }

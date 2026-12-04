@@ -94,16 +94,6 @@ impl Solvation {
         }
     }
 
-    /// The model used by the writer for this program.
-    pub fn for_program(self, program: Program) -> Self {
-        match (program, self) {
-            (Program::Gamess, Self::Cpcm(solvent)) if self.gamess_name().is_none() => {
-                Self::Smd(solvent)
-            }
-            _ => self,
-        }
-    }
-
     pub(super) fn gamess_name(self) -> Option<&'static str> {
         use Solvent::*;
 
@@ -131,9 +121,17 @@ impl Solvation {
         if self.is_gas_phase() {
             return Ok(());
         }
+        if let Some(solvent) = self.solvent()
+            && program == Program::Gamess
+            && self.gamess_name().is_none()
+        {
+            return Err(Error::Invalid(format!(
+                "GAMESS has no {self} for {solvent}. Choose SMD or another solvent."
+            )));
+        }
 
         let conflict = match program {
-            Program::Gaussian => gaussian_route_has_scrf(extra),
+            Program::Gaussian => gaussian_route_has_keyword(extra, "SCRF"),
             Program::Orca => extra_has_keyword(
                 extra,
                 '#',
@@ -151,12 +149,18 @@ impl Solvation {
     }
 }
 
-fn gaussian_route_has_scrf(route: &str) -> bool {
+pub(super) fn gaussian_route_has_keyword(route: &str, key: &str) -> bool {
+    gaussian_route_items(route)
+        .filter_map(|(_, item)| item.split(['(', '=', '!']).next())
+        .any(|keyword| keyword.eq_ignore_ascii_case(key))
+}
+
+pub(super) fn gaussian_route_items(route: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut depth = 0usize;
     let mut quoted = false;
     let mut commented = false;
     route
-        .split(|c: char| {
+        .split(move |c: char| {
             if commented {
                 return false;
             }
@@ -173,8 +177,12 @@ fn gaussian_route_has_scrf(route: &str) -> bool {
             }
             false
         })
-        .filter_map(|item| item.split(['(', '=', '!']).next())
-        .any(|keyword| keyword.eq_ignore_ascii_case("SCRF"))
+        .scan(0, |next, item| {
+            let start = *next;
+            // Every route separator above is one ASCII byte.
+            *next += item.len() + 1;
+            Some((start, item))
+        })
 }
 
 fn extra_has_keyword(extra: &str, comment: char, keywords: &[&str]) -> bool {

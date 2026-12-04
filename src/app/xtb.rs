@@ -169,6 +169,8 @@ pub(crate) struct State {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     scan: Option<ts::wh::Active>,
     orbital_diagram: ts::orbital_diagram::View,
+    /// Mirror labels of the last few paths shown in their Symmetry view.
+    path_labels: ts::orbital_diagram::symmetry::LabelCache,
     path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
     energy_state: ts::energy::State,

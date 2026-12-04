@@ -4697,6 +4697,7 @@ dependencies = [
  "quick-xml",
  "reshiki-geometry",
  "reshiki-model",
+ "reshiki-optimize",
  "reshiki-process-heap",
  "reshiki-qcdata",
  "reshiki-windows",
@@ -4905,6 +4906,7 @@ name = "reshiki-xtb-jobs"
 version = "0.17.1"
 dependencies = [
  "glam",
+ "miniz_oxide 0.8.9",
  "reshiki-io",
  "reshiki-model",
  "reshiki-optimize",

@@ -1,5 +1,5 @@
 # water
-! wB97X-D3 def2-TZVP
+! CAM-B3LYP def2-TZVP TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 %output

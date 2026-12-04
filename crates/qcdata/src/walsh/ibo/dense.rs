@@ -3,7 +3,7 @@
 use crate::Error;
 use std::ops::{Index, IndexMut};
 
-pub(super) struct Matrix {
+pub(in crate::walsh) struct Matrix {
     rows: usize,
     cols: usize,
     data: Vec<f64>,
@@ -65,7 +65,7 @@ impl IndexMut<(usize, usize)> for Matrix {
     }
 }
 
-pub(super) struct Eigen {
+pub(in crate::walsh) struct Eigen {
     pub values: Vec<f64>,
     pub vectors: Matrix,
 }

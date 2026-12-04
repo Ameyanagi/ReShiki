@@ -24,6 +24,12 @@ enum AuditKind {
     Arrow,
     Curly,
     PairArrow,
+    BondedLonePair,
+    MechanismLonePair,
+    MechanismPiBond,
+    BondedIntermolecular,
+    BondedLeader,
+    BondedReaction,
     Multi,
     Text,
     Shape,
@@ -58,8 +64,10 @@ enum Mode {
     Atom,
     AtomSubset,
     ArrowEnd,
+    ArrowControl,
     PathNode,
     AnchorAtom,
+    Caption,
     SourceAtom,
     Member,
     ModelView,
@@ -82,6 +90,31 @@ impl Probe {
             mode,
             x_direction: 1.,
             free_atoms: false,
+        }
+    }
+
+    fn edit_gesture(&self) -> Gesture {
+        let id = self.ids[0];
+        match self.mode {
+            Mode::ArrowEnd | Mode::ArrowControl => Gesture::ArrowHandle {
+                id,
+                index: if self.mode == Mode::ArrowEnd { 1 } else { 3 },
+                free: false,
+                grab: World::default(),
+            },
+            Mode::PathNode => Gesture::PathPoint(crate::canvas::pen::PointDrag {
+                id,
+                index: 0,
+                node: true,
+                free: false,
+                pressed: self.point,
+                original: self.point,
+            }),
+            _ => Gesture::Move {
+                start: self.point,
+                ids: vec![id],
+                clicked: vec![id],
+            },
         }
     }
 }
@@ -123,6 +156,90 @@ fn caption(doc: &mut Document, position: World, text: &str) -> u64 {
         angle: 0.,
         format: Default::default(),
     });
+    id
+}
+
+fn carbonyl(doc: &mut Document, at: World) -> [u64; 3] {
+    let c = doc.add_atom("C", at);
+    let o = doc.add_atom("O", at.offset(20., -52.));
+    let methyl = doc.add_atom("C", at.offset(46., 24.));
+    doc.add_bond(c, o, 2, "plain");
+    doc.add_bond(c, methyl, 1, "plain");
+    [c, o, methyl]
+}
+
+fn bonded_arrow(doc: &mut Document, at: World, kind: AuditKind) -> (u64, u64) {
+    use reshiki::arrow_anchors::{self, Pick};
+    use reshiki::scientific::{self, SymbolKind};
+    let donor = doc.add_atom("O", at);
+    let neighbor = doc.add_atom("C", at.offset(30., 54.));
+    doc.add_bond(donor, neighbor, 1, "plain");
+    let [c, o, _] = carbonyl(doc, at.offset(132., 20.));
+    if !matches!(kind, AuditKind::BondedIntermolecular) {
+        doc.add_bond(neighbor, c, 1, "plain");
+    }
+    let atom = doc.atom_mut(donor).unwrap();
+    scientific::attach(atom, SymbolKind::LonePair, World::new(14., -17.)).unwrap();
+    let source = Pick::LonePair {
+        atom: donor,
+        mark: atom.marks.last().unwrap().clone(),
+    };
+    let target = Pick::Bond {
+        a: c,
+        b: o,
+        fraction: 0.5,
+    };
+    let arrow = arrow_anchors::create(
+        doc,
+        &source,
+        &target,
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    if matches!(
+        kind,
+        AuditKind::MechanismLonePair | AuditKind::MechanismPiBond
+    ) {
+        let pi_arrow = arrow_anchors::create(
+            doc,
+            &target,
+            &Pick::Atom(o),
+            Preset::Curved,
+            ArrowStyle::preset(Preset::Curved),
+        )
+        .unwrap();
+        let atoms = reshiki::molecule_names::component(doc, donor);
+        reshiki::compound_numbers::number(doc, &atoms, Default::default()).unwrap();
+        if matches!(kind, AuditKind::MechanismPiBond) {
+            return (pi_arrow, donor);
+        }
+    }
+    (arrow, donor)
+}
+
+fn listed_arrow(doc: &mut Document, at: World) -> u64 {
+    use reshiki::reactions::{Participant, Reaction};
+    let reactant = carbonyl(doc, at.offset(-130., 0.));
+    let product = carbonyl(doc, at.offset(265., 0.));
+    let conditions = caption(doc, at.offset(48., -54.), "heat");
+    let id = doc.next_id();
+    doc.arrows.push(DocumentArrow::new(
+        id,
+        at,
+        at.offset(170., 10.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+    let mut reaction = Reaction::new(id);
+    let participant = |atoms: [u64; 3]| Participant {
+        atoms: atoms.to_vec(),
+        coefficient: 1,
+    };
+    reaction.reactants.push(participant(reactant));
+    reaction.products.push(participant(product));
+    reaction.annotations.push(conditions);
+    doc.reactions.push(reaction);
     id
 }
 
@@ -314,8 +431,17 @@ fn setup(
             probe.free_atoms = matches!(kind, AtomByIr | AtomAgainstIr);
             probe
         }
-        Arrow | Curly | PairArrow => {
-            let (id, anchor) = if matches!(kind, PairArrow) {
+        Arrow | Curly | PairArrow | BondedLonePair | BondedIntermolecular | BondedReaction
+        | MechanismLonePair | MechanismPiBond => {
+            let (id, anchor) = if matches!(
+                kind,
+                BondedLonePair | BondedIntermolecular | MechanismLonePair | MechanismPiBond
+            ) {
+                let (id, atom) = bonded_arrow(&mut doc, at, kind);
+                (id, Some(atom))
+            } else if matches!(kind, BondedReaction) {
+                (listed_arrow(&mut doc, at), None)
+            } else if matches!(kind, PairArrow) {
                 use reshiki::arrow_anchors::{self, Pick};
                 let source = doc.add_atom("O", at);
                 let a = doc.add_atom("N", at.offset(125., 10.));
@@ -352,6 +478,7 @@ fn setup(
                     Probe::new(vec![atom], doc.atom(atom).unwrap().position, mode)
                 }
                 Mode::ArrowEnd => Probe::new(vec![id], arrow.end, mode),
+                Mode::ArrowControl => Probe::new(vec![id], arrow.handles()[3], mode),
                 _ => Probe::new(vec![id], arrow.point(0.28), mode),
             }
         }
@@ -453,14 +580,25 @@ fn setup(
             doc.graphics.push(g);
             Probe::new(vec![id], at.offset(54., 0.), mode)
         }
-        Leader => {
+        Leader | BondedLeader => {
             use reshiki::leaders::{self, Target};
-            let atom = doc.add_atom("O", at);
+            let atom = if matches!(kind, BondedLeader) {
+                carbonyl(&mut doc, at)[1]
+            } else {
+                doc.add_atom("O", at)
+            };
             let text = caption(&mut doc, at.offset(160., 65.), "Callout");
             leaders::attach(&mut doc, text, Target::Atom { atom }).unwrap();
             let g = doc.graphics.last().unwrap();
             let point = g.origin.offset(g.axis_x.x * 0.3, g.axis_x.y * 0.3);
-            Probe::new(vec![g.id], point, mode)
+            if mode == Mode::Caption {
+                let corners = doc.annotations.last().unwrap().corners();
+                Probe::new(vec![text], corners[0].lerp(corners[2], 0.4), mode)
+            } else if mode == Mode::AnchorAtom {
+                Probe::new(vec![atom], doc.atom(atom).unwrap().position, mode)
+            } else {
+                Probe::new(vec![g.id], point, mode)
+            }
         }
         Icon => {
             let icon =
@@ -664,14 +802,17 @@ fn audit_moves(
                 Some(vec![drag.id])
             }
             Some(Gesture::ArrowHandle { id, index, .. })
-                if probe.mode == Mode::ArrowEnd && *index == 1 =>
+                if matches!(
+                    (probe.mode, *index),
+                    (Mode::ArrowEnd, 1) | (Mode::ArrowControl, 3)
+                ) =>
             {
                 Some(vec![*id])
             }
             Some(Gesture::Move { ids, .. })
                 if !matches!(
                     probe.mode,
-                    Mode::ModelView | Mode::ArrowEnd | Mode::PathNode
+                    Mode::ModelView | Mode::ArrowEnd | Mode::ArrowControl | Mode::PathNode
                 ) =>
             {
                 Some(ids.clone())
@@ -747,7 +888,10 @@ fn audit_moves(
         matches!(
             (probe.mode, edit),
             (Mode::ModelView, Some(Edit::MoveModelView(..)))
-                | (Mode::ArrowEnd, Some(Edit::ArrowHandle(..)))
+                | (
+                    Mode::ArrowEnd | Mode::ArrowControl,
+                    Some(Edit::ArrowHandle(..))
+                )
                 | (Mode::PathNode, Some(Edit::PathPoint { .. }))
                 | (_, Some(Edit::Move(..)))
         ),
@@ -815,6 +959,298 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
         failures.is_empty(),
         "scene/layout builds on warm moves: {failures:?}"
     );
+}
+
+/// Compare the actual warm draw with the ink budget of the edited component.
+/// The busy fixture also contains two MO and two energy-profile layouts.
+#[tokio::test]
+async fn busy_dependent_edits_redraw_only_local_ink() {
+    use AuditKind::*;
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let fixture = placed_figures();
+    let orbital = placed_orbital_diagram();
+    let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
+    let mut failures = vec![];
+    for (kind, mode, max_vectors) in [
+        (Arrow, Mode::ArrowEnd, 2),
+        (Curly, Mode::ArrowControl, 2),
+        (PenPath, Mode::PathNode, 1),
+        (Group, Mode::Member, 1),
+        (Ir, Mode::Member, 1),
+        (Uv, Mode::Member, 1),
+        (Correlation, Mode::Member, 1),
+        (PairArrow, Mode::ArrowEnd, 5),
+        (PairArrow, Mode::AnchorAtom, 5),
+        (BondedLonePair, Mode::ArrowEnd, 7),
+        (BondedLonePair, Mode::ArrowControl, 7),
+        (MechanismLonePair, Mode::ArrowEnd, 10),
+        (MechanismLonePair, Mode::ArrowControl, 10),
+        (MechanismPiBond, Mode::ArrowEnd, 10),
+        (MechanismPiBond, Mode::ArrowControl, 10),
+        (BondedIntermolecular, Mode::AnchorAtom, 10),
+        (BondedLeader, Mode::Caption, 7),
+        (BondedReaction, Mode::ArrowEnd, 10),
+        (Large, Mode::Atom, 46),
+    ] {
+        let (doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, true, false);
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = if mode == Mode::PathNode {
+            Tool::EditPoints
+        } else {
+            Tool::Select
+        };
+        canvas.smart_guides = false;
+        canvas.selected = &probe.ids;
+        canvas.camera = Camera {
+            center: probe.point,
+            zoom: 1.,
+        };
+        let mut state = State {
+            gesture: Some(probe.edit_gesture()),
+            ..Default::default()
+        };
+        let dy = if matches!(kind, Ir | Uv | Correlation) {
+            1100.
+        } else {
+            9.
+        };
+        let steps: &[f32] = if mode == Mode::Member {
+            &[12., 18., 250.]
+        } else {
+            &[12., 18., 24.]
+        };
+        for &dx in steps {
+            let at = canvas.camera.screen(probe.point.offset(dx, dy), bounds);
+            state.cursor = Some(at);
+            take_work();
+            DRAG_ROUTES.set([0; 5]);
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+            let work = take_work();
+            if dx != 12.
+                && (DRAG_ROUTES.get()[3] != 1
+                    || work[0] != 1
+                    || work[3..7] != [0; 4]
+                    || work[7] > max_vectors)
+            {
+                failures.push((kind, mode, dx, work));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "warm edit work: {failures:?}");
+}
+
+const BONDED_EDITS: &[(AuditKind, Mode)] = &[
+    (AuditKind::BondedLonePair, Mode::ArrowEnd),
+    (AuditKind::BondedLonePair, Mode::ArrowControl),
+    (AuditKind::MechanismLonePair, Mode::ArrowEnd),
+    (AuditKind::MechanismLonePair, Mode::ArrowControl),
+    (AuditKind::MechanismPiBond, Mode::ArrowEnd),
+    (AuditKind::MechanismPiBond, Mode::ArrowControl),
+    (AuditKind::BondedIntermolecular, Mode::AnchorAtom),
+    (AuditKind::BondedLeader, Mode::Caption),
+    (AuditKind::BondedReaction, Mode::ArrowEnd),
+];
+
+/// Exercise the same layer compositor at contact, back in clear space, and
+/// after release. The anchored cases also check the committed geometry.
+#[tokio::test]
+async fn dependent_edit_paint_matches_full_preview_and_release() {
+    use AuditKind::*;
+    let cases = [
+        (Arrow, Mode::ArrowEnd),
+        (Curly, Mode::ArrowControl),
+        (PairArrow, Mode::AnchorAtom),
+        (Leader, Mode::AnchorAtom),
+        (PenPath, Mode::PathNode),
+        (Group, Mode::Member),
+        (Ir, Mode::Member),
+        (Uv, Mode::Member),
+        (Correlation, Mode::Member),
+        (Large, Mode::Atom),
+    ];
+    check_edit_pixels("tiny-skia", cases.iter().chain(BONDED_EDITS).copied()).await;
+}
+
+#[tokio::test]
+#[ignore = "Bonded drag pixel readback requires a wgpu adapter"]
+async fn bonded_edit_wgpu_pixels_match_full_preview_and_release() {
+    check_edit_pixels("wgpu", BONDED_EDITS.iter().copied()).await;
+}
+
+async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind, Mode)>) {
+    use AuditKind::*;
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some(backend),
+    )
+    .await
+    .expect("headless renderer");
+    let fixture = placed_figures();
+    let orbital = placed_orbital_diagram();
+    let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
+    for (kind, mode) in cases {
+        let (mut doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, false, false);
+        if matches!(kind, MechanismLonePair | MechanismPiBond) {
+            assert!(
+                paper::EditPlan::new(&doc, probe.ids[0]).is_none(),
+                "whole scheme"
+            );
+        }
+        if matches!(kind, Arrow) {
+            let label = caption(&mut doc, probe.point.offset(-110., -25.), "heat");
+            doc.arrow_labels.push(reshiki::arrow_labels::ArrowLabel {
+                arrow: probe.ids[0],
+                annotation: label,
+                side: reshiki::arrow_labels::Side::Above,
+                gap: None,
+            });
+            let old = doc.clone();
+            reshiki::arrow_labels::reconcile(&mut doc, &old);
+        }
+        if matches!(kind, PenPath) {
+            doc.graphics[0].path[1] = reshiki::graphics::PathCommand::Cubic(
+                World::new(0.1, 0.7),
+                World::new(0.6, -0.1),
+                World::new(1., 0.4),
+            );
+        }
+        // Two stationary translucent shapes straddle the edited ink in paint order.
+        for (offset, layer, color) in [(300., -2, [0, 100, 180]), (325., 2, [200, 90, 0])] {
+            let mut g = rectangle(&doc, probe.point.offset(offset, -70.), 80., 140.);
+            g.style.fill = Some(reshiki::palette::Color::Custom(color));
+            g.style.effects.opacity = Some(0.55);
+            g.layer = layer;
+            doc.graphics.push(g);
+        }
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = if mode == Mode::PathNode {
+            Tool::EditPoints
+        } else {
+            Tool::Select
+        };
+        canvas.smart_guides = false;
+        canvas.bond_drawing = canvas.bond_drawing.unconstrained(true);
+        canvas.camera = Camera {
+            center: probe.point.offset(85., 0.),
+            zoom: 1.,
+        };
+        canvas.selected = &probe.ids;
+        let mut state = State {
+            gesture: Some(probe.edit_gesture()),
+            ..Default::default()
+        };
+        for dx in [16., 360., 28.] {
+            state.cursor = Some(canvas.camera.screen(probe.point.offset(dx, 8.), bounds));
+            DRAG_ROUTES.set([0; 5]);
+            let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+            let routes = DRAG_ROUTES.get();
+            if matches!(kind, Arrow | BondedReaction) {
+                assert_eq!(
+                    routes[if dx == 360. { 4 } else { 3 }],
+                    1,
+                    "{kind:?} at {dx}"
+                );
+            } else if matches!(kind, MechanismLonePair | MechanismPiBond) && dx != 360. {
+                assert_eq!(routes[3], 1, "{kind:?} {mode:?} at {dx}");
+            }
+            let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+            assert!(actual == full, "{kind:?} {mode:?} at {dx}");
+        }
+        let at = state.cursor.unwrap();
+        let edit = figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            at,
+        )
+        .unwrap();
+        let mut committed = doc.clone();
+        match edit {
+            Edit::ArrowHandle(id, index, at) => {
+                reshiki::arrow_anchors::edit_handle(&mut committed, id, index, at)
+            }
+            Edit::PathPoint {
+                id,
+                index,
+                point,
+                free: false,
+            } => {
+                committed
+                    .graphics
+                    .iter_mut()
+                    .find(|g| g.id == id)
+                    .unwrap()
+                    .move_path_point(index, point)
+                    .unwrap();
+            }
+            Edit::Move(ids, dx, dy) => {
+                committed.translate(&ids, dx, dy);
+                committed.take_out(&ids, World::new(dx, dy));
+            }
+            other => panic!("unexpected release: {other:?}"),
+        }
+        reshiki::arrow_anchors::reconcile(&mut committed);
+        reshiki::arrow_labels::reconcile(&mut committed, &doc);
+        if matches!(kind, Leader | BondedLeader) {
+            assert_ne!(
+                doc.graphics[0].line_ends(),
+                committed.graphics[0].line_ends()
+            );
+        }
+        if matches!(kind, Arrow) {
+            assert_ne!(
+                doc.annotations[0].position,
+                committed.annotations[0].position
+            );
+        }
+        if matches!(kind, PairArrow) {
+            assert_ne!(doc.arrows[0].end, committed.arrows[0].end);
+            assert_ne!(doc.arrows[0].cubic, committed.arrows[0].cubic);
+        }
+        if matches!(kind, BondedIntermolecular) {
+            let (before, after) = (&doc.arrows[0], &committed.arrows[0]);
+            assert_ne!(before.start, after.start);
+            assert_eq!(
+                before.end_anchor.as_ref().unwrap().target,
+                after.end_anchor.as_ref().unwrap().target
+            );
+        }
+        if matches!(kind, BondedReaction) {
+            assert_ne!(doc.arrows[0].end, committed.arrows[0].end);
+            assert_eq!(doc.reactions, committed.reactions);
+        }
+        canvas.doc = &committed;
+        let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+        let fresh = State {
+            cursor: Some(at),
+            ..Default::default()
+        };
+        // Release uses the resting painter. A fresh widget rebuilds that whole
+        // scene and its geometry, including the same selection layers.
+        let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, true);
+        assert!(actual == full, "{kind:?} {mode:?} after release");
+        if renderer.name() == "tiny-skia" {
+            let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, false);
+            assert!(
+                actual == full,
+                "{kind:?} against the full preview after release"
+            );
+        }
+    }
 }
 
 /// Cross two translucent graphics that straddle the moving one in paint
@@ -1122,8 +1558,14 @@ async fn manual_drag_audit() {
         (Small, &[Whole, Atom, AtomSubset]),
         (Large, &[Whole, Atom, AtomSubset]),
         (Arrow, &[Whole, ArrowEnd]),
-        (Curly, &[Whole, ArrowEnd]),
+        (Curly, &[Whole, ArrowEnd, ArrowControl]),
         (PairArrow, &[Whole, ArrowEnd, AnchorAtom]),
+        (BondedLonePair, &[ArrowEnd, ArrowControl]),
+        (MechanismLonePair, &[ArrowEnd, ArrowControl]),
+        (MechanismPiBond, &[ArrowEnd, ArrowControl]),
+        (BondedIntermolecular, &[AnchorAtom]),
+        (BondedLeader, &[Caption]),
+        (BondedReaction, &[ArrowEnd]),
         (Text, &[Whole]),
         (Multi, &[Whole]),
         (Shape, &[Whole]),
@@ -1151,6 +1593,9 @@ async fn manual_drag_audit() {
         (AtomAgainstIr, &[Atom]),
         (IrWithTable, &[Whole]),
     ];
+    let edit_cache = std::env::var("RESHIKI_DRAG_EDIT_CACHE").as_deref() != Ok("0");
+    paper::EDIT_CACHE.set(edit_cache);
+    println!("DRAG_EDIT_CACHE,{edit_cache}");
     let filter = std::env::var("RESHIKI_DRAG_FILTER").unwrap_or_default();
     let context_filter = std::env::var("RESHIKI_DRAG_CONTEXT").unwrap_or_default();
     let mut failures = 0;
@@ -1192,5 +1637,6 @@ async fn manual_drag_audit() {
             }
         }
     }
+    paper::EDIT_CACHE.set(true);
     assert_eq!(failures, 0, "one or more audit workloads failed");
 }

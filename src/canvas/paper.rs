@@ -3,9 +3,9 @@
 mod bond_text;
 mod draft;
 mod fragment;
-pub(super) use fragment::{FigurePlan, ScenePart};
 #[cfg(test)]
-pub(super) use fragment::{LAYOUT_BUILDS, SPLIT};
+pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
+pub(super) use fragment::{EditPlan, FigurePlan, ScenePart};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -316,6 +316,37 @@ impl MoleculeCanvas<'_> {
                             cache.figure_plan(self.doc, &target, self.camera, bounds)
                     {
                         return plan.at(&target, self.doc, preview, self.camera, delta);
+                    }
+                    // A group member may have left its group, clearing move_delta.
+                    // All these edits paint the reconciled candidate in place.
+                    let edit = match state.gesture.as_ref() {
+                        Some(
+                            super::Gesture::ArrowHandle { id, .. }
+                            | super::Gesture::GraphicPoint { id, .. },
+                        ) => Some(*id),
+                        Some(super::Gesture::PathPoint(drag)) => Some(drag.id),
+                        Some(super::Gesture::Move { ids, .. })
+                            if move_delta.is_some()
+                                || (self.doc.groups != preview.groups
+                                    && seat_hint.is_none()
+                                    && cycle_drop.is_none()) =>
+                        {
+                            match ids.as_slice() {
+                                [id] => Some(*id),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    #[cfg(test)]
+                    let edit = edit.filter(|_| SPLIT.get() && EDIT_CACHE.get());
+                    if let Some(id) = edit
+                        && self.graphics.profile_animation.is_none()
+                        && self.joining.is_none()
+                        && self.hidden_annotation.is_none()
+                        && let Some(plan) = cache.edit_plan(self.doc, id)
+                    {
+                        return plan.at(self.doc, preview, self.camera);
                     }
                     Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
                 })

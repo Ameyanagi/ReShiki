@@ -67,6 +67,7 @@ pub(in crate::app::xtb) fn diagram(coordinates: &[f64]) -> WalshDiagram {
             CharacterTrack {
                 channel: 0,
                 levels,
+                steps: vec![],
                 character: (r == HOMO).then(|| OrbitalCharacter {
                     label: label(OrbitalKind::Pi, "π C1–C2", [0, 1]),
                     reacting_weight: 0.71,
@@ -122,6 +123,7 @@ fn labels_come_from_structured_character() {
         ends: ["R", "P"],
         mirrors: vec![],
         bond: None,
+        path_labels: None,
     };
     assert_eq!(path_plot.track_name(HOMO), "π C1=C2 → σ C1–C6");
     assert_eq!(
@@ -276,6 +278,7 @@ fn export_snapshot() {
         ends: ["R", "P"],
         mirrors: vec![],
         bond: None,
+        path_labels: None,
     };
     let view = View {
         selected: Some(HOMO),
@@ -412,6 +415,7 @@ async fn an_unresolved_crossing_ring_exports_to_cdxml_and_back() {
         ends: ["R", "P"],
         mirrors: vec![],
         bond: None,
+        path_labels: None,
     };
     let mut doc = reshiki::document::Document::default();
     figure::build(
@@ -576,6 +580,7 @@ fn placed_figure_names_the_spin_channel_and_clips_the_gap_band_at_the_window() {
         ends: ["R", "P"],
         mirrors: vec![],
         bond: None,
+        path_labels: None,
     };
     // The window's top edge passes between the LUMO energies of two samples.
     let lumo = |k| plot.energy(k, HOMO + 1);
@@ -705,6 +710,7 @@ async fn manual_orbital_scrub_timing() {
         .map(|r| CharacterTrack {
             channel: 0,
             levels: vec![r as u32; 30],
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,
@@ -717,6 +723,7 @@ async fn manual_orbital_scrub_timing() {
         ends: ["R", "P"],
         mirrors: vec![],
         bond: None,
+        path_labels: None,
     };
     let full = plot.all_range();
     let renderer = <Renderer as Headless>::new(

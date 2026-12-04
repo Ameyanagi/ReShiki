@@ -1,5 +1,5 @@
 # water
-! r2SCAN-3c Opt Freq
+! r2SCAN-3c TightOpt Freq TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 

@@ -1,6 +1,6 @@
 # TS guess from the 3D model (ReShiki 0.17.1)
 # water
-! B3LYP D3BJ def2-SVP OptTS Freq
+! B3LYP D3BJ def2-SVP OptTS TightOpt Freq TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 %geom

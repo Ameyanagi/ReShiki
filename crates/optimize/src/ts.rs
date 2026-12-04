@@ -23,6 +23,7 @@ mod tests;
 
 pub use endpoint::{bonds, build_endpoint};
 pub use mapping::least_motion_map;
+pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};
 pub use recovery::{SaddleCandidate, refine, refine_from_candidate, refine_with_verification};
 use std::ops::ControlFlow;

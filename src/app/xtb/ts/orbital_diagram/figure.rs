@@ -179,11 +179,18 @@ pub(crate) fn build(
     let right = width - pad;
     let top = pad + pt(2.);
     let legend_row = tick_height * 1.3;
-    // A scan adds its label key and verdict below the selection legend.
+    // Colored lines add their label key, and a scan its verdict or a path its
+    // symmetry note, below the selection legend.
     let scan = plot.is_scan();
-    let key = plot.legend().filter(|_| scan);
+    let colored = plot.colored();
+    let key = plot.legend().filter(|_| colored);
     let mut caption = vec![];
-    if scan {
+    if let Some(note) = plot.symmetry_note(range) {
+        caption.extend(wrap(&note, &tick_format, right - left));
+        if let Some((_, meaning)) = &key {
+            caption.extend(wrap(meaning, &tick_format, right - left));
+        }
+    } else if scan {
         let verdict = plot.verdict_text(view.light);
         let (head, rest) = verdict.split_once(" · ").unwrap_or((&verdict, ""));
         caption.push(head.to_owned());
@@ -263,17 +270,10 @@ pub(crate) fn build(
     frame.orbital_path = Some(Box::new(OrbitalPathLink { result, attachment }));
     graphics.push(frame);
 
-    if let Some(homo) = plot.homo(0).filter(|&h| h + 1 < plot.levels()) {
-        let edges: Vec<_> = (0..samples)
-            .map(|k| {
-                let rank = plot.homo(k).unwrap_or(homo);
-                let lumo = (rank + 1).min(plot.levels() - 1);
-                (
-                    x(plot.coordinate(k)),
-                    plot.energy(k, rank),
-                    plot.energy(k, lumo),
-                )
-            })
+    if let Some(edges) = plot.gap_band() {
+        let edges: Vec<_> = edges
+            .into_iter()
+            .map(|(coordinate, homo, lumo)| (x(coordinate), homo, lumo))
             .collect();
         let mut band = vec![];
         for polygon in gap_band(&edges, range) {
@@ -299,28 +299,43 @@ pub(crate) fn build(
             ));
         }
     }
-    if scan {
+    if colored {
         // Each track along its character, one pen per label and occupancy.
         type Runs = Vec<Vec<(f32, f64)>>;
         let mut groups: Vec<(symmetry::LineStyle, Runs)> = vec![];
-        for (id, track) in plot.tracks() {
-            for k in 1..samples {
-                let key = (
-                    plot.segment_label(id, k),
-                    symmetry::electrons_class(plot.electrons(view.light, id, k - 1)),
-                );
-                let a = (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1));
-                let b = (x(plot.coordinate(k)), plot.track_energy(track, k));
-                if !groups.iter().any(|(g, _)| *g == key) {
-                    groups.push((key.clone(), vec![]));
-                }
-                let Some((_, runs)) = groups.iter_mut().find(|(g, _)| *g == key) else {
-                    continue;
-                };
+        let class =
+            |id: usize, k: usize| symmetry::electrons_class(plot.electrons(view.light, id, k));
+        let mut add = |key: symmetry::LineStyle, a: (f32, f64), b: (f32, f64)| {
+            if !groups.iter().any(|(g, _)| *g == key) {
+                groups.push((key.clone(), vec![]));
+            }
+            if let Some((_, runs)) = groups.iter_mut().find(|(g, _)| *g == key) {
                 match runs.last_mut() {
                     Some(run) if run.last() == Some(&a) => run.push(b),
                     _ => runs.push(vec![a, b]),
                 }
+            }
+        };
+        for (id, track) in plot.tracks() {
+            let at = |k: usize| (x(plot.coordinate(k)), plot.track_energy(track, k));
+            for k in 1..samples {
+                // A line that does not carry over breaks with a short cap each side.
+                if !plot.joined(id, k) {
+                    for (sample, dx) in [(k - 1, pt(1.5)), (k, -pt(1.5))] {
+                        let (cx, e) = at(sample);
+                        add(
+                            (plot.label(id, sample), class(id, sample)),
+                            (cx, e),
+                            (cx + dx, e),
+                        );
+                    }
+                    continue;
+                }
+                add(
+                    (plot.segment_label(id, k), class(id, k - 1)),
+                    at(k - 1),
+                    at(k),
+                );
             }
         }
         for ((label, class), runs) in groups {
@@ -338,6 +353,12 @@ pub(crate) fn build(
                 1 => (line_width * 0.6, LinePattern::Solid),
                 _ => (line_width * 0.7, LinePattern::Dashed),
             };
+            // Where symmetry is lost the line fades, as in the panel: thin and grey.
+            let width = if label.as_deref().is_some_and(|l| l.contains('?')) {
+                line_width * 0.5
+            } else {
+                width
+            };
             graphics.push(pen(id(), commands, style(color, width, pattern)));
         }
     }
@@ -347,7 +368,7 @@ pub(crate) fn build(
         (true, Color::Ink, line_width),
     ]
     .into_iter()
-    .filter(|_| !scan)
+    .filter(|_| !colored)
     {
         let mut lines = (0..plot.levels()).flat_map(|rank| {
             let mut runs: Vec<Vec<_>> = vec![];
@@ -375,9 +396,9 @@ pub(crate) fn build(
             .map(|k| (x(plot.coordinate(k)), plot.track_energy(track, k)))
             .collect()
     };
-    let mut character = plot.tracks().filter(|_| !scan).flat_map(|(_, track)| {
+    let mut character = plot.tracks().filter(|_| !colored).flat_map(|(id, track)| {
         (1..samples)
-            .filter(|&k| plot.level(track, k - 1) != plot.level(track, k))
+            .filter(|&k| plot.level(track, k - 1) != plot.level(track, k) && plot.joined(id, k))
             .map(|k| {
                 vec![
                     (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1)),
@@ -404,7 +425,11 @@ pub(crate) fn build(
         let mut runs: Vec<(u8, Vec<(f32, f64)>)> = vec![];
         for (k, pair) in line.windows(2).enumerate() {
             let &[a, b] = pair else { continue };
-            let class = if scan {
+            if !plot.joined(track, k + 1) {
+                runs.push((u8::MAX, vec![]));
+                continue;
+            }
+            let class = if colored {
                 symmetry::electrons_class(plot.electrons(view.light, track, k))
             } else {
                 2
@@ -457,6 +482,30 @@ pub(crate) fn build(
                 id(),
                 commands,
                 style(Color::Palette(Hue::Amber, Row::Strong), width, pattern),
+            ));
+        }
+    }
+    // Symmetry crossings: dashed where a break hides exactly where the lines cross.
+    let crossings = plot.symmetry_crossings();
+    for resolved in [true, false] {
+        let rings: Vec<_> = crossings
+            .iter()
+            .filter(|r| r.resolved == resolved && (range.0..=range.1).contains(&r.energy))
+            .flat_map(|r| ring(x(r.x), y(r.energy), pt(4.5)))
+            .collect();
+        if !rings.is_empty() {
+            graphics.push(pen(
+                id(),
+                rings,
+                style(
+                    Color::Palette(Hue::Amber, Row::Strong),
+                    line_width * 1.3,
+                    if resolved {
+                        LinePattern::Solid
+                    } else {
+                        LinePattern::Dashed
+                    },
+                ),
             ));
         }
     }

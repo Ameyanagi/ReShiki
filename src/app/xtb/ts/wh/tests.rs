@@ -15,6 +15,9 @@ use reshiki_xtb_jobs::wh::Scan;
 use serde::Deserialize;
 use std::sync::Arc;
 
+// The scan fixtures as stand-in transition-state paths, in the Symmetry view.
+mod irc;
+
 #[derive(Deserialize)]
 struct Fixture {
     numbers: Vec<u8>,
@@ -127,6 +130,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
         .map(|levels| CharacterTrack {
             channel: 0,
             levels,
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,
@@ -1421,12 +1425,19 @@ fn closing_the_dock_takes_the_verdict_away_before_another_arrow() {
 
 #[test]
 fn blank_space_between_swapped_tracks_selects_nothing() {
-    use iced::{Point, Size};
     let (app, result) = scanned(ScanExample::Cycloaddition);
-    let chart = chart(&app, &result);
+    assert_blank_space_selects_nothing(&chart(&app, &result));
+}
+
+/// Clicks on a colored chart's hidden energy-order lines, beyond pick reach of every
+/// drawn track, select nothing: there is only empty space. Zoomed in on the [2+2]
+/// forbidden crossing, where the swapped tracks spread apart.
+pub(in crate::app) fn assert_blank_space_selects_nothing(chart: &orbital_diagram::Chart) {
+    use iced::{Point, Size};
     let plot = &chart.plot;
-    // Zoomed in on the forbidden crossing, where the swapped tracks spread apart.
-    let Some(symmetry::Mark::Crossing { energy, .. }) = plot.mark(&plot.verdict(false), false)
+    let (_, scan) = scanned(ScanExample::Cycloaddition);
+    let exact = Plot::of(&scan).unwrap();
+    let Some(symmetry::Mark::Crossing { energy, .. }) = exact.mark(&exact.verdict(false), false)
     else {
         panic!("the [2+2] scan is forbidden");
     };

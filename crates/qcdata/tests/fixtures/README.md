@@ -217,3 +217,12 @@ The scan verdict replays also measure the reactant AO population along the formi
 bonds. In the [2+2] example the in-plane spectator tracks 7 and 14 have negligible
 weight there. In [4+2] the promoted electron on track 17 ends above empty track 18,
 and the singly occupied track 16 ends below doubly occupied track 15 (zero-based tracks).
+
+`wh-diels-alder-irc.json.zlib` is a real GFN2-xTB butadiene + ethylene path:
+`reshiki --cli ts` on the [4+2] scan fixture's endpoints (one imaginary mode,
+−395 cm⁻¹; the IRC connects reactant and product), then `walsh::calculate` on its
+125 IRC frames. It holds the `IrcPath` and the 30-sample `WalshDiagram` with
+coefficients and tracks; localized orbitals are left out. Frame 0 is the relaxed
+reactant, 0.6 Å RMSD from frame 1 with no frames between, so the tracker's first
+step has weak overlaps; the app's path-symmetry tests check that this step is
+drawn as a break, not a jump.

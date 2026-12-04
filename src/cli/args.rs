@@ -8,9 +8,7 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{
-    Job, Program, builtin_templates, excited_states_template, nearest_gamess_basis,
-};
+use reshiki_io::qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -180,6 +178,7 @@ pub(crate) struct ExportInput {
     pub(crate) reactant: Option<PathBuf>,
     pub(crate) product: Option<PathBuf>,
     pub(crate) hessian: Option<PathBuf>,
+    pub(crate) refinement: Option<Refinement>,
     pub(crate) method: String,
     pub(crate) basis: String,
     pub(crate) charge: i32,
@@ -944,6 +943,8 @@ struct Options {
     refine: Option<OsString>,
     ts: Option<OsString>,
     basis: Option<OsString>,
+    refinement_method: Option<OsString>,
+    refinement_basis: Option<OsString>,
     charge: Option<OsString>,
     multiplicity: Option<OsString>,
     cores: Option<OsString>,
@@ -1049,6 +1050,8 @@ fn parse_options(
                 "--refine" => options.refine = Some(value),
                 "--ts" => options.ts = Some(value),
                 "--basis" => options.basis = Some(value),
+                "--refinement-method" => options.refinement_method = Some(value),
+                "--refinement-basis" => options.refinement_basis = Some(value),
                 "--charge" => options.charge = Some(value),
                 "--multiplicity" => options.multiplicity = Some(value),
                 "--cores" => options.cores = Some(value),
@@ -1317,18 +1320,22 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err("--method and --basis must be given together".into());
     }
     let templates = builtin_templates();
-    let template = integer("--template", options.template.as_deref(), 1_usize)?;
-    let template = template
-        .checked_sub(1)
-        .and_then(|index| templates.get(index))
-        .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?;
+    let recommended = recommended_templates(program);
+    let template = if options.template.is_some() {
+        integer("--template", options.template.as_deref(), 1_usize)?
+            .checked_sub(1)
+            .and_then(|index| templates.get(index))
+            .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?
+    } else {
+        recommended.first().unwrap_or(&templates[0])
+    };
     if template.only.is_some_and(|only| only != program) {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => Job::parse(text).ok_or(
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states",
-        )?,
+        Some(text) => {
+            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
+        }
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {
@@ -1377,21 +1384,42 @@ fn export_input(options: &Options) -> Result<Command, String> {
     {
         return Err("use --out PATH to write the main input and its companion files".into());
     }
-    let td_template;
-    let template = if job == Job::ExcitedStates && options.template.is_none() {
-        td_template = excited_states_template();
-        &td_template
+    let template = if matches!(job, Job::ExcitedStates | Job::Nmr | Job::TwoLevel)
+        && options.template.is_none()
+        && options.method.is_none()
+    {
+        recommended
+            .iter()
+            .find(|template| template.job == job)
+            .unwrap_or(template)
     } else {
         template
     };
-    let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
-    let basis = match option_text("--basis", options.basis.as_deref())? {
-        Some(basis) => basis,
-        None if program == Program::Gamess => {
-            nearest_gamess_basis(&template.basis).unwrap_or(&template.basis)
+    let refinement_method =
+        option_text("--refinement-method", options.refinement_method.as_deref())?;
+    let refinement_basis = option_text("--refinement-basis", options.refinement_basis.as_deref())?;
+    let refinement = if refinement_method.is_some() || refinement_basis.is_some() {
+        if job != Job::TwoLevel {
+            return Err("Refinement options require --job two-level".into());
         }
-        None => &template.basis,
+        let defaults = Refinement::for_program(program);
+        let method = refinement_method.unwrap_or(&defaults.method);
+        let basis = refinement_basis.unwrap_or(&defaults.basis);
+        let extra = if method == defaults.method && basis == defaults.basis {
+            defaults.extra
+        } else {
+            String::new()
+        };
+        Some(Refinement {
+            method: method.into(),
+            basis: basis.into(),
+            extra,
+        })
+    } else {
+        None
     };
+    let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
+    let basis = option_text("--basis", options.basis.as_deref())?.unwrap_or(&template.basis);
     Ok(Command::ExportInput(ExportInput {
         input: input.into(),
         program,
@@ -1399,6 +1427,7 @@ fn export_input(options: &Options) -> Result<Command, String> {
         reactant,
         product,
         hessian,
+        refinement,
         method: method.into(),
         basis: basis.into(),
         charge: integer("--charge", options.charge.as_deref(), 0)?,

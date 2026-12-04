@@ -272,7 +272,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
-- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
+- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/app/xtb/ts/path_animation.rs`: A placed reaction-path animation
 - `src/app/xtb/ts/path_animation/view.rs`: Properties and the right-click menu of a placed path animation.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
@@ -348,6 +348,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
 - `src/canvas/paper/draft.rs`: Previews of drags that edit the draft document directly (tilts, pointer edits, transforms and moves) or select a region.
 - `src/canvas/paper/fragment.rs`: Render independent preview ink over the cached rest of the drawing.
+- `src/canvas/paper/fragment/edit.rs`: Keep the stationary drawing while a handle, member or attachment changes shape.
 - `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
@@ -796,6 +797,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qc_input/orca.rs`: ORCA 6 input
 - `crates/io/src/qc_input/sdf.rs`: SDF records with V3000 3D connection tables.
 - `crates/io/src/qc_input/solvation.rs`: Solvent choices shared by the input dialog and program writers.
+- `crates/io/src/qc_input/templates.rs`: Program-specific starting points and output checks for calculation inputs.
 - `crates/io/src/qc_input/xyz.rs`: XYZ files, one frame or a trajectory.
 - `crates/io/src/qcread.rs`: Readers for quantum chemistry files, from geometries to calculated results.
 - `crates/io/src/qcread/cube.rs`: Gaussian cube files store a geometry and one or more sampled scalar fields.
@@ -1189,6 +1191,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
 - `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.
+- `crates/qcdata/src/walsh/symmetry/path.rs`: Mirror parities along a relaxed path, such as an IRC, whose geometry may leave the mirror.
 - `crates/qcdata/src/walsh/symmetry/planes.rs`: Candidate normals are independent of lab axes.
 - `crates/qcdata/src/walsh/symmetry/verdict.rs`
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
