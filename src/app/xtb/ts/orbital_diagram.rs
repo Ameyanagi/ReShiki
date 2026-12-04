@@ -63,6 +63,13 @@ pub(crate) enum Action {
     Pictures(Result<surfaces::Pictures, String>),
     /// A forming-bond scan in its ground state, or after one HOMO→LUMO promotion.
     Light(bool),
+    /// Color a path's lines by mirror symmetry instead of energy and filling.
+    Symmetry(bool),
+    /// A path's mirror labels were worked out, or could not be.
+    Labels(
+        symmetry::Diagram,
+        Result<Arc<reshiki::qcdata::walsh::symmetry::PathSymmetry>, String>,
+    ),
 }
 
 /// The result a button was drawn for. The weak link keeps its address from
@@ -96,6 +103,8 @@ pub(crate) struct View {
     pub(super) more: bool,
     /// A scan shows its photoexcited configuration.
     pub(super) light: bool,
+    /// A path's lines are colored by mirror symmetry.
+    pub(super) symmetry: bool,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
@@ -119,6 +128,12 @@ impl View {
                 count
             }
         }
+    }
+
+    /// Whether this view shows `path` in its Symmetry view: a view of another path
+    /// says nothing about this one.
+    pub(super) fn symmetry_on(&self, path: &IrcPath) -> bool {
+        self.symmetry && self.cache.shares(&path.orbitals)
     }
 
     /// The orbital on the 3D path animation.
@@ -158,6 +173,8 @@ pub(crate) struct Plot {
     pub mirrors: Vec<(usize, &'static str)>,
     /// "C–C" when every forming bond of a scan joins the same two elements.
     pub bond: Option<String>,
+    /// A path's mirror labels in its Symmetry view, measured along its own geometry.
+    pub path_labels: Option<Arc<reshiki::qcdata::walsh::symmetry::PathSymmetry>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,13 +314,14 @@ impl Plot {
             mirrors: diagram
                 .symmetry
                 .as_ref()
-                .map(|s| symmetry::named_mirrors(s, &[]))
+                .map(|s| symmetry::named_mirrors(&s.mirrors, &[]))
                 .unwrap_or_default(),
             diagram,
             ts,
             span,
             ends,
             bond: None,
+            path_labels: None,
         })
     }
 
@@ -313,7 +331,7 @@ impl Plot {
         let mut plot = Self::new(path)?;
         if let (Some(sym), Some(search)) = (&plot.diagram.symmetry, super::saved_search(result)) {
             let forming = &search.forming_bonds;
-            plot.mirrors = symmetry::named_mirrors(sym, forming);
+            plot.mirrors = symmetry::named_mirrors(&sym.mirrors, forming);
             let symbol = |i: usize| {
                 let z = usize::from(*path.trajectory.numbers.get(i)?);
                 Some(reshiki::chemistry::ELEMENTS.get(z)?.symbol)
@@ -331,11 +349,85 @@ impl Plot {
         Some(plot)
     }
 
+    /// Electrons a level of the first channel holds at a sample, and at most.
+    fn filling(&self, sample: usize, rank: usize) -> Option<(f64, f64)> {
+        let s = self.diagram.frames.get(sample)?.channels.first()?;
+        let held = s.occupations.get(rank)? + s.shared_beta.get(rank).copied().unwrap_or(0.);
+        let most = if self.unrestricted() { 1. } else { 2. };
+        Some((held, most))
+    }
+
+    /// The highest level holding at least half an electron, so a thermal tail on an
+    /// empty level does not count. Where two degenerate levels share electrons, one
+    /// each, it sits above [`Self::lumo`] and the band pinches.
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
         if let Some(h) = self.diagram.scan_homo() {
             return Some(h);
         }
-        (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
+        (0..self.levels())
+            .rev()
+            .find(|&r| self.filling(sample, r).is_some_and(|(held, _)| held >= 0.5))
+    }
+
+    /// The lowest level with room for at least half an electron.
+    pub(crate) fn lumo(&self, sample: usize) -> Option<usize> {
+        if let Some(h) = self.diagram.scan_homo() {
+            return Some(h + 1).filter(|&l| l < self.levels());
+        }
+        (0..self.levels()).find(|&r| {
+            self.filling(sample, r)
+                .is_some_and(|(held, most)| held <= most - 0.5)
+        })
+    }
+
+    /// The HOMO–LUMO band as (coordinate, HOMO, LUMO) at every sample, on the drawn
+    /// HOMO and LUMO lines: where two levels share electrons it pinches. The Symmetry
+    /// view has none: once filled and empty lines cross, a gap between energy ranks
+    /// means nothing.
+    pub(crate) fn gap_band(&self) -> Option<Vec<(f64, f64, f64)>> {
+        if self.path_labels.is_some() {
+            return None;
+        }
+        (0..self.samples())
+            .map(|k| {
+                let (homo, lumo) = (self.homo(k)?, self.lumo(k)?);
+                Some((
+                    self.coordinate(k),
+                    self.energy(k, homo),
+                    self.energy(k, lumo),
+                ))
+            })
+            .collect()
+    }
+
+    /// What a screen reader hears for the diagram, counting the rings this view draws
+    /// inside the visible energy window.
+    pub(crate) fn accessible_name(&self, light: bool, range: (f64, f64)) -> String {
+        let shown = |energy: f64| (range.0.min(range.1)..=range.0.max(range.1)).contains(&energy);
+        if self.is_scan() {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
+                self.levels(),
+                self.verdict_text(light)
+            )
+        } else if let Some(note) = self.symmetry_note(range) {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {} filled–empty crossings of different symmetry circled · {note}",
+                self.levels(),
+                self.symmetry_crossings()
+                    .iter()
+                    .filter(|r| shown(r.energy))
+                    .count()
+            )
+        } else {
+            format!(
+                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
+                self.levels(),
+                self.crossings()
+                    .filter(|&i| shown(self.crossing_point(i).1))
+                    .count()
+            )
+        }
     }
 
     pub(crate) fn tracks(&self) -> impl Iterator<Item = (usize, &CharacterTrack)> {
@@ -391,19 +483,46 @@ impl Plot {
         (lo - pad, hi + pad)
     }
 
-    /// Crossings worth circling: sampled degeneracies are not encounters. A scan
-    /// circles only its verdict's crossing.
+    /// Crossings worth circling: sampled degeneracies are not encounters, and neither
+    /// is an exchange on a step either line does not carry over. The tracker moves a
+    /// crossing from the step that produced it down the narrowing gap to its smallest
+    /// sample, so the whole stretch where the gap narrows toward the circle must carry
+    /// over. A scan circles only its verdict's crossing, and the Symmetry view its
+    /// `symmetry_crossings`.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
         let scan = self.is_scan();
         self.diagram
             .crossings
             .iter()
             .enumerate()
-            .filter(move |(_, c)| !scan && c.channel == 0 && c.kind != CrossingKind::Degenerate)
+            .filter(move |(_, c)| {
+                !scan
+                    && self.path_labels.is_none()
+                    && c.channel == 0
+                    && c.kind != CrossingKind::Degenerate
+                    && self.carried_around(c.tracks, c.sample)
+            })
             .map(|(i, _)| i)
     }
 
-    fn crossing_point(&self, index: usize) -> (f64, f64) {
+    /// Whether both lines carry over every step of the stretch where their gap narrows
+    /// toward `sample`, and the steps on either side of it.
+    fn carried_around(&self, tracks: [usize; 2], sample: usize) -> bool {
+        let n = self.samples();
+        let [a, b] = tracks.map(|t| self.track(t));
+        let gap = |k: usize| (self.track_energy(a, k) - self.track_energy(b, k)).abs();
+        let mut first = sample.saturating_sub(1);
+        while first > 0 && gap(first - 1) > gap(first) {
+            first -= 1;
+        }
+        let mut last = (sample + 1).min(n - 1);
+        while last + 1 < n && gap(last + 1) > gap(last) {
+            last += 1;
+        }
+        (first + 1..=last).all(|k| tracks.iter().all(|&t| self.joined(t, k)))
+    }
+
+    pub(crate) fn crossing_point(&self, index: usize) -> (f64, f64) {
         let c = &self.crossing(index);
         let [a, b] = c.tracks.map(|t| self.track_energy(self.track(t), c.sample));
         (self.coordinate(c.sample), (a + b) / 2.)
@@ -458,7 +577,7 @@ impl Plot {
 
     /// Occupancy at the saddle, or at a scan's midpoint in its shown configuration.
     pub(crate) fn occupancy_word(&self, id: usize, light: bool) -> &'static str {
-        if self.is_scan() {
+        if self.colored() {
             return match symmetry::electrons_class(self.electrons(light, id, self.ts)) {
                 2 => "occupied",
                 1 => "one electron",
@@ -668,6 +787,7 @@ struct Key {
     palette: u64,
     stale: bool,
     light: bool,
+    colored: bool,
 }
 
 impl Chart {
@@ -677,8 +797,8 @@ impl Chart {
 
     /// Crossing circles win over lines; otherwise the nearest visible line within
     /// reach wins. A solid energy-order segment belongs to the track at that rank
-    /// on its nearer sample; a dashed segment belongs to its own track. A scan
-    /// draws only its tracks, so only they are hit.
+    /// on its nearer sample; a dashed segment belongs to its own track. Colored
+    /// lines are only tracks, so only they are hit.
     pub(crate) fn pick(&self, axes: &Axes, point: Point) -> Option<Hit> {
         if !axes.plot.contains(point) {
             return None;
@@ -710,8 +830,8 @@ impl Chart {
             } else {
                 k
             };
-            // A scan draws only its tracks: its hidden energy-order lines are empty space.
-            for rank in (0..plot.levels()).filter(|_| !plot.is_scan()) {
+            // Colored lines are only tracks: hidden energy-order lines are empty space.
+            for rank in (0..plot.levels()).filter(|_| !plot.colored()) {
                 let d = distance_to_segment(
                     point,
                     at(k - 1, plot.energy(k - 1, rank)),
@@ -721,8 +841,8 @@ impl Chart {
                     consider(d, plot.track_at(nearer, rank));
                 }
             }
-            for (id, track) in plot.tracks() {
-                if plot.is_scan() || plot.level(track, k - 1) != plot.level(track, k) {
+            for (id, track) in plot.tracks().filter(|&(id, _)| plot.joined(id, k)) {
+                if plot.colored() || plot.level(track, k - 1) != plot.level(track, k) {
                     let d = distance_to_segment(
                         point,
                         at(k - 1, plot.track_energy(track, k - 1)),
@@ -778,6 +898,7 @@ impl Chart {
             palette: palette_key(theme),
             stale: self.stale,
             light: self.light,
+            colored: self.plot.colored(),
         }
     }
 
@@ -884,15 +1005,18 @@ impl Chart {
         let plot = &self.plot;
         let point = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
         frame.with_clip(axes.plot, |frame| {
-            if let Some(homo) = plot.homo(0).filter(|&h| h + 1 < plot.levels()) {
+            if let Some(edges) = plot.gap_band() {
+                let at = |x: f64, e: f64| Point::new(axes.x(x), axes.y(e));
                 let band = Path::new(|p| {
-                    p.move_to(point(0, plot.energy(0, homo)));
-                    for k in 1..plot.samples() {
-                        p.line_to(point(k, plot.energy(k, plot.homo(k).unwrap_or(homo))));
+                    for (i, &(x, homo, _)) in edges.iter().enumerate() {
+                        if i == 0 {
+                            p.move_to(at(x, homo));
+                        } else {
+                            p.line_to(at(x, homo));
+                        }
                     }
-                    for k in (0..plot.samples()).rev() {
-                        let lumo = plot.homo(k).unwrap_or(homo) + 1;
-                        p.line_to(point(k, plot.energy(k, lumo.min(plot.levels() - 1))));
+                    for &(x, _, lumo) in edges.iter().rev() {
+                        p.line_to(at(x, lumo));
                     }
                     p.close();
                 });
@@ -905,7 +1029,7 @@ impl Chart {
                 },
                 ..Stroke::default().with_color(color).with_width(width)
             };
-            if plot.is_scan() {
+            if plot.colored() {
                 self.draw_scan(frame, theme, &axes, ink, muted);
             } else {
                 for rank in 0..plot.levels() {
@@ -926,9 +1050,10 @@ impl Chart {
                         );
                     }
                 }
-                for (_, track) in plot.tracks() {
+                // A character line that does not carry over a step breaks there.
+                for (id, track) in plot.tracks() {
                     for k in 1..plot.samples() {
-                        if plot.level(track, k - 1) != plot.level(track, k) {
+                        if plot.level(track, k - 1) != plot.level(track, k) && plot.joined(id, k) {
                             frame.stroke(
                                 &Path::line(
                                     point(k - 1, plot.track_energy(track, k - 1)),
@@ -944,8 +1069,8 @@ impl Chart {
                 .into_iter()
                 .filter_map(|(id, color, width)| Some((id?, color, width)))
             {
-                // A scan's highlight keeps the track's occupation style.
-                if plot.is_scan() {
+                // A colored highlight keeps the track's occupation style.
+                if plot.colored() {
                     self.draw_scan_track(frame, &axes, id, color, width);
                     continue;
                 }
@@ -953,7 +1078,12 @@ impl Chart {
                 let line = Path::new(|p| {
                     p.move_to(point(0, plot.track_energy(track, 0)));
                     for k in 1..plot.samples() {
-                        p.line_to(point(k, plot.track_energy(track, k)));
+                        let at = point(k, plot.track_energy(track, k));
+                        if plot.joined(id, k) {
+                            p.line_to(at);
+                        } else {
+                            p.move_to(at);
+                        }
                     }
                 });
                 frame.stroke(
@@ -985,6 +1115,25 @@ impl Chart {
             }
             if plot.is_scan() {
                 self.draw_mark(frame, &axes, amber);
+            }
+            // An unresolved ring, where a break hides the exact crossing, is dashed.
+            for ring in plot.symmetry_crossings() {
+                let circle = Path::circle(Point::new(axes.x(ring.x), axes.y(ring.energy)), 7.);
+                let stroke = Stroke::default().with_color(amber).with_width(1.8);
+                frame.stroke(
+                    &circle,
+                    if ring.resolved {
+                        stroke
+                    } else {
+                        Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[3., 2.],
+                                offset: 0,
+                            },
+                            ..stroke
+                        }
+                    },
+                );
             }
         });
     }
@@ -1185,6 +1334,10 @@ impl App {
                 return iced::Task::none();
             }
             Action::Settle => return iced::Task::none(),
+            Action::Labels(diagram, labels) => {
+                symmetry::finish(&self.tab.xtb.path_labels, &diagram.0, labels);
+                return iced::Task::none();
+            }
             Action::Pictures(pictures) => {
                 self.xtb_path_pictures(pictures);
                 return iced::Task::none();
@@ -1194,9 +1347,11 @@ impl App {
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
-        let Some(plot) = Plot::of(&result) else {
+        let stale = self.xtb_ts_result_stale(&result);
+        let Some(plot) = self.xtb_plot(&result, stale) else {
             return iced::Task::none();
         };
+        let mut labels = iced::Task::none();
         let mut view = self.tab.xtb.orbital_diagram.of(path);
         // Only a click on a line or row opens the 3D path, not a view switch.
         // Light changes the scan's verdict: the status line follows.
@@ -1236,6 +1391,12 @@ impl App {
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
             Action::Light(on) => view.light = on,
+            Action::Symmetry(on) => {
+                view.symmetry = on;
+                if on && !stale {
+                    labels = self.xtb_symmetry_begin(&result);
+                }
+            }
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1261,7 +1422,7 @@ impl App {
                 // The path timeline keeps arrow keys while focused: hand them back.
                 return crate::app::focus_drawing();
             }
-            Action::Surface(..) | Action::Settle | Action::Pictures(..) => {}
+            Action::Surface(..) | Action::Settle | Action::Pictures(..) | Action::Labels(..) => {}
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
                 return self.xtb_export_orbital_diagram(&result, &plot, &view, format);
@@ -1285,7 +1446,7 @@ impl App {
         {
             self.xtb_seek_irc(0);
         }
-        iced::Task::none()
+        labels
     }
 
     /// A scan's verdict in the configuration its diagram shows.
@@ -1293,6 +1454,85 @@ impl App {
         let path = irc::saved(result)?;
         let plot = Plot::of(result).filter(Plot::is_scan)?;
         Some(plot.verdict_text(self.tab.xtb.orbital_diagram.of(path).light))
+    }
+
+    /// What a path's Symmetry view can show: its labels once worked out, or why not.
+    /// An outdated path shows none.
+    pub(in crate::app::xtb) fn xtb_path_labels(
+        &self,
+        result: &CalcResult,
+        stale: bool,
+    ) -> symmetry::Labels {
+        let off = |reason: &str| symmetry::Labels::Off(reason.to_owned());
+        if stale {
+            return off(symmetry::OUTDATED);
+        }
+        let Some((path, diagram)) =
+            irc::saved(result).and_then(|path| Some((path, path.orbitals.get()?)))
+        else {
+            return off(symmetry::NO_ORBITALS);
+        };
+        let forming = super::saved_search(result).map_or(&[][..], |s| &s.forming_bonds);
+        symmetry::labels(&self.tab.xtb.path_labels, path, &diagram, forming)
+    }
+
+    /// Work out a path's labels off the UI thread, once: Energy stays shown meanwhile.
+    fn xtb_symmetry_begin(&self, result: &CalcResult) -> Task {
+        let Some((path, diagram)) =
+            irc::saved(result).and_then(|path| Some((path, path.orbitals.get()?)))
+        else {
+            return iced::Task::none();
+        };
+        let forming = super::saved_search(result).map_or(&[][..], |s| &s.forming_bonds);
+        let Some(mirrors) = symmetry::begin(&self.tab.xtb.path_labels, path, &diagram, forming)
+        else {
+            return iced::Task::none();
+        };
+        let key = symmetry::Diagram(Arc::downgrade(&diagram));
+        let path = path.clone();
+        let work = move || {
+            diagram
+                .label_path(&path, &mirrors, || false)
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        };
+        iced::Task::perform(
+            async move {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let (tx, rx) = iced::futures::channel::oneshot::channel();
+                    let spawned = std::thread::Builder::new()
+                        .name("xtb-path-symmetry".into())
+                        .spawn(move || {
+                            let _ = tx.send(work());
+                        });
+                    match spawned {
+                        Ok(_) => rx
+                            .await
+                            .unwrap_or_else(|_| Err("Symmetry stopped".to_owned())),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                work()
+            },
+            move |labels| send(Action::Labels(key.clone(), labels)),
+        )
+    }
+
+    /// A result's plot as the Path tab shows it: in the Symmetry view, a current path
+    /// carries its mirror labels once they are worked out.
+    pub(super) fn xtb_plot(&self, result: &CalcResult, stale: bool) -> Option<Plot> {
+        let mut plot = Plot::of(result)?;
+        if irc::saved(result).is_some_and(|path| self.tab.xtb.orbital_diagram.symmetry_on(path))
+            && !plot.is_scan()
+            && let symmetry::Labels::Ready(labels) = self.xtb_path_labels(result, stale)
+        {
+            let forming = super::saved_search(result).map_or(&[][..], |s| &s.forming_bonds);
+            plot.mirrors = symmetry::named_mirrors(&labels.mirrors, forming);
+            plot.path_labels = Some(labels);
+        }
+        Some(plot)
     }
 
     /// The canvas program for a result's path, with the frame shown by the scrubber.
@@ -1304,7 +1544,7 @@ impl App {
         stale: bool,
     ) -> Option<(Chart, View)> {
         let path = irc::saved(result)?;
-        let plot = Plot::of(result)?;
+        let plot = self.xtb_plot(result, stale)?;
         let view = self.tab.xtb.orbital_diagram.of(path);
         let full = plot.all_range();
         let chart = Chart {
@@ -1386,6 +1626,11 @@ impl App {
         let mut header = column![switch].spacing(4);
         if chart.plot.is_scan() {
             header = header.push(symmetry::light_switch(chart.light));
+        } else {
+            header = header.push(symmetry::symmetry_switch(
+                chart.plot.path_labels.is_some(),
+                &self.xtb_path_labels(result, stale),
+            ));
         }
         let header = header.push(
             row![
@@ -1435,21 +1680,9 @@ impl App {
             .collect();
         let scan = chart
             .plot
-            .is_scan()
-            .then(|| symmetry::below(&chart.plot, chart.light, result));
-        let name = if chart.plot.is_scan() {
-            format!(
-                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
-                chart.plot.levels(),
-                chart.plot.verdict_text(chart.light)
-            )
-        } else {
-            format!(
-                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
-                chart.plot.levels(),
-                chart.plot.crossings().count()
-            )
-        };
+            .colored()
+            .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result));
+        let name = chart.plot.accessible_name(chart.light, chart.range);
         let mut section = column![
             header,
             reshiki::accessibility::image(

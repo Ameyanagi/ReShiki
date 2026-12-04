@@ -93,6 +93,25 @@ pub(super) fn shell_map(basis: &BasisSet, mirror: &super::Mirror) -> Result<Vec<
         .collect()
 }
 
+/// Each shell onto itself, transformed as the plane reflects its angular part: with
+/// AOs placed at the reflected centres this is σ acting on every AO.
+pub(super) fn reflection_map(basis: &BasisSet, normal: [f64; 3]) -> Result<Vec<ShellMap>, Error> {
+    let mut offset = 0;
+    basis
+        .shells
+        .iter()
+        .map(|s| {
+            let from = offset;
+            offset += s.n_functions();
+            Ok(ShellMap {
+                from,
+                to: from,
+                transform: angular(s.l, normal)?,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn expectation(c: &[f32], sc: &[f64], norm: f64, map: &[ShellMap]) -> f32 {
     let mut dot = 0.;
     for shell in map {

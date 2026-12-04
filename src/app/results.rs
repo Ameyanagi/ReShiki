@@ -849,6 +849,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Ts(super::xtb::ts::Action::OrbitalDiagram(
                     super::xtb::ts::orbital_diagram::Action::Surface(..)
                     | super::xtb::ts::orbital_diagram::Action::Pictures(..)
+                    | super::xtb::ts::orbital_diagram::Action::Labels(..)
                     | super::xtb::ts::orbital_diagram::Action::Settle,
                 )) => Some(Completion::Xtb),
                 Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,

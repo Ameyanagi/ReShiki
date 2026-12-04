@@ -678,6 +678,19 @@ pub(in crate::app::xtb) fn path_rows(
 }
 
 impl App {
+    /// The arrow whose search found no path to follow, so whose Path tab offers the
+    /// orbitals along a rigid path instead: a current search without an IRC.
+    pub(in crate::app::xtb) fn xtb_follow_orbitals_offer(&self, shown: &Shown<'_>) -> Option<u64> {
+        let result = &shown.stored.result;
+        (cfg!(all(not(target_arch = "wasm32"), feature = "xtb"))
+            && crate::app::xtb::available()
+            && !shown.stale
+            && super::is_ts(result)
+            && irc::saved(result).is_none())
+        .then_some(shown.arrow)
+        .flatten()
+    }
+
     pub(in crate::app::xtb) fn xtb_ts_live_path(&self, live: &super::Live) -> Element<'_, Message> {
         if live.energies.is_empty() {
             return container(line("Finding a path…", Tone::Muted))
@@ -1156,6 +1169,24 @@ impl App {
                 );
             }
             details = details.push(table);
+        }
+        // Without a path there is no orbital diagram: Woodward–Hoffmann orbitals come
+        // from a rigid path instead, the usual case for a forbidden reaction.
+        if let Some(arrow) = self.xtb_follow_orbitals_offer(shown) {
+            details = details
+                .push(line(
+                    "No path to follow, so no orbital diagram. A forbidden reaction often has no clean saddle: follow the orbitals on a rigid path instead.",
+                    Tone::Muted,
+                ))
+                .push(
+                    accessible_command(
+                        "xtb-path-follow-orbitals",
+                        "Follow the orbitals from reactants to product (orbital symmetry)",
+                        "Orbitals along the path",
+                    )
+                    .style(crate::appearance::secondary)
+                    .on_press_maybe(interactive.then(|| send(Action::FollowOrbitals(arrow)))),
+                );
         }
         if !presentation.reliable() && crate::app::xtb::available() {
             details = details.push(presentation.recovery.button(
