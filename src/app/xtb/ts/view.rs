@@ -1025,28 +1025,15 @@ impl App {
             } else {
                 (0., 200.)
             };
-            let name = viewer.name();
-            let model = container(
-                canvas(viewer)
-                    .width(if wide {
-                        Length::Fixed(size.0)
-                    } else {
-                        Length::Fill
-                    })
-                    .height(Length::Fixed(size.1)),
-            )
-            .style(irc::viewer::frame);
-            // Focused, the box takes its own keys; screen readers hear its frame.
-            let model = irc::focus::keys(
-                "xtb-irc-viewer",
-                irc::viewer::key,
-                reshiki::accessibility::image("xtb-irc-viewer-frame", name, model),
+            let model = irc::viewer::element(
+                viewer,
+                if wide {
+                    Length::Fixed(size.0)
+                } else {
+                    Length::Fill
+                },
+                size.1,
             );
-            let model = column![
-                model,
-                text("Drag to turn · scroll to zoom · double-click resets").size(11)
-            ]
-            .spacing(4);
             chart = if wide {
                 row![chart, model].spacing(8).into()
             } else {

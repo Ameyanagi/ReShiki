@@ -96,7 +96,7 @@ pub(in crate::app) struct Session {
 }
 
 /// One frame with the bonds its geometry makes, as IRC playback perceives them.
-fn geometry(mut frame: Frame) -> Option<EnergyProfileGeometry> {
+pub(in crate::app::xtb) fn geometry(mut frame: Frame) -> Option<EnergyProfileGeometry> {
     frame.drawing_atoms.clear();
     let bonds = thumbnails::bonds(&frame)?;
     Some(EnergyProfileGeometry {

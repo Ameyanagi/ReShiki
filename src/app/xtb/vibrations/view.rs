@@ -23,6 +23,12 @@ const SPECTRUM_CONTROLS_WIDTH: f32 = 280.;
 /// Chart height in the inspector; the bottom dock's body is shorter.
 const CHART_HEIGHT: f32 = 156.;
 const DOCK_CHART_HEIGHT: f32 = 128.;
+/// The mode's 3D box: beside the chart in the dock, under it in the inspector.
+const BOX_WIDTH: f32 = 200.;
+const DOCK_BOX_HEIGHT: f32 = 150.;
+const BOX_HEIGHT: f32 = 200.;
+/// The window width from which the box fits beside the chart in the dock.
+const BOX_BESIDE_WIDTH: f32 = 1280.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -82,24 +88,57 @@ impl App {
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
         let controls = self.xtb_animation_controls(shown);
+        // The mode plays in its own 3D box; the drawing stays as drawn. A
+        // window too narrow to add it beside the chart puts it under the chart,
+        // so the animation sliders keep their width.
+        let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
+        let model = vibrations
+            .frequencies_cm1
+            .get(selected)
+            .and_then(|&frequency| {
+                self.xtb_vibration_viewer(
+                    self.xtb_vibration_phase(),
+                    format!("Mode {} · {}", selected + 1, wavenumber(frequency)),
+                    settings.arrows.then_some(settings.amplitude),
+                    settings.playing,
+                )
+            })
+            .map(|viewer| {
+                if inspector || !beside {
+                    crate::app::xtb::ts::irc::viewer::element(viewer, Length::Fill, BOX_HEIGHT)
+                } else {
+                    crate::app::xtb::ts::irc::viewer::element(
+                        viewer,
+                        Length::Fixed(BOX_WIDTH),
+                        DOCK_BOX_HEIGHT,
+                    )
+                }
+            });
         if inspector {
             body = body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
+                .extend(model)
                 .push(spectrum_controls)
                 .push(controls);
         } else {
-            // Everything fits the dock's short body: list, chart, then the
-            // animation and spectrum controls side by side.
+            // Everything fits the dock's short body: list, chart, the mode's
+            // box, then the animation and spectrum controls side by side.
+            let (beside, under) = if beside { (model, None) } else { (None, model) };
             body = body.push(
                 row![
                     left,
-                    container(chart.height(DOCK_CHART_HEIGHT))
-                        .width(Length::FillPortion(5))
-                        .max_width(CHART_WIDTH),
-                    controls.width(Length::FillPortion(3)),
-                    container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH),
+                    container(
+                        column![chart.height(DOCK_CHART_HEIGHT)]
+                            .extend(under)
+                            .spacing(8)
+                    )
+                    .width(Length::FillPortion(5))
+                    .max_width(CHART_WIDTH),
                 ]
+                .extend(beside)
+                .push(controls.width(Length::FillPortion(3)))
+                .push(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH))
                 .spacing(18)
                 .align_y(Alignment::Start),
             );

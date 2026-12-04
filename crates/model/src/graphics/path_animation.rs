@@ -578,12 +578,26 @@ pub fn frame_primitives(
     moving: bool,
     source: &Document,
 ) -> Vec<Primitive> {
+    frame_view(g, animation, geometry, rotation, surface, moving, source)
+        .map_or_else(Vec::new, |(ink, _)| ink)
+}
+
+/// [`frame_primitives`], with the scratch drawing whose only model (at index
+/// 0) is the frame as drawn, to place more ink on it, such as the arrows of a
+/// vibration.
+pub fn frame_view(
+    g: &Graphic,
+    animation: &PathAnimation,
+    geometry: &EnergyProfileGeometry,
+    rotation: [f32; 4],
+    surface: Option<&Figure>,
+    moving: bool,
+    source: &Document,
+) -> Option<(Vec<Primitive>, Document)> {
     let (lo, hi) = g.frame_box();
     let (width, height) = (hi.x - lo.x, hi.y - lo.y);
     let center = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    let Some((mut doc, mut model)) = scratch(geometry, source) else {
-        return vec![];
-    };
+    let (mut doc, mut model) = scratch(geometry, source)?;
     model.rotation = rotation;
     model.style = animation.style;
     model.surface = surface.cloned();
@@ -596,17 +610,13 @@ pub fn frame_primitives(
     // One scale for every frame: the widest frame fills 92% of the short
     // side. The view's square side is 0.88 × size at its reach.
     let fit = 0.92 * width.min(height) / 0.88;
-    let Some(reach) = models3d::view_reach(&doc, &model) else {
-        return vec![];
-    };
+    let reach = models3d::view_reach(&doc, &model)?;
     model.size = fit * reach / (animation.reach * style_growth(animation));
-    let Some(origin) = models3d::frame_origin(&doc, &model) else {
-        return vec![];
-    };
+    let origin = models3d::frame_origin(&doc, &model)?;
     model.offset = Point::new(center.x - origin.x, center.y - origin.y);
     doc.models.push(model);
     let corner = (width.min(height) * 0.04).min(10.);
-    models3d::primitives(&doc)
+    let ink = models3d::primitives(&doc)
         .into_iter()
         .map(|mut primitive| {
             // The card fills the object's frame, not the model's square.
@@ -625,7 +635,8 @@ pub fn frame_primitives(
             }
             primitive
         })
-        .collect()
+        .collect();
+    Some((ink, doc))
 }
 
 #[cfg(test)]

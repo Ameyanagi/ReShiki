@@ -38,7 +38,7 @@ pub(crate) const PUSH_ANGSTROM: f64 = 0.3;
 /// Frames written by "Export mode as XYZ movie".
 const MOVIE_FRAMES: usize = 20;
 /// Arrows are this many times the animation amplitude, so they read at a glance.
-const ARROW_SCALE: f32 = 2.5;
+pub(in crate::app::xtb) const ARROW_SCALE: f32 = 2.5;
 /// Recomputed frequencies further than this from the saved ones (cm⁻¹) are reported.
 const DRIFT_CM1: f64 = 0.5;
 const MAX_DRIFT_CM1: f64 = 2.;
@@ -519,8 +519,80 @@ impl App {
         settings.recompute = None;
     }
 
+    /// The phase the playing vibration is at, as an index into its phases.
+    pub(super) fn xtb_vibration_phase(&self) -> usize {
+        self.xtb_current_animation().map_or(0, |a| {
+            ((a.phase * a.frames.len() as f32) as usize).min(a.frames.len().saturating_sub(1))
+        })
+    }
+
+    /// The dock box's phases of the shown mode: made again only when the
+    /// result, the mode or the amplitude changes. Bonds stay the
+    /// equilibrium's, so none blink in and out as atoms move.
+    fn xtb_vibration_box_sync(&mut self) {
+        let Some(shown) = self.xtb_vibrations_live() else {
+            self.tab.xtb.palette.irc_viewer.vibration = None;
+            return;
+        };
+        let result = shown.stored.result.clone();
+        let count = result
+            .vibrations
+            .as_ref()
+            .map_or(0, |v| v.frequencies_cm1.len());
+        let made_for = (
+            shown.stored.attachment,
+            self.xtb_mode(count),
+            self.tab.xtb.vibrations.amplitude,
+        );
+        if self
+            .tab
+            .xtb
+            .palette
+            .irc_viewer
+            .vibration
+            .as_ref()
+            .is_some_and(|v| v.made_for == made_for && is(&v.result, &result))
+        {
+            return;
+        }
+        let built = (|| {
+            let vector: Arc<[f64]> = self
+                .xtb_modes(&result)
+                .and_then(|modes| vector(modes, shown.frame, made_for.1))?
+                .into();
+            let equilibrium = super::ts::path_animation::geometry(Frame::clone(shown.frame))?;
+            let positions: Arc<[Vec<[f64; 3]>]> = vibrational::mode_frames(
+                &shown.frame.positions_angstrom,
+                &vector,
+                f64::from(made_for.2),
+                FRAMES,
+            )
+            .into();
+            let geometries = positions
+                .iter()
+                .map(|positions| {
+                    let mut phase = equilibrium.clone();
+                    phase.frame.positions_angstrom.clone_from(positions);
+                    phase
+                })
+                .collect();
+            let model = shown.atoms.iter().flatten().next().and_then(|atom| {
+                self.tab
+                    .doc
+                    .models
+                    .iter()
+                    .find(|m| m.linked_atoms.contains(atom))
+            });
+            super::ts::irc::viewer::Vibration::new(
+                &result, made_for, geometries, positions, vector, model,
+            )
+        })();
+        self.tab.xtb.palette.irc_viewer.vibration = built;
+    }
+
     /// Build the animation frames for what the tab now shows, or drop them.
     pub(super) fn xtb_vibrations_sync(&mut self) {
+        self.xtb_vibration_box_sync();
         let revision = (self.tab.file_epoch, self.tab.revision);
         let settings = &self.tab.xtb.vibrations;
         let Some(shown) = self.xtb_vibrations_live() else {
@@ -1166,31 +1238,9 @@ impl App {
             }
         }
         let atoms: Vec<_> = component_atoms.iter().copied().collect();
-        // Selection bounds include the committed model frame when it is shown.
-        let bounds = reshiki::scene::selection_bounds(doc, &atoms);
-        // Each model frame covers every rotation at that phase. Reserve all
-        // phases since the frame itself can grow as the mode displaces atoms.
-        let animation_bounds = self
-            .xtb_current_animation()
-            .into_iter()
-            .flat_map(|animation| {
-                animation.frames.iter().filter_map(move |(model, _)| {
-                    (model.display != reshiki::models3d::Display::TwoD)
-                        .then(|| reshiki::models3d::frame(&animation.doc, model))
-                        .flatten()
-                })
-            });
-        let Some((lo, hi)) =
-            bounds
-                .into_iter()
-                .chain(animation_bounds)
-                .reduce(|(lo, hi), (frame_lo, frame_hi)| {
-                    (
-                        Point::new(lo.x.min(frame_lo.x), lo.y.min(frame_lo.y)),
-                        Point::new(hi.x.max(frame_hi.x), hi.y.max(frame_hi.y)),
-                    )
-                })
-        else {
+        // Selection bounds include the committed model frame when it is shown;
+        // a playing mode moves only in the dock's box, not on the canvas.
+        let Some((lo, hi)) = reshiki::scene::selection_bounds(doc, &atoms) else {
             return;
         };
         let at = Point::new(hi.x + doc.drawing_style.bond_length_world, lo.y);
@@ -1408,7 +1458,7 @@ impl App {
 
 /// Displacement arrows for each atom that moves visibly in `mode`, drawn
 /// from the atoms of model `index` in `doc` (at `positions`, frame order).
-fn arrows(
+pub(in crate::app::xtb) fn arrows(
     doc: &Document,
     index: usize,
     positions: &[[f64; 3]],

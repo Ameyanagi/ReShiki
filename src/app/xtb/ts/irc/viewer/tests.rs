@@ -259,6 +259,8 @@ async fn manual_irc_box_frames() {
         moving: true,
         frame,
         frames: frames.len(),
+        caption: None,
+        arrows: None,
         doc: Document::default(),
     };
     let mut renderer = <iced::Renderer as Headless>::new(
@@ -560,6 +562,8 @@ fn a_diffuse_orbital_stays_inside_the_box_at_one_scale() {
         moving: false,
         frame,
         frames: frames.len(),
+        caption: None,
+        arrows: None,
         doc: Document::default(),
     };
     // The scale a frame draws at: its widest ball.
