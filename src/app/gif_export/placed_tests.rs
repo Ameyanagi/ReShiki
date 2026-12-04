@@ -356,7 +356,8 @@ fn manual_claisen_orbital_video() {
         &executable,
         path,
         &settings,
-        &[[0, 5], [2, 3]],
+        &[[0, 5]],
+        &[[2, 3]],
         &reshiki_xtb_worker::client::Cancel::default(),
         |_, _| {},
     )
