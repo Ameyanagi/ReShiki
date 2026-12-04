@@ -182,6 +182,17 @@ impl Ui {
             shown = true;
             let mut nested = overlay::Nested::new(o);
             let layout = nested.layout(&self.renderer, self.size);
+            // An overlay's buttons resolve their appearance the same way.
+            nested.update(
+                &Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                Layout::new(&layout),
+                self.cursor,
+                &self.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Shell::new(&mut Vec::new()),
+            );
             nested.draw(
                 &mut self.renderer,
                 &theme,

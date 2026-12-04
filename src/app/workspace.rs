@@ -268,12 +268,13 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas)));
+        #[cfg(not(target_arch = "wasm32"))]
+        let canvas = self.with_agent_banner(canvas);
         let paper = self.with_drop_overlay(
-            sensor(super::atom_text::canvas_anchor(self.with_context_menu(
-                self.with_inline_text(
-                    self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas))),
-                ),
-            )))
+            sensor(super::atom_text::canvas_anchor(
+                self.with_context_menu(self.with_inline_text(canvas)),
+            ))
             .on_show(Message::Viewport)
             .on_resize(Message::Viewport)
             .into(),
@@ -3312,6 +3313,11 @@ impl App {
                 accessible_command("status-fit", "Fit drawing in view", "Fit")
                     .on_press(Message::Fit),
             );
+        #[cfg(not(target_arch = "wasm32"))]
+        let controls = match self.agent_pill() {
+            Some(pill) => controls.push(pill),
+            None => controls,
+        };
         // One row at every width: the message shortens, its full text stays
         // in the tooltip, and the controls keep their place.
         #[cfg(not(target_arch = "wasm32"))]
