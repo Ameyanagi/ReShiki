@@ -253,17 +253,16 @@ fn copy_edits<T: Clone + PartialEq>(
     local.next().is_none().then_some(())
 }
 
-/// Follow edits from a target to its dependents. The two ends of a drawn
-/// attachment can touch its ink and need their original paint order. Include
-/// each target's whole molecule and any explicit reaction that spans the cut.
-/// Stationary targets do not seed another walk through their dependents.
+/// Keep each painted attachment with its targets. Walking through both ends
+/// includes other arrows, leaders and captions that share a molecule. The
+/// closure can span a whole scheme; the caller declines an empty remainder.
 fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
     // Extraction requires intact bonds, centroid links and explicit reaction
     // records. A reaction includes its arrow, participants and annotations.
-    let mut connected = HashMap::<u64, Vec<u64>>::new();
+    let mut neighbors = HashMap::<u64, Vec<u64>>::new();
     let mut join = |a, b| {
-        connected.entry(a).or_default().push(b);
-        connected.entry(b).or_default().push(a);
+        neighbors.entry(a).or_default().push(b);
+        neighbors.entry(b).or_default().push(a);
     };
     for (a, b) in reshiki::attachments::edges(doc) {
         join(a, b);
@@ -275,33 +274,27 @@ fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
             }
         }
     }
-    let mut dependents = HashMap::<u64, Vec<u64>>::new();
-    let mut follows = |owner, dependent| {
-        dependents.entry(owner).or_default().push(dependent);
-    };
     for arrow in &doc.arrows {
         for anchor in arrow.start_anchor.iter().chain(&arrow.end_anchor) {
             for atom in anchor.target.atoms() {
-                follows(atom, arrow.id);
+                join(atom, arrow.id);
             }
         }
     }
     for g in &doc.graphics {
         if let Some(text) = g.text {
-            follows(g.id, text);
-            follows(text, g.id);
+            join(g.id, text);
         }
         if let Some(leader) = &g.leader {
             for target in leader.start.iter().chain(&leader.end) {
                 for target_id in target.ids() {
-                    follows(target_id, g.id);
+                    join(target_id, g.id);
                 }
             }
         }
     }
     for label in &doc.arrow_labels {
-        follows(label.arrow, label.annotation);
-        follows(label.annotation, label.arrow);
+        join(label.arrow, label.annotation);
     }
     for (text, atoms) in doc
         .molecule_names
@@ -319,43 +312,16 @@ fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
         )
     {
         for &atom in atoms {
-            follows(atom, text);
+            neighbors.entry(atom).or_default().push(text);
         }
     }
     let mut pending = vec![id];
     let mut ids = HashSet::from([id]);
     while let Some(current) = pending.pop() {
-        let next = connected
-            .get(&current)
-            .into_iter()
-            .chain(dependents.get(&current));
-        for &dependent in next.flatten() {
-            if ids.insert(dependent) {
-                pending.push(dependent);
+        for &next in neighbors.get(&current).into_iter().flatten() {
+            if ids.insert(next) {
+                pending.push(next);
             }
-        }
-    }
-    let mut ends = Vec::new();
-    for arrow in doc.arrows.iter().filter(|a| ids.contains(&a.id)) {
-        for anchor in arrow.start_anchor.iter().chain(&arrow.end_anchor) {
-            ends.extend(anchor.target.atoms());
-        }
-    }
-    for leader in doc
-        .graphics
-        .iter()
-        .filter(|g| ids.contains(&g.id))
-        .filter_map(|g| g.leader.as_ref())
-    {
-        for target in leader.start.iter().chain(&leader.end) {
-            ends.extend(target.ids());
-        }
-    }
-    while let Some(end) = ends.pop() {
-        if ids.insert(end)
-            && let Some(neighbors) = connected.get(&end)
-        {
-            ends.extend(neighbors);
         }
     }
     ids

@@ -25,6 +25,8 @@ enum AuditKind {
     Curly,
     PairArrow,
     BondedLonePair,
+    MechanismLonePair,
+    MechanismPiBond,
     BondedIntermolecular,
     BondedLeader,
     BondedReaction,
@@ -165,14 +167,14 @@ fn carbonyl(doc: &mut Document, at: World) -> [u64; 3] {
     [c, o, methyl]
 }
 
-fn bonded_arrow(doc: &mut Document, at: World, same_molecule: bool) -> (u64, u64) {
+fn bonded_arrow(doc: &mut Document, at: World, kind: AuditKind) -> (u64, u64) {
     use reshiki::arrow_anchors::{self, Pick};
     use reshiki::scientific::{self, SymbolKind};
     let donor = doc.add_atom("O", at);
     let neighbor = doc.add_atom("C", at.offset(30., 54.));
     doc.add_bond(donor, neighbor, 1, "plain");
     let [c, o, _] = carbonyl(doc, at.offset(132., 20.));
-    if same_molecule {
+    if !matches!(kind, AuditKind::BondedIntermolecular) {
         doc.add_bond(neighbor, c, 1, "plain");
     }
     let atom = doc.atom_mut(donor).unwrap();
@@ -194,6 +196,24 @@ fn bonded_arrow(doc: &mut Document, at: World, same_molecule: bool) -> (u64, u64
         ArrowStyle::preset(Preset::Curved),
     )
     .unwrap();
+    if matches!(
+        kind,
+        AuditKind::MechanismLonePair | AuditKind::MechanismPiBond
+    ) {
+        let pi_arrow = arrow_anchors::create(
+            doc,
+            &target,
+            &Pick::Atom(o),
+            Preset::Curved,
+            ArrowStyle::preset(Preset::Curved),
+        )
+        .unwrap();
+        let atoms = reshiki::molecule_names::component(doc, donor);
+        reshiki::compound_numbers::number(doc, &atoms, Default::default()).unwrap();
+        if matches!(kind, AuditKind::MechanismPiBond) {
+            return (pi_arrow, donor);
+        }
+    }
     (arrow, donor)
 }
 
@@ -410,9 +430,13 @@ fn setup(
             probe.free_atoms = matches!(kind, AtomByIr | AtomAgainstIr);
             probe
         }
-        Arrow | Curly | PairArrow | BondedLonePair | BondedIntermolecular | BondedReaction => {
-            let (id, anchor) = if matches!(kind, BondedLonePair | BondedIntermolecular) {
-                let (id, atom) = bonded_arrow(&mut doc, at, matches!(kind, BondedLonePair));
+        Arrow | Curly | PairArrow | BondedLonePair | BondedIntermolecular | BondedReaction
+        | MechanismLonePair | MechanismPiBond => {
+            let (id, anchor) = if matches!(
+                kind,
+                BondedLonePair | BondedIntermolecular | MechanismLonePair | MechanismPiBond
+            ) {
+                let (id, atom) = bonded_arrow(&mut doc, at, kind);
                 (id, Some(atom))
             } else if matches!(kind, BondedReaction) {
                 (listed_arrow(&mut doc, at), None)
@@ -956,6 +980,10 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
         (PairArrow, Mode::AnchorAtom, 5),
         (BondedLonePair, Mode::ArrowEnd, 7),
         (BondedLonePair, Mode::ArrowControl, 7),
+        (MechanismLonePair, Mode::ArrowEnd, 10),
+        (MechanismLonePair, Mode::ArrowControl, 10),
+        (MechanismPiBond, Mode::ArrowEnd, 10),
+        (MechanismPiBond, Mode::ArrowControl, 10),
         (BondedIntermolecular, Mode::AnchorAtom, 10),
         (BondedLeader, Mode::Caption, 7),
         (BondedReaction, Mode::ArrowEnd, 10),
@@ -1017,6 +1045,10 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
 const BONDED_EDITS: &[(AuditKind, Mode)] = &[
     (AuditKind::BondedLonePair, Mode::ArrowEnd),
     (AuditKind::BondedLonePair, Mode::ArrowControl),
+    (AuditKind::MechanismLonePair, Mode::ArrowEnd),
+    (AuditKind::MechanismLonePair, Mode::ArrowControl),
+    (AuditKind::MechanismPiBond, Mode::ArrowEnd),
+    (AuditKind::MechanismPiBond, Mode::ArrowControl),
     (AuditKind::BondedIntermolecular, Mode::AnchorAtom),
     (AuditKind::BondedLeader, Mode::Caption),
     (AuditKind::BondedReaction, Mode::ArrowEnd),
@@ -1062,6 +1094,12 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
     let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
     for (kind, mode) in cases {
         let (mut doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, false, false);
+        if matches!(kind, MechanismLonePair | MechanismPiBond) {
+            assert!(
+                paper::EditPlan::new(&doc, probe.ids[0]).is_none(),
+                "whole scheme"
+            );
+        }
         if matches!(kind, Arrow) {
             let label = caption(&mut doc, probe.point.offset(-110., -25.), "heat");
             doc.arrow_labels.push(reshiki::arrow_labels::ArrowLabel {
@@ -1116,6 +1154,8 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
                     1,
                     "{kind:?} at {dx}"
                 );
+            } else if matches!(kind, MechanismLonePair | MechanismPiBond) && dx != 360. {
+                assert_eq!(routes[3], 1, "{kind:?} {mode:?} at {dx}");
             }
             let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
             assert!(actual == full, "{kind:?} {mode:?} at {dx}");
@@ -1512,6 +1552,8 @@ async fn manual_drag_audit() {
         (Curly, &[Whole, ArrowEnd, ArrowControl]),
         (PairArrow, &[Whole, ArrowEnd, AnchorAtom]),
         (BondedLonePair, &[ArrowEnd, ArrowControl]),
+        (MechanismLonePair, &[ArrowEnd, ArrowControl]),
+        (MechanismPiBond, &[ArrowEnd, ArrowControl]),
         (BondedIntermolecular, &[AnchorAtom]),
         (BondedLeader, &[Caption]),
         (BondedReaction, &[ArrowEnd]),
