@@ -537,9 +537,10 @@ pub fn frame_reach(geometry: &EnergyProfileGeometry, style: Style) -> Option<f32
 }
 
 /// How much wider the still frame draws in the object's style and with its
-/// orbital than as ball-and-stick, which [`PathAnimation::reach`] measures.
-/// Every frame has the same atoms, so this grows the shared reach for all.
-fn growth(animation: &PathAnimation, surface: Option<&Figure>) -> f32 {
+/// stored orbital than as ball-and-stick, which [`PathAnimation::reach`]
+/// measures. Every frame has the same atoms, so this grows the shared reach
+/// for all. An orbital handed in for one frame never changes the scale.
+fn growth(animation: &PathAnimation) -> f32 {
     let still = &animation.still_geometry;
     let Some(plain) = frame_reach(still, Style::default()) else {
         return 1.;
@@ -548,7 +549,7 @@ fn growth(animation: &PathAnimation, surface: Option<&Figure>) -> f32 {
         return 1.;
     };
     model.style = animation.style;
-    model.surface = animation.surface.clone().or_else(|| surface.cloned());
+    model.surface = animation.surface.clone();
     models3d::view_reach(&doc, &model).map_or(1., |full| (full / plain).max(1.))
 }
 
@@ -585,7 +586,7 @@ pub fn frame_primitives(
     let Some(reach) = models3d::view_reach(&doc, &model) else {
         return vec![];
     };
-    model.size = fit * reach / (animation.reach * growth(animation, surface));
+    model.size = fit * reach / (animation.reach * growth(animation));
     let Some(origin) = models3d::frame_origin(&doc, &model) else {
         return vec![];
     };

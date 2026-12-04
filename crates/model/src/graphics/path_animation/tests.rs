@@ -544,3 +544,32 @@ fn a_rotated_animation_keeps_its_whole_picture() {
         }
     }
 }
+
+#[test]
+fn only_the_stored_orbital_grows_the_scale() {
+    let frames = [geometry(1.54), geometry(2.2), geometry(3.0)];
+    let mut a = animation(&frames);
+    let g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
+    let doc = Document::default();
+    // The scale every frame draws at: the carbon ball's radius.
+    let carbon = |a: &PathAnimation, frame: usize, surface: Option<&Figure>| {
+        let ink = frame_primitives(&g, a, &frames[frame], a.rotation, surface, false, &doc);
+        balls(&ink).iter().map(|(_, r)| *r).fold(0., f32::max)
+    };
+    // Each playing frame hands in its own orbital, of its own size.
+    let playing: Vec<_> = (0..frames.len())
+        .map(|k| big_orbital([0.77, 0., 0.], 3. + k as f32))
+        .collect();
+    // No stored orbital: growth 1, however large the orbital handed in.
+    let plain = carbon(&a, 1, None);
+    for (k, surface) in playing.iter().enumerate() {
+        assert!((carbon(&a, k, Some(surface)) - plain).abs() < 1e-4);
+    }
+    // A stored still orbital sets one scale for every frame.
+    a.surface = Some(big_orbital([0.77, 0., 0.], 4.5));
+    let still = carbon(&a, 1, a.surface.as_ref());
+    assert!(still < plain, "the stored orbital grows the reach");
+    for (k, surface) in playing.iter().enumerate() {
+        assert!((carbon(&a, k, Some(surface)) - still).abs() < 1e-4);
+    }
+}
