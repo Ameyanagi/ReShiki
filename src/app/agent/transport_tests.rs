@@ -94,7 +94,7 @@ impl Client {
         self.next += 1;
         self.requests
             .send(json!({"jsonrpc": "2.0", "id": self.next, "method": method,
-                         "params": params, LAST: true}))
+                         "params": params, (LAST): true}))
             .unwrap();
     }
 
@@ -288,11 +288,11 @@ fn is_commit(envelope: &Envelope) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_edit_still_queued_when_the_agent_goes_never_lands() {
+async fn a_user_disconnect_refuses_an_edit_still_queued() {
     let mut attached = Attached::new();
     let mut client = attached.client().await;
     let shared = attached.share(&mut client).await;
-    let store = Arc::clone(&attached.app.agent.connections[0].store);
+    let who = attached.app.agent.connections[0].store.principal().clone();
     client.send(
         "tools/call",
         json!({"name": "apply", "arguments": {
@@ -313,15 +313,41 @@ async fn an_edit_still_queued_when_the_agent_goes_never_lands() {
             Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
     };
-    drop(client);
-    // The window revokes the agent as soon as it reads the end of its input.
-    let start = std::time::Instant::now();
-    while !store.is_disconnected() && start.elapsed() < Duration::from_millis(500) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let _ = attached.app.update(Message::Agent(Action::Disconnect(who)));
     let _ = attached.app.update(Message::Agent(Action::Request(commit)));
     assert!(attached.app.tab.doc.atom(3).is_some(), "the edit landed");
-    assert!(attached.app.tab.history.undo_frames().len() == 0);
+    assert_eq!(attached.app.tab.history.undo_frames().len(), 0);
+    // The agent hears at most that the drawing is no longer shared.
+    if let Some(reply) = attached.reply(&client, |_| {}).await {
+        let error = &reply["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "unknown_document", "{reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_sent_just_before_the_agent_ends_its_input_lands_with_its_receipt() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    let store = Arc::clone(&attached.app.agent.connections[0].store);
+    client.send_last(
+        "tools/call",
+        json!({"name": "apply", "arguments": {
+            "document": shared, "edit": "delete", "ids": ["3"],
+            "base_revision": attached.app.tab.revision.to_string(),
+            "idempotency_key": "last",
+        }}),
+    );
+    let receipt = attached.reply(&client, |_| {}).await;
+    let receipt = receipt.expect("the receipt was dropped");
+    let value = &receipt["result"]["structuredContent"]["value"];
+    assert_eq!(value["recorded"], true, "{receipt}");
+    assert!(attached.app.tab.doc.atom(3).is_none());
+    assert_eq!(attached.app.tab.history.undo_frames().len(), 1);
+    assert_eq!(attached.app.tab.history.operation(false), Some(OPERATION));
+    // Its access ends once the reply went out.
+    attached.until(|app| app.agent.connections.is_empty()).await;
+    assert!(store.is_disconnected());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

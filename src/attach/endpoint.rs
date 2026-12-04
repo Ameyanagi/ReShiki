@@ -132,20 +132,27 @@ fn alive(folder: &Path, instance: &str) -> bool {
     flock(&lock, FlockOperation::NonBlockingLockShared).is_err()
 }
 
-/// The instances with a lock file in `folder`.
-fn instances(folder: &Path) -> io::Result<Vec<String>> {
+/// The instances with a file named `<instance><suffix>` in `folder`.
+fn instances(folder: &Path, suffix: &str) -> io::Result<Vec<String>> {
     Ok(fs::read_dir(folder)?
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
-            name.strip_suffix(".lock").map(str::to_owned)
+            name.strip_suffix(suffix).map(str::to_owned)
         })
         .collect())
 }
 
-/// Removes every set whose lock no process holds, under that lock.
+/// Removes every set whose lock no process holds, under that lock, and every
+/// lock a crash left before it had its name.
 fn remove_stale(folder: &Path) -> io::Result<()> {
-    for instance in instances(folder)? {
-        let lock_path = path(folder, &instance, "lock");
+    let named = instances(folder, ".lock")?
+        .into_iter()
+        .map(|id| (id, "lock"));
+    let unnamed = instances(folder, ".lock.partial")?
+        .into_iter()
+        .map(|id| (id, "lock.partial"));
+    for (instance, extension) in named.chain(unnamed).collect::<Vec<_>>() {
+        let lock_path = path(folder, &instance, extension);
         let Ok(lock) = OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
@@ -165,7 +172,7 @@ fn remove_stale(folder: &Path) -> io::Result<()> {
 
 /// The records of the windows running now, in `folder`.
 pub(crate) fn live(folder: &Path) -> io::Result<Vec<Record>> {
-    let mut records: Vec<Record> = instances(folder)?
+    let mut records: Vec<Record> = instances(folder, ".lock")?
         .into_iter()
         .filter(|instance| alive(folder, instance))
         .filter_map(|instance| {

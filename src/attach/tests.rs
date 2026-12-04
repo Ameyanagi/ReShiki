@@ -46,6 +46,11 @@ fn crashed(folder: &Path, instance: &str) {
 fn a_window_publishes_user_only_files_and_removes_what_a_crash_left() {
     let folder = private_folder();
     crashed(folder.path(), "dead");
+    // A lock a crash left before it had its name, and one a window starting
+    // right now still holds.
+    fs::write(folder.path().join("unnamed.lock.partial"), b"").unwrap();
+    let starting = fs::File::create(folder.path().join("starting.lock.partial")).unwrap();
+    rustix::fs::flock(&starting, rustix::fs::FlockOperation::LockExclusive).unwrap();
     let window = Window::open(folder.path(), "ReShiki").unwrap();
     let id = window.instance.clone();
     assert_eq!(
@@ -54,10 +59,13 @@ fn a_window_publishes_user_only_files_and_removes_what_a_crash_left() {
             format!("{id}.json"),
             format!("{id}.key"),
             format!("{id}.lock"),
-            format!("{id}.sock")
+            format!("{id}.sock"),
+            "starting.lock.partial".into(),
         ],
         "the crashed window's files are gone"
     );
+    drop(starting);
+    fs::remove_file(folder.path().join("starting.lock.partial")).unwrap();
     assert_eq!(mode(folder.path()), 0o700);
     for extension in ["json", "key", "lock", "sock"] {
         assert_eq!(

@@ -15,7 +15,7 @@ use reshiki_mcp::{
     server::{self, Identity},
 };
 use std::{
-    io::{self, Read},
+    io,
     net::Shutdown,
     os::unix::net::UnixStream,
     sync::{
@@ -111,32 +111,22 @@ impl Drop for Opened<'_> {
     }
 }
 
-/// The agent's input. Its end, or a failure to read it, revokes the agent at
-/// once, so nothing still queued in the app can land after the agent left.
-/// Replies already on their way still drain.
-struct Input {
-    stream: UnixStream,
-    store: Arc<CompositeStore>,
-    ended: Arc<AtomicBool>,
-}
+/// Stops the watcher however serving ends, a panic included.
+struct Done(Arc<AtomicBool>);
 
-impl Read for Input {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.stream.read(buf);
-        let ended = match &read {
-            Ok(0) => !buf.is_empty(),
-            Ok(_) => false,
-            Err(error) => error.kind() != io::ErrorKind::Interrupted,
-        };
-        if ended {
-            self.ended.store(true, Ordering::Release);
-            self.store.disconnect_soon();
-        }
-        read
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
 /// Serves MCP until either side closes, or the app disconnects the agent.
+///
+/// A disconnect in the app revokes the agent at once and closes the socket.
+/// When the agent ends its input instead, the requests it already sent
+/// finish normally, edits and receipts alike; its access ends once their
+/// replies have gone out, within a bounded wait. Nothing new is read after
+/// the end of its input.
 fn mcp(stream: &UnixStream, store: &Arc<CompositeStore>) {
     let (Ok(reader), Ok(writer), Ok(watched)) =
         (stream.try_clone(), stream.try_clone(), stream.try_clone())
@@ -151,17 +141,15 @@ fn mcp(stream: &UnixStream, store: &Arc<CompositeStore>) {
     else {
         return;
     };
-    let ended = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
-    // Only a disconnect in the app closes the socket here; when the agent's
-    // input ended, its last replies still go out.
+    // Only a disconnect in the app closes the socket while serving.
     let watcher = {
-        let (store, ended, done) = (Arc::clone(store), Arc::clone(&ended), Arc::clone(&done));
+        let (store, done) = (Arc::clone(store), Arc::clone(&done));
         thread::Builder::new()
             .name("reshiki-attach-watch".into())
             .spawn(move || {
                 while !done.load(Ordering::Acquire) {
-                    if store.is_disconnected() && !ended.load(Ordering::Acquire) {
+                    if store.is_disconnected() {
                         let _ = watched.shutdown(Shutdown::Both);
                         return;
                     }
@@ -172,20 +160,16 @@ fn mcp(stream: &UnixStream, store: &Arc<CompositeStore>) {
     let Ok(watcher) = watcher else {
         return;
     };
+    let stop = Done(done);
     let host = HeadlessHost::attached(CURRENT_VERSION, Arc::clone(store))
         .with_naming(Arc::new(reshiki::naming::AgentNaming));
     #[cfg(feature = "xtb")]
     let host = host.with_calculations(Arc::new(reshiki::xtb_agent::AgentCalculations));
     let host = Arc::new(host);
-    let input = Input {
-        stream: reader,
-        store: Arc::clone(store),
-        ended,
-    };
     let finished = runtime.block_on(server::serve(
         Arc::clone(&host),
         Principal::local(),
-        input,
+        reader,
         move || writer,
         Identity {
             app_version: CURRENT_VERSION.into(),
@@ -207,6 +191,6 @@ fn mcp(stream: &UnixStream, store: &Arc<CompositeStore>) {
         let _ = tokio::time::timeout(Duration::from_secs(1), host.drained()).await;
     });
     runtime.shutdown_timeout(Duration::from_millis(500));
-    done.store(true, Ordering::Release);
+    drop(stop);
     let _ = watcher.join();
 }
