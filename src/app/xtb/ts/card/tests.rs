@@ -812,3 +812,36 @@ async fn the_level_fits_the_inspector_width() {
         );
     }
 }
+
+/// An xTB conformer minimizer sets the method: the Level line under Run shows
+/// it fixed, with the reason, and leaves the solvent free.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_conformer_minimizer_fixes_the_level_lines_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::Gfn2Xtb));
+    if !xtb::available() {
+        return;
+    }
+    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    // A fixed method is plain text, not a menu.
+    for text in ["GFN2-xTB", "Set by the GFN2-xTB minimizer"] {
+        assert!(
+            footer.texts.iter().any(|t| t == text),
+            "{text}: {:?}",
+            footer.texts
+        );
+    }
+}

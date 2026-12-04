@@ -675,8 +675,8 @@ mod execution {
         ));
     }
 
-    #[test]
-    fn a_rerun_at_another_level_keeps_the_first_result_and_names_both() {
+    /// The same reaction calculated in the gas phase, then in water.
+    fn energies_at_two_levels() -> (App, u64, Vec<Species>, Level, Level) {
         let (mut app, _) = App::new();
         app.tab.busy = false;
         let a = app.tab.doc.add_atom("O", Point::default());
@@ -711,6 +711,124 @@ mod execution {
             }
             assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
         }
+        (app, arrow, species, gas, water)
+    }
+
+    #[test]
+    fn the_shown_energy_follows_the_level_and_names_the_others() {
+        let (mut app, arrow, _, gas, water) = energies_at_two_levels();
+        let status = |app: &App| app.xtb_energy_status(arrow).unwrap();
+        assert!(
+            status(&app).ends_with("GFN2-xTB · water"),
+            "{}",
+            status(&app)
+        );
+        // Back at the gas phase, its own energy shows again, not the newer one.
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        assert!(status(&app).ends_with("· GFN2-xTB"), "{}", status(&app));
+        // A level with no result of its own shows the newest, named by its level.
+        let _ = app.update(Message::Xtb(xtb::Action::Level(Level {
+            solvent: Some("toluene"),
+            ..gas
+        })));
+        assert!(
+            status(&app).ends_with("GFN2-xTB · water"),
+            "{}",
+            status(&app)
+        );
+        let _ = water;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    #[ignore = "Opt-in renderer check: needs a graphics adapter"]
+    async fn one_click_on_also_shows_the_other_levels_energy() {
+        let (mut app, arrow, _, gas, water) = energies_at_two_levels();
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new().await;
+        let card = ui.inspect(app.xtb_reaction_card(arrow));
+        assert!(
+            card.texts.iter().any(|text| text == "Also:"),
+            "{:?}",
+            card.texts
+        );
+        let entry = card
+            .semantics
+            .nodes
+            .iter()
+            .find(|node| node.id == "xtb-energy-also-0")
+            .expect("one Also entry");
+        assert_eq!(entry.name, "Show the reaction energy at GFN2-xTB · water");
+        let action = ui
+            .activate(app.xtb_reaction_card(arrow), "xtb-energy-also-0")
+            .unwrap();
+        let _ = app.update(action);
+        assert_eq!(app.xtb_level(), water);
+        let status = app.xtb_energy_status(arrow).unwrap();
+        assert!(status.ends_with("GFN2-xTB · water"), "{status}");
+        // Now the gas-phase energy is the other one.
+        let card = ui.inspect(app.xtb_reaction_card(arrow));
+        assert_eq!(
+            card.semantics
+                .nodes
+                .iter()
+                .find(|node| node.id == "xtb-energy-also-0")
+                .map(|node| node.name.as_str()),
+            Some("Show the reaction energy at GFN2-xTB")
+        );
+    }
+
+    /// Real-renderer evidence of the reaction card's Also line.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    #[ignore = "Capture under isolated RESHIKI_DATA_DIR with RESHIKI_LEVEL_QA_DIR set"]
+    async fn manual_also_renderer_evidence() {
+        use iced::advanced::{renderer::Headless, widget::Tree};
+        let output = std::path::PathBuf::from(std::env::var_os("RESHIKI_LEVEL_QA_DIR").unwrap());
+        std::env::var_os("RESHIKI_DATA_DIR").expect("Isolated application data folder");
+        std::fs::create_dir_all(&output).unwrap();
+        let mut renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            None,
+        )
+        .await
+        .expect("Renderer");
+        let (mut app, _, _, gas, _) = energies_at_two_levels();
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        let _ = app.update(Message::Inspector(crate::app::InspectorTab::Predict));
+        app.xtb.page = xtb::Page::Xtb;
+        // The species results would push the reaction card out of view.
+        app.tab.xtb.palette.open = false;
+        let size = iced::Size::new(1280., 820.);
+        let mut tree = Tree::empty();
+        for _ in 0..3 {
+            let messages = crate::app::workspace::layout_snapshots::pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                None,
+            );
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages {
+                let _ = app.update(message);
+            }
+        }
+        let _ = crate::app::workspace::layout_snapshots::pass(
+            &app,
+            &mut renderer,
+            &mut tree,
+            size,
+            Some(&output.join("reaction-card-also.png")),
+        );
+    }
+
+    #[test]
+    fn a_rerun_at_another_level_keeps_the_first_result_and_names_both() {
+        let (mut app, arrow, species, gas, water) = energies_at_two_levels();
         // Both reaction energies remain, each named by its level.
         let summaries: Vec<_> = app
             .tab

@@ -604,6 +604,18 @@ impl State {
         }
     }
 
+    /// The energy a card shows for `arrow`: the newest at `level`, else the
+    /// newest at any level, which its line names. `keep` filters both.
+    fn shown(&self, arrow: u64, level: Level, keep: impl Fn(&Summary) -> bool) -> Option<&Summary> {
+        let mut kept = self
+            .summaries
+            .iter()
+            .rev()
+            .filter(|summary| summary.arrow == arrow && keep(summary));
+        let newest = kept.clone().next();
+        kept.find(|summary| summary.level == level).or(newest)
+    }
+
     pub(in crate::app::xtb) fn in_progress(&self) -> bool {
         self.batch.is_some()
     }
@@ -896,15 +908,13 @@ impl App {
         finishing_serial: Option<u64>,
     ) -> (Option<EndpointResult>, Option<&'a str>) {
         let state = &self.tab.xtb.energy_state;
-        let summary = state.summaries.iter().rfind(|summary| {
-            summary.arrow == arrow
-                && newer_ts.is_none_or(|result| {
-                    summary
-                        .preceding_ts
-                        .iter()
-                        .any(|previous| xtb::is(previous, result))
-                })
-                && snapshot(doc, arrow, &summary.species).as_ref() == Some(&summary.snapshot)
+        let summary = state.shown(arrow, self.xtb_level(), |summary| {
+            newer_ts.is_none_or(|result| {
+                summary
+                    .preceding_ts
+                    .iter()
+                    .any(|previous| xtb::is(previous, result))
+            }) && snapshot(doc, arrow, &summary.species).as_ref() == Some(&summary.snapshot)
         });
         let result = if let Some(serial) = finishing_serial {
             state.finishing_result(doc, arrow, serial)
@@ -944,9 +954,7 @@ impl App {
             .tab
             .xtb
             .energy_state
-            .summaries
-            .iter()
-            .rfind(|summary| summary.arrow == arrow)?;
+            .shown(arrow, self.xtb_level(), |_| true)?;
         let totals = self.xtb_energy_result(arrow, None).0?;
         Some(totals.line_with_species(self.appearance.energy_unit, &summary.species))
     }
@@ -978,7 +986,7 @@ impl App {
             );
         }
         let stopped = state.stopped.as_ref().filter(|(at, _)| *at == arrow);
-        let summary = state.summaries.iter().rfind(|s| s.arrow == arrow);
+        let summary = state.shown(arrow, self.xtb_level(), |_| true);
         if stopped.is_none() && summary.is_none() {
             return None;
         }
@@ -1001,6 +1009,37 @@ impl App {
                     ),
                     Tone::Muted,
                 ));
+            }
+            // Energies at other levels stay; one click on a level shows its energy.
+            let mut others: Vec<Level> = Vec::new();
+            for other in state.summaries.iter().rev().filter(|other| {
+                other.arrow == arrow
+                    && other.level != summary.level
+                    && snapshot(&self.tab.doc, arrow, &other.species).as_ref()
+                        == Some(&other.snapshot)
+            }) {
+                if !others.contains(&other.level) {
+                    others.push(other.level);
+                }
+            }
+            if !others.is_empty() {
+                let idle = !self.tab.busy && self.tab.xtb.run.is_none();
+                let mut also = iced::widget::row![line("Also:", Tone::Muted)]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center);
+                for (index, level) in others.into_iter().enumerate() {
+                    also = also.push(
+                        accessible_command(
+                            format!("xtb-energy-also-{index}"),
+                            format!("Show the reaction energy at {}", level.label()),
+                            level.label(),
+                        )
+                        .style(iced::widget::button::text)
+                        .padding([1, 4])
+                        .on_press_maybe(idle.then_some(Message::Xtb(xtb::Action::Level(level)))),
+                    );
+                }
+                body = body.push(also.wrap());
             }
         }
         Some(body.into())

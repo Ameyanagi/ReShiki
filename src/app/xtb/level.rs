@@ -272,9 +272,15 @@ impl std::fmt::Display for Method {
 }
 
 /// The single-molecule Level line under Run: method and solvent menus, and
-/// More settings… while the card's advanced settings are folded.
-pub(crate) fn molecule_line<'a>(level: Level, idle: bool, advanced: bool) -> Element<'a, Message> {
-    let method: Element<'a, Message> = if idle {
+/// More settings… while the card's advanced settings are folded. `locked`
+/// is why the method is fixed, as by a conformer search's xTB minimizer.
+pub(crate) fn molecule_line<'a>(
+    level: Level,
+    locked: Option<String>,
+    idle: bool,
+    advanced: bool,
+) -> Element<'a, Message> {
+    let method: Element<'a, Message> = if idle && locked.is_none() {
         crate::appearance::pick_list(
             METHODS.map(Method).to_vec(),
             Some(Method(level.method)),
@@ -294,22 +300,23 @@ pub(crate) fn molecule_line<'a>(level: Level, idle: bool, advanced: bool) -> Ele
     let menus = row![text("Level").size(12), method, solvent(level, idle)]
         .spacing(6)
         .align_y(Alignment::Center);
-    if advanced {
-        return menus.into();
+    let mut column = column![menus].spacing(2);
+    if let Some(reason) = locked {
+        column = column.push(line(reason, Tone::Muted));
     }
-    column![
-        menus,
-        accessible_command(
-            "xtb-level-more",
-            "More xTB settings: accuracy, temperature, threads",
-            "More settings…",
-        )
-        .style(iced::widget::button::text)
-        .padding([2, 0])
-        .on_press(Message::Xtb(Action::Advanced)),
-    ]
-    .spacing(2)
-    .into()
+    if !advanced {
+        column = column.push(
+            accessible_command(
+                "xtb-level-more",
+                "More xTB settings: accuracy, temperature, threads",
+                "More settings…",
+            )
+            .style(iced::widget::button::text)
+            .padding([2, 0])
+            .on_press(Message::Xtb(Action::Advanced)),
+        );
+    }
+    column.into()
 }
 
 #[cfg(test)]

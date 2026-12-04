@@ -108,9 +108,7 @@ impl App {
         // shows and checks that method.
         let card = self.xtb_card_settings();
         let settings = &super::conformers::effective(&card, &self.xtb.conformers);
-        let fixed_method = settings.method != card.method
-            || (settings.task == CalcTask::Conformers
-                && self.xtb.conformers.minimizer.xtb().is_some());
+        let fixed_method = self.xtb_method_fixed(&card, settings);
         let run = self.tab.xtb.run.as_ref();
         let idle = run.is_none();
         let target = self.xtb_target().filter(|atoms| !atoms.is_empty());
@@ -351,6 +349,13 @@ impl App {
         self.inspector_section(Section::Xtb, "xTB calculation", subtitle, true, body)
     }
 
+    /// A search whose minimizer is an xTB method runs with it, whatever the level says.
+    fn xtb_method_fixed(&self, card: &Settings, effective: &Settings) -> bool {
+        effective.method != card.method
+            || (effective.task == CalcTask::Conformers
+                && self.xtb.conformers.minimizer.xtb().is_some())
+    }
+
     /// Keep Run in reach while the calculation settings scroll.
     pub(in crate::app) fn xtb_run_footer(&self) -> Option<Element<'_, Message>> {
         if !super::available()
@@ -364,8 +369,8 @@ impl App {
         {
             return None;
         }
-        let settings =
-            &super::conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
+        let card = self.xtb_card_settings();
+        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
         let target = self.xtb_target().unwrap_or_default();
         let first = target.first().copied();
         let numbers = self
@@ -412,7 +417,9 @@ impl App {
                     method: settings.method,
                     solvent: settings.solvent,
                 },
-                settings.method == self.xtb_level().method && !self.tab.busy,
+                self.xtb_method_fixed(&card, settings)
+                    .then(|| format!("Set by the {} minimizer", settings.method.label())),
+                !self.tab.busy,
                 self.xtb.settings.advanced,
             ),
         ]
