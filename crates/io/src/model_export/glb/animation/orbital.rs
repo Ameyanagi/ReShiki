@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+// A zero-scale joint can reactivate mirrored in PowerPoint.
+const HIDDEN_SCALE: f32 = 1. / 1024.;
+
 /// One selected orbital and the molecular frame below it. Mesh coordinates are
 /// the saved sample's original coordinates in Å. `center` is the current
 /// molecular frame's heavy-atom centroid, before the normalized `[w,x,y,z]`
@@ -40,6 +43,7 @@ impl Sample {
 
 #[derive(Clone, Copy)]
 struct Alignment {
+    hidden_translation: [f32; 3],
     translation: [f32; 3],
     rotation: [f32; 4],
 }
@@ -103,7 +107,7 @@ impl AnimatedOrbitalGlb {
         // Validate before passing geometry to the ordinary molecule encoder.
         for (panel, frame) in self.panels.iter().zip(frames) {
             let [mesh, _] = frame.meshes.as_ref();
-            alignment(frame.center, frame.rotation)?;
+            alignment(frame)?;
             Look::new(frame.look.fill, frame.look.mesh, frame.look.opacity)?;
             if let Some(sample) = panel.samples.get(&frame.sample) {
                 if !Arc::ptr_eq(&sample.meshes, &frame.meshes)
@@ -119,7 +123,7 @@ impl AnimatedOrbitalGlb {
         for (panel, frame) in self.panels.iter_mut().zip(frames) {
             let [mesh, _] = frame.meshes.as_ref();
             panel.molecule.frame(time, last, frame.geometry.clone())?;
-            let pose = alignment(frame.center, frame.rotation)?;
+            let pose = alignment(frame)?;
             panel.alignment.push(pose);
             panel.active.push(frame.sample);
             if held {
@@ -168,7 +172,7 @@ impl AnimatedOrbitalGlb {
             .times
             .len()
             .saturating_mul(self.panels.iter().map(|p| p.samples.len()).sum::<usize>())
-            .saturating_mul(12)
+            .saturating_mul(24)
             .saturating_add(self.mesh_bytes)
             > MAX_BINARY_BYTES
         {
@@ -308,11 +312,14 @@ impl AnimatedOrbitalGlb {
                 };
                 primitives.extend(surface);
                 let node = scene.nodes.len();
-                let poster_scale = visibility(panel.active.get(poster) == Some(&sample));
-                scene.nodes.push(json!({"name":format!("{} — sample {sample}",panel.label),"scale":poster_scale,"extras":{"orbitalSample":sample}}));
+                let poster_pose = SamplePose::new(
+                    panel.active.get(poster) == Some(&sample),
+                    pose.hidden_translation,
+                );
+                scene.nodes.push(json!({"name":format!("{} — sample {sample}",panel.label),"scale":poster_pose.scale(),"translation":poster_pose.translation,"extras":{"orbitalSample":sample}}));
                 children.push(json!(node));
                 joints.push(json!(node));
-                scene.sample_visibility(node, sample, &times, &panel.active);
+                scene.sample_visibility(node, sample, &times, &panel.active, &panel.alignment);
             }
             insert_field(
                 scene
@@ -353,15 +360,32 @@ impl AnimatedOrbitalGlb {
     }
 }
 
-fn visibility(on: bool) -> [f32; 3] {
-    if on { [1.; 3] } else { [0.; 3] }
+#[derive(Clone, Copy, PartialEq)]
+struct SamplePose {
+    visible: bool,
+    translation: [f32; 3],
+}
+
+impl SamplePose {
+    fn new(visible: bool, hidden_translation: [f32; 3]) -> Self {
+        Self {
+            visible,
+            translation: if visible { [0.; 3] } else { hidden_translation },
+        }
+    }
+
+    fn scale(self) -> [f32; 3] {
+        [if self.visible { 1. } else { HIDDEN_SCALE }; 3]
+    }
 }
 
 fn length([x, y, z]: [f32; 3]) -> f32 {
     x.hypot(y).hypot(z)
 }
 
-fn alignment(center: [f32; 3], rotation: [f32; 4]) -> Result<Alignment, String> {
+fn alignment(frame: &OrbitalGlbFrame<'_>) -> Result<Alignment, String> {
+    let center = frame.center;
+    let rotation = frame.rotation;
     let norm = rotation
         .iter()
         .map(|&v| f64::from(v).powi(2))
@@ -371,20 +395,46 @@ fn alignment(center: [f32; 3], rotation: [f32; 4]) -> Result<Alignment, String> 
         return Err("Invalid orbital camera or molecular center.".into());
     }
     let [w, x, y, z] = rotation.map(|v| (f64::from(v) / norm) as f32);
-    let v = center.map(|v| -v);
+    let translation = metres(rotate([w, x, y, z], center.map(|v| -v)));
+    // Scale around the center of an opaque solid. Even a subpixel mesh at the
+    // coordinate origin can otherwise register on a multisampled pixel.
+    let solid = frame
+        .geometry
+        .balls
+        .first()
+        .map(|b| b.center)
+        .or_else(|| {
+            frame
+                .geometry
+                .bonds
+                .first()
+                .map(|b| super::super::zip(b.start, b.middle, |a, b| a.midpoint(b)))
+        })
+        .unwrap_or([0.; 3]);
+    let unrotated = rotate([w, -x, -y, -z], solid);
+    let pivot = super::super::zip(center, unrotated, |a, b| a + b);
+    let hidden_translation = metres(pivot.map(|v| v * (1. - HIDDEN_SCALE)));
+    if translation
+        .iter()
+        .chain(&hidden_translation)
+        .any(|v| !v.is_finite())
+    {
+        return Err("Invalid orbital camera or molecular center.".into());
+    }
+    Ok(Alignment {
+        hidden_translation,
+        translation,
+        rotation: [x, y, z, w],
+    })
+}
+
+fn rotate([w, x, y, z]: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let [vx, vy, vz] = v;
     let dot = x * vx + y * vy + z * vz;
     let cross = [y * vz - z * vy, z * vx - x * vz, x * vy - y * vx];
     let uu = x * x + y * y + z * z;
     let along = super::super::zip([x, y, z], v, |u, v| 2. * dot * u + (w * w - uu) * v);
-    let translation = super::super::zip(along, cross, |a, c| a + 2. * w * c);
-    if translation.iter().any(|v| !v.is_finite()) {
-        return Err("Invalid orbital camera or molecular center.".into());
-    }
-    Ok(Alignment {
-        translation: metres(translation),
-        rotation: [x, y, z, w],
-    })
+    super::super::zip(along, cross, |a, c| a + 2. * w * c)
 }
 
 fn validate(mesh: &SurfaceMesh) -> Result<(), String> {
@@ -578,42 +628,72 @@ impl Scene {
         Ok(weights)
     }
 
-    /// Preserve holds with a narrow linear ramp immediately before each switch.
-    /// Keep the scale channels on the same LINEAR skin timeline as the molecule.
-    fn sample_visibility(&mut self, node: usize, sample: usize, times: &[f32], active: &[usize]) {
-        let mut keys = times
+    /// The scale and the shrink pivot follow one LINEAR timeline. At a sample
+    /// change the old pose holds until the last millisecond before the new pose.
+    fn sample_visibility(
+        &mut self,
+        node: usize,
+        sample: usize,
+        times: &[f32],
+        active: &[usize],
+        alignment: &[Alignment],
+    ) {
+        let mut frames = times
             .iter()
-            .copied()
-            .zip(active.iter().map(|&id| id == sample));
-        let Some((first, mut visible)) = keys.next() else {
+            .zip(active)
+            .zip(alignment)
+            .map(|((&t, &id), pose)| (t, id == sample, pose.hidden_translation));
+        let Some(mut previous) = frames.next() else {
             return;
         };
-        let mut input = vec![first];
-        let mut output = vec![visibility(visible)];
-        let mut previous_time = first;
-        for (time, next) in keys {
-            if next != visible {
-                let hold = (time - 0.001).max(previous_time).min(time.next_down());
-                if input.last().is_some_and(|&last| hold > last) {
-                    input.push(hold);
-                    output.push(visibility(visible));
-                }
-                input.push(time);
-                output.push(visibility(next));
-                visible = next;
+        let first = SamplePose::new(previous.1, previous.2);
+        let mut keys = vec![(previous.0, first)];
+        let mut append = |time, pose| {
+            // Keep the endpoints of each stationary interval.
+            if let [.., (_, a), (end, b)] = keys.as_mut_slice()
+                && *a == pose
+                && *b == pose
+            {
+                *end = time;
+            } else {
+                keys.push((time, pose));
             }
-            previous_time = time;
+        };
+        for current in frames {
+            let (previous_time, old, from) = previous;
+            let (time, new, to) = current;
+            if old != new {
+                let hold = (time - 0.001).min(time.next_down());
+                if hold > previous_time {
+                    let u = (hold - previous_time) / (time - previous_time);
+                    append(
+                        hold,
+                        SamplePose::new(old, super::super::zip(from, to, |a, b| a + u * (b - a))),
+                    );
+                }
+            }
+            append(time, SamplePose::new(new, to));
+            previous = current;
         }
-        if input.len() == 1 {
+        if keys.iter().all(|&(_, pose)| pose == first) {
             return;
         }
-        if input.last() != Some(&previous_time) {
-            input.push(previous_time);
-            output.push(visibility(visible));
+        let input = self
+            .data
+            .times(&keys.iter().map(|&(t, _)| t).collect::<Vec<_>>());
+        let scale = self
+            .data
+            .floats("VEC3", keys.iter().map(|&(_, p)| p.scale()));
+        self.clip.channel(input, scale, node, "scale");
+        if keys
+            .iter()
+            .any(|&(_, p)| p.translation != first.translation)
+        {
+            let shift = self
+                .data
+                .floats("VEC3", keys.iter().map(|&(_, p)| p.translation));
+            self.clip.channel(input, shift, node, "translation");
         }
-        let input = self.data.times(&input);
-        let output = self.data.floats("VEC3", output);
-        self.clip.channel(input, output, node, "scale");
     }
 
     fn surface(
@@ -961,7 +1041,15 @@ mod tests {
             .iter()
             .position(|n| n["name"] == "HOMO — sample 1")
             .unwrap();
-        assert_eq!(nodes[sample]["scale"], json!([0., 0., 0.]));
+        let hidden = [1.0_f32 / 1024.0; 3];
+        let shown = [1.; 3];
+        assert_eq!(nodes[sample]["scale"], json!(hidden));
+        let hidden_x = 0.01 * (1. - hidden[0]);
+        let shift = nodes[sample]["translation"][0].as_f64().unwrap_or_default() as f32;
+        assert!(
+            (shift - hidden_x).abs() < 1e-7,
+            "hide the poster inside the atom"
+        );
         let animation = &document["animations"][0];
         let channel = animation["channels"]
             .as_array()
@@ -982,9 +1070,7 @@ mod tests {
         );
         assert_eq!(
             values(&document, binary, &sampler["output"]),
-            [
-                0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0., 0., 0.
-            ]
+            [hidden, hidden, shown, shown, hidden, hidden].concat()
         );
         let alignment = nodes
             .iter()
@@ -1054,6 +1140,48 @@ mod tests {
     }
 
     #[test]
+    fn hidden_samples_follow_the_moving_atom_until_the_switch() {
+        let mut geometry = geometry();
+        let samples = [mesh(false), mesh(true)];
+        let mut movie = AnimatedOrbitalGlb::new(["HOMO".into()]);
+        for (key, sample) in [0, 1, 1, 0].into_iter().enumerate() {
+            let t = key as f32;
+            geometry.balls[0].center = [0., t, 0.];
+            movie
+                .frame(t, t, &[frame(&geometry, samples[sample].clone(), sample)])
+                .unwrap();
+        }
+        let glb = movie.finish(4., 0., 1, || false).unwrap().unwrap();
+        let (doc, data) = super::super::super::tests::unpack(&glb);
+        let node = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|n| n["name"] == "HOMO — sample 0")
+            .unwrap();
+        let clip = &doc["animations"][0];
+        let channel = clip["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["target"]["node"] == node && c["target"]["path"] == "translation")
+            .unwrap();
+        let sampler = &clip["samplers"][channel["sampler"].as_u64().unwrap() as usize];
+        let keys = values(&doc, data, &sampler["input"]);
+        assert_eq!(keys, [0., 0.999, 1., 2., 2.999, 3., 4.]);
+        let positions = values(&doc, data, &sampler["output"]);
+        for (t, xyz) in keys.into_iter().zip(positions.as_chunks::<3>().0) {
+            // Undoing the 90° camera turn puts the atom on the sample's X axis.
+            let x = if (1.0..3.0).contains(&t) {
+                (1. + t) * 0.01 * (1. - 1. / 1024.)
+            } else {
+                0.
+            };
+            assert!((xyz[0] - x).abs() < 1e-6 && xyz[1].abs() < 1e-6 && xyz[2].abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn empty_samples_hide_the_wireframe_joint_and_adjacent_keys_remain_distinct() {
         let mut movie = AnimatedOrbitalGlb::new(["LUMO".into()]);
         let geometry = geometry();
@@ -1078,7 +1206,8 @@ mod tests {
             .find(|c| c["target"]["path"] == "scale")
             .unwrap();
         let node = channel["target"]["node"].as_u64().unwrap() as usize;
-        assert_eq!(doc["nodes"][node]["scale"], json!([0., 0., 0.]));
+        let hidden = [1.0_f32 / 1024.0; 3];
+        assert_eq!(doc["nodes"][node]["scale"], json!(hidden));
         let sampler =
             &doc["animations"][0]["samplers"][channel["sampler"].as_u64().unwrap() as usize];
         assert_eq!(
