@@ -1006,6 +1006,16 @@ impl App {
         {
             chart = column![chart, orbitals].spacing(8).into();
         }
+        // Clicking the plots focuses them: then Left and Right step the paused
+        // path. The box beside them is outside this scope, with its own keys.
+        if is_irc {
+            chart = irc::focus::scope(
+                "xtb-animate-irc-plots",
+                !self.xtb_irc_playing() && interactive && !shown.stale,
+                |direction| send(Action::IrcStep(direction)),
+                chart,
+            );
+        }
         // The path plays in its own 3D box: beside the plots in a wide dock,
         // under them in the inspector or a narrow window. The drawing stays.
         if is_irc && let Some(viewer) = self.xtb_irc_viewer() {
@@ -1043,17 +1053,7 @@ impl App {
                 column![chart, model].spacing(8).into()
             };
         }
-        // Clicking the plots focuses them: then Left and Right step the paused path.
-        profile = profile.push(if is_irc {
-            irc::focus::scope(
-                "xtb-animate-irc-plots",
-                !self.xtb_irc_playing() && interactive && !shown.stale,
-                |direction| send(Action::IrcStep(direction)),
-                chart,
-            )
-        } else {
-            chart
-        });
+        profile = profile.push(chart);
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
             profile = profile.push(text(selection_label(delta, unit)).size(12));
         }

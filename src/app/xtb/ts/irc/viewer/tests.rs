@@ -357,3 +357,119 @@ async fn play_and_the_slider_stay_in_view_in_the_inspector_and_short_docks() {
         }
     }
 }
+
+/// Left and Right go to whatever was clicked: the box turns, the plots step.
+#[tokio::test]
+#[ignore = "Opt-in renderer keyboard check"]
+async fn left_and_right_turn_the_clicked_box_and_step_the_clicked_plots() {
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::keyboard::{
+        self, Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    use iced::{Event, Size};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    let size = Size::new(1280., 820.);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Show,
+    )));
+    app.window_size = size;
+    app.xtb.dock.inspector = false;
+    app.tab.xtb.palette.view = crate::app::xtb::results::View::Path;
+    app.tab.xtb.palette.collapsed = false;
+    let mut cache = Cache::new();
+    let mut run = |app: &App, events: &[Event], cursor: mouse::Cursor| {
+        let mut ui =
+            UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
+        let mut messages = vec![];
+        ui.update(
+            events,
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        cache = ui.into_cache();
+        (messages, collect.snapshot().clone())
+    };
+    let (_, snapshot) = run(&app, &[], mouse::Cursor::Unavailable);
+    let center = |id: &str| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.visible_bounds)
+            .unwrap_or_else(|| panic!("{id} in view"))
+            .center()
+    };
+    let (boxed, plots) = (
+        center("xtb-irc-viewer-frame"),
+        center("xtb-ts-path-profile"),
+    );
+    let click = |at: iced::Point| {
+        (
+            [
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(at),
+        )
+    };
+    let arrow = |key: Named, code: Code| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modified_key: Key::Named(key),
+            physical_key: Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    let steps = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| matches!(m, Message::Xtb(XtbAction::Ts(TsAction::IrcStep(_)))))
+            .count()
+    };
+    // Click the box: Left and Right turn its model; the frame stays.
+    let (events, cursor) = click(boxed);
+    run(&app, &events, cursor);
+    let frame = app.xtb_irc_shown_frame();
+    for (key, code) in [
+        (Named::ArrowLeft, Code::ArrowLeft),
+        (Named::ArrowRight, Code::ArrowRight),
+    ] {
+        let rotation = app.xtb_irc_view().unwrap().rotation;
+        let (messages, _) = run(&app, &[arrow(key, code)], mouse::Cursor::Available(boxed));
+        assert_eq!(steps(&messages), 0, "{key:?} must not step the path");
+        for message in messages {
+            let _ = app.update(message);
+        }
+        assert_ne!(
+            app.xtb_irc_view().unwrap().rotation,
+            rotation,
+            "{key:?} turns"
+        );
+        assert_eq!(app.xtb_irc_shown_frame(), frame);
+    }
+    // Click the plots: Right steps the paused path.
+    let (events, cursor) = click(plots);
+    run(&app, &events, cursor);
+    let (messages, _) = run(
+        &app,
+        &[arrow(Named::ArrowRight, Code::ArrowRight)],
+        mouse::Cursor::Available(plots),
+    );
+    assert_eq!(steps(&messages), 1, "the focused plots step");
+}
