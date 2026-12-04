@@ -12,7 +12,9 @@ pub use ibo::{IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack};
 mod overlap;
 pub mod symmetry;
 mod tracking;
-pub use tracking::{CharacterTrack, Crossing, CrossingKind};
+pub use tracking::{
+    CARRIED, CONFIRMED, CharacterTrack, Crossing, CrossingKind, STEEP_EV, carries_over,
+};
 
 pub const MAX_SAMPLES: usize = 30;
 
@@ -322,6 +324,12 @@ impl WalshDiagram {
             }
         }
         for track in &self.tracks {
+            if !track.steps.is_empty()
+                && (track.steps.len() != track.levels.len()
+                    || track.steps.iter().any(|s| !(0.0..=1.01).contains(s)))
+            {
+                return Err(invalid());
+            }
             let count = path.trajectory.numbers.len();
             for label in track
                 .start_character
@@ -418,6 +426,7 @@ impl WalshDiagram {
                 .map(|t| {
                     size_of_val(t)
                         + size_of_val(t.levels.as_slice())
+                        + size_of_val(t.steps.as_slice())
                         + t.start_character
                             .iter()
                             .chain(t.character.iter().map(|c| &c.label))

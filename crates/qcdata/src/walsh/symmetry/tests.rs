@@ -100,6 +100,7 @@ fn replay(bytes: &[u8]) -> (IrcPath, WalshDiagram) {
         .map(|levels| CharacterTrack {
             channel: 0,
             levels,
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,
@@ -305,6 +306,7 @@ fn spectators_can_move_a_thermal_exchange_above_the_homo_lumo_gap() {
         .map(|levels| CharacterTrack {
             channel: 0,
             levels: levels.to_vec(),
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,

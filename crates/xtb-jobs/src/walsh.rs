@@ -14,11 +14,17 @@ use std::path::Path;
 /// transactional: the caller receives a diagram only after every frame succeeds.
 /// Both bond lists inform orbital character. Only forming bonds define the
 /// reactant AO population used for scan selection rules.
-/// A line carrying over between neighbouring samples with less overlap than this
-/// gets the path frames between them sampled too.
-const CONTINUOUS: f32 = 0.5;
-/// Extra samples added between weakly connected neighbours, at most.
+/// Extra samples added between neighbours a frontier line does not carry across.
 const DENSER: usize = 8;
+
+/// A path frame between two sampled ones, nearest their middle, that still has its
+/// geometry: a light save keeps only the sampled frames.
+fn between(path: &IrcPath, a: usize, b: usize) -> Option<usize> {
+    let middle = a + (b - a) / 2;
+    (a + 1..b)
+        .filter(|&i| path.orbital_frame(i).is_some())
+        .min_by_key(|&i| i.abs_diff(middle))
+}
 
 pub fn calculate(
     executable: &Path,
@@ -57,28 +63,31 @@ pub fn calculate(
     let mut added = 0;
     loop {
         let diagram = analyze(path, frames.clone(), forming, breaking, cancel)?;
-        // Where a frontier line barely carries over, the frames between the two
-        // samples show what happened: sample them, then follow the lines again.
+        // Where a frontier line does not carry over, weakly or too steeply, the frames
+        // between the two samples show what happened: sample those that exist, then
+        // follow the lines again. Without any, the line stays broken there.
         let weak = diagram
             .weak_steps(
                 |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
-                CONTINUOUS,
                 || cancel.is_cancelled(),
             )
             .map_err(|e| e.to_string())?;
-        let between: Vec<usize> = weak
+        let extra: Vec<usize> = weak
             .into_iter()
             .filter_map(|k| {
-                let (a, b) = (frames.get(k - 1)?.path_index, frames.get(k)?.path_index);
-                (b > a + 1).then_some(a + (b - a) / 2)
+                between(
+                    path,
+                    frames.get(k - 1)?.path_index,
+                    frames.get(k)?.path_index,
+                )
             })
             .take(DENSER - added)
             .collect();
-        if between.is_empty() {
+        if extra.is_empty() {
             return Ok(diagram);
         }
-        added += between.len();
-        frames.extend(sample(executable, at(between)?, settings, None, cancel, |_, _| {})?.frames);
+        added += extra.len();
+        frames.extend(sample(executable, at(extra)?, settings, None, cancel, |_, _| {})?.frames);
         frames.sort_by_key(|f| f.path_index);
     }
 }
@@ -333,5 +342,33 @@ mod tests {
         path.reached[1] = IrcEndpoint::Product;
         assert_eq!(reaction_changes(&path, &wrong_plan).unwrap(), wrong_plan);
         assert_eq!(reaction_changes(&path, &[]).unwrap(), [[0, 1], [1, 2]]);
+    }
+}
+
+#[cfg(test)]
+mod refine_tests {
+    use super::between;
+    use reshiki_qcdata::IrcPath;
+    use reshiki_qcdata::walsh::WalshDiagram;
+
+    #[test]
+    fn a_light_save_refines_only_between_frames_it_kept() {
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!(
+            "../../qcdata/tests/fixtures/wh-diels-alder-irc.json.zlib"
+        ))
+        .unwrap();
+        let fixture: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let diagram: WalshDiagram = serde_json::from_value(fixture["diagram"].clone()).unwrap();
+        let path: IrcPath = serde_json::from_value(fixture["path"].clone()).unwrap();
+        let sampled: Vec<usize> = diagram.frames.iter().map(|f| f.path_index).collect();
+        path.orbitals.publish(std::sync::Arc::new(diagram));
+        // The full path has frames between samples 7 and 11; its light save does not.
+        assert_eq!(between(&path, 7, 11), Some(9));
+        let light = path.light();
+        for pair in sampled.windows(2) {
+            assert_eq!(between(&light, pair[0], pair[1]), None, "{pair:?}");
+        }
+        // Neighbouring frames have nothing between them.
+        assert_eq!(between(&path, 0, 1), None);
     }
 }

@@ -67,6 +67,7 @@ pub(super) fn diagram(coordinates: &[f64]) -> WalshDiagram {
             CharacterTrack {
                 channel: 0,
                 levels,
+                steps: vec![],
                 character: (r == HOMO).then(|| OrbitalCharacter {
                     label: label(OrbitalKind::Pi, "π C1–C2", [0, 1]),
                     reacting_weight: 0.71,
@@ -709,6 +710,7 @@ async fn manual_orbital_scrub_timing() {
         .map(|r| CharacterTrack {
             channel: 0,
             levels: vec![r as u32; 30],
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,

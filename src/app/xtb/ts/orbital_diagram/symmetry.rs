@@ -7,8 +7,8 @@ use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
 use iced::widget::{column, row, text};
 use iced::{Color, Element, Point};
 use reshiki::palette::Hue;
-use reshiki::qcdata::walsh::WalshDiagram;
 use reshiki::qcdata::walsh::symmetry::{Configuration, Mirror, Parity, PathSymmetry, Verdict};
+use reshiki::qcdata::walsh::{WalshDiagram, carries_over};
 use reshiki::qcdata::{CalcResult, IrcPath};
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
@@ -102,17 +102,28 @@ impl Plot {
         self.is_scan() || self.path_labels.is_some()
     }
 
-    /// Whether a track's line runs on from sample k−1 to k. Always on a scan; on a path
-    /// only where the orbital carries over, and a step of more than [`JUMP_EV`] only
-    /// where its overlap confirms it. Elsewhere the line breaks rather than jump.
+    /// |⟨ψ(k−1)|ψ(k)⟩| of a track: kept by the tracker, else measured with the labels.
+    pub(crate) fn step(&self, track: usize, k: usize) -> Option<f32> {
+        self.diagram
+            .step(self.track(track), k)
+            .or_else(|| self.path_labels.as_ref()?.step(track, k))
+    }
+
+    /// Whether a track's line runs on from sample k−1 to k, in every view and figure.
+    /// Always on a scan; on a path only where the orbital [`carries_over`], so a
+    /// weak or unconfirmed steep step breaks the line rather than jump.
     pub(crate) fn joined(&self, track: usize, k: usize) -> bool {
-        let Some(labels) = &self.path_labels else {
+        if self.is_scan() {
+            return true;
+        }
+        let Some(step) = self.step(track, k) else {
             return true;
         };
-        let step = labels.step(track, k).unwrap_or(1.);
         let t = self.track(track);
-        let jump = (self.track_energy(t, k) - self.track_energy(t, k - 1)).abs();
-        step >= JOINED && (jump <= JUMP_EV || step >= CONFIRMED)
+        carries_over(
+            step,
+            (self.track_energy(t, k) - self.track_energy(t, k - 1)).abs(),
+        )
     }
 
     /// The samples a track's unbroken line spans around the step to sample k.
@@ -128,30 +139,54 @@ impl Plot {
         (first, last)
     }
 
+    /// Only the α orbitals are read: two spin channels, or one shared set of orbitals
+    /// with unequal α and β electrons.
+    pub(crate) fn alpha_only(&self) -> bool {
+        self.unrestricted()
+            || self
+                .diagram
+                .frames
+                .first()
+                .and_then(|f| f.channels.first())
+                .is_some_and(|s| {
+                    !s.shared_beta.is_empty()
+                        && (s.occupations.iter().sum::<f64>() - s.shared_beta.iter().sum::<f64>())
+                            .abs()
+                            > 0.5
+                })
+    }
+
+    /// Filled, empty, or neither, of a track at a sample: α electrons alone where only
+    /// α is read, else both.
+    fn filled(&self, track: usize, k: usize) -> Option<bool> {
+        let share = if self.alpha_only() {
+            let (s, level) = self.diagram.spectrum(self.track(track), k)?;
+            *s.occupations.get(level)?
+        } else {
+            self.electrons(false, track, k) / 2.
+        };
+        (share >= 0.75)
+            .then_some(true)
+            .or((share <= 0.25).then_some(false))
+    }
+
     /// Where an orbital filled at one end of its unbroken line trades places with one
     /// empty there and filled at the other end, the two with known, different labels
-    /// at the same sample: the crossings a Woodward–Hoffmann diagram circles, as
-    /// (coordinate, energy). Read from the lines themselves, since the tracker does not
-    /// record every exchange; never across a break. A sign change is interpolated
-    /// between the samples that bracket it; a degenerate sample between them is the
-    /// crossing. A path that ends elsewhere circles nothing. With two spin channels only
-    /// the α orbitals are read.
-    pub(crate) fn symmetry_crossings(&self) -> Vec<(f64, f64)> {
+    /// at the same sample: the crossings a Woodward–Hoffmann diagram circles. Read from
+    /// the lines themselves, since the tracker does not record every exchange. A sign
+    /// change is interpolated between the samples that bracket it; a degenerate sample
+    /// between them is the crossing. Across a break, two such orbitals whose fillings
+    /// swap still cross, but where exactly the path is too coarse to tell: that ring is
+    /// unresolved. A path that ends elsewhere circles nothing.
+    pub(crate) fn symmetry_crossings(&self) -> Vec<Ring> {
         let n = self.samples();
         if self.path_labels.is_none() || n < 2 || self.ends.contains(&"End") {
             return vec![];
         }
-        let full = if self.unrestricted() { 1. } else { 2. };
-        let filled = |t: usize, k: usize| {
-            let share = self.electrons(false, t, k) / full;
-            (share >= 0.75)
-                .then_some(true)
-                .or((share <= 0.25).then_some(false))
-        };
         // Filled at the start of its unbroken line and empty at its end, or the reverse.
         let fills = |t: usize, k: usize| {
             let (first, last) = self.run(t, k);
-            match (filled(t, first), filled(t, last)) {
+            match (self.filled(t, first), self.filled(t, last)) {
                 (Some(start), Some(end)) if start != end => Some(start),
                 _ => None,
             }
@@ -175,15 +210,41 @@ impl Plot {
                     if degenerate(k - 1) {
                         continue;
                     }
-                    if before * after < 0.
-                        && joined(k - 1, k)
-                        && (differ(a, b, k - 1) || differ(a, b, k))
-                        && exchange(k)
-                    {
-                        let t = before / (before - after);
+                    let at = |t: f64| {
                         let (x0, x1) = (self.coordinate(k - 1), self.coordinate(k));
                         let (e0, e1) = (self.track_energy(ta, k - 1), self.track_energy(ta, k));
-                        found.push((x0 + t * (x1 - x0), e0 + t * (e1 - e0)));
+                        (x0 + t * (x1 - x0), e0 + t * (e1 - e0))
+                    };
+                    // Filled and empty on one side of the step, swapped on the other.
+                    let swapped = || {
+                        let side = |k: usize| self.filled(a, k).zip(self.filled(b, k));
+                        matches!((side(k - 1), side(k)), (Some((x, y)), Some((u, v)))
+                            if x != y && u == y && v == x)
+                    };
+                    if before * after < 0. {
+                        let (x, energy) = at(before / (before - after));
+                        if joined(k - 1, k)
+                            && (differ(a, b, k - 1) || differ(a, b, k))
+                            && exchange(k)
+                        {
+                            found.push(Ring {
+                                x,
+                                energy,
+                                step: k,
+                                resolved: true,
+                            });
+                        } else if !joined(k - 1, k)
+                            && differ(a, b, k - 1)
+                            && differ(a, b, k)
+                            && swapped()
+                        {
+                            found.push(Ring {
+                                x,
+                                energy,
+                                step: k,
+                                resolved: false,
+                            });
+                        }
                     } else if degenerate(k)
                         && let Some(l) = (k + 1..n).find(|&l| !degenerate(l))
                         && before * gap(l) < 0.
@@ -191,7 +252,12 @@ impl Plot {
                         && (differ(a, b, k - 1) || differ(a, b, l))
                         && exchange(k)
                     {
-                        found.push((self.coordinate(k), self.track_energy(ta, k)));
+                        found.push(Ring {
+                            x: self.coordinate(k),
+                            energy: self.track_energy(ta, k),
+                            step: k,
+                            resolved: true,
+                        });
                     }
                 }
             }
@@ -213,17 +279,26 @@ impl Plot {
         };
         let n = self.samples();
         let lost: Vec<usize> = (0..n).filter(|&k| !kept(k)).collect();
-        let what = if self.unrestricted() {
+        let what = if self.alpha_only() {
             "Symmetry of α orbitals"
         } else {
             "Symmetry"
         };
-        if lost.is_empty() {
-            return Some(format!("{what} kept on all {n} sampled frames"));
-        }
-        let mut note = format!("{what} kept on {} / {n} sampled frames", n - lost.len());
+        let mut note = if lost.is_empty() {
+            format!("{what} kept on all {n} sampled frames")
+        } else {
+            format!("{what} kept on {} / {n} sampled frames", n - lost.len())
+        };
         if lost.contains(&self.ts) {
             note.push_str(" · lost at TS‡");
+        }
+        // A crossing the path is too coarse to place says where it lies.
+        for ring in self.symmetry_crossings().iter().filter(|r| !r.resolved) {
+            note.push_str(&format!(
+                " · crossing between frames {} and {} (path too coarse to resolve)",
+                ring.step,
+                ring.step + 1
+            ));
         }
         Some(note)
     }
@@ -638,11 +713,15 @@ pub(super) fn light_switch(light: bool) -> Element<'static, Message> {
 const PLANE_TOLERANCE: f64 = 0.25;
 /// Two orbitals closer than this, in eV, are degenerate at a sample.
 const DEGENERATE_EV: f64 = 1e-3;
-/// |⟨ψ(k−1)|ψ(k)⟩| below this breaks a path's line between two samples.
-const JOINED: f32 = 0.5;
-/// A step larger than this, in eV, is drawn only with [`CONFIRMED`] overlap.
-pub(crate) const JUMP_EV: f64 = 2.;
-pub(crate) const CONFIRMED: f32 = 0.8;
+/// A crossing circled in the Symmetry view, at (coordinate, energy), on the step to
+/// sample `step`. Unresolved where a break hides exactly where the lines cross.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ring {
+    pub x: f64,
+    pub energy: f64,
+    pub step: usize,
+    pub resolved: bool,
+}
 /// Length of the cap that ends a broken line, in pixels.
 const CAP: f32 = 5.;
 pub(crate) const NO_FORMING: &str = "No bond forms on this path";

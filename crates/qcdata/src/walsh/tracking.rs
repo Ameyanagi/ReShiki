@@ -6,12 +6,28 @@ use serde::{Deserialize, Serialize};
 // Geometry/SCF noise can split symmetry partners by several microhartrees.
 const DEGENERATE_GAP_HARTREE: f64 = 3e-5;
 
+/// Below this |⟨ψ(k−1)|ψ(k)⟩| a line does not carry over between two samples.
+pub const CARRIED: f32 = 0.5;
+/// A step steeper than this, in eV, carries over only with [`CONFIRMED`] overlap.
+pub const STEEP_EV: f64 = 2.;
+pub const CONFIRMED: f32 = 0.8;
+
+/// Whether a line carries over a step with this overlap and energy change in eV: a
+/// line drawn across a weak or unconfirmed steep step would jump between orbitals.
+pub fn carries_over(step: f32, jump_ev: f64) -> bool {
+    step >= CARRIED && (jump_ev <= STEEP_EV || step >= CONFIRMED)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterTrack {
     /// Index into each sampled frame's channels.
     pub channel: usize,
     /// Energy-order orbital at each sampled frame.
     pub levels: Vec<u32>,
+    /// |⟨ψ(k−1)|ψ(k)⟩| between neighbouring samples, 1 at the first: how well the
+    /// line's identity carries over. Empty in diagrams followed before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<super::OrbitalCharacter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,16 +142,32 @@ impl WalshDiagram {
         Ok(steps)
     }
 
-    /// Steps where a frontier line, HOMO−2 … LUMO+2 of the first channel, carries over
-    /// with |⟨ψ(k−1)|ψ(k)⟩| below `threshold`: by the sample after the step.
+    /// |⟨ψ(k−1)|ψ(k)⟩| of a track at a sample: kept by the tracker, else `None`.
+    pub fn step(&self, track: &CharacterTrack, sample: usize) -> Option<f32> {
+        track.steps.get(sample).copied()
+    }
+
+    /// Steps where a frontier line, HOMO−2 … LUMO+2 of the first channel, does not
+    /// [`carries_over`]: by the sample after the step.
     pub fn weak_steps(
         &self,
         geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
-        threshold: f32,
         canceled: impl Fn() -> bool,
     ) -> Result<Vec<usize>, Error> {
-        let steps = self.step_overlaps(geometry, canceled)?;
+        let measured = if self
+            .tracks
+            .iter()
+            .all(|t| t.steps.len() == self.frames.len())
+        {
+            None
+        } else {
+            Some(self.step_overlaps(geometry, canceled)?)
+        };
         let samples = self.frames.len();
+        let step = |t: usize, k: usize| match &measured {
+            Some(steps) => steps.get(t * samples + k).copied(),
+            None => self.tracks.get(t).and_then(|track| self.step(track, k)),
+        };
         Ok((1..samples)
             .filter(|&k| {
                 let Some(s) = self.frames[k - 1].channels.first() else {
@@ -148,12 +180,20 @@ impl WalshDiagram {
                     .count();
                 let window = filled.saturating_sub(3)..filled + 2;
                 self.tracks.iter().enumerate().any(|(t, track)| {
+                    let energy = |k: usize| {
+                        let (s, level) = self.spectrum(track, k)?;
+                        s.energies_hartree.get(level).copied()
+                    };
                     track.channel == 0
                         && track
                             .levels
                             .get(k - 1)
                             .is_some_and(|&l| window.contains(&(l as usize)))
-                        && steps[t * samples + k] < threshold
+                        && step(t, k).zip(energy(k - 1)).zip(energy(k)).is_some_and(
+                            |((step, before), after)| {
+                                !carries_over(step, (after - before).abs() * crate::HARTREE_TO_EV)
+                            },
+                        )
                 })
             })
             .collect())
@@ -211,6 +251,7 @@ impl WalshDiagram {
                 (0..n).map(move |i| CharacterTrack {
                     channel,
                     levels: vec![i as u32],
+                    steps: vec![1.],
                     character: None,
                     start_character: None,
                     end_character: None,
@@ -281,6 +322,7 @@ impl WalshDiagram {
                         }
                     }
                     track.levels.push(j as u32);
+                    track.steps.push(overlaps[i * n + j].abs() as f32);
                 }
             }
             xyz = next;

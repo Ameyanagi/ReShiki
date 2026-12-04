@@ -396,9 +396,9 @@ pub(crate) fn build(
             .map(|k| (x(plot.coordinate(k)), plot.track_energy(track, k)))
             .collect()
     };
-    let mut character = plot.tracks().filter(|_| !colored).flat_map(|(_, track)| {
+    let mut character = plot.tracks().filter(|_| !colored).flat_map(|(id, track)| {
         (1..samples)
-            .filter(|&k| plot.level(track, k - 1) != plot.level(track, k))
+            .filter(|&k| plot.level(track, k - 1) != plot.level(track, k) && plot.joined(id, k))
             .map(|k| {
                 vec![
                     (x(plot.coordinate(k - 1)), plot.track_energy(track, k - 1)),
@@ -485,22 +485,29 @@ pub(crate) fn build(
             ));
         }
     }
-    let rings: Vec<_> = plot
-        .symmetry_crossings()
-        .into_iter()
-        .filter(|(_, e)| (range.0..=range.1).contains(e))
-        .flat_map(|(c, e)| ring(x(c), y(e), pt(4.5)))
-        .collect();
-    if !rings.is_empty() {
-        graphics.push(pen(
-            id(),
-            rings,
-            style(
-                Color::Palette(Hue::Amber, Row::Strong),
-                line_width * 1.3,
-                LinePattern::Solid,
-            ),
-        ));
+    // Symmetry crossings: dashed where a break hides exactly where the lines cross.
+    let crossings = plot.symmetry_crossings();
+    for resolved in [true, false] {
+        let rings: Vec<_> = crossings
+            .iter()
+            .filter(|r| r.resolved == resolved && (range.0..=range.1).contains(&r.energy))
+            .flat_map(|r| ring(x(r.x), y(r.energy), pt(4.5)))
+            .collect();
+        if !rings.is_empty() {
+            graphics.push(pen(
+                id(),
+                rings,
+                style(
+                    Color::Palette(Hue::Amber, Row::Strong),
+                    line_width * 1.3,
+                    if resolved {
+                        LinePattern::Solid
+                    } else {
+                        LinePattern::Dashed
+                    },
+                ),
+            ));
+        }
     }
     let mut annotations = vec![];
     let amber = |width| {

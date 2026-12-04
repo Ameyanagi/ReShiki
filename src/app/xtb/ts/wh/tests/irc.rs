@@ -235,7 +235,9 @@ fn a_forbidden_path_circles_its_filled_empty_crossing() {
         panic!("the scan is forbidden");
     };
     assert!(
-        crossings.iter().any(|&(_, e)| (e - energy).abs() < 0.5),
+        crossings
+            .iter()
+            .any(|r| r.resolved && (r.energy - energy).abs() < 0.5),
         "{crossings:?} {energy}"
     );
 }
@@ -331,7 +333,7 @@ fn a_mixed_degenerate_pair_at_the_saddle_still_crosses() {
     assert!(
         crossings
             .iter()
-            .any(|&(x, _)| (x - plot.coordinate(sample)).abs() < 1e-9),
+            .any(|r| r.resolved && (r.x - plot.coordinate(sample)).abs() < 1e-9),
         "{crossings:?} at {}",
         plot.coordinate(sample)
     );
@@ -787,7 +789,7 @@ fn the_last_four_paths_keep_their_labels() {
 
 /// The GFN2-xTB [4+2] IRC from `reshiki --cli ts` with its sampled path orbitals.
 /// Its first frame is the relaxed reactant, 0.6 Å from the next: no frames between.
-fn diels_alder_irc() -> Plot {
+fn diels_alder_fixture() -> (WalshDiagram, IrcPath) {
     #[derive(serde::Deserialize)]
     struct Fixture {
         diagram: WalshDiagram,
@@ -799,6 +801,11 @@ fn diels_alder_irc() -> Plot {
     )))
     .unwrap();
     let Fixture { diagram, path } = serde_json::from_slice(&raw).unwrap();
+    (diagram, path)
+}
+
+fn diels_alder_irc() -> Plot {
+    let (diagram, path) = diels_alder_fixture();
     let forming = [[0, 5], [3, 4]];
     let mirrors = diagram.path_mirrors(&path, &forming, 0.25);
     let labels = diagram.label_path(&path, &mirrors, || false).unwrap();
@@ -812,7 +819,6 @@ fn diels_alder_irc() -> Plot {
 #[test]
 fn a_real_path_breaks_its_lines_instead_of_jumping() {
     let plot = diels_alder_irc();
-    let labels = plot.path_labels.clone().unwrap();
     let (n, (x0, x1)) = (plot.samples(), plot.span);
     let early = |x: f64| ((x - x0) / (x1 - x0)).abs() <= 0.1;
     let jump = |t: usize, k: usize| {
@@ -822,11 +828,12 @@ fn a_real_path_breaks_its_lines_instead_of_jumping() {
     let mut broken = 0;
     for (t, _) in plot.tracks() {
         for k in 1..n {
-            let step = labels.step(t, k).unwrap();
+            let step = plot.step(t, k).unwrap();
             if plot.joined(t, k) {
                 // No drawn segment leaps without an overlap that confirms it.
                 assert!(
-                    jump(t, k) <= symmetry::JUMP_EV || step >= symmetry::CONFIRMED,
+                    jump(t, k) <= reshiki::qcdata::walsh::STEEP_EV
+                        || step >= reshiki::qcdata::walsh::CONFIRMED,
                     "{t} {k}"
                 );
                 // A line near R keeps its filling: nothing fills or empties there.
@@ -834,7 +841,7 @@ fn a_real_path_breaks_its_lines_instead_of_jumping() {
                     let class = |k| symmetry::electrons_class(plot.electrons(false, t, k));
                     assert_eq!(class(k - 1), class(k), "{t} {k}");
                 }
-            } else if jump(t, k) > symmetry::JUMP_EV {
+            } else if jump(t, k) > reshiki::qcdata::walsh::STEEP_EV {
                 broken += 1;
             }
         }
@@ -845,7 +852,7 @@ fn a_real_path_breaks_its_lines_instead_of_jumping() {
     );
     // No filled and empty lines cross at the start of the reaction.
     assert!(
-        plot.symmetry_crossings().iter().all(|&(x, _)| !early(x)),
+        plot.symmetry_crossings().iter().all(|r| !early(r.x)),
         "{:?}",
         plot.symmetry_crossings()
     );
@@ -853,28 +860,39 @@ fn a_real_path_breaks_its_lines_instead_of_jumping() {
 
 #[test]
 fn the_gap_band_follows_the_drawn_frontier_lines() {
-    // At the [2+2] exchange the two frontier levels can share two electrons one each:
-    // the band keeps to the HOMO and LUMO ranks the electron count gives.
+    // At the [2+2] exchange the two frontier levels are degenerate and share two
+    // electrons, one each: the band pinches there instead of jumping a level.
+    let mut sample = 0;
     let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| {
         let pair = frontier_pair(d);
         let k = exchange(d, pair);
-        for t in pair {
-            let level = d.tracks[t].levels[k] as usize;
-            d.frames[k].channels[0].occupations[level] = 1.;
+        sample = k;
+        let s = &mut d.frames[k].channels[0];
+        let [a, b] = pair.map(|t| d.tracks[t].levels[k] as usize);
+        let mean = (s.energies_hartree[a] + s.energies_hartree[b]) / 2.;
+        for level in [a, b] {
+            s.energies_hartree[level] = mean;
+            s.occupations[level] = 1.;
         }
     });
     let plot = chart(&app, &result).plot;
-    let homo = plot.homo(0).unwrap();
     let band = plot.gap_band().unwrap();
     for (k, &(x, low, high)) in band.iter().enumerate() {
-        assert_eq!(plot.homo(k), Some(homo), "{k}");
+        let (homo, lumo) = (plot.homo(k).unwrap(), plot.lumo(k).unwrap());
         assert_eq!(x, plot.coordinate(k));
         assert_eq!(
             (low, high),
-            (plot.energy(k, homo), plot.energy(k, homo + 1)),
+            (plot.energy(k, homo), plot.energy(k, lumo)),
             "{k}"
         );
+        // Never wider than the two frontier levels: no level above the HOMO's.
+        assert!(homo.max(lumo) <= homo.min(lumo) + 1, "{k}");
     }
+    let (_, low, high) = band[sample];
+    assert!(
+        (high - low).abs() < 1e-9,
+        "the band pinches at the shared pair"
+    );
     // Once filled and empty lines cross, a band between ranks means nothing.
     symmetry(&mut app, true);
     assert_eq!(chart(&app, &result).plot.gap_band(), None);
@@ -958,4 +976,152 @@ async fn manual_symmetry_toggle_redraw() {
             );
         }
     }
+}
+
+#[test]
+fn labels_finish_in_the_tab_that_asked() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    let origin = app.tab.id;
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Symmetry(true),
+    ))));
+    // The chemist moves to another drawing while the labels are worked out.
+    app.add_tab();
+    finish(&mut app, task);
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(origin)));
+    assert!(matches!(
+        app.xtb_path_labels(&result, false),
+        Labels::Ready(_)
+    ));
+}
+
+#[test]
+fn the_energy_view_and_its_figure_break_the_real_jump_too() {
+    // The bundled IRC's first step moves a line 6.12 eV with overlap 0.552: it does
+    // not carry over, in the Energy view as in Symmetry.
+    let mut plot = diels_alder_irc();
+    plot.path_labels = None;
+    let jump = |t: usize, k: usize| {
+        let track = plot.track(t);
+        (plot.track_energy(track, k) - plot.track_energy(track, k - 1)).abs()
+    };
+    let (t, _) = plot
+        .tracks()
+        .find(|&(t, _)| jump(t, 1) > 6.)
+        .expect("the relaxed reactant's swap");
+    assert!((plot.step(t, 1).unwrap() - 0.552).abs() < 1e-3);
+    assert!(!plot.joined(t, 1));
+    for (t, track) in plot.tracks() {
+        for k in 1..plot.samples() {
+            if plot.level(track, k - 1) != plot.level(track, k) && plot.joined(t, k) {
+                assert!(
+                    reshiki::qcdata::walsh::carries_over(plot.step(t, k).unwrap(), jump(t, k)),
+                    "{t} {k}"
+                );
+            }
+        }
+    }
+    // The placed Energy figure draws no 6 eV character line.
+    let (mut app, _) = path_of(ScanExample::DielsAlder, |p, d| {
+        let fixture = diels_alder_fixture();
+        *p = fixture.1;
+        *d = fixture.0;
+    });
+    let before = app.tab.doc.graphics.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let doc = &app.tab.doc;
+    let ticks: Vec<(f64, f32)> = doc
+        .annotations
+        .iter()
+        .filter_map(|a| Some((a.text.replace('−', "-").parse::<f64>().ok()?, a.position.y)))
+        .collect();
+    let [(e0, y0), (e1, y1)] = [ticks[0], ticks[1]];
+    let per_ev = ((y1 - y0) as f64 / (e1 - e0)).abs();
+    for g in &doc.graphics[before..] {
+        if g.style.pattern != reshiki::graphics::LinePattern::Dashed {
+            continue;
+        }
+        let mut last = None;
+        for command in &g.path {
+            match *command {
+                reshiki::graphics::PathCommand::Move(p) => last = Some(p),
+                reshiki::graphics::PathCommand::Line(p) => {
+                    if let Some(q) = last {
+                        assert!(((p.y - q.y) as f64).abs() / per_ev < 5., "{q:?} → {p:?}");
+                    }
+                    last = Some(p);
+                }
+                _ => last = None,
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crossing_hidden_by_a_coarse_step_is_marked_unresolved() {
+    // The [2+2] frontier pair keeps distinct labels and swaps 2/0 → 0/2 across one
+    // step, but that step is too coarse to carry either line.
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let pair = frontier_pair(d);
+        let k = exchange(d, pair);
+        let n = d.frames.len();
+        for track in &mut d.tracks {
+            track.steps = vec![1.; n];
+        }
+        for t in pair {
+            d.tracks[t].steps[k] = 0.4;
+        }
+    });
+    let rings = plot.symmetry_crossings();
+    assert!(rings.iter().any(|r| !r.resolved), "{rings:?}");
+    assert!(
+        rings.iter().all(|r| !r.resolved),
+        "no resolved ring across the break"
+    );
+    let note = plot.symmetry_note(plot.all_range()).unwrap();
+    assert!(note.contains("(path too coarse to resolve)"), "{note}");
+    let ring = rings[0];
+    assert!(note.contains(&format!(
+        "crossing between frames {} and {}",
+        ring.step,
+        ring.step + 1
+    )));
+}
+
+#[test]
+fn a_shared_orbital_triplet_reads_its_alpha_filling() {
+    // GFN2 keeps one set of orbitals for a triplet: six α and four β electrons on the
+    // frontier, as α and shared β occupations.
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let homo = frontier_pair(d).map(|t| d.tracks[t].levels[0] as usize)[0];
+        for f in &mut d.frames {
+            let s = &mut f.channels[0];
+            let alpha: Vec<f64> = (0..s.occupations.len())
+                .map(|l| f64::from(u8::from(l <= homo + 1)))
+                .collect();
+            s.shared_beta = (0..s.occupations.len())
+                .map(|l| f64::from(u8::from(l < homo)))
+                .collect();
+            s.occupations = alpha;
+        }
+    });
+    let homo = plot.homo(0).unwrap();
+    assert_eq!(plot.lumo(0), Some(homo - 1), "two half-filled levels");
+    assert!(plot.alpha_only());
+    let note = plot.symmetry_note(plot.all_range()).unwrap();
+    assert!(note.starts_with("Symmetry of α orbitals"), "{note}");
+}
+
+#[test]
+fn the_screen_reader_counts_the_rings_drawn() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    symmetry(&mut app, true);
+    let chart = chart(&app, &result);
+    let rings = chart.plot.symmetry_crossings().len();
+    assert!(rings > 0);
+    let name = chart.plot.accessible_name(false, chart.range);
+    assert!(
+        name.contains(&format!("· {rings} filled–empty crossings")),
+        "{name}"
+    );
 }

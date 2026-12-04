@@ -130,6 +130,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
         .map(|levels| CharacterTrack {
             channel: 0,
             levels,
+            steps: vec![],
             character: None,
             start_character: None,
             end_character: None,

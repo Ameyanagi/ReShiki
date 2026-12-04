@@ -343,45 +343,76 @@ impl Plot {
         Some(plot)
     }
 
-    /// The HOMO rank from the electron count, so fractional occupations at a
-    /// near-degenerate frame cannot move it.
+    /// Electrons a level of the first channel holds at a sample, and at most.
+    fn filling(&self, sample: usize, rank: usize) -> Option<(f64, f64)> {
+        let s = self.diagram.frames.get(sample)?.channels.first()?;
+        let held = s.occupations.get(rank)? + s.shared_beta.get(rank).copied().unwrap_or(0.);
+        let most = if self.unrestricted() { 1. } else { 2. };
+        Some((held, most))
+    }
+
+    /// The highest level holding any electrons. At a degenerate frame, where two levels
+    /// share electrons, it can sit above [`Self::lumo`].
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
         if let Some(h) = self.diagram.scan_homo() {
             return Some(h);
         }
-        let s = self.diagram.frames.get(sample)?.channels.first()?;
-        let electrons: f64 = s.occupations.iter().sum::<f64>() + s.shared_beta.iter().sum::<f64>();
-        let capacity = if self.unrestricted() && s.shared_beta.is_empty() {
-            1.
-        } else {
-            2.
-        };
-        ((electrons / capacity).round() as usize)
-            .checked_sub(1)
-            .filter(|&h| h < self.levels())
+        (0..self.levels())
+            .rev()
+            .find(|&r| self.filling(sample, r).is_some_and(|(held, _)| held > 1e-6))
+    }
+
+    /// The lowest level with room for another electron.
+    pub(crate) fn lumo(&self, sample: usize) -> Option<usize> {
+        if let Some(h) = self.diagram.scan_homo() {
+            return Some(h + 1).filter(|&l| l < self.levels());
+        }
+        (0..self.levels()).find(|&r| {
+            self.filling(sample, r)
+                .is_some_and(|(held, most)| held < most - 1e-6)
+        })
     }
 
     /// The HOMO–LUMO band as (coordinate, HOMO, LUMO) at every sample, on the drawn
-    /// HOMO and LUMO lines. The Symmetry view has none: once filled and empty lines
+    /// HOMO and LUMO lines: where two levels share electrons it pinches. The Symmetry view has none: once filled and empty lines
     /// cross, a gap between energy ranks means nothing.
     pub(crate) fn gap_band(&self) -> Option<Vec<(f64, f64, f64)>> {
         if self.path_labels.is_some() {
             return None;
         }
-        let homo = self.homo(0).filter(|&h| h + 1 < self.levels())?;
-        Some(
-            (0..self.samples())
-                .map(|k| {
-                    let rank = self.homo(k).unwrap_or(homo);
-                    let lumo = (rank + 1).min(self.levels() - 1);
-                    (
-                        self.coordinate(k),
-                        self.energy(k, rank),
-                        self.energy(k, lumo),
-                    )
-                })
-                .collect(),
-        )
+        (0..self.samples())
+            .map(|k| {
+                let (homo, lumo) = (self.homo(k)?, self.lumo(k)?);
+                Some((
+                    self.coordinate(k),
+                    self.energy(k, homo),
+                    self.energy(k, lumo),
+                ))
+            })
+            .collect()
+    }
+
+    /// What a screen reader hears for the diagram, counting the rings this view draws.
+    pub(crate) fn accessible_name(&self, light: bool, range: (f64, f64)) -> String {
+        if self.is_scan() {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
+                self.levels(),
+                self.verdict_text(light)
+            )
+        } else if let Some(note) = self.symmetry_note(range) {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {} filled–empty crossings of different symmetry circled · {note}",
+                self.levels(),
+                self.symmetry_crossings().len()
+            )
+        } else {
+            format!(
+                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
+                self.levels(),
+                self.crossings().count()
+            )
+        }
     }
 
     pub(crate) fn tracks(&self) -> impl Iterator<Item = (usize, &CharacterTrack)> {
@@ -983,9 +1014,10 @@ impl Chart {
                         );
                     }
                 }
-                for (_, track) in plot.tracks() {
+                // A character line that does not carry over a step breaks there.
+                for (id, track) in plot.tracks() {
                     for k in 1..plot.samples() {
-                        if plot.level(track, k - 1) != plot.level(track, k) {
+                        if plot.level(track, k - 1) != plot.level(track, k) && plot.joined(id, k) {
                             frame.stroke(
                                 &Path::line(
                                     point(k - 1, plot.track_energy(track, k - 1)),
@@ -1010,7 +1042,12 @@ impl Chart {
                 let line = Path::new(|p| {
                     p.move_to(point(0, plot.track_energy(track, 0)));
                     for k in 1..plot.samples() {
-                        p.line_to(point(k, plot.track_energy(track, k)));
+                        let at = point(k, plot.track_energy(track, k));
+                        if plot.joined(id, k) {
+                            p.line_to(at);
+                        } else {
+                            p.move_to(at);
+                        }
                     }
                 });
                 frame.stroke(
@@ -1043,9 +1080,24 @@ impl Chart {
             if plot.is_scan() {
                 self.draw_mark(frame, &axes, amber);
             }
-            for (x, e) in plot.symmetry_crossings() {
-                let circle = Path::circle(Point::new(axes.x(x), axes.y(e)), 7.);
-                frame.stroke(&circle, Stroke::default().with_color(amber).with_width(1.8));
+            // An unresolved ring, where a break hides the exact crossing, is dashed.
+            for ring in plot.symmetry_crossings() {
+                let circle = Path::circle(Point::new(axes.x(ring.x), axes.y(ring.energy)), 7.);
+                let stroke = Stroke::default().with_color(amber).with_width(1.8);
+                frame.stroke(
+                    &circle,
+                    if ring.resolved {
+                        stroke
+                    } else {
+                        Stroke {
+                            line_dash: canvas::LineDash {
+                                segments: &[3., 2.],
+                                offset: 0,
+                            },
+                            ..stroke
+                        }
+                    },
+                );
             }
         });
     }
@@ -1594,25 +1646,7 @@ impl App {
             .plot
             .colored()
             .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result));
-        let name = if chart.plot.is_scan() {
-            format!(
-                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
-                chart.plot.levels(),
-                chart.plot.verdict_text(chart.light)
-            )
-        } else if let Some(note) = chart.plot.symmetry_note(chart.range) {
-            format!(
-                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {} filled–empty crossings of different symmetry circled · {note}",
-                chart.plot.levels(),
-                chart.plot.crossings().count()
-            )
-        } else {
-            format!(
-                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
-                chart.plot.levels(),
-                chart.plot.crossings().count()
-            )
-        };
+        let name = chart.plot.accessible_name(chart.light, chart.range);
         let mut section = column![
             header,
             reshiki::accessibility::image(
