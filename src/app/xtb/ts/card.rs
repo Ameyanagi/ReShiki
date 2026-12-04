@@ -958,10 +958,11 @@ impl App {
             || result.zip(search).is_some_and(|(result, search)| {
                 search.mapping.automatic && !self.xtb_ts_search_stale(result)
             });
+        let medium = xtb::level::solvent_name(self.xtb_level().solvent());
         let subtitle = if matched {
-            "Gas phase · atoms matched ✓"
+            format!("{medium} · atoms matched ✓")
         } else {
-            "Gas phase"
+            medium
         };
         let mut subtitle = row![line(subtitle, Tone::Muted)]
             .spacing(4)

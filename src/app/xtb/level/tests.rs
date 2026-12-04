@@ -36,7 +36,7 @@ fn methods_that_cannot_do_a_task_are_refused_with_a_reason() {
     );
     assert_eq!(
         Use::Scheme.refusal(XtbMethod::GfnFf),
-        Some("no transition-state search")
+        Some("schemes run GFN2-xTB or g-xTB")
     );
     for method in METHODS {
         assert_eq!(Use::Energy.refusal(method), None, "{method:?}");
@@ -73,11 +73,13 @@ fn the_level_is_saved_in_the_file_and_reopens() {
 
 #[test]
 fn a_file_with_an_unlisted_solvent_is_refused() {
-    let mut doc = Document::default();
-    doc.calc_level = Some(reshiki::science::Level {
-        method: XtbMethod::Gfn2Xtb,
-        solvent: Some("seawater".into()),
-    });
+    let doc = Document {
+        calc_level: Some(reshiki::science::Level {
+            method: XtbMethod::Gfn2Xtb,
+            solvent: Some("seawater".into()),
+        }),
+        ..Default::default()
+    };
     let error = Document::from_native_file(&doc.file_json().unwrap()).unwrap_err();
     assert!(error.contains("seawater"), "{error}");
 }

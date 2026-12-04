@@ -406,7 +406,15 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            super::level::molecule_line(self.xtb_level(), true, self.xtb.settings.advanced),
+            // A search's xTB minimizer sets the method; the line shows it, fixed.
+            super::level::molecule_line(
+                super::level::Level {
+                    method: settings.method,
+                    solvent: settings.solvent,
+                },
+                settings.method == self.xtb_level().method && !self.tab.busy,
+                self.xtb.settings.advanced,
+            ),
         ]
         .spacing(6);
         if count > limit {

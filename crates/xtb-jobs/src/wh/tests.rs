@@ -330,3 +330,15 @@ fn reviewed_charges_are_checked_after_they_apply() {
         Some("Orbitals along the path needs closed-shell molecules")
     );
 }
+
+#[test]
+fn a_scan_in_solvent_runs_gfn2_xtb_in_alpb() {
+    let settings = super::settings_in(Some("DMSO"));
+    assert_eq!(settings.method, XtbMethod::Gfn2Xtb);
+    let solvent = settings.solvent.expect("ALPB solvent");
+    assert_eq!(solvent.model, reshiki_qcdata::SolventModel::Alpb);
+    // xtb's own spelling, and no correction for native GFN2-xTB solvation.
+    assert_eq!(solvent.name, "dmso");
+    assert_eq!(solvent.correction, None);
+    assert_eq!(super::settings().solvent, None);
+}

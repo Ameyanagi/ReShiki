@@ -898,6 +898,16 @@ impl App {
         if !self.xtb_can_open_scheme() {
             return Task::none();
         }
+        // The keyboard reaches Run even when the sheet greys it.
+        let method = self.xtb_level().method;
+        if let Some(reason) = crate::app::xtb::level::Use::Scheme
+            .refusal(method)
+            .filter(|_| retry.is_none())
+        {
+            self.status = format!("{}: {reason}", method.label());
+            self.error = false;
+            return Task::none();
+        }
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();
         };
@@ -944,6 +954,7 @@ impl App {
     }
 
     fn xtb_scheme_next(&mut self) -> Task<Message> {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         let level = self.xtb_level();
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();

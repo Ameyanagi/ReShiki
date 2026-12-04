@@ -33,7 +33,8 @@ impl Use {
     /// Why `method` cannot do this, in a few words.
     pub(crate) fn refusal(self, method: XtbMethod) -> Option<&'static str> {
         match (self, method) {
-            (Self::Barrier | Self::Scheme, XtbMethod::GfnFf) => Some("no transition-state search"),
+            (Self::Barrier, XtbMethod::GfnFf) => Some("no transition-state search"),
+            (Self::Scheme, XtbMethod::GfnFf) => Some("schemes run GFN2-xTB or g-xTB"),
             (Self::Scan, XtbMethod::GfnFf) => Some("no orbitals"),
             (Self::Scan, XtbMethod::GXtb) => Some("this scan runs GFN2-xTB only"),
             _ => None,
@@ -80,7 +81,9 @@ impl Level {
                 (None, None) => true,
                 // xtb names are stored in lower case: "dmso".
                 (Some(s), Some(name)) => {
-                    s.model == qcdata::SolventModel::Alpb && s.name.eq_ignore_ascii_case(name)
+                    s.model == qcdata::SolventModel::Alpb
+                        && s.state == Default::default()
+                        && s.name.eq_ignore_ascii_case(name)
                 }
                 _ => false,
             }
@@ -143,7 +146,7 @@ impl App {
     }
 }
 
-fn solvent_name(solvent: Option<&'static str>) -> String {
+pub(crate) fn solvent_name(solvent: Option<&'static str>) -> String {
     match solvent {
         None => "Gas phase".into(),
         Some(name) if name.chars().all(|c| c.is_ascii_uppercase()) => name.into(),

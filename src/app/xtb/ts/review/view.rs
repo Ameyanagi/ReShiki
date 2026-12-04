@@ -417,8 +417,12 @@ impl App {
         });
         let mut actions = column![scrollable(content).height(Length::Fill), edit_row].spacing(12);
         if let Some(level) = level {
-            let mut block =
-                column![level::block(level, task, self.tab.xtb.run.is_none())].spacing(4);
+            let mut block = column![level::block(
+                level,
+                task,
+                self.tab.xtb.run.is_none() && !self.tab.busy
+            )]
+            .spacing(4);
             // The card's own estimate, for the default method only.
             if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
                 block = block.push(line("About 5–10 s for small molecules", Tone::Muted));

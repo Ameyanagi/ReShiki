@@ -1,7 +1,7 @@
 //! Transition-state searches and reaction-path previews from the reaction arrow.
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use super::Action as XtbAction;
-use super::level::Level;
+use super::level::{self, Level};
 use super::{is, state};
 use crate::app::{App, Message};
 use iced::Task;
@@ -851,35 +851,33 @@ impl App {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        // A retry keeps its search's solvent; g-xTB refinement switches the method.
+        // g-xTB refinement keeps its source search's solvent. Other retries
+        // run at the drawing's level, as the card names it; a saved path is
+        // reused only at its own level (`xtb_ts_retry_path`).
         let level = match retry {
-            Some(retry) => {
-                let source = match retry {
-                    Retry::Gxtb(parent) => self
-                        .xtb_ts_source(arrow, parent)
-                        .map(|stored| Arc::clone(&stored.result)),
-                    _ => self.xtb_ts_card_result(arrow).found().cloned(),
-                };
-                let found = source.as_deref().and_then(|result| {
-                    let qcdata::Settings::Xtb(settings) = &result.settings else {
-                        return None;
-                    };
-                    Some(Level {
-                        method: saved_search(result).map_or(settings.method, |s| s.method),
-                        ..Level::of(settings)
-                    })
+            Some(Retry::Gxtb(parent)) => {
+                let solvent = self.xtb_ts_source(arrow, parent).and_then(|stored| {
+                    match &stored.result.settings {
+                        qcdata::Settings::Xtb(settings) => Level::of(settings).solvent,
+                        qcdata::Settings::Imported { .. } => None,
+                    }
                 });
-                let level = found.unwrap_or_else(|| self.xtb_level());
-                match retry {
-                    Retry::Gxtb(_) => Level {
-                        method: XtbMethod::GXtb,
-                        ..level
-                    },
-                    _ => level,
+                Level {
+                    method: XtbMethod::GXtb,
+                    solvent,
                 }
             }
-            None => self.xtb_level(),
+            _ => self.xtb_level(),
         };
+        if level::Use::Barrier.refusal(level.method).is_some() {
+            // Direct runs skip the sheet that greys the method.
+            self.status = format!(
+                "{}: no transition-state search · choose GFN2-xTB or g-xTB",
+                level.method.label()
+            );
+            self.error = false;
+            return Task::none();
+        }
         let method = level.method;
         let config = state::Config {
             // The run's electronic state and initial geometry use the
