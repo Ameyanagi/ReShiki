@@ -182,6 +182,17 @@ impl App {
         before.iter().chain([&self.tab]).chain(after)
     }
 
+    /// What an attached agent may do with this tab, for its accessible name.
+    fn agent_access(&self, id: TabId) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.agent_tab_access(id);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            None
+        }
+    }
+
     /// Whether an attached agent may use this tab.
     fn shared_with_agent(&self, id: TabId) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -936,11 +947,9 @@ impl App {
             } else {
                 ""
             },
-            if self.shared_with_agent(tab.id) {
-                ", shared with the agent"
-            } else {
-                ""
-            },
+            self.agent_access(tab.id)
+                .map(|what| format!(", {what}"))
+                .unwrap_or_default(),
             if tab.id == self.tab.id {
                 ", selected"
             } else {

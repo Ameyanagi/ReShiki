@@ -872,7 +872,15 @@ async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
     let tabs: Vec<_> = agent.app.strip().map(|tab| tab.id).collect();
     for id in tabs {
         assert_eq!(agent.app.agent_shared(id), Some(Access::Edit));
-        assert!(agent.app.agent_tab_mark(id).is_some());
+        // Spoken in the tab's accessible name, and shown as its tooltip.
+        assert_eq!(
+            agent.app.agent_tab_access(id).as_deref(),
+            Some("shared with Claude Code, which can edit it")
+        );
+        assert_eq!(
+            agent.app.agent_tab_mark(id).map(|(_, tip)| tip).as_deref(),
+            Some("Shared with Claude Code, which can edit it")
+        );
     }
     assert_eq!(
         agent.app.status,

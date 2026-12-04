@@ -101,6 +101,7 @@ impl App {
         Some(Element::new(
             crate::app::popover::popover(pill, popup, message(Action::HidePopover))
                 .on_escape(message(Action::ClosePopover))
+                .capture_plain_keys()
                 .align_end(),
         ))
     }
@@ -243,19 +244,25 @@ impl App {
             .into()
     }
 
-    /// The ring before the name of a tab the agent may use, with what it
-    /// may do; `None` for a tab it cannot see.
+    /// What the agent may do with a tab, such as "shared with Claude Code,
+    /// which can edit it"; `None` for a tab it cannot see.
+    pub(in crate::app) fn agent_tab_access(&self, id: TabId) -> Option<String> {
+        let access = self.agent_shared(id)?;
+        let name = label(self.agent.connection()?.store.client());
+        let verb = match access {
+            Access::Edit => "edit",
+            Access::Read => "read",
+        };
+        Some(format!("shared with {name}, which can {verb} it"))
+    }
+
+    /// The ring before the name of a tab the agent may use, with its tooltip.
     pub(in crate::app) fn agent_tab_mark(
         &self,
         id: TabId,
     ) -> Option<(Element<'_, Message>, String)> {
-        let access = self.agent_shared(id)?;
-        let name = label(self.agent.connection()?.store.client());
-        let what = match access {
-            Access::Edit => format!("Shared with {name}, which can edit it"),
-            Access::Read => format!("Shared with {name}, which can read it"),
-        };
-        Some((shared_mark(), what))
+        let what = self.agent_tab_access(id)?;
+        Some((shared_mark(), format!("S{}", &what[1..])))
     }
 }
 

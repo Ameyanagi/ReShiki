@@ -550,7 +550,8 @@ impl App {
             Action::Armed => Task::none(),
             Action::Scope(scope) => {
                 self.agent.scope = scope;
-                Task::none()
+                // A focused menu would turn later arrow keys into scope changes.
+                super::focus_drawing()
             }
             Action::Pill => {
                 self.agent.popover = !self.agent.popover;
