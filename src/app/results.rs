@@ -772,6 +772,7 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::agent::Action::Pill
             | super::agent::Action::ClosePopover
             | super::agent::Action::HidePopover
+            | super::agent::Action::Armed
             | super::agent::Action::Revoke(..)
             | super::agent::Action::Disconnect(..) => None,
         },

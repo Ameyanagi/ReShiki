@@ -1348,6 +1348,10 @@ impl App {
         self.xtb_finish_pending_scheme();
         self.xtb_clear_selection_hint();
         let document_changed = document != (self.tab.id, self.tab.file_epoch);
+        #[cfg(not(target_arch = "wasm32"))]
+        if document_changed {
+            task = Task::batch([task, self.agent_follow_front()]);
+        }
         if !xtb_page_was_shown || document_changed {
             self.nmr_clear_status_if_xtb();
         }

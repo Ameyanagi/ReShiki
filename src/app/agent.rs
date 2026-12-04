@@ -141,13 +141,11 @@ pub enum Action {
     ClosePopover,
     /// Hides the access list after a click elsewhere, which keeps its focus.
     HidePopover,
+    /// The banner's buttons take clicks from now on.
+    Armed,
     /// Ends one tab's grant on a connection.
     Revoke(Principal, TabId),
     /// Ends a connection's access to every tab and its scratch drawings.
-    #[cfg_attr(
-        all(windows, not(test)),
-        expect(dead_code, reason = "The Windows attach pipe closes connections")
-    )]
     Disconnect(Principal),
 }
 
@@ -190,6 +188,8 @@ pub(crate) enum Request {
     /// The connection's transport ended.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Closed,
+    /// The client gave its name.
+    Named,
     Consent(Ticket<()>),
     List(Vec<LiveGrant>, Ticket<Vec<TabListing>>),
     Snapshot {
@@ -238,6 +238,14 @@ impl LiveStore {
 impl LiveTabs for LiveStore {
     fn consent(&self, req: &Req) -> Result<(), OpError> {
         self.call(req, Request::Consent)
+    }
+
+    /// Never blocks: it runs on the connection's async runtime, and a lost
+    /// notice only delays the name until the next request.
+    fn named(&self) {
+        let _ = self
+            .sender
+            .try_send(Envelope::new(self.store.clone(), Request::Named));
     }
 
     fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError> {
@@ -304,6 +312,21 @@ pub(super) struct State {
     pub(super) scope: Sharing,
 }
 
+/// The banner asking for the drawing in front.
+#[derive(Clone, Copy)]
+pub(super) struct Prompt {
+    /// When it appeared or its drawing changed; it ignores clicks just after.
+    shown: Instant,
+    /// The drawing it asks for: the one in front.
+    tab: TabKey,
+}
+
+impl Prompt {
+    pub(super) fn armed(&self) -> bool {
+        self.shown.elapsed() >= ACTIVATION
+    }
+}
+
 /// What an answer in the banner shares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sharing {
@@ -329,8 +352,8 @@ pub(super) struct Connection {
     pub(super) store: Arc<CompositeStore>,
     /// The first document call, waiting for the answer to the prompt.
     asking: Option<Ticket<()>>,
-    /// When the prompt appeared; the banner ignores clicks just after it.
-    pub(super) asked_at: Option<Instant>,
+    /// The banner showing that prompt.
+    pub(super) prompt: Option<Prompt>,
     /// The last Busy wait, doubled by the next Busy answer in a row.
     busy: Option<Duration>,
     /// When the transport authenticated it.
@@ -351,7 +374,7 @@ impl State {
             self.connections.push(Connection {
                 store: Arc::clone(store),
                 asking: None,
-                asked_at: None,
+                prompt: None,
                 busy: None,
                 since: Instant::now(),
                 shared: Vec::new(),
@@ -368,6 +391,17 @@ impl State {
     /// The one connection a window serves, if an agent is attached.
     pub(super) fn connection(&self) -> Option<&Connection> {
         self.connections.first()
+    }
+
+    /// The prompt the banner shows, while its call still waits.
+    pub(super) fn prompt(&self) -> Option<(&Connection, Prompt)> {
+        let connection = self.connection()?;
+        let prompt = connection.prompt?;
+        connection
+            .asking
+            .as_ref()
+            .is_some_and(Ticket::is_open)
+            .then_some((connection, prompt))
     }
 
     /// Whether a connection's prompt is waiting for the user.
@@ -495,22 +529,22 @@ impl App {
                 Task::none()
             }
             Action::Banner(access) => {
-                let Some(connection) = self.agent.connections.iter().find(|connection| {
-                    connection
-                        .asked_at
-                        .is_some_and(|at| at.elapsed() >= ACTIVATION)
-                }) else {
+                let Some((connection, prompt)) = self.agent.prompt() else {
                     return Task::none();
                 };
+                if !prompt.armed() {
+                    return Task::none();
+                }
                 let who = connection.store.principal().clone();
                 let tabs: Vec<_> = match self.agent.scope {
                     Sharing::AllTabs => self.strip().map(tab_key).collect(),
-                    Sharing::ThisTab => vec![tab_key(&self.tab)],
+                    Sharing::ThisTab => vec![prompt.tab],
                 };
                 self.agent_answer(&who, access, &tabs);
                 self.agent.scope = Sharing::ThisTab;
-                Task::none()
+                super::focus_drawing()
             }
+            Action::Armed => Task::none(),
             Action::Scope(scope) => {
                 self.agent.scope = scope;
                 Task::none()
@@ -540,8 +574,7 @@ impl App {
                         .agent_tab(tab)
                         .map(DocumentTab::name)
                         .unwrap_or_default();
-                    self.status = format!("{label} can no longer use {name}");
-                    self.error = false;
+                    self.agent_status(&label, format!("{label} can no longer use {name}"));
                 }
                 Task::none()
             }
@@ -558,8 +591,8 @@ impl App {
                         tab.agent_receipts.forget(&connection);
                     }
                     self.agent.popover &= !self.agent.connections.is_empty();
-                    self.status = format!("{} disconnected", label(gone.store.client()));
-                    self.error = false;
+                    let label = label(gone.store.client());
+                    self.agent_status(&label, format!("{label} disconnected"));
                 }
                 Task::none()
             }
@@ -578,23 +611,25 @@ impl App {
         self.agent.register(&store);
         match request {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Request::Connected => {
-                self.status = format!("{} connected", label(store.client()));
-                self.error = false;
+            Request::Connected | Request::Closed => {}
+            // Announced once named, since the name comes after the transport
+            // connects; a request already waiting keeps its message.
+            Request::Named => {
+                if self
+                    .agent
+                    .find(store.principal())
+                    .is_some_and(|connection| connection.prompt.is_none())
+                {
+                    let label = label(store.client());
+                    self.agent_status(&label, format!("{label} connected"));
+                }
             }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Request::Closed => {}
             Request::Consent(ticket) => {
                 if let Some(connection) = self.agent.find(store.principal()) {
                     connection.asking = Some(ticket);
-                    connection.asked_at = Some(Instant::now());
+                    connection.prompt = None;
                     self.agent.scope = Sharing::ThisTab;
-                    self.status = format!(
-                        "{} is asking for {}",
-                        label(store.client()),
-                        self.tab.name()
-                    );
-                    self.error = false;
+                    return self.agent_follow_front();
                 }
             }
             Request::List(grants, ticket) => {
@@ -654,16 +689,55 @@ impl App {
         }
     }
 
+    /// A waiting prompt asks for the drawing in front: when that changes,
+    /// the banner asks afresh and ignores clicks again for a moment.
+    pub(super) fn agent_follow_front(&mut self) -> Task<Message> {
+        let front = tab_key(&self.tab);
+        let name = self.tab.name();
+        let Some(connection) = self.agent.connections.first_mut() else {
+            return Task::none();
+        };
+        if connection.asking.is_none() || connection.prompt.is_some_and(|p| p.tab == front) {
+            return Task::none();
+        }
+        connection.prompt = Some(Prompt {
+            shown: Instant::now(),
+            tab: front,
+        });
+        let label = label(connection.store.client());
+        self.agent_status(&label, format!("{label} is asking for {name}"));
+        Task::perform(tokio::time::sleep(ACTIVATION), |()| {
+            Message::Agent(Action::Armed)
+        })
+    }
+
+    /// Shows an attach message. Earlier ones kept by other tabs go, so a tab
+    /// brought back never claims access that has changed since.
+    fn agent_status(&mut self, label: &str, message: String) {
+        for tab in &mut self.tabs.background {
+            if tab.status.starts_with(label) {
+                tab.status.clear();
+            }
+        }
+        self.status = message;
+        self.error = false;
+    }
+
     /// Answers a connection's prompt: `access` for `tabs`, or `None` to deny.
-    /// The store acts only while the prompt is pending, when no call can be
-    /// holding the connection's state, so this never waits.
+    /// Nothing changes when the call gave up waiting. The store acts only
+    /// while the prompt is pending, when no call can be holding the
+    /// connection's state, so this never waits.
     fn agent_answer(&mut self, who: &Principal, access: Option<Access>, tabs: &[TabKey]) {
         let front = self.tab.name();
         let Some(connection) = self.agent.find(who) else {
             return;
         };
+        connection.prompt = None;
+        let Some(claim) = connection.asking.take().and_then(|ticket| ticket.claim()) else {
+            return;
+        };
         let label = label(connection.store.client());
-        match access {
+        let message = match access {
             Some(access) => {
                 connection.store.allow(tabs, access);
                 connection.shared = tabs.iter().map(|tab| (TabId(tab.id), access)).collect();
@@ -672,25 +746,18 @@ impl App {
                 } else {
                     front
                 };
-                self.status = match access {
-                    Access::Edit => {
-                        format!("{label} can edit {what} · each edit is one Undo step")
-                    }
+                match access {
+                    Access::Edit => format!("{label} can edit {what} · each edit is one Undo step"),
                     Access::Read => format!("{label} can read {what}"),
-                };
+                }
             }
             None => {
                 connection.store.deny();
-                self.status = format!("{label} was not given access");
+                format!("{label} was not given access")
             }
-        }
-        self.error = false;
-        if let Some(connection) = self.agent.find(who) {
-            connection.asked_at = None;
-            if let Some(ticket) = connection.asking.take() {
-                ticket.answer(Ok(()));
-            }
-        }
+        };
+        claim.reply(Ok(()));
+        self.agent_status(&label, message);
     }
 
     /// How a tab is shared with the attached agent, if it is.

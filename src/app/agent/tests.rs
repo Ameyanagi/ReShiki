@@ -26,7 +26,6 @@ fn chain() -> Document {
 /// What a test sees of each request around `update`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Transport,
     Consent,
     List,
@@ -40,6 +39,7 @@ impl Envelope {
         match self.0.lock().unwrap().as_ref().map(|(_, request)| request) {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some(Request::Connected | Request::Closed) => Kind::Transport,
+            Some(Request::Named) => Kind::Transport,
             Some(Request::Consent(_)) => Kind::Consent,
             Some(Request::List(..)) => Kind::List,
             Some(Request::Snapshot { .. }) => Kind::Snapshot,
@@ -738,7 +738,91 @@ fn the_agent_is_named_as_its_client_calls_itself() {
     assert_eq!(label(Some("claude-code")), "Claude Code");
     assert_eq!(label(Some("codex-mcp-client")), "Codex");
     assert_eq!(label(Some("my-agent")), "my-agent");
+    assert_eq!(label(Some("codex-impostor")), "codex-impostor");
     assert_eq!(label(None), "Agent");
+    // Characters that hide or reorder text never reach the banner.
+    let store = connect(mpsc::channel(1).0);
+    store.set_client("claude\u{202E}-code\u{200B}\n");
+    assert_eq!(store.client(), Some("claude-code"));
+}
+
+/// A tab switch, through `update` as a click on the tab would.
+fn bring_forward(app: &mut App, id: TabId) {
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(id)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_banner_asks_again_for_a_drawing_brought_forward() {
+    let mut agent = Agent::new(chain());
+    let first = agent.app.tab.id;
+    agent.app.add_tab();
+    let second = agent.app.tab.id;
+    let call = agent.spawn("document_list", json!({}));
+    let who = agent.who();
+    agent
+        .pump(call, |app, kind, when| {
+            if kind != Kind::Consent || when != When::After {
+                return;
+            }
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            // The first drawing comes forward just before the click: the
+            // banner now asks for it, and ignores that click.
+            bring_forward(app, first);
+            assert_eq!(
+                app.status,
+                format!("Agent is asking for {}", app.tab.name())
+            );
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(app.agent.asking(&who));
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+        })
+        .await;
+    assert_eq!(agent.app.agent_shared(first), Some(Access::Edit));
+    assert_eq!(agent.app.agent_shared(second), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_banner_left_by_a_call_that_gave_up_changes_nothing() {
+    let mut agent = Agent::new(chain());
+    let who = agent.who();
+    let request = RequestId::Int(-1);
+    let host = Arc::clone(&agent.host);
+    let call = tokio::spawn({
+        let (who, request) = (who.clone(), request.clone());
+        async move {
+            let call = Call {
+                principal: who,
+                request,
+                tool: "document_list".into(),
+                arguments: json!({}),
+                progress: None,
+            };
+            let _ = host.call(call).await;
+            Value::Null
+        }
+    });
+    let host = Arc::clone(&agent.host);
+    agent
+        .pump(call, |app, kind, when| {
+            if kind != Kind::Consent || when != When::After {
+                return;
+            }
+            host.cancel(&who, &request);
+            let gave_up = Instant::now();
+            while app.agent.prompt().is_some() {
+                assert!(gave_up.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+        })
+        .await;
+    assert_eq!(agent.app.agent_shared(agent.app.tab.id), None);
+    assert_eq!(
+        agent.store.consent(),
+        reshiki_agent::ops::live::Consent::Unrequested
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -751,6 +835,9 @@ async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
     let who = agent.who();
     let listed = agent
         .pump(call, |app, kind, when| {
+            if kind == Kind::Transport && when == When::After {
+                assert_eq!(app.status, "Claude Code connected", "announced once named");
+            }
             if kind != Kind::Consent || when != When::After {
                 return;
             }
@@ -835,15 +922,19 @@ async fn the_access_list_revokes_disconnects_and_escape_returns_to_the_drawing()
             .revoke_tab(tab_key(&agent.app.tabs.background[0]))
             .is_none()
     );
+    // Disconnected from the other tab, the front one's kept status goes too:
+    // brought back, it never claims access that ended.
+    bring_forward(&mut agent.app, back);
     let _ = agent.app.update(Message::Agent(Action::Disconnect(who)));
     assert!(agent.app.agent_pill().is_none());
     assert!(!agent.app.agent.popover);
     assert_eq!(agent.app.status, "Agent disconnected");
+    bring_forward(&mut agent.app, front);
+    assert_eq!(agent.app.status, "");
 }
 
 /// Renders the consent UI as the PR's evidence: before an agent attaches,
 /// connected, asking, allowed and the access list.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Writes PNG evidence to RESHIKI_AGENT_QA_DIR"]
 async fn consent_ui_evidence() {
@@ -869,14 +960,14 @@ async fn consent_ui_evidence() {
     app.add_tab();
     let index = app.tab_index(front).unwrap();
     app.select_tab(index);
-    agent.store.set_client("claude-code");
     let mut ui = Ui::new(size, false).await;
     let shot = |ui: &mut Ui, app: &App, name: &str| {
         ui.capture(app, Some(&directory.join(name)));
     };
     shot(&mut ui, &agent.app, "1-before.png");
-    let connected = Envelope::new(Arc::downgrade(&agent.store), Request::Connected);
-    let _ = agent.app.update(Message::Agent(Action::Request(connected)));
+    agent.store.set_client("claude-code");
+    let named = agent.receiver.try_recv().unwrap();
+    let _ = agent.app.update(Message::Agent(Action::Request(named)));
     shot(&mut ui, &agent.app, "2-connected.png");
     let call = agent.spawn("document_list", json!({}));
     let mut asked = false;
@@ -884,8 +975,8 @@ async fn consent_ui_evidence() {
         .pump(call, |app, kind, when| {
             if kind == Kind::Consent && when == When::After && !asked {
                 asked = true;
-                ui.capture(app, Some(&directory.join("3-asking.png")));
                 std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+                ui.capture(app, Some(&directory.join("3-asking.png")));
                 let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
             }
         })

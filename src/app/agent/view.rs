@@ -7,7 +7,7 @@ use crate::app::{
 };
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Theme,
-    widget::{Space, button, column, container, pick_list, row, text},
+    widget::{Space, button, column, container, pick_list, row, scrollable, text},
 };
 use reshiki_agent::ops::policy::Access;
 
@@ -16,7 +16,7 @@ use reshiki_agent::ops::policy::Access;
 pub(crate) fn label(client: Option<&str>) -> String {
     match client {
         Some("claude-code") => "Claude Code".into(),
-        Some(name) if name.starts_with("codex") => "Codex".into(),
+        Some("codex-mcp-client") => "Codex".into(),
         Some(name) => name.into(),
         None => "Agent".into(),
     }
@@ -115,7 +115,7 @@ impl App {
             text(connected(connection)).size(11).style(muted_text),
         ]
         .align_y(Alignment::Center);
-        let mut list = column![header].spacing(2);
+        let mut rows = column![].spacing(2);
         for tab in self.strip() {
             let row: Element<'a, Message> = match self.agent_shared(tab.id) {
                 Some(access) => {
@@ -146,7 +146,7 @@ impl App {
                     .style(muted_text)
                     .into(),
             };
-            list = list.push(container(row).padding([5, 0]).width(Length::Fill));
+            rows = rows.push(container(row).padding([5, 0]).width(Length::Fill));
         }
         let footer = row![
             text("Each agent edit is one Undo step.")
@@ -164,7 +164,8 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        container(list.push(Space::new().height(4)).push(footer))
+        let rows = container(scrollable(rows).height(Length::Shrink)).max_height(260);
+        container(column![header, rows, Space::new().height(4), footer].spacing(2))
             .width(320)
             .padding(12)
             .style(crate::app::color_popover::surface)
@@ -177,61 +178,66 @@ impl App {
         &'a self,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
-        let banner = self
-            .agent
-            .connection()
-            .filter(|connection| connection.asked_at.is_some())
-            .map(|connection| {
-                let name = label(connection.store.client());
-                let answer = |id: &str, title: &str, access: Option<Access>| {
-                    reshiki::accessibility::button(
-                        id.to_owned(),
-                        format!("{title}: {name}"),
-                        text(title.to_owned()).size(12),
-                    )
-                    .padding([5, 11])
-                    .on_press(message(Action::Banner(access)))
-                };
-                let bar = row![
-                    text(format!("{name} wants this drawing"))
-                        .size(13)
-                        .font(bold())
-                        .width(Length::Fill),
+        let banner = self.agent.prompt().map(|(connection, prompt)| {
+            let name = label(connection.store.client());
+            // Disabled at first, so an early press neither answers on
+            // release nor takes focus from the drawing.
+            let armed = prompt.armed();
+            let answer = |id: &str, title: &str, access: Option<Access>| {
+                reshiki::accessibility::button(
+                    id.to_owned(),
+                    format!("{title}: {name}"),
+                    text(title.to_owned()).size(12),
+                )
+                .padding([5, 11])
+                .on_press_maybe(armed.then(|| message(Action::Banner(access))))
+            };
+            let bar = row![
+                text(format!("{name} wants this drawing"))
+                    .size(13)
+                    .font(bold())
+                    .width(Length::Fill),
+                reshiki::accessibility::select(
+                    "agent-scope",
+                    format!("What {name} may use"),
+                    Sharing::ALL.to_vec(),
+                    self.agent.scope.to_string(),
+                    |scope| message(Action::Scope(scope)),
                     pick_list(Sharing::ALL, Some(self.agent.scope), |scope| {
                         message(Action::Scope(scope))
                     })
                     .text_size(12)
                     .padding([4, 8]),
-                    answer("agent-deny", "Deny", None).style(outlined),
-                    answer("agent-read", "Read", Some(Access::Read)).style(outlined),
-                    answer("agent-allow-edits", "Allow edits", Some(Access::Edit)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
-                container(iced::widget::opaque(
-                    container(bar)
-                        .padding([8, 12])
-                        .width(Length::Fill)
-                        .style(|theme: &Theme| {
-                            let amber = theme.palette().warning;
-                            container::Style {
-                                background: Some(
-                                    crate::appearance::themed(theme, Color { a: 0.14, ..amber })
-                                        .into(),
-                                ),
-                                border: Border {
-                                    color: amber,
-                                    width: 1.,
-                                    radius: 10.0.into(),
-                                },
-                                ..Default::default()
-                            }
-                        }),
-                ))
-                .padding([10, 12])
-                .width(Length::Fill)
-                .into()
-            });
+                ),
+                answer("agent-deny", "Deny", None).style(outlined),
+                answer("agent-read", "Read", Some(Access::Read)).style(outlined),
+                answer("agent-allow-edits", "Allow edits", Some(Access::Edit)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            container(iced::widget::opaque(
+                container(bar)
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(|theme: &Theme| {
+                        let amber = theme.palette().warning;
+                        container::Style {
+                            background: Some(
+                                crate::appearance::themed(theme, Color { a: 0.14, ..amber }).into(),
+                            ),
+                            border: Border {
+                                color: amber,
+                                width: 1.,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    }),
+            ))
+            .padding([10, 12])
+            .width(Length::Fill)
+            .into()
+        });
         iced::widget::Stack::with_children([base])
             .extend(banner)
             .into()

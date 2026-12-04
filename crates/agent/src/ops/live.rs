@@ -79,6 +79,9 @@ pub trait LiveTabs: Send + Sync {
     /// [`CompositeStore::allow`] or [`CompositeStore::deny`].
     fn consent(&self, req: &Req) -> Result<(), OpError>;
 
+    /// The client gave its name, which [`CompositeStore::client`] now returns.
+    fn named(&self) {}
+
     fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError>;
 
     /// Check the object limit before copying the drawing or its projection.
@@ -290,10 +293,23 @@ impl CompositeStore {
         self.revoke_soon(Revocation::Connection);
     }
 
-    /// Records the client's own name, once: at most 48 printable characters.
+    /// Records the client's own name, once: at most 48 printable characters,
+    /// without the invisible ones that reorder or hide text.
     pub fn set_client(&self, name: &str) {
-        let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
-        let _ = self.client.set(name.trim().to_owned());
+        let invisible = |c: &char| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        };
+        let name: String = name.chars().filter(|c| !invisible(c)).take(48).collect();
+        if self.client.set(name.trim().to_owned()).is_ok() {
+            self.tabs.named();
+        }
     }
 
     /// The client's own name, unverified, when it gave one.
