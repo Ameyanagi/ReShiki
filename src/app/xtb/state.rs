@@ -54,19 +54,9 @@ pub(crate) const METHODS: [XtbMethod; 3] = [XtbMethod::Gfn2Xtb, XtbMethod::GXtb,
 pub(crate) const RETRY_TEMPERATURE_K: f64 = 1000.;
 /// The default when Max SCF iterations is left blank.
 pub(crate) const DEFAULT_SCF_ITERATIONS: u32 = 250;
-/// ALPB solvents offered first; xtb also accepts these names.
-pub(crate) const SOLVENTS: [&str; 9] = [
-    "water",
-    "methanol",
-    "DMSO",
-    "chloroform",
-    "toluene",
-    "acetone",
-    "acetonitrile",
-    "THF",
-    "hexane",
-];
 pub(crate) use reshiki::XTB_NEAR_DEGENERATE as NEAR_DEGENERATE;
+/// ALPB solvents offered first; xtb also accepts these names.
+pub(crate) use reshiki::science::SOLVENTS;
 
 /// The one-line note under Method, if the method limits the card.
 pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static str> {
@@ -205,8 +195,6 @@ pub(crate) type Scf = (Option<f64>, Option<f64>, Option<u32>);
 pub(crate) struct Settings {
     pub task: Task,
     pub method: XtbMethod,
-    /// Last barrier-search choice, shared by reaction cards in this window.
-    pub barrier_method: XtbMethod,
     pub charge: String,
     pub unpaired: String,
     /// One of [`SOLVENTS`]; `None` is the gas phase.
@@ -229,7 +217,6 @@ impl Default for Settings {
         Self {
             task: Task::default(),
             method: XtbMethod::Gfn2Xtb,
-            barrier_method: XtbMethod::Gfn2Xtb,
             charge: String::new(),
             unpaired: String::new(),
             solvent: None,

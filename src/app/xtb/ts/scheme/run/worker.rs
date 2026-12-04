@@ -1,4 +1,5 @@
 use super::{super::plan::Step, *};
+use crate::app::xtb::level::Level;
 use crate::app::xtb::ts::{self as transition, job};
 use crate::app::xtb::{self, CalcTask, state};
 use iced::futures::{StreamExt, channel::mpsc};
@@ -20,7 +21,7 @@ pub(super) struct Request {
     pub(super) drawings: Drawings,
     pub plan: Plan,
     pub options: Vec<StepOptions>,
-    pub method: XtbMethod,
+    pub level: Level,
     pub inputs: Vec<Result<Option<TsInput>, String>>,
     pub threads: u32,
     pub retry: Option<usize>,
@@ -102,7 +103,7 @@ struct TransitionComputed {
 struct SpeciesJob<'a> {
     index: usize,
     species: &'a super::super::plan::Species,
-    method: XtbMethod,
+    level: Level,
     frequencies: bool,
     cached: Option<SpeciesValue>,
 }
@@ -112,7 +113,7 @@ struct TransitionJob<'a> {
     input: &'a TsInput,
     optimized: Option<Launch>,
     arrow: u64,
-    method: XtbMethod,
+    level: Level,
     free: bool,
 }
 
@@ -212,7 +213,7 @@ fn endpoint_value(
     options: StepOptions,
     minima: &Minima,
 ) -> StepValue {
-    let mut value = StepValue::empty(step.arrow, request.method);
+    let mut value = StepValue::empty(step.arrow, request.level);
     value.transition_state_requested =
         options.transition_state() || step.skipped_barrier().is_some();
     let sum = |terms: &[super::super::plan::Term], free| {
@@ -276,7 +277,10 @@ fn calculate(
     cancel: &Cancel,
     mut emit: impl FnMut(EventKind),
 ) -> Result<(), String> {
-    if !matches!(request.method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
+    if !matches!(
+        request.level.method,
+        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb
+    ) {
         return Err("Scheme calculations require GFN2-xTB or g-xTB".into());
     }
     if request.options.len() != request.plan.steps.len()
@@ -388,10 +392,10 @@ fn calculate(
             .cache
             .iter()
             .rev()
-            .find(|value| value.key == species.key && value.method == request.method)
+            .find(|value| value.key == species.key && value.level == request.level)
             .map(|value| SpeciesValue {
                 species: species_index,
-                method: value.method,
+                level: value.level,
                 frame: Arc::clone(&value.frame),
                 result: Arc::clone(&value.result),
                 launch: value.launch.clone(),
@@ -410,7 +414,7 @@ fn calculate(
                 SpeciesJob {
                     index: species_index,
                     species,
-                    method: request.method,
+                    level: request.level,
                     frequencies: needs_freq,
                     cached,
                 },
@@ -490,7 +494,7 @@ fn calculate(
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,
-                        method: request.method,
+                        level: request.level,
                         free: options.free_barrier,
                     },
                     cancel,
@@ -643,7 +647,7 @@ impl Native {
     fn ordinary(
         &self,
         input: &Frame,
-        method: XtbMethod,
+        level: Level,
         optimize: bool,
         frequencies: bool,
         cancel: &Cancel,
@@ -655,13 +659,13 @@ impl Native {
             } else {
                 CalcTask::Frequencies
             },
-            method,
+            method: level.method,
             charge: input.charge,
             unpaired: input
                 .multiplicity
                 .checked_sub(1)
                 .ok_or("Multiplicity must be positive")?,
-            solvent: None,
+            solvent: level.solvent(),
             xtb68: false,
             accuracy: None,
             temperature_k: None,
@@ -676,7 +680,7 @@ impl Native {
         let report = driver::run(&self.executable, job, cancel, |_| {})
             .map_err(|error| error.to_string())?;
         checked(cancel)?;
-        if report.computed.method.xtb_method() != method {
+        if report.computed.method.xtb_method() != level.method {
             return Err("The worker returned a different electronic method".into());
         }
         if !report.converged {
@@ -739,7 +743,7 @@ impl Native {
         let SpeciesJob {
             index,
             species,
-            method,
+            level,
             frequencies,
             cached,
         } = job;
@@ -764,7 +768,7 @@ impl Native {
                 .map_err(SpeciesFailure::Stereo)?;
             SpeciesValue {
                 species: index,
-                method,
+                level,
                 frame,
                 result,
                 launch: Some(launch),
@@ -773,7 +777,7 @@ impl Native {
         let mut warning = None;
         if frequencies && !has_thermo(&value) {
             minimum(&value);
-            match self.ordinary(&value.frame, method, false, true, cancel) {
+            match self.ordinary(&value.frame, level, false, true, cancel) {
                 Ok((_, result)) => {
                     let mut combined = (*result).clone();
                     // Frequencies analyze the exact cached minimum. Retain the
@@ -815,9 +819,9 @@ impl Backend for Native {
         cancel: &Cancel,
         minimum: &mut dyn FnMut(&SpeciesValue),
     ) -> Result<SpeciesComputed, SpeciesFailure> {
-        let method = job.method;
+        let level = job.level;
         self.compute_species(job, cancel, minimum, |frame| {
-            self.ordinary(frame, method, true, false, cancel)
+            self.ordinary(frame, level, true, false, cancel)
         })
     }
 
@@ -832,7 +836,7 @@ impl Backend for Native {
             input,
             optimized,
             arrow,
-            method,
+            level,
             free,
         } = job;
         let launch = match optimized {
@@ -867,7 +871,8 @@ impl Backend for Native {
         let request = transition::Request {
             drawings,
             endpoint_fallback: None,
-            method,
+            method: level.method,
+            solvent: level.solvent(),
             arrow,
             free_energy: free,
             bonds,

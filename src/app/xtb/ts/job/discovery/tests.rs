@@ -260,6 +260,7 @@ fn fatal_discovery_error_is_retained_without_additional_minima() {
 fn request() -> crate::app::xtb::ts::Request {
     crate::app::xtb::ts::Request {
         method: qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
         arrow: 1,
         free_energy: false,
         drawings: Default::default(),

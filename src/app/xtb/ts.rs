@@ -1,13 +1,14 @@
 //! Transition-state searches and reaction-path previews from the reaction arrow.
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use super::Action as XtbAction;
+use super::level::Level;
 use super::{is, state};
 use crate::app::{App, Message};
 use iced::Task;
 use iced::time::Instant;
 use reshiki::document::Document;
 use reshiki::qcdata::{
-    CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
+    self, CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
     TransitionStateRun, XtbMethod,
 };
 use reshiki::reactions::ts_plan::TsPlan;
@@ -83,6 +84,8 @@ pub(crate) enum Retry {
 #[derive(Clone)]
 pub(super) struct Request {
     pub method: XtbMethod,
+    /// The ALPB solvent of every potential in the search; `None` is the gas phase.
+    pub solvent: Option<&'static str>,
     pub arrow: u64,
     pub free_energy: bool,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -99,6 +102,13 @@ pub(super) struct Request {
 }
 
 impl Request {
+    pub(super) fn level(&self) -> Level {
+        Level {
+            method: self.method,
+            solvent: self.solvent,
+        }
+    }
+
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
         match self.retry {
             Some(Retry::Gxtb(parent)) => Some(parent),
@@ -841,15 +851,36 @@ impl App {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        let method = match retry {
-            Some(Retry::Gxtb(_)) => XtbMethod::GXtb,
-            Some(_) => match self.xtb_ts_card_result(arrow) {
-                card::ArrowResult::Found(result) => saved_search(result)
-                    .map_or_else(|| self.xtb.settings.barrier_method, |search| search.method),
-                _ => self.xtb.settings.barrier_method,
-            },
-            None => self.xtb.settings.barrier_method,
+        // A retry keeps its search's solvent; g-xTB refinement switches the method.
+        let level = match retry {
+            Some(retry) => {
+                let source = match retry {
+                    Retry::Gxtb(parent) => self
+                        .xtb_ts_source(arrow, parent)
+                        .map(|stored| Arc::clone(&stored.result)),
+                    _ => self.xtb_ts_card_result(arrow).found().cloned(),
+                };
+                let found = source.as_deref().and_then(|result| {
+                    let qcdata::Settings::Xtb(settings) = &result.settings else {
+                        return None;
+                    };
+                    Some(Level {
+                        method: saved_search(result).map_or(settings.method, |s| s.method),
+                        ..Level::of(settings)
+                    })
+                });
+                let level = found.unwrap_or_else(|| self.xtb_level());
+                match retry {
+                    Retry::Gxtb(_) => Level {
+                        method: XtbMethod::GXtb,
+                        ..level
+                    },
+                    _ => level,
+                }
+            }
+            None => self.xtb_level(),
         };
+        let method = level.method;
         let config = state::Config {
             // The run's electronic state and initial geometry use the
             // ordinary xTB launch. The TS pipeline drives the actual task.
@@ -857,7 +888,7 @@ impl App {
             method,
             charge,
             unpaired,
-            solvent: None,
+            solvent: level.solvent(),
             xtb68: false,
             accuracy: None,
             temperature_k: None,
@@ -899,6 +930,7 @@ impl App {
             reaction: Some(arrow),
             ts: Some(Request {
                 method,
+                solvent: level.solvent(),
                 arrow,
                 free_energy,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -946,6 +978,8 @@ impl App {
         };
         let images = &session.extras.image_positions;
         if saved_search(result).is_none_or(|search| search.method != request.method)
+            || !matches!(&result.settings, qcdata::Settings::Xtb(settings)
+                if Level::of(settings).solvent() == request.solvent)
             || result.input_frame != Some(launch.frame.hash())
             || self.xtb_ts_search_stale(result)
             || !(5..=24).contains(&energies.len())
@@ -1010,7 +1044,7 @@ impl App {
             }
         }
         let cancel = run.cancel.clone();
-        run.label = format!("{} · transition state", request.method.label());
+        run.label = format!("{} · transition state", request.level().label());
         run.launch = Some(launch.clone());
         run.revision = (self.tab.file_epoch, self.tab.revision);
         run.started = iced::time::Instant::now();
@@ -1149,18 +1183,18 @@ impl App {
                             } else {
                                 super::CalcTask::Optimize
                             },
-                            request.method,
+                            request.level(),
                         )
                     });
                 let reason = format!("Barrier search failed: {failure}");
                 self.xtb_fail(failure);
-                if let Some((arrow, species, task, method)) = fallback {
-                    return self.xtb_reaction_energy_begin_at_method(
+                if let Some((arrow, species, task, level)) = fallback {
+                    return self.xtb_reaction_energy_begin_at_level(
                         arrow,
                         species,
                         task,
                         Some(reason),
-                        method,
+                        level,
                     );
                 }
                 return Task::none();

@@ -3,6 +3,7 @@ use super::{Action as TsAction, Live, StepState, energy::EndpointResult, review,
 use crate::app::workspace::{
     accessible_checkbox, accessible_command, horizontal_line, hover_hint, muted_text,
 };
+use crate::app::xtb::level::Use as LevelUse;
 use crate::app::xtb::tone::{Tone, line, toned_text};
 use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Outcome};
 use crate::app::{App, Message};
@@ -127,7 +128,6 @@ pub(crate) enum Action {
     ReactionEnergy,
     Barrier,
     FreeEnergy,
-    Method(XtbMethod),
     Result(Arc<CalcResult>),
     Refine,
     ShowPath,
@@ -831,11 +831,6 @@ impl App {
             Action::FreeEnergy => {
                 self.tab.xtb.ts_card.free_energy = !self.tab.xtb.ts_card.free_energy;
             }
-            Action::Method(method) => {
-                if !self.xtb_running() && matches!(method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
-                    self.xtb.settings.barrier_method = method;
-                }
-            }
             Action::Refine => {
                 let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
                     return Task::none();
@@ -1009,10 +1004,8 @@ impl App {
             result.and_then(|result| self.xtb_ts_reference(result, Some(arrow)))
         };
         let method = result.map(|result| view::method_name(result));
-        let reaction_method = batch
-            .as_ref()
-            .map(|totals| totals.method.label())
-            .or(method);
+        let batch_level = batch.as_ref().map(|totals| totals.level.label());
+        let reaction_method = batch_level.as_deref().or(method);
         let reaction_number = energy_number(
             unit,
             reaction_method,
@@ -1320,6 +1313,7 @@ impl App {
             content = content.push(xtb::view::outcome_view(self, outcome));
         }
         let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
+        let level = self.xtb_level();
         if supports_barrier {
             content = content.push(label.target_stereo_note.map(|note| line(note, Tone::Muted)));
         }
@@ -1345,49 +1339,28 @@ impl App {
                         state.barrier,
                         Action::Barrier
                     ),
-                    (live.is_none() && self.xtb.settings.barrier_method == XtbMethod::Gfn2Xtb)
-                        .then(
-                            || container(line("about 5–10 s for small molecules", Tone::Muted),)
-                                .padding([0, 19])
-                        ),
+                    (live.is_none() && level.method == XtbMethod::Gfn2Xtb).then(|| container(
+                        line("about 5–10 s for small molecules", Tone::Muted),
+                    )
+                    .padding([0, 19])),
                 ]
                 .spacing(1),
             );
         }
-        let methods = row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")]
-            .into_iter()
-            .map(|(method, id)| {
-                xtb::view::segment(
-                    format!("xtb-ts-method-{id}"),
-                    method.label(),
-                    self.xtb.settings.barrier_method == method,
-                    idle.then(|| send(Action::Method(method))),
-                    None,
-                )
-            }))
-        .spacing(4);
-        content = content.push(
-            column![
-                line("Method", Tone::Muted),
-                methods,
-                (self.xtb.settings.barrier_method == XtbMethod::GXtb).then(|| {
-                    line(
-                        "closer to DFT energies; slower for large molecules",
-                        Tone::Muted,
-                    )
-                }),
-            ]
-            .spacing(3),
-        );
         let free_label = if supports_barrier && state.barrier && barrier_refusal.is_none() {
             "Free energies ΔG, ΔG‡ at 298 K"
         } else {
             "Free energy ΔG at 298 K"
         };
-        let calculate = if result.is_some() || self.xtb_energy_has_summary(arrow) {
+        let calculate = level.button(if result.is_some() || self.xtb_energy_has_summary(arrow) {
             "Recalculate"
         } else {
             "Calculate"
+        });
+        let task = if supports_barrier && state.barrier && barrier_refusal.is_none() {
+            LevelUse::Barrier
+        } else {
+            LevelUse::Energy
         };
         content = content.push(
             column![
@@ -1401,13 +1374,15 @@ impl App {
             ]
             .spacing(1),
         );
+        content = content.push(xtb::level::block(level, task, idle));
         content = content.push(
             row![
-                accessible_command("xtb-ts-calculate", calculate, calculate)
+                accessible_command("xtb-ts-calculate", calculate.clone(), calculate)
                     .style(crate::appearance::primary)
                     .on_press_maybe(
-                        self.xtb_can_calculate_reaction(arrow)
-                            .then_some(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))))
+                        (self.xtb_can_calculate_reaction(arrow)
+                            && task.refusal(level.method).is_none())
+                        .then_some(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))))
                     ),
                 line(xtb::rerun_keys(), Tone::Muted),
             ]
@@ -1426,12 +1401,15 @@ fn stepper(live: &Live) -> Element<'static, Message> {
                     StepState::Done(elapsed) => (toned_text("✓", Tone::Good), text(label), elapsed),
                     StepState::Current(elapsed) => (
                         text("●"),
-                        text(format!("{} · {}", live.request.method.label(), live.line())).font(
-                            iced::Font {
-                                weight: iced::font::Weight::Bold,
-                                ..iced::Font::DEFAULT
-                            },
-                        ),
+                        text(format!(
+                            "{} · {}",
+                            live.request.level().label(),
+                            live.line()
+                        ))
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Bold,
+                            ..iced::Font::DEFAULT
+                        }),
                         Some(elapsed),
                     ),
                     StepState::Todo => (

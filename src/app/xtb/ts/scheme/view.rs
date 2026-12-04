@@ -5,13 +5,13 @@ use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style};
 use crate::app::help::{Placement, modal};
 use crate::app::models3d::thumbnail::Thumbnail;
 use crate::app::workspace::{accessible_command, named_checkbox};
+use crate::app::xtb::level::{self, Level};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Space, canvas, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::{EnergyProfile, EnergyProfileStateKind};
-use reshiki::qcdata::XtbMethod;
 
 const CYCLE_SESSION_NOTE: &str =
     "Step details are available during this session. Calculate again after reopening to see them.";
@@ -70,7 +70,7 @@ fn completed(state: &State) -> usize {
         .count()
 }
 
-fn result_method(state: &State) -> XtbMethod {
+fn result_level(state: &State) -> Level {
     state
         .work
         .report
@@ -78,7 +78,7 @@ fn result_method(state: &State) -> XtbMethod {
         .iter()
         .flatten()
         .next()
-        .map_or(state.method, |value| value.method)
+        .map_or(state.level, |value| value.level)
 }
 
 fn global_error(state: &State) -> Option<&str> {
@@ -231,13 +231,6 @@ impl App {
         let mut content = column![
             text(format!("{title} · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
-            text("Method · gas phase").size(12),
-            row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")].map(|(method, id)| {
-                xtb::view::segment(
-                    format!("xtb-scheme-method-{id}"), method.label(), state.method == method,
-                    idle.then(|| send(Action::Method(method))), None,
-                )
-            })).spacing(4),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
         if state.plan.cycle.is_some() && state.work.steps.is_empty() {
@@ -294,21 +287,24 @@ impl App {
         if let Some(reason) = xtb::unavailable() {
             content = content.push(line(reason, Tone::Muted));
         }
+        let level = self.xtb_level();
+        content = content.push(level::block(level, level::Use::Scheme, idle));
+        let run = level.button(title);
         content = content.push(
             row![
                 accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
                     .on_press(send(Action::Close)),
                 Space::new().width(Length::Fill),
-                accessible_command(
-                    "xtb-scheme-calculate",
-                    "Calculate the reaction scheme",
-                    "Run"
-                )
-                .style(crate::appearance::primary)
-                .on_press_maybe(
-                    (idle && current && xtb::available() && any_quantity(&state.options))
+                accessible_command("xtb-scheme-calculate", run.clone(), run)
+                    .style(crate::appearance::primary)
+                    .on_press_maybe(
+                        (idle
+                            && current
+                            && xtb::available()
+                            && any_quantity(&state.options)
+                            && level::Use::Scheme.refusal(level.method).is_none())
                         .then(|| send(Action::Run))
-                ),
+                    ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -358,7 +354,7 @@ impl App {
                     state.plan.steps.len(),
                     if state.plan.cyclic { " in a cycle" } else { "" },
                     state.plan.species.len(),
-                    result_method(state).label()
+                    result_level(state).label()
                 ),
                 Tone::Muted,
             ));
@@ -603,8 +599,8 @@ impl App {
         let has_profile = profile.is_some();
         let mut content = column![line(
             format!(
-                "{} · gas phase · {} unique species",
-                result_method(state).label(),
+                "{} · {} unique species",
+                result_level(state).label(),
                 state.plan.species.len()
             ),
             Tone::Muted

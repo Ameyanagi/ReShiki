@@ -398,6 +398,8 @@ pub const UV_FIGURES: u32 = 47;
 pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// Rigid forming-distance paths with Woodward–Hoffmann symmetry labels.
 pub const FORMING_DISTANCE_SCAN: u32 = 48;
+/// The drawing's calculation level: method and solvent the next run uses.
+pub const CALC_LEVEL: u32 = 49;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -464,7 +466,8 @@ pub const FORMING_DISTANCE_SCAN: u32 = 48;
 /// | 46 | User-pinned chemical atom maps. |
 /// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures. |
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
-pub const VERSION: u32 = FORMING_DISTANCE_SCAN;
+/// | 49 | The drawing's calculation level (method and solvent). |
+pub const VERSION: u32 = CALC_LEVEL;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -593,6 +596,10 @@ pub struct Document {
     /// Calculation frames and results, linked to molecules by atom ID.
     #[serde(default, skip_serializing_if = "crate::science::Science::is_empty")]
     pub science: crate::science::Science,
+    /// The method and solvent this drawing's calculations last chose. Like
+    /// the canvas theme, a property of the file, not an Undo step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calc_level: Option<crate::science::Level>,
 }
 /// Every drawing writes the definitions its pieces use, and every drawing read
 /// links its pieces to them, wherever it is written or read: files, the
@@ -659,6 +666,7 @@ impl Default for Document {
             on_other_canvas: Default::default(),
             seats: vec![],
             science: Default::default(),
+            calc_level: None,
         }
     }
 }
@@ -998,7 +1006,15 @@ impl Document {
         } else {
             0
         };
-        drawing_floor.max(pin_floor).max(pair_floor)
+        let level_floor = if self.calc_level.is_some() {
+            CALC_LEVEL
+        } else {
+            0
+        };
+        drawing_floor
+            .max(pin_floor)
+            .max(pair_floor)
+            .max(level_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.
@@ -1358,6 +1374,7 @@ impl Document {
             on_other_canvas: _,
             seats,
             science,
+            calc_level: _,
         } = self;
         atoms.clear();
         models.clear();
@@ -1411,6 +1428,7 @@ impl Document {
             on_other_canvas: _,
             seats: _,
             science: _,
+            calc_level: _,
         } = self;
         !atoms.is_empty()
             || !models.is_empty()
@@ -1431,6 +1449,9 @@ impl Document {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.science.check_budget()?;
+        if let Some(level) = &self.calc_level {
+            level.check()?;
+        }
         let pieces = crate::equipment::placed::used(self).len();
         if pieces > crate::equipment::placed::MAX_DEFINITIONS {
             return Err(format!(

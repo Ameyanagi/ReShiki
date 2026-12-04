@@ -106,8 +106,9 @@ impl App {
         }
         // A search whose minimizer is an xTB method runs with it: the card
         // shows and checks that method.
-        let settings = &super::conformers::effective(&self.xtb.settings, &self.xtb.conformers);
-        let fixed_method = settings.method != self.xtb.settings.method
+        let card = self.xtb_card_settings();
+        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
+        let fixed_method = settings.method != card.method
             || (settings.task == CalcTask::Conformers
                 && self.xtb.conformers.minimizer.xtb().is_some());
         let run = self.tab.xtb.run.as_ref();
@@ -363,7 +364,8 @@ impl App {
         {
             return None;
         }
-        let settings = &super::conformers::effective(&self.xtb.settings, &self.xtb.conformers);
+        let settings =
+            &super::conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
         let target = self.xtb_target().unwrap_or_default();
         let first = target.first().copied();
         let numbers = self
@@ -403,7 +405,8 @@ impl App {
                     .then(|| line(self.xtb_selection_hint().1, Tone::Muted)),
             ]
             .spacing(10)
-            .align_y(Alignment::Center)
+            .align_y(Alignment::Center),
+            super::level::molecule_line(self.xtb_level(), true, self.xtb.settings.advanced),
         ]
         .spacing(6);
         if count > limit {
@@ -483,7 +486,7 @@ impl App {
         .spacing(4);
         // SCF fields: empty is the method's default, shown greyed.
         let scf_idle = idle && electronic;
-        let default_kelvin = if settings.method == reshiki::qcdata::XtbMethod::GXtb {
+        let default_kelvin = if self.xtb_level().method == reshiki::qcdata::XtbMethod::GXtb {
             "0"
         } else {
             "300"

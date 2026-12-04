@@ -1,9 +1,9 @@
 //! Retain the drawing-to-geometry correspondence while generating and optimizing each species.
-use super::{check, settings};
+use super::check;
 use crate::run::{self, Job, Properties};
 use reshiki_io::geometry::{Client, ForceField, Mode, Prepared};
 use reshiki_model::{document::Document, science};
-use reshiki_qcdata::Frame;
+use reshiki_qcdata::{Frame, XtbSettings};
 use reshiki_xtb_worker::{
     client::Cancel,
     protocol::{OrbitalOutput, ScfSettings},
@@ -30,7 +30,7 @@ pub(super) fn load(
     charge: Option<i32>,
     forming_maps: &[[u32; 2]],
     cancel: &Cancel,
-    optimize: bool,
+    optimize: Option<&XtbSettings>,
 ) -> Result<Species, String> {
     check(cancel)?;
     let charge = charge.unwrap_or_else(|| {
@@ -106,8 +106,7 @@ pub(super) fn load(
         frame.positions_angstrom = seed;
         launch.frame = std::sync::Arc::new(frame.clone());
     }
-    if optimize {
-        let s = settings();
+    if let Some(s) = optimize {
         let job = Job {
             optimize: true,
             frequencies: false,
@@ -125,7 +124,7 @@ pub(super) fn load(
                 max_iterations: s.max_iterations,
                 retries: vec![],
             },
-            solvent: None,
+            solvent: s.solvent.clone(),
             threads: 1,
             fixed: vec![],
             tight: true,

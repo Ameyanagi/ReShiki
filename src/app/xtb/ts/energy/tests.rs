@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::xtb::level::Level;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn result(energy: f64) -> (Frame, CalcResult) {
@@ -52,13 +53,23 @@ fn scheme_reuse_accepts_tight_electronic_minima_but_checks_state_method_and_fres
     };
     science::attach(&mut doc, &launch, Vec::new(), result).unwrap();
     let method = qcdata::XtbMethod::Gfn2Xtb;
-    assert!(scheme_reusable(&doc, &[atom], 0, 1, method, false).is_some());
-    assert!(scheme_reusable(&doc, &[atom], 0, 1, method, true).is_none());
-    assert!(scheme_reusable(&doc, &[atom], 1, 1, method, false).is_none());
-    assert!(scheme_reusable(&doc, &[atom], 0, 3, method, false).is_none());
-    assert!(scheme_reusable(&doc, &[atom], 0, 1, qcdata::XtbMethod::GXtb, false).is_none());
+    assert!(scheme_reusable(&doc, &[atom], 0, 1, Level::gas(method), false).is_some());
+    assert!(scheme_reusable(&doc, &[atom], 0, 1, Level::gas(method), true).is_none());
+    assert!(scheme_reusable(&doc, &[atom], 1, 1, Level::gas(method), false).is_none());
+    assert!(scheme_reusable(&doc, &[atom], 0, 3, Level::gas(method), false).is_none());
+    assert!(
+        scheme_reusable(
+            &doc,
+            &[atom],
+            0,
+            1,
+            Level::gas(qcdata::XtbMethod::GXtb),
+            false
+        )
+        .is_none()
+    );
     doc.atom_mut(atom).unwrap().isotope = 18;
-    assert!(scheme_reusable(&doc, &[atom], 0, 1, method, false).is_none());
+    assert!(scheme_reusable(&doc, &[atom], 0, 1, Level::gas(method), false).is_none());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,10 +103,11 @@ fn a_frequency_request_finds_older_eligible_thermo_before_a_newer_electronic_res
     science::attach(&mut doc, &launch, Vec::new(), thermo).unwrap();
     science::attach(&mut doc, &launch, Vec::new(), electronic).unwrap();
     let method = qcdata::XtbMethod::Gfn2Xtb;
-    let (_, electronic, _) = scheme_reusable(&doc, &[atom], 0, 1, method, false).unwrap();
+    let (_, electronic, _) =
+        scheme_reusable(&doc, &[atom], 0, 1, Level::gas(method), false).unwrap();
     assert_eq!(electronic.energy_hartree, Some(-0.9));
     assert!(electronic.thermo.is_none());
-    let (_, thermo, _) = scheme_reusable(&doc, &[atom], 0, 1, method, true).unwrap();
+    let (_, thermo, _) = scheme_reusable(&doc, &[atom], 0, 1, Level::gas(method), true).unwrap();
     assert!(thermo.thermo.is_some());
 }
 
@@ -111,12 +123,12 @@ fn totals_use_products_minus_reactants_and_each_coefficient() {
     let total = totals(
         [(&a_species, &a), (&b_species, &b), (&c_species, &c)],
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb,
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb),
     )
     .unwrap();
     assert!((total.energy - (-0.05 * KCAL_PER_HARTREE)).abs() < 1e-10);
     assert_eq!(total.gibbs, None);
-    assert_eq!(total.method, qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(total.level.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
         total.line(EnergyUnit::default()),
         "Reaction energy · ΔE −31.4 kcal/mol · GFN2-xTB"
@@ -139,37 +151,37 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
         &frame,
         &reactant,
         CalcTask::Optimize,
-        qcdata::XtbMethod::GXtb
+        Level::gas(qcdata::XtbMethod::GXtb)
     ));
     assert!(!matching(
         &gxtb,
         &frame,
         &product,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     assert!(matching(
         &gxtb,
         &frame,
         &product,
         CalcTask::Optimize,
-        qcdata::XtbMethod::GXtb
+        Level::gas(qcdata::XtbMethod::GXtb)
     ));
     assert!(
         totals(
             [(&reactant, &gfn2), (&product, &gxtb)],
             CalcTask::Optimize,
-            qcdata::XtbMethod::GXtb
+            Level::gas(qcdata::XtbMethod::GXtb)
         )
         .is_none()
     );
     let total = totals(
         [(&reactant, &gxtb), (&product, &gxtb)],
         CalcTask::Optimize,
-        qcdata::XtbMethod::GXtb,
+        Level::gas(qcdata::XtbMethod::GXtb),
     )
     .unwrap();
-    assert_eq!(total.method, qcdata::XtbMethod::GXtb);
+    assert_eq!(total.level.method, qcdata::XtbMethod::GXtb);
     assert!(total.line(EnergyUnit::default()).contains("g-xTB"));
     assert_eq!(total.energy, 0.);
 }
@@ -195,13 +207,13 @@ fn failed_or_unconverged_terms_never_produce_reaction_totals() {
             &frame,
             &reactant_species,
             CalcTask::Optimize,
-            qcdata::XtbMethod::Gfn2Xtb
+            Level::gas(qcdata::XtbMethod::Gfn2Xtb)
         ));
         assert!(
             totals(
                 [(&reactant_species, &failed), (&product_species, &product)],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_none()
         );
@@ -229,7 +241,12 @@ fn gibbs_includes_the_same_weighted_electronic_energies_and_thermal_corrections(
     let a_species = species(false, 2);
     let b_species = species(true, 1);
     let values = [(&a_species, &a), (&b_species, &b)];
-    let total = totals(values, CalcTask::OptFreq, qcdata::XtbMethod::Gfn2Xtb).unwrap();
+    let total = totals(
+        values,
+        CalcTask::OptFreq,
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb),
+    )
+    .unwrap();
     assert!((total.energy - -0.1 * KCAL_PER_HARTREE).abs() < 1e-10);
     assert!((total.gibbs.unwrap() - -0.11 * KCAL_PER_HARTREE).abs() < 1e-10);
     b.thermo = None;
@@ -237,7 +254,7 @@ fn gibbs_includes_the_same_weighted_electronic_energies_and_thermal_corrections(
         totals(
             [(&a_species, &a), (&b_species, &b)],
             CalcTask::OptFreq,
-            qcdata::XtbMethod::Gfn2Xtb
+            Level::gas(qcdata::XtbMethod::Gfn2Xtb)
         )
         .is_none()
     );
@@ -253,14 +270,14 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         &frame,
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     assert!(!matching(
         &result,
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     assert!(!matching(
         &result,
@@ -270,7 +287,7 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         },
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     assert!(!matching(
         &result,
@@ -280,7 +297,7 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         },
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     for change in 0..7 {
         let mut result = result.clone();
@@ -305,7 +322,7 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
             &frame,
             &species,
             CalcTask::Optimize,
-            qcdata::XtbMethod::Gfn2Xtb
+            Level::gas(qcdata::XtbMethod::Gfn2Xtb)
         ));
     }
     let mut single_point = result;
@@ -315,7 +332,7 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         &frame,
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
 }
 
@@ -351,7 +368,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     if let qcdata::Settings::Xtb(settings) = &mut result.settings {
         settings.convergence = Some(qcdata::Convergence::Tight);
@@ -361,7 +378,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     for change in 0..6 {
         let mut changed = result.clone();
@@ -380,7 +397,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
                 &frame,
                 &species,
                 CalcTask::OptFreq,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             ),
             "thermochemistry override {change} must not be reused"
         );
@@ -392,7 +409,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
 
     let mut isotopologue = result.clone();
@@ -405,7 +422,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &labelled_frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
     isotopologue.thermo.as_mut().unwrap().symmetry_number = 1;
     assert!(matching(
@@ -413,7 +430,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &labelled_frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
 
     result.vibrations = None;
@@ -422,7 +439,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        Level::gas(qcdata::XtbMethod::Gfn2Xtb)
     ));
 }
 
@@ -520,7 +537,7 @@ mod execution {
             &summary.species,
             &summary.inputs,
             summary.task,
-            summary.method,
+            summary.level,
         )
     }
 
@@ -606,7 +623,7 @@ mod execution {
             &mut app,
             xtb::Action::Ts(xtb::ts::Action::PlaceEnergyProfile(Some(arrow))),
         );
-        app.xtb.settings.barrier_method = qcdata::XtbMethod::GXtb;
+        app.xtb_set_level(Level::gas(qcdata::XtbMethod::GXtb));
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         event(&mut app, optimized_method(qcdata::XtbMethod::GXtb));
         let before_last = app.tab.doc.clone();
@@ -632,13 +649,13 @@ mod execution {
         let a = app.tab.doc.add_atom("O", Point::default());
         let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
         let (arrow, species) = reaction(&mut app, a, b);
-        app.xtb.settings.barrier_method = qcdata::XtbMethod::GXtb;
+        app.xtb_set_level(Level::gas(qcdata::XtbMethod::GXtb));
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         assert_eq!(
             app.tab.xtb.run.as_ref().unwrap().config.method,
             qcdata::XtbMethod::GXtb
         );
-        app.xtb.settings.barrier_method = qcdata::XtbMethod::Gfn2Xtb;
+        app.xtb_set_level(Level::gas(qcdata::XtbMethod::Gfn2Xtb));
         model(&mut app);
         event(&mut app, optimized_method(qcdata::XtbMethod::GXtb));
         assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, [b]);
@@ -650,12 +667,86 @@ mod execution {
         event(&mut app, optimized_method(qcdata::XtbMethod::GXtb));
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
         assert_eq!(
-            summary_totals(&app).unwrap().method,
+            summary_totals(&app).unwrap().level.method,
             qcdata::XtbMethod::GXtb
         );
         assert!(app.tab.doc.science.results.iter().all(|stored|
             matches!(&stored.result.settings, qcdata::Settings::Xtb(settings) if settings.method == qcdata::XtbMethod::GXtb)
         ));
+    }
+
+    #[test]
+    fn a_rerun_at_another_level_keeps_the_first_result_and_names_both() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("O", Point::default());
+        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        let gas = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let water = Level {
+            solvent: Some("water"),
+            ..gas
+        };
+        for level in [gas, water] {
+            let _ = app.update(Message::Xtb(xtb::Action::Level(level)));
+            let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
+            assert_eq!(
+                app.tab.xtb.run.as_ref().unwrap().config.solvent,
+                level.solvent,
+                "{level:?} runs again rather than reusing the other level"
+            );
+            for _ in 0..2 {
+                if app.tab.xtb.run.as_ref().unwrap().launch.is_none() {
+                    model(&mut app);
+                }
+                let mut answer = optimized_method(level.method);
+                let crate::app::xtb::run::Event::Done(Ok(report)) = &mut answer else {
+                    unreachable!()
+                };
+                Arc::get_mut(report).unwrap().computed.settings.solvent =
+                    level.solvent.map(|name| {
+                        reshiki_xtb_jobs::method::solvent(qcdata::SolventModel::Alpb, name)
+                    });
+                event(&mut app, answer);
+            }
+            assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
+        }
+        // Both reaction energies remain, each named by its level.
+        let summaries: Vec<_> = app
+            .tab
+            .xtb
+            .energy_state
+            .summaries
+            .iter()
+            .map(|summary| summary.level)
+            .collect();
+        assert_eq!(summaries, [gas, water]);
+        let status = app.xtb_energy_status(arrow).unwrap();
+        assert!(status.ends_with("GFN2-xTB · water"), "{status}");
+        // Both levels' species results stay in the drawing and list their medium.
+        let media: Vec<_> = app
+            .tab
+            .doc
+            .science
+            .results
+            .iter()
+            .map(|stored| {
+                let frame = app.tab.doc.science.frame(&stored.result.frame).unwrap();
+                crate::app::xtb::headline(&stored.result, frame)
+            })
+            .collect();
+        assert_eq!(media.len(), 4, "{media:?}");
+        assert_eq!(media.iter().filter(|h| h.contains("gas phase")).count(), 2);
+        assert_eq!(media.iter().filter(|h| h.contains("in water")).count(), 2);
+        // A rerun at the same level replaces only that level's energy.
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert!(
+            app.tab.xtb.energy_state.batch.is_none(),
+            "reused: {}",
+            app.status
+        );
+        assert_eq!(app.tab.xtb.energy_state.summaries.len(), 2);
+        assert_eq!(app.tab.xtb.energy_state.summaries[1].level, water);
     }
 
     #[test]
@@ -669,7 +760,7 @@ mod execution {
                 &app.tab.doc,
                 &species[0],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_some()
         );
@@ -678,11 +769,11 @@ mod execution {
                 &app.tab.doc,
                 &species[0],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::GXtb
+                Level::gas(qcdata::XtbMethod::GXtb)
             )
             .is_none()
         );
-        app.xtb.settings.barrier_method = qcdata::XtbMethod::GXtb;
+        app.xtb_set_level(Level::gas(qcdata::XtbMethod::GXtb));
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         assert_eq!(app.tab.xtb.energy_state.batch.as_ref().unwrap().reused, 0);
         assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, [a]);
@@ -700,7 +791,7 @@ mod execution {
         let a = app.tab.doc.add_atom("O", Point::default());
         let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
         let (arrow, species) = reaction(&mut app, a, b);
-        app.xtb.settings.barrier_method = qcdata::XtbMethod::GXtb;
+        app.xtb_set_level(Level::gas(qcdata::XtbMethod::GXtb));
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         model(&mut app);
         let mut answer = optimized_method(qcdata::XtbMethod::GXtb);
@@ -934,7 +1025,7 @@ mod execution {
                 &app.tab.doc,
                 &species[0],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_some()
         );
@@ -966,7 +1057,7 @@ mod execution {
                 &app.tab.doc,
                 &species,
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_some()
         );
@@ -976,7 +1067,7 @@ mod execution {
                 &app.tab.doc,
                 &species,
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_none()
         );
@@ -1090,7 +1181,7 @@ mod execution {
                 &app.tab.doc,
                 &species[1],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .unwrap()
             .result,
@@ -1117,7 +1208,7 @@ mod execution {
                 &app.tab.doc,
                 &species[1],
                 CalcTask::Optimize,
-                qcdata::XtbMethod::Gfn2Xtb
+                Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .is_some()
         );

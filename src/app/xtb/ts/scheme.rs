@@ -7,11 +7,11 @@
 )]
 use super::Action as TsAction;
 use super::review::species::{CATALYST_NOTE, ELEMENTARY_STEPS_NOTE};
+use crate::app::xtb::level::Level;
 use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
 use iced::keyboard::{Key, Modifiers, key::Named};
-use reshiki::qcdata::XtbMethod;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,7 +58,6 @@ pub(crate) enum Action {
     Open,
     Close,
     Toggle(usize, Quantity),
-    Method(XtbMethod),
     Run,
     Cancel,
     Retry(usize),
@@ -107,9 +106,10 @@ pub(in crate::app::xtb) struct State {
     name_requests: Vec<(String, Vec<u64>)>,
     refresh_names: bool,
     options: Vec<StepOptions>,
-    method: XtbMethod,
+    /// The level of the run shown; the sheet runs at the drawing's.
+    level: Level,
     sheet: bool,
-    original: Option<(Vec<StepOptions>, XtbMethod)>,
+    original: Option<Vec<StepOptions>>,
     reviews: Option<MapReviews>,
     work: run::State,
     epoch: u64,
@@ -246,9 +246,8 @@ impl State {
     }
 
     fn discard_choices(&mut self) {
-        if let Some((options, method)) = self.original.take() {
+        if let Some(options) = self.original.take() {
             self.options = options;
-            self.method = method;
         }
     }
 }
@@ -284,7 +283,14 @@ impl App {
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });
-        let mut value = run::StepValue::empty(arrow, search.method);
+        let level = match &result.settings {
+            reshiki::qcdata::Settings::Xtb(settings) => Level {
+                method: search.method,
+                ..Level::of(settings)
+            },
+            reshiki::qcdata::Settings::Imported { .. } => return None,
+        };
+        let mut value = run::StepValue::empty(arrow, level);
         value.ts = Some(result.clone());
         value.energy = super::view::reaction_energy_kcal(result);
         value.gibbs = super::view::reaction_gibbs_kcal(result);
@@ -302,7 +308,7 @@ impl App {
             plan,
             name_requests: vec![],
             refresh_names: false,
-            method: search.method,
+            level,
             sheet: false,
             original: None,
             reviews: None,
@@ -750,9 +756,10 @@ impl App {
             .flat_map(|species| &species.instances)
             .filter_map(|atoms| self.xtb_species_name_request(atoms))
             .collect();
+        let level = self.xtb_level();
         let state = &mut self.tab.xtb.scheme;
         if let Some(existing) = state.as_mut().filter(|_| current) {
-            existing.original = Some((existing.options.clone(), existing.method));
+            existing.original = Some(existing.options.clone());
             existing.plan = plan;
             existing.name_requests = name_requests;
             existing.refresh_names = false;
@@ -762,12 +769,12 @@ impl App {
         } else {
             let options = vec![StepOptions::default(); plan.steps.len()];
             *state = Some(State {
-                original: Some((options.clone(), self.xtb.settings.barrier_method)),
+                original: Some(options.clone()),
                 options,
                 plan,
                 name_requests,
                 refresh_names: false,
-                method: self.xtb.settings.barrier_method,
+                level,
                 sheet: true,
                 reviews: None,
                 work: run::State::default(),
@@ -828,11 +835,6 @@ impl App {
                     };
                     *flag = !*flag;
                 }
-            }
-            Action::Method(method)
-                if state.sheet && matches!(method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) =>
-            {
-                state.method = method;
             }
             Action::Cancel if state.busy() => {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -942,6 +944,7 @@ impl App {
     }
 
     fn xtb_scheme_next(&mut self) -> Task<Message> {
+        let level = self.xtb_level();
         let Some(state) = self.tab.xtb.scheme.as_mut() else {
             return Task::none();
         };
@@ -985,13 +988,17 @@ impl App {
                     }
                 }
             }
+            // A retried step keeps its run's level, so it matches the others.
+            if reviews.retry.is_none() {
+                state.level = level;
+            }
             state
                 .work
-                .seed(&self.tab.doc, &state.plan, state.method, &effective);
+                .seed(&self.tab.doc, &state.plan, state.level, &effective);
             let events = state.work.start(
                 (&state.plan, &self.tab.doc),
                 &effective,
-                state.method,
+                state.level,
                 reviews.inputs,
                 self.xtb.settings.threads(),
                 reviews.retry,

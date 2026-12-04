@@ -666,6 +666,7 @@ fn changed_atoms(
         seats,
         // Calculation data is never drawn.
         science: _,
+        calc_level: _,
     } = preview;
     let same = depth_appearance.is_empty()
         && base.depth_appearance.is_empty()

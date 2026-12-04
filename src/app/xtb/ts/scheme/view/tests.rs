@@ -4,7 +4,7 @@ use reshiki::graphics::{EnergyProfileKind, EnergyProfileState, EnergyProfileStep
 fn value() -> StepValue {
     StepValue {
         arrow: 1,
-        method: XtbMethod::Gfn2Xtb,
+        level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         transition_state_requested: false,
         ts: None,
         discovered: None,

@@ -60,7 +60,7 @@ fn saved_gfn2_coordinates_seed_gxtb_and_both_results_survive_a_failed_refinement
     assert_eq!(request.method, XtbMethod::GXtb);
     assert_eq!(run.config.method, request.method);
     let launch = run.launch.as_ref().unwrap();
-    let open = job::worker_open(&launch.frame, request.method, Default::default());
+    let open = job::worker_open(&launch.frame, request.level(), Default::default());
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
     let Some(job::SearchPath::Refine {
         parent,
@@ -142,7 +142,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
     let mut app = reaction_app(doc, arrow);
     send(
         &mut app,
-        XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
+        XtbAction::Level(crate::app::xtb::level::Level::gas(XtbMethod::GXtb)),
     );
     calculate(&mut app, arrow);
     finish_model(&mut app);
@@ -152,7 +152,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
     assert_eq!(request.method, run.config.method);
     let open = job::worker_open(
         &run.launch.as_ref().unwrap().frame,
-        request.method,
+        request.level(),
         Default::default(),
     );
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
@@ -208,7 +208,7 @@ async fn running_gxtb_search_and_refine_keep_saved_gfn2_rows_labeled() {
         } else {
             send(
                 &mut app,
-                XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
+                XtbAction::Level(crate::app::xtb::level::Level::gas(XtbMethod::GXtb)),
             );
             calculate(&mut app, arrow);
         }

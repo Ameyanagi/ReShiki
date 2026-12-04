@@ -1651,7 +1651,7 @@ async fn review_shows_the_proposal_and_reveals_settings_only_when_opened() {
         "Products",
         "forms C1–C6 · breaks O3–C4",
         "All species neutral, no unpaired electrons",
-        "Run: form C1–C6, break O3–C4",
+        "Run: form C1–C6, break O3–C4 · GFN2-xTB",
     ] {
         assert!(
             snapshot.texts.iter().any(|text| text == expected),
@@ -3657,4 +3657,232 @@ async fn a_route_button_pins_its_h_from_the_keyboard() {
         ),
         "{messages:?}"
     );
+}
+
+/// Level sits above Run at the smallest window, Run names it, and what a
+/// method cannot do is greyed with its reason.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_names_the_run_and_greys_methods_that_cannot() {
+    use crate::app::xtb::Action as XtbAction;
+    use crate::app::xtb::level::Level;
+    use crate::app::xtb::ts::card::tests::ViewHarness;
+    use reshiki::qcdata::XtbMethod;
+
+    let (doc, arrow) = diels_alder();
+    let mut app = app(doc, arrow);
+    let water = Level {
+        method: XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    };
+    let _ = app.update(Message::Xtb(XtbAction::Level(water)));
+    let _ = app.xtb_review_show(Mode::TransitionState, Some(arrow));
+    assert!(app.ts_review_visible());
+    let ui = ViewHarness::new()
+        .await
+        .at_size(iced::Size::new(1040., 680.));
+    let snapshot = |app: &App| {
+        let workspace = iced::widget::Space::new()
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill);
+        ui.inspect(app.with_ts_review(workspace.into()))
+    };
+    let node = |snapshot: &crate::app::xtb::ts::card::tests::ViewSnapshot, id: &str| {
+        snapshot
+            .semantics
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let shown = snapshot(&app);
+    assert!(shown.semantics.duplicate_ids.is_empty());
+    let run = node(&shown, "ts.review.accept");
+    assert!(run.name.ends_with(" · GFN2-xTB · water"), "{}", run.name);
+    assert_eq!(
+        node(&shown, "ts.review.scan").name,
+        "Follow the orbitals from reactants to product (orbital symmetry)"
+    );
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "Orbitals along the path · GFN2-xTB · water")
+    );
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "GFN-FF: no transition-state search")
+    );
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "About 5–10 s for small molecules")
+    );
+    // Every Level control and Run fit fully in view, above Run.
+    for id in [
+        "xtb-level-gfn2-xtb",
+        "xtb-level-g-xtb",
+        "xtb-level-gfn-ff",
+        "ts.review.scan",
+        "ts.review.accept",
+    ] {
+        let control = node(&shown, id);
+        let visible = control.visible_bounds.expect(id);
+        assert!(
+            visible.height + 0.01 >= control.bounds.height
+                && visible.width + 0.01 >= control.bounds.width,
+            "{id}: {visible:?} of {:?}",
+            control.bounds
+        );
+        assert!(
+            control.bounds.y < run.bounds.y || id == "ts.review.accept",
+            "{id}"
+        );
+    }
+    assert!(node(&shown, "xtb-level-gfn2-xtb").enabled);
+    assert!(!node(&shown, "xtb-level-gfn-ff").enabled);
+    // The barrier search refines with g-xTB, so it is offered here; the scan is not.
+    let action = ui
+        .activate(
+            app.with_ts_review(iced::widget::text("").into()),
+            "xtb-level-g-xtb",
+        )
+        .unwrap();
+    let _ = app.update(action);
+    assert_eq!(app.xtb_level().method, XtbMethod::GXtb);
+    let shown = snapshot(&app);
+    assert!(node(&shown, "ts.review.accept").enabled);
+    assert!(!node(&shown, "ts.review.scan").enabled);
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "g-xTB: this scan runs GFN2-xTB only")
+    );
+    // A drawing left at GFN-FF by a molecule run: no barrier and no scan, each with why.
+    app.xtb_set_level(Level::gas(XtbMethod::GfnFf));
+    let shown = snapshot(&app);
+    assert!(!node(&shown, "ts.review.accept").enabled);
+    assert!(!node(&shown, "ts.review.scan").enabled);
+    assert!(shown.texts.iter().any(|text| text == "GFN-FF: no orbitals"));
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "Gas phase (GFN-FF has no solvent)")
+    );
+}
+
+/// The reaction energy sheet names its run and offers every method.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_energy_sheet_runs_at_any_method_and_names_it() {
+    use crate::app::xtb::level::Level;
+    use crate::app::xtb::ts::card::tests::ViewHarness;
+    use reshiki::qcdata::XtbMethod;
+
+    let (doc, arrow) = claisen();
+    let mut app = app(doc, arrow);
+    app.xtb_set_level(Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    });
+    let _ = app.xtb_review_show(Mode::Energy, Some(arrow));
+    let ui = ViewHarness::new().await;
+    let shown = ui.inspect(app.with_ts_review(iced::widget::text("").into()));
+    assert!(
+        shown
+            .texts
+            .iter()
+            .any(|text| text == "Calculate reaction energy · g-xTB · water")
+    );
+    assert!(
+        shown
+            .semantics
+            .nodes
+            .iter()
+            .filter(|node| node.id.starts_with("xtb-level-"))
+            .all(|node| node.enabled)
+    );
+}
+
+/// Real-renderer evidence of the Level block in the barrier and energy
+/// sheets and the single-molecule Level line, at the default window size.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Capture under isolated RESHIKI_DATA_DIR with RESHIKI_LEVEL_QA_DIR set"]
+async fn manual_level_renderer_evidence() {
+    use crate::app::xtb::level::Level;
+    use iced::advanced::{renderer::Headless, widget::Tree};
+    use reshiki::qcdata::XtbMethod;
+
+    let output = std::path::PathBuf::from(std::env::var_os("RESHIKI_LEVEL_QA_DIR").unwrap());
+    std::env::var_os("RESHIKI_DATA_DIR").expect("Isolated application data folder");
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Renderer");
+    let mut shoot = |app: &mut App, name: &str| {
+        let size = iced::Size::new(1280., 820.);
+        let mut tree = Tree::empty();
+        for _ in 0..3 {
+            let messages = crate::app::workspace::layout_snapshots::pass(
+                app,
+                &mut renderer,
+                &mut tree,
+                size,
+                None,
+            );
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages {
+                let _ = app.update(message);
+            }
+        }
+        let _ = crate::app::workspace::layout_snapshots::pass(
+            app,
+            &mut renderer,
+            &mut tree,
+            size,
+            Some(&output.join(name)),
+        );
+    };
+    let water = Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    };
+    let (doc, arrow) = diels_alder();
+    let mut barrier = app(doc, arrow);
+    barrier.xtb_set_level(Level {
+        method: XtbMethod::Gfn2Xtb,
+        ..water
+    });
+    let _ = barrier.xtb_review_show(Mode::TransitionState, Some(arrow));
+    shoot(&mut barrier, "review-barrier.png");
+    let (doc, arrow) = claisen();
+    let mut energy = app(doc, arrow);
+    energy.xtb_set_level(water);
+    let _ = energy.xtb_review_show(Mode::Energy, Some(arrow));
+    shoot(&mut energy, "review-energy.png");
+    let (mut molecule, _) = App::new();
+    molecule.tab.busy = false;
+    let carbon = molecule.tab.doc.add_atom("C", Point::new(-21., 0.));
+    let oxygen = molecule.tab.doc.add_atom("O", Point::new(21., 0.));
+    molecule.tab.doc.add_bond(carbon, oxygen, 1, "plain");
+    molecule.tab.selected = vec![carbon, oxygen];
+    let _ = molecule.update(Message::Inspector(InspectorTab::Predict));
+    molecule.xtb.page = crate::app::xtb::Page::Xtb;
+    molecule.xtb_set_level(water);
+    shoot(&mut molecule, "single-molecule.png");
 }
