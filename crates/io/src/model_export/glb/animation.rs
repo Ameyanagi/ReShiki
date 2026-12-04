@@ -157,17 +157,18 @@ impl AnimatedGlb {
         poster: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.finish_scene(duration, degrees_per_second, poster, canceled)?
+        self.finish_scene(duration, degrees_per_second, poster, 0, canceled)?
             .map(|(document, binary)| package(document, binary))
             .transpose()
     }
 
-    /// Keep the ordinary molecule encoder's scene intact when composing panels.
+    /// Reserve identity inverse binds for orbital joints appended during panel composition.
     fn finish_scene(
         mut self,
         duration: f32,
         degrees_per_second: f32,
         poster: usize,
+        extra_joints: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<Option<(Value, Vec<u8>)>, String> {
         if self.tracks.is_empty()
@@ -177,6 +178,9 @@ impl AnimatedGlb {
             || poster >= self.times.len()
         {
             return Err("Invalid GLB animation duration or poster.".into());
+        }
+        if self.tracks.len().saturating_add(extra_joints) > usize::from(u16::MAX) {
+            return Err("Too many joints in the GLB animation.".into());
         }
         let mut data = Buffers::default();
         // A terminal key includes the final frame's full display interval.
@@ -271,7 +275,8 @@ impl AnimatedGlb {
         if let Some(root) = nodes.first_mut() {
             *root = json!({"name":"Reaction path","children":children});
         }
-        let Some((mesh, materials, matrices)) = skin.write(&mut data, self.glossy, &canceled)
+        let Some((mesh, materials, matrices)) =
+            skin.write(&mut data, self.glossy, extra_joints, &canceled)
         else {
             return Ok(None);
         };

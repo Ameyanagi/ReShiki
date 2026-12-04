@@ -1,8 +1,8 @@
 //! Sampled orbital surfaces composed with the ordinary rigidly skinned molecule.
 //!
 //! Independently meshed isosurfaces need not have matching topology. Each saved
-//! sample is stored once and selected with a core glTF STEP scale track; the
-//! molecular joints and all panels share the same presentation times.
+//! sample is bound rigidly to one joint in its molecule’s skin. Closely spaced
+//! LINEAR scale keys switch the visible sample at its presentation time.
 use super::{AnimatedGlb, Buffers, Clip, Geometry, MAX_BINARY_BYTES, metres};
 use reshiki_model::models3d::surface::{Fill, Look, mesh::Mesh as SurfaceMesh};
 use serde_json::{Value, json};
@@ -29,6 +29,13 @@ struct Sample {
     meshes: Arc<[SurfaceMesh; 2]>,
     colors: [[u8; 3]; 2],
     look: Look,
+}
+
+impl Sample {
+    fn surface(&self) -> &SurfaceMesh {
+        let [surface, _] = self.meshes.as_ref();
+        surface
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -201,14 +208,18 @@ impl AnimatedOrbitalGlb {
         let spacing = (self.reach.max(0.5) * 2.24) * super::super::METRES_PER_ANGSTROM as f32;
         let mut scene = Scene::default();
         let mut roots = Vec::with_capacity(count);
-        let mut input = None;
         for (index, mut panel) in self.panels.into_iter().enumerate() {
             if canceled() {
                 return Ok(None);
             }
-            let Some((document, binary)) = panel
-                .molecule
-                .finish_scene(duration, spin, poster, &canceled)?
+            panel
+                .samples
+                .retain(|_, s| !s.surface().triangles.is_empty());
+            let extra_joints = panel.samples.len() + usize::from(!panel.samples.is_empty());
+            let Some((document, binary)) =
+                panel
+                    .molecule
+                    .finish_scene(duration, spin, poster, extra_joints, &canceled)?
             else {
                 return Ok(None);
             };
@@ -230,6 +241,9 @@ impl AnimatedOrbitalGlb {
             // mesh at the scene root and put only its joint tree in the panel.
             roots.extend_from_slice(skinned_meshes);
             scene.nodes.push(json!({"name":panel.label,"children":[molecule],"translation":translation,"extras":{"orbitalPanel":index}}));
+            if panel.samples.is_empty() {
+                continue;
+            }
             let alignment_node = scene.nodes.len();
             let pose = *panel
                 .alignment
@@ -247,8 +261,6 @@ impl AnimatedOrbitalGlb {
             panel.alignment.push(terminal);
             let terminal = *panel.active.last().ok_or("Missing orbital sample.")?;
             panel.active.push(terminal);
-            let surface_time = *input.get_or_insert_with(|| scene.data.times(&times));
-            scene.clip.geometry_time = Some(surface_time);
             scene.clip.changed(
                 &mut scene.data,
                 &times,
@@ -265,43 +277,66 @@ impl AnimatedOrbitalGlb {
                 panel.alignment.iter().map(|p| p.rotation),
                 pose.rotation,
             );
+            // The root and molecular joints already occupy the first skin slots.
+            let first_extra = scene
+                .skins
+                .last()
+                .and_then(|s| s.get("joints").and_then(Value::as_array))
+                .ok_or("Missing molecular joints.")?
+                .len();
+            let mut joints = vec![json!(alignment_node)];
+            let mut children = Vec::new();
+            let mut primitives = Vec::new();
+            let weights = scene.rigid_weights(
+                panel
+                    .samples
+                    .values()
+                    .map(|s| s.surface().positions.len())
+                    .collect(),
+            )?;
             for (sample, source) in panel.samples {
                 if canceled() {
                     return Ok(None);
                 }
-                let Some(mesh) = scene.surface(&source, &canceled)? else {
-                    if canceled() {
-                        return Ok(None);
-                    }
-                    continue;
+                let joint = u16::try_from(first_extra + joints.len())
+                    .map_err(|_| "Too many joints in the orbital animation.")?;
+                let weight = *weights
+                    .get(&source.surface().positions.len())
+                    .ok_or("Missing orbital vertex weights.")?;
+                let Some(surface) = scene.surface(&source, joint, weight, &canceled)? else {
+                    return Ok(None);
                 };
-                let visible = |key: usize| if key == sample { [1.; 3] } else { [0.; 3] };
-                let poster_scale = visible(
-                    *panel
-                        .active
-                        .get(poster)
-                        .ok_or("Missing orbital poster sample.")?,
-                );
+                primitives.extend(surface);
                 let node = scene.nodes.len();
-                scene.nodes.push(json!({"name":format!("{} — sample {sample}",panel.label),"mesh":mesh,"scale":poster_scale,"extras":{"orbitalSample":sample}}));
+                let poster_scale = visibility(panel.active.get(poster) == Some(&sample));
+                scene.nodes.push(json!({"name":format!("{} — sample {sample}",panel.label),"scale":poster_scale,"extras":{"orbitalSample":sample}}));
+                children.push(json!(node));
+                joints.push(json!(node));
+                scene.sample_visibility(node, sample, &times, &panel.active);
+            }
+            insert_field(
                 scene
                     .nodes
                     .get_mut(alignment_node)
-                    .and_then(|n| n.get_mut("children"))
-                    .and_then(Value::as_array_mut)
-                    .ok_or("Missing orbital scene children.")?
-                    .push(json!(node));
-                if panel.active.iter().any(|&key| visible(key) != poster_scale) {
-                    let output = scene
-                        .data
-                        .floats("VEC3", panel.active.iter().map(|&key| visible(key)));
-                    scene.clip.channels.push(json!({"sampler":scene.clip.samplers.len(),"target":{"node":node,"path":"scale"}}));
-                    scene
-                        .clip
-                        .samplers
-                        .push(json!({"input":surface_time,"output":output,"interpolation":"STEP"}));
-                }
-            }
+                    .ok_or("Missing orbital alignment.")?,
+                "children",
+                Value::Array(children),
+                "orbital alignment",
+            )?;
+            scene
+                .skins
+                .last_mut()
+                .and_then(|s| s.get_mut("joints"))
+                .and_then(Value::as_array_mut)
+                .ok_or("Missing molecular joints.")?
+                .extend(joints);
+            scene
+                .meshes
+                .last_mut()
+                .and_then(|m| m.get_mut("primitives"))
+                .and_then(Value::as_array_mut)
+                .ok_or("Missing molecular primitives.")?
+                .extend(primitives);
             scene.check_size()?;
         }
         if canceled() {
@@ -316,6 +351,10 @@ impl AnimatedOrbitalGlb {
         });
         super::super::package(document, scene.data.binary).map(Some)
     }
+}
+
+fn visibility(on: bool) -> [f32; 3] {
+    if on { [1.; 3] } else { [0.; 3] }
 }
 
 fn length([x, y, z]: [f32; 3]) -> f32 {
@@ -510,15 +549,81 @@ impl Scene {
         Ok(roots)
     }
 
+    /// One weight buffer covers every rigid orbital vertex in the panel. Shorter
+    /// accessors read its prefix, including when phases have unequal topology.
+    fn rigid_weights(&mut self, counts: BTreeSet<usize>) -> Result<BTreeMap<usize, usize>, String> {
+        let max = *counts.last().ok_or("Missing orbital vertices.")?;
+        if max
+            .saturating_mul(16)
+            .saturating_add(self.data.binary.len())
+            > MAX_BINARY_BYTES
+        {
+            return Err("The orbital animation exceeds the GLB mesh limit (256 MiB).".into());
+        }
+        let view = self.data.views.len();
+        let longest = self
+            .data
+            .floats("VEC4", std::iter::repeat_n([1., 0., 0., 0.], max));
+        self.buffer_target(34962)?;
+        if let Some(weights) = self.data.views.get_mut(view) {
+            insert_field(weights, "byteStride", json!(16), "orbital weight buffer")?;
+        }
+        let mut weights = BTreeMap::from([(max, longest)]);
+        for count in counts.into_iter().filter(|&n| n < max) {
+            weights.insert(count, self.data.accessors.len());
+            self.data
+                .accessors
+                .push(json!({"bufferView":view,"componentType":5126,"type":"VEC4","count":count}));
+        }
+        Ok(weights)
+    }
+
+    /// Preserve holds with a narrow linear ramp immediately before each switch.
+    /// Keep the scale channels on the same LINEAR skin timeline as the molecule.
+    fn sample_visibility(&mut self, node: usize, sample: usize, times: &[f32], active: &[usize]) {
+        let mut keys = times
+            .iter()
+            .copied()
+            .zip(active.iter().map(|&id| id == sample));
+        let Some((first, mut visible)) = keys.next() else {
+            return;
+        };
+        let mut input = vec![first];
+        let mut output = vec![visibility(visible)];
+        let mut previous_time = first;
+        for (time, next) in keys {
+            if next != visible {
+                let hold = (time - 0.001).max(previous_time).min(time.next_down());
+                if input.last().is_some_and(|&last| hold > last) {
+                    input.push(hold);
+                    output.push(visibility(visible));
+                }
+                input.push(time);
+                output.push(visibility(next));
+                visible = next;
+            }
+            previous_time = time;
+        }
+        if input.len() == 1 {
+            return;
+        }
+        if input.last() != Some(&previous_time) {
+            input.push(previous_time);
+            output.push(visibility(visible));
+        }
+        let input = self.data.times(&input);
+        let output = self.data.floats("VEC3", output);
+        self.clip.channel(input, output, node, "scale");
+    }
+
     fn surface(
         &mut self,
         sample: &Sample,
+        joint: u16,
+        weights: usize,
         canceled: &impl Fn() -> bool,
-    ) -> Result<Option<usize>, String> {
-        let [mesh, _] = sample.meshes.as_ref();
-        if mesh.triangles.is_empty() {
-            return Ok(None);
-        }
+    ) -> Result<Option<Vec<Value>>, String> {
+        let mesh = sample.surface();
         let bytes = surface_bytes(mesh, sample.look);
         if self.data.binary.len().saturating_add(bytes) > MAX_BINARY_BYTES {
             return Err("The orbital animation exceeds the GLB mesh limit (256 MiB).".into());
@@ -540,12 +645,26 @@ impl Scene {
         insert_field(accessor, "min", json!(min), "orbital position accessor")?;
         insert_field(accessor, "max", json!(max), "orbital position accessor")?;
         self.buffer_target(34962)?;
-        let normals = self.data.floats(
-            "VEC3",
-            mesh.normals
-                .iter()
-                .map(|&normal| normal.map(|v| v / length(normal))),
-        );
+        let normals = if sample.look.fill == Fill::None {
+            None
+        } else {
+            let normals = self.data.floats(
+                "VEC3",
+                mesh.normals
+                    .iter()
+                    .map(|&normal| normal.map(|v| v / length(normal))),
+            );
+            self.buffer_target(34962)?;
+            Some(normals)
+        };
+        let start = self.data.binary.len();
+        for _ in &mesh.positions {
+            self.data.binary.extend_from_slice(&joint.to_le_bytes());
+            self.data.binary.extend_from_slice(&[0; 6]);
+        }
+        let joints = self
+            .data
+            .accessor(start, 5123, "VEC4", mesh.positions.len());
         self.buffer_target(34962)?;
         let mut primitives = Vec::new();
         for positive in [true, false] {
@@ -567,11 +686,11 @@ impl Scene {
             } else {
                 negative_color
             };
-            if sample.look.fill != Fill::None {
+            if let Some(normals) = normals {
                 let material = self.material(surface_material(color, positive, sample.look, false));
                 let indices =
                     self.indices(mesh.positions.len(), triangles.iter().flatten().copied())?;
-                primitives.push(json!({"attributes":{"POSITION":positions,"NORMAL":normals},"indices":indices,"material":material,"mode":4}));
+                primitives.push(json!({"attributes":{"POSITION":positions,"NORMAL":normals,"JOINTS_0":joints,"WEIGHTS_0":weights},"indices":indices,"material":material,"mode":4}));
             }
             if sample.look.mesh || sample.look.fill == Fill::None {
                 let mut edges = BTreeSet::new();
@@ -582,13 +701,10 @@ impl Scene {
                 }
                 let material = self.material(surface_material(color, positive, sample.look, true));
                 let indices = self.indices(mesh.positions.len(), edges.into_iter().flatten())?;
-                primitives.push(json!({"attributes":{"POSITION":positions},"indices":indices,"material":material,"mode":1}));
+                primitives.push(json!({"attributes":{"POSITION":positions,"JOINTS_0":joints,"WEIGHTS_0":weights},"indices":indices,"material":material,"mode":1}));
             }
         }
-        let index = self.meshes.len();
-        self.meshes
-            .push(json!({"name":"Saved orbital isosurface","primitives":primitives}));
-        Ok(Some(index))
+        Ok(Some(primitives))
     }
 
     fn indices(
@@ -643,11 +759,15 @@ fn surface_bytes(mesh: &SurfaceMesh, look: Look) -> usize {
     };
     let triangle_indices = 3 * usize::from(look.fill != Fill::None);
     let edge_indices = 6 * usize::from(look.mesh || look.fill == Fill::None);
-    mesh.positions.len().saturating_mul(24).saturating_add(
-        mesh.triangles
-            .len()
-            .saturating_mul(index_bytes * (triangle_indices + edge_indices)),
-    )
+    let vertex_bytes = 20 + 12 * usize::from(look.fill != Fill::None);
+    mesh.positions
+        .len()
+        .saturating_mul(vertex_bytes)
+        .saturating_add(
+            mesh.triangles
+                .len()
+                .saturating_mul(index_bytes * (triangle_indices + edge_indices)),
+        )
 }
 
 fn surface_material(color: [u8; 3], positive: bool, look: Look, lines: bool) -> Value {
@@ -784,6 +904,7 @@ mod tests {
         let components = match accessor["type"].as_str().unwrap() {
             "VEC3" => 3,
             "VEC4" => 4,
+            "MAT4" => 16,
             _ => 1,
         };
         binary[offset..offset + count * components * 4]
@@ -807,8 +928,8 @@ mod tests {
         movie.frame(2., 2.5, &[frame(&geometry, a, 0)]).unwrap();
         let bytes = movie.finish(3., 120., 4, || false).unwrap().unwrap();
         let (document, binary) = super::super::super::tests::unpack(&bytes);
-        // One skinned molecule and exactly two referenced orbital samples.
-        assert_eq!(document["meshes"].as_array().unwrap().len(), 3);
+        // The molecular primitives and both sampled surfaces share one skin.
+        assert_eq!(document["meshes"].as_array().unwrap().len(), 1);
         assert_eq!(document["skins"].as_array().unwrap().len(), 1);
         assert!(document["meshes"].as_array().unwrap().iter().all(|m| {
             m["primitives"]
@@ -849,15 +970,20 @@ mod tests {
             .find(|c| c["target"]["node"] == sample && c["target"]["path"] == "scale")
             .unwrap();
         let sampler = &animation["samplers"][channel["sampler"].as_u64().unwrap() as usize];
-        assert_eq!(sampler["interpolation"], "STEP");
+        let joints = document["skins"][0]["joints"].as_array().unwrap();
+        assert!(
+            joints.contains(&json!(sample)),
+            "orbital visibility must drive a skin joint"
+        );
+        assert_eq!(sampler["interpolation"], "LINEAR");
         assert_eq!(
             values(&document, binary, &sampler["input"]),
-            [0., 0.5, 1., 1.5, 2., 2.5, 3.]
+            [0., 0.999, 1., 1.999, 2., 3.]
         );
         assert_eq!(
             values(&document, binary, &sampler["output"]),
             [
-                0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0.
+                0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0., 0., 0.
             ]
         );
         let alignment = nodes
@@ -872,23 +998,101 @@ mod tests {
             .collect();
         assert!(translation[0].abs() < 1e-7);
         assert!((translation[1] + 0.01).abs() < 1e-7);
-        let surface = &document["meshes"][2]["primitives"];
-        assert_eq!(surface.as_array().unwrap().len(), 2);
-        for primitive in surface.as_array().unwrap() {
-            let index = primitive["indices"].as_u64().unwrap() as usize;
-            assert_eq!(
-                document["accessors"][index]["componentType"], 5123,
-                "small orbital meshes use 16-bit indices"
-            );
+        let skin = &document["skins"][0];
+        let matrix = &document["accessors"][skin["inverseBindMatrices"].as_u64().unwrap() as usize];
+        assert_eq!(matrix["count"], joints.len());
+        let inverse = values(&document, binary, &skin["inverseBindMatrices"]);
+        let identity = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        for (joint, bind) in joints.iter().zip(inverse.as_chunks::<16>().0.iter()) {
+            let node = &nodes[joint.as_u64().unwrap() as usize];
+            if node.pointer("/extras/orbitalSample").is_some() || node == alignment {
+                assert_eq!(*bind, identity);
+            }
         }
-        assert_eq!(
-            document["accessors"][surface[0]["indices"].as_u64().unwrap() as usize]["count"],
-            3
+        assert!(
+            animation["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| joints.contains(&c["target"]["node"]))
         );
+        let mut samples = Vec::new();
+        for primitive in document["meshes"][0]["primitives"].as_array().unwrap() {
+            let material = &document["materials"][primitive["material"].as_u64().unwrap() as usize];
+            if material.pointer("/extras/phase").is_none() {
+                continue;
+            }
+            let attr = &primitive["attributes"];
+            let a = &document["accessors"][attr["JOINTS_0"].as_u64().unwrap() as usize];
+            let v = &document["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+            let start = v["byteOffset"].as_u64().unwrap() as usize;
+            let count = a["count"].as_u64().unwrap() as usize;
+            let ids = &binary[start..start + 8 * count];
+            let joint = usize::from(u16::from_le_bytes(ids[..2].try_into().unwrap()));
+            let node = &nodes[joints[joint].as_u64().unwrap() as usize];
+            samples.push(node["extras"]["orbitalSample"].as_u64().unwrap());
+            assert!(
+                ids.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .all(|id| id == &ids[..8] && id[2..] == [0; 6])
+            );
+            assert!(
+                values(&document, binary, &attr["WEIGHTS_0"])
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|w| *w == [1., 0., 0., 0.])
+            );
+            let index = &document["accessors"][primitive["indices"].as_u64().unwrap() as usize];
+            assert_eq!(index["componentType"], 5123);
+            assert_eq!(index["count"], 3);
+        }
+        assert_eq!(samples, [0, 1, 1]);
+    }
+
+    #[test]
+    fn empty_samples_hide_the_wireframe_joint_and_adjacent_keys_remain_distinct() {
+        let mut movie = AnimatedOrbitalGlb::new(["LUMO".into()]);
+        let geometry = geometry();
+        let surface = mesh(false);
+        let empty = Arc::new([SurfaceMesh::default(), SurfaceMesh::default()]);
+        let t = 1_f32;
+        for (time, sample, mesh) in [
+            (0., 0, surface.clone()),
+            (t, 1, empty),
+            (t.next_up(), 0, surface),
+        ] {
+            let mut f = frame(&geometry, mesh, sample);
+            f.look = Look::new(Fill::None, true, 100).unwrap();
+            movie.frame(time, time, &[f]).unwrap();
+        }
+        let glb = movie.finish(2., 0., 1, || false).unwrap().unwrap();
+        let (doc, bytes) = super::super::super::tests::unpack(&glb);
+        let channel = doc["animations"][0]["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["target"]["path"] == "scale")
+            .unwrap();
+        let node = channel["target"]["node"].as_u64().unwrap() as usize;
+        assert_eq!(doc["nodes"][node]["scale"], json!([0., 0., 0.]));
+        let sampler =
+            &doc["animations"][0]["samplers"][channel["sampler"].as_u64().unwrap() as usize];
         assert_eq!(
-            document["accessors"][surface[1]["indices"].as_u64().unwrap() as usize]["count"],
-            3
+            values(&doc, bytes, &sampler["input"]),
+            [0., 0.999, t, t.next_up(), 2.]
         );
+        let line = doc["meshes"][0]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["mode"] == 1)
+            .unwrap();
+        assert!(line["attributes"]["JOINTS_0"].is_number());
+        assert!(line["attributes"]["WEIGHTS_0"].is_number());
     }
 
     #[test]
