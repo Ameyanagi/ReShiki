@@ -245,3 +245,21 @@ fn the_bridge_picks_the_one_window_or_asks_for_an_instance() {
             .contains("protocol")
     );
 }
+
+#[test]
+fn the_bridge_fails_when_the_window_closes_in_the_middle_of_a_reply() {
+    use crate::launch::attach::pipe;
+    for (sent, whole) in [
+        (&b"{\"id\":1}\n"[..], true),
+        (b"", true),
+        (b"{\"id\":1}\n{\"id\":2,\"res", false),
+    ] {
+        let (mut window, bridge) = UnixStream::pair().unwrap();
+        window.write_all(sent).unwrap();
+        drop(window);
+        let mut out = Vec::new();
+        let piped = pipe(bridge, &mut out);
+        assert_eq!(piped.is_ok(), whole, "{:?}", String::from_utf8_lossy(sent));
+        assert_eq!(out, sent, "everything read is passed on");
+    }
+}

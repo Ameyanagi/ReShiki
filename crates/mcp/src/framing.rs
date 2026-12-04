@@ -68,7 +68,7 @@ use std::{
         mpsc::{Receiver as DoneReceiver, SyncSender, sync_channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc};
 pub use tracker::{Admit, Tracker};
@@ -89,6 +89,8 @@ pub const READ_CHUNK: usize = 64 * 1024;
 pub const INBOUND_QUEUE: usize = 8;
 /// Lines waiting for the writer.
 pub const OUTBOUND_QUEUE: usize = 16;
+/// How often a held end of input checks whether every request was answered.
+const EOF_POLL: Duration = Duration::from_millis(10);
 
 /// A JSON-RPC request id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -254,6 +256,7 @@ pub fn start<R, W, F>(
     log: Log,
     on_cancel: Option<OnCancel>,
     withhold: Option<Withhold>,
+    eof_hold: Duration,
 ) -> Connection
 where
     R: Read + Send + 'static,
@@ -290,6 +293,7 @@ where
         log: log.clone(),
         max_line_bytes: limits.max_line_bytes,
         on_cancel,
+        eof_hold,
     };
     let spawned = thread::Builder::new()
         .name("reshiki-mcp-in".into())
@@ -423,6 +427,9 @@ struct Reader {
     log: Log,
     max_line_bytes: usize,
     on_cancel: Option<OnCancel>,
+    /// How long the end of input waits for requests already read to be
+    /// answered before the server hears of it.
+    eof_hold: Duration,
 }
 
 impl Reader {
@@ -434,6 +441,15 @@ impl Reader {
             if self.status.writer_failed() || !self.handle(line, &mut initialize_seen) {
                 return;
             }
+        }
+        // The server stops draining soon after it hears the input ended, so
+        // requests already read are answered first, within `eof_hold`.
+        let until = Instant::now() + self.eof_hold;
+        while self.tracker.outstanding() > 0
+            && !self.status.writer_failed()
+            && Instant::now() < until
+        {
+            thread::sleep(EOF_POLL);
         }
         self.status.set(&self.status.eof);
     }

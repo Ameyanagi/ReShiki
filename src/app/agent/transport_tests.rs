@@ -375,3 +375,40 @@ async fn the_reply_to_the_last_request_arrives_after_the_input_ends() {
     let reply = reply.expect("the reply was dropped");
     assert_eq!(reply["result"]["isError"], false, "{reply}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_the_app_holds_past_every_end_of_input_grace_still_lands_with_its_receipt() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    client.send_last(
+        "tools/call",
+        json!({"name": "apply", "arguments": {
+            "document": shared, "edit": "delete", "ids": ["3"],
+            "base_revision": attached.app.tab.revision.to_string(),
+            "idempotency_key": "held",
+        }}),
+    );
+    let commit = loop {
+        match attached.receiver.try_recv() {
+            Ok(envelope) if is_commit(&envelope) => break envelope,
+            Ok(envelope) => {
+                let _ = attached
+                    .app
+                    .update(Message::Agent(Action::Request(envelope)));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    };
+    // The user drags for longer than the protocol layer's 5 s drain and the
+    // 6 s end-of-input grace.
+    tokio::time::sleep(Duration::from_millis(6500)).await;
+    let _ = attached.app.update(Message::Agent(Action::Request(commit)));
+    let receipt = attached.reply(&client, |_| {}).await;
+    let receipt = receipt.expect("the receipt was dropped");
+    assert_eq!(
+        receipt["result"]["structuredContent"]["value"]["recorded"], true,
+        "{receipt}"
+    );
+    assert!(attached.app.tab.doc.atom(3).is_none());
+}

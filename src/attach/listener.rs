@@ -124,9 +124,9 @@ impl Drop for Done {
 ///
 /// A disconnect in the app revokes the agent at once and closes the socket.
 /// When the agent ends its input instead, the requests it already sent
-/// finish normally, edits and receipts alike; its access ends once their
-/// replies have gone out, within a bounded wait. Nothing new is read after
-/// the end of its input.
+/// finish normally, edits and receipts alike, each within its own deadline;
+/// its access ends once their replies have gone out. Nothing new is read
+/// after the end of its input.
 fn mcp(stream: &UnixStream, store: &Arc<CompositeStore>) {
     let (Ok(reader), Ok(writer), Ok(watched)) =
         (stream.try_clone(), stream.try_clone(), stream.try_clone())

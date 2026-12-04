@@ -11,7 +11,7 @@ use crate::attach::{
 };
 use reshiki::cli::{FAILURE, SUCCESS, USAGE};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
     path::Path,
@@ -116,17 +116,49 @@ pub(crate) fn connect(folder: &Path, instance: Option<&str>) -> Result<UnixStrea
 }
 
 /// Copies stdin to the window and the window to stdout until either ends.
+/// Exits 1 when the setup fails or the window's output ends in the middle
+/// of a reply, which the agent would otherwise never learn it lost.
 fn relay(stream: UnixStream) -> ! {
-    if let Ok(mut to_window) = stream.try_clone() {
-        let _ = thread::Builder::new()
-            .name("reshiki-attach-in".into())
-            .spawn(move || {
-                let _ = io::copy(&mut io::stdin().lock(), &mut to_window);
-                // The agent's input ended: the window serves out and closes.
-                let _ = to_window.shutdown(Shutdown::Write);
-            });
+    let started = stream
+        .try_clone()
+        .and_then(|mut to_window| {
+            thread::Builder::new()
+                .name("reshiki-attach-in".into())
+                .spawn(move || {
+                    let _ = io::copy(&mut io::stdin().lock(), &mut to_window);
+                    // The agent's input ended: the window serves out and closes.
+                    let _ = to_window.shutdown(Shutdown::Write);
+                })
+        })
+        .map_err(|_| "Could not start relaying to the ReShiki window");
+    let piped = started.and_then(|_| pipe(&stream, io::stdout().lock()));
+    match piped {
+        Ok(()) => process::exit(SUCCESS),
+        Err(message) => {
+            let _ = writeln!(io::stderr(), "reshiki --mcp --attach: {message}");
+            process::exit(FAILURE)
+        }
     }
-    let mut stdout = io::stdout().lock();
-    let copied = io::copy(&mut &stream, &mut stdout).and_then(|_| stdout.flush());
-    process::exit(if copied.is_ok() { SUCCESS } else { FAILURE })
+}
+
+/// Copies the window's output to `to` until it ends. An end in the middle of
+/// a line is a reply cut short.
+pub(crate) fn pipe(mut from: impl Read, mut to: impl Write) -> Result<(), &'static str> {
+    let cut = "The ReShiki window closed in the middle of a reply";
+    let mut buffer = [0u8; 64 << 10];
+    let mut last = b'\n';
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(cut),
+        };
+        let chunk = buffer.get(..read).unwrap_or_default();
+        to.write_all(chunk)
+            .and_then(|()| to.flush())
+            .map_err(|_| "The agent stopped reading its replies")?;
+        last = chunk.last().copied().unwrap_or(last);
+    }
+    if last == b'\n' { Ok(()) } else { Err(cut) }
 }

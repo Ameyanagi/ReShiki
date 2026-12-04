@@ -303,6 +303,15 @@ where
         log.clone(),
         Some(on_cancel),
         withhold,
+        // An attached agent's requests already read finish, edits and
+        // receipts alike, within their deadline, before the server hears
+        // that its input ended. Over stdio the input's end is passed on at
+        // once, as before.
+        if attached {
+            Budgets::attach().op_deadline
+        } else {
+            Duration::ZERO
+        },
     );
     let transport = Stdio {
         inbound,
