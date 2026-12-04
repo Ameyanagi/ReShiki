@@ -75,6 +75,90 @@ impl WalshDiagram {
         })
     }
 
+    /// |⟨ψ(k−1)|ψ(k)⟩| of every followed orbital across every step, track-major with
+    /// one value per sample (1 at the first): how well a line's identity carries over
+    /// from one sampled geometry to the next. The orbitals are orthonormal on their
+    /// own geometry, so the AO overlap between neighbours is the only metric needed.
+    pub fn step_overlaps(
+        &self,
+        geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
+        canceled: impl Fn() -> bool,
+    ) -> Result<Vec<f32>, Error> {
+        let missing = || Error::Invalid("Missing path geometry or orbital coefficients".into());
+        let samples = self.frames.len();
+        let mut steps = vec![1_f32; self.tracks.len() * samples];
+        let mut xyz = match self.frames.first() {
+            Some(f) => geometry(f.path_index).ok_or_else(missing)?,
+            None => return Ok(steps),
+        };
+        for k in 1..samples {
+            let (old, new) = (&self.frames[k - 1], &self.frames[k]);
+            let next = geometry(new.path_index).ok_or_else(missing)?;
+            let s = overlap::matrix(
+                old.basis.as_ref().ok_or_else(missing)?,
+                &xyz,
+                new.basis.as_ref().ok_or_else(missing)?,
+                &next,
+                &canceled,
+            )?;
+            for (t, track) in self.tracks.iter().enumerate() {
+                stopped(&canceled)?;
+                let (a, b) = (
+                    self.coefficients(track, k - 1).ok_or_else(missing)?,
+                    self.coefficients(track, k).ok_or_else(missing)?,
+                );
+                let value: f64 = a
+                    .iter()
+                    .zip(s.chunks_exact(b.len()))
+                    .map(|(&ca, row)| {
+                        f64::from(ca)
+                            * row
+                                .iter()
+                                .zip(b)
+                                .map(|(x, &cb)| x * f64::from(cb))
+                                .sum::<f64>()
+                    })
+                    .sum();
+                steps[t * samples + k] = value.abs() as f32;
+            }
+            xyz = next;
+        }
+        Ok(steps)
+    }
+
+    /// Steps where a frontier line, HOMO−2 … LUMO+2 of the first channel, carries over
+    /// with |⟨ψ(k−1)|ψ(k)⟩| below `threshold`: by the sample after the step.
+    pub fn weak_steps(
+        &self,
+        geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
+        threshold: f32,
+        canceled: impl Fn() -> bool,
+    ) -> Result<Vec<usize>, Error> {
+        let steps = self.step_overlaps(geometry, canceled)?;
+        let samples = self.frames.len();
+        Ok((1..samples)
+            .filter(|&k| {
+                let Some(s) = self.frames[k - 1].channels.first() else {
+                    return false;
+                };
+                let filled = (0..s.occupations.len())
+                    .filter(|&i| {
+                        s.occupations[i] + s.shared_beta.get(i).copied().unwrap_or(0.) > 0.5
+                    })
+                    .count();
+                let window = filled.saturating_sub(3)..filled + 2;
+                self.tracks.iter().enumerate().any(|(t, track)| {
+                    track.channel == 0
+                        && track
+                            .levels
+                            .get(k - 1)
+                            .is_some_and(|&l| window.contains(&(l as usize)))
+                        && steps[t * samples + k] < threshold
+                })
+            })
+            .collect())
+    }
+
     pub fn spectrum(&self, track: &CharacterTrack, sample: usize) -> Option<(&Spectrum, usize)> {
         let channel = self.frames.get(sample)?.channels.get(track.channel)?;
         let i = *track.levels.get(sample)? as usize;

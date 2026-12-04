@@ -20,7 +20,7 @@ pub(crate) const BETWEEN_REACTANTS: &str = "mirror between the reactants";
 /// two forming bonds, then the one exchanging the ends of every forming bond. A plane
 /// that leaves the forming atoms in place cannot tell their orbitals apart and is not
 /// named. Without either plane, the first two mirrors keep their own order.
-pub(super) fn named_mirrors(
+pub(crate) fn named_mirrors(
     mirrors: &[Mirror],
     forming: &[[usize; 2]],
 ) -> Vec<(usize, &'static str)> {
@@ -102,78 +102,126 @@ impl Plot {
         self.is_scan() || self.path_labels.is_some()
     }
 
-    /// Where an orbital filled at R and empty at P trades places with one empty at R
-    /// and filled at P, the two of different kept symmetry: the crossings a
-    /// Woodward–Hoffmann diagram circles, as interpolated (coordinate, energy). Read
-    /// from the lines themselves, since the tracker does not record every exchange; a
-    /// sample where the two are degenerate is stepped over.
+    /// Whether a track's line runs on from sample k−1 to k. Always on a scan; on a path
+    /// only where the orbital carries over, and a step of more than [`JUMP_EV`] only
+    /// where its overlap confirms it. Elsewhere the line breaks rather than jump.
+    pub(crate) fn joined(&self, track: usize, k: usize) -> bool {
+        let Some(labels) = &self.path_labels else {
+            return true;
+        };
+        let step = labels.step(track, k).unwrap_or(1.);
+        let t = self.track(track);
+        let jump = (self.track_energy(t, k) - self.track_energy(t, k - 1)).abs();
+        step >= JOINED && (jump <= JUMP_EV || step >= CONFIRMED)
+    }
+
+    /// The samples a track's unbroken line spans around the step to sample k.
+    fn run(&self, track: usize, k: usize) -> (usize, usize) {
+        let mut first = k - 1;
+        while first > 0 && self.joined(track, first) {
+            first -= 1;
+        }
+        let mut last = k;
+        while last + 1 < self.samples() && self.joined(track, last + 1) {
+            last += 1;
+        }
+        (first, last)
+    }
+
+    /// Where an orbital filled at one end of its unbroken line trades places with one
+    /// empty there and filled at the other end, the two with known, different labels
+    /// at the same sample: the crossings a Woodward–Hoffmann diagram circles, as
+    /// (coordinate, energy). Read from the lines themselves, since the tracker does not
+    /// record every exchange; never across a break. A sign change is interpolated
+    /// between the samples that bracket it; a degenerate sample between them is the
+    /// crossing. A path that ends elsewhere circles nothing. With two spin channels only
+    /// the α orbitals are read.
     pub(crate) fn symmetry_crossings(&self) -> Vec<(f64, f64)> {
         let n = self.samples();
-        if self.path_labels.is_none() || n < 2 {
+        if self.path_labels.is_none() || n < 2 || self.ends.contains(&"End") {
             return vec![];
         }
-        let class = |t: usize, k: usize| electrons_class(self.electrons(false, t, k));
-        let swapping: Vec<_> = self
-            .tracks()
-            .filter(|&(id, _)| class(id, 0) != class(id, n - 1))
-            .collect();
-        // A label at one of two samples, wherever it is kept.
-        let kept = |t: usize, samples: [usize; 2]| {
-            samples
-                .into_iter()
-                .filter_map(|k| self.label(t, k))
-                .find(|l| !l.contains('?'))
+        let full = if self.unrestricted() { 1. } else { 2. };
+        let filled = |t: usize, k: usize| {
+            let share = self.electrons(false, t, k) / full;
+            (share >= 0.75)
+                .then_some(true)
+                .or((share <= 0.25).then_some(false))
         };
+        // Filled at the start of its unbroken line and empty at its end, or the reverse.
+        let fills = |t: usize, k: usize| {
+            let (first, last) = self.run(t, k);
+            match (filled(t, first), filled(t, last)) {
+                (Some(start), Some(end)) if start != end => Some(start),
+                _ => None,
+            }
+        };
+        let differ = |a: usize, b: usize, k: usize| {
+            matches!((self.label(a, k), self.label(b, k)),
+                (Some(x), Some(y)) if x != y && !x.contains('?') && !y.contains('?'))
+        };
+        let tracks: Vec<_> = self.tracks().collect();
         let mut found = vec![];
-        for (i, &(a, ta)) in swapping.iter().enumerate() {
-            for &(b, tb) in swapping.iter().skip(i + 1) {
-                if class(a, 0) == class(b, 0) {
-                    continue;
-                }
+        for (i, &(a, ta)) in tracks.iter().enumerate() {
+            for &(b, tb) in tracks.iter().skip(i + 1) {
                 let gap = |k: usize| self.track_energy(ta, k) - self.track_energy(tb, k);
-                let mut last: Option<(usize, f64)> = None;
-                for k in 0..n {
-                    let d = gap(k);
-                    if d.abs() < DEGENERATE_EV {
+                let degenerate = |k: usize| gap(k).abs() < DEGENERATE_EV;
+                let joined = |from: usize, to: usize| {
+                    (from + 1..=to).all(|k| self.joined(a, k) && self.joined(b, k))
+                };
+                let exchange = |k: usize| fills(a, k).zip(fills(b, k)).is_some_and(|(x, y)| x != y);
+                for k in 1..n {
+                    let (before, after) = (gap(k - 1), gap(k));
+                    if degenerate(k - 1) {
                         continue;
                     }
-                    if let Some((j, before)) = last
-                        && before * d < 0.
-                        && let (Some(la), Some(lb)) = (kept(a, [j, k]), kept(b, [j, k]))
-                        && la != lb
+                    if before * after < 0.
+                        && joined(k - 1, k)
+                        && (differ(a, b, k - 1) || differ(a, b, k))
+                        && exchange(k)
                     {
-                        let t = before / (before - d);
-                        let (x0, x1) = (self.coordinate(j), self.coordinate(k));
-                        let (e0, e1) = (self.track_energy(ta, j), self.track_energy(ta, k));
+                        let t = before / (before - after);
+                        let (x0, x1) = (self.coordinate(k - 1), self.coordinate(k));
+                        let (e0, e1) = (self.track_energy(ta, k - 1), self.track_energy(ta, k));
                         found.push((x0 + t * (x1 - x0), e0 + t * (e1 - e0)));
+                    } else if degenerate(k)
+                        && let Some(l) = (k + 1..n).find(|&l| !degenerate(l))
+                        && before * gap(l) < 0.
+                        && joined(k - 1, l)
+                        && (differ(a, b, k - 1) || differ(a, b, l))
+                        && exchange(k)
+                    {
+                        found.push((self.coordinate(k), self.track_energy(ta, k)));
                     }
-                    last = Some((k, d));
                 }
             }
         }
         found
     }
 
-    /// How much of a path keeps its mirror symmetry, read on HOMO−1 … LUMO+1 at the
-    /// saddle: "Symmetry kept on all 30 sampled frames", or on how many, and whether
-    /// the saddle itself lost it. Grey lines show where.
-    pub(crate) fn symmetry_note(&self) -> Option<String> {
+    /// How much of a path keeps its mirror symmetry, by the rule that greys its lines:
+    /// a sample keeps it where every track drawn inside `range` has a kept label.
+    /// "Symmetry kept on all 30 sampled frames", or on how many, and whether the saddle
+    /// itself lost it. With two spin channels it reads the α orbitals, and says so.
+    pub(crate) fn symmetry_note(&self, range: (f64, f64)) -> Option<String> {
         self.path_labels.as_ref()?;
-        let homo = self.homo(self.ts)?;
-        let tracks: Vec<usize> = (homo.saturating_sub(1)..(homo + 3).min(self.levels()))
-            .filter_map(|rank| self.track_at(self.ts, rank))
-            .collect();
+        let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
         let kept = |k: usize| {
-            tracks
-                .iter()
-                .all(|&t| self.label(t, k).is_some_and(|l| !l.contains('?')))
+            self.tracks()
+                .filter(|(_, t)| (lo..=hi).contains(&self.track_energy(t, k)))
+                .all(|(id, _)| self.label(id, k).is_some_and(|l| !l.contains('?')))
         };
         let n = self.samples();
         let lost: Vec<usize> = (0..n).filter(|&k| !kept(k)).collect();
+        let what = if self.unrestricted() {
+            "Symmetry of α orbitals"
+        } else {
+            "Symmetry"
+        };
         if lost.is_empty() {
-            return Some(format!("Symmetry kept on all {n} sampled frames"));
+            return Some(format!("{what} kept on all {n} sampled frames"));
         }
-        let mut note = format!("Symmetry kept on {} / {n} sampled frames", n - lost.len());
+        let mut note = format!("{what} kept on {} / {n} sampled frames", n - lost.len());
         if lost.contains(&self.ts) {
             note.push_str(" · lost at TS‡");
         }
@@ -214,9 +262,14 @@ impl Plot {
         )
     }
 
-    /// The label a segment is drawn with: its start, unless mixed there.
+    /// The label a segment is drawn with: its start, unless mixed there. On a path a
+    /// segment touching a mixed sample is mixed, as the symmetry note counts it.
     pub(crate) fn segment_label(&self, track: usize, k: usize) -> Option<String> {
         let start = self.label(track, k - 1)?;
+        if self.path_labels.is_some() {
+            let end = self.label(track, k)?;
+            return Some(if end.contains('?') { end } else { start });
+        }
         if !start.contains('?') {
             return Some(start);
         }
@@ -367,60 +420,70 @@ impl Chart {
         muted: Color,
     ) {
         let plot = &self.plot;
+        let n = plot.samples();
         let point = |k: usize, e: f64| Point::new(axes.x(plot.coordinate(k)), axes.y(e));
+        let class = |id: usize, k: usize| electrons_class(plot.electrons(self.light, id, k));
+        let paint = |frame: &mut Frame, points: &[Point], (label, class): &LineStyle| {
+            let color = match (label, self.stale) {
+                (_, true) => muted,
+                (Some(label), _) => color(hue(label), theme),
+                (None, _) if *class > 0 => ink,
+                (None, _) => muted,
+            };
+            let path = Path::new(|p| {
+                if let Some((&first, rest)) = points.split_first() {
+                    p.move_to(first);
+                    for &at in rest {
+                        p.line_to(at);
+                    }
+                }
+            });
+            let stroke = Stroke::default()
+                .with_color(color)
+                // Where symmetry is lost the line fades: grey and thin.
+                .with_width(match (class, label.as_deref()) {
+                    (_, Some(l)) if l.contains('?') => 0.8,
+                    (2, _) => 1.6,
+                    _ => 1.,
+                })
+                .with_line_join(canvas::LineJoin::Round);
+            frame.stroke(
+                &path,
+                if *class == 0 {
+                    Stroke {
+                        line_dash: canvas::LineDash {
+                            segments: &[3., 2.],
+                            offset: 0,
+                        },
+                        ..stroke
+                    }
+                } else {
+                    stroke
+                },
+            );
+        };
         for (id, track) in plot.tracks() {
             let mut run: Option<(LineStyle, Vec<Point>)> = None;
-            for k in 1..=plot.samples() {
-                let style = (k < plot.samples()).then(|| {
-                    (
-                        plot.segment_label(id, k),
-                        electrons_class(plot.electrons(self.light, id, k - 1)),
-                    )
-                });
+            for k in 1..=n {
+                let joined = k < n && plot.joined(id, k);
+                let style = joined.then(|| (plot.segment_label(id, k), class(id, k - 1)));
                 if let Some((current, points)) = &mut run
                     && style.as_ref() == Some(&*current)
                 {
                     points.push(point(k, plot.track_energy(track, k)));
                     continue;
                 }
-                if let Some(((label, class), points)) = run.take() {
-                    let color = match (&label, self.stale) {
-                        (_, true) => muted,
-                        (Some(label), _) => color(hue(label), theme),
-                        (None, _) if class > 0 => ink,
-                        (None, _) => muted,
-                    };
-                    let path = Path::new(|p| {
-                        if let Some((&first, rest)) = points.split_first() {
-                            p.move_to(first);
-                            for &at in rest {
-                                p.line_to(at);
-                            }
-                        }
-                    });
-                    let stroke = Stroke::default()
-                        .with_color(color)
-                        // Where symmetry is lost the line fades: grey and thin.
-                        .with_width(match (class, label.as_deref()) {
-                            (_, Some(l)) if l.contains('?') => 0.8,
-                            (2, _) => 1.6,
-                            _ => 1.,
-                        })
-                        .with_line_join(canvas::LineJoin::Round);
-                    frame.stroke(
-                        &path,
-                        if class == 0 {
-                            Stroke {
-                                line_dash: canvas::LineDash {
-                                    segments: &[3., 2.],
-                                    offset: 0,
-                                },
-                                ..stroke
-                            }
-                        } else {
-                            stroke
-                        },
-                    );
+                if let Some((style, points)) = run.take() {
+                    paint(frame, &points, &style);
+                }
+                // A line that does not carry over breaks with a short cap on each
+                // side, rather than jumping.
+                if k < n && !joined {
+                    for (sample, dx) in [(k - 1, CAP), (k, -CAP)] {
+                        let at = point(sample, plot.track_energy(track, sample));
+                        let style = (plot.label(id, sample), class(id, sample));
+                        paint(frame, &[at, Point::new(at.x + dx, at.y)], &style);
+                    }
                 }
                 run = style.map(|style| {
                     (
@@ -454,9 +517,14 @@ impl Chart {
         };
         let mut k = 1;
         while k < plot.samples() {
+            if !plot.joined(id, k) {
+                k += 1;
+                continue;
+            }
             let class = electrons_class(plot.electrons(self.light, id, k - 1));
             let start = k - 1;
             while k < plot.samples()
+                && plot.joined(id, k)
                 && electrons_class(plot.electrons(self.light, id, k - 1)) == class
             {
                 k += 1;
@@ -570,67 +638,155 @@ pub(super) fn light_switch(light: bool) -> Element<'static, Message> {
 const PLANE_TOLERANCE: f64 = 0.25;
 /// Two orbitals closer than this, in eV, are degenerate at a sample.
 const DEGENERATE_EV: f64 = 1e-3;
+/// |⟨ψ(k−1)|ψ(k)⟩| below this breaks a path's line between two samples.
+const JOINED: f32 = 0.5;
+/// A step larger than this, in eV, is drawn only with [`CONFIRMED`] overlap.
+pub(crate) const JUMP_EV: f64 = 2.;
+pub(crate) const CONFIRMED: f32 = 0.8;
+/// Length of the cap that ends a broken line, in pixels.
+const CAP: f32 = 5.;
 pub(crate) const NO_FORMING: &str = "No bond forms on this path";
 pub(crate) const NO_ORBITALS: &str = "This save has no orbital coefficients";
 pub(crate) const NO_MIRROR: &str = "No mirror plane between the reacting atoms";
 
-/// One diagram's reacting mirrors, or why it has none, and their labels along the
-/// path once the Symmetry view first shows them.
+pub(crate) const WORKING: &str = "Working out symmetry…";
+pub(crate) const OUTDATED: &str = "This path no longer matches the drawing";
+/// Paths whose labels stay cached: returning to one never recomputes.
+const CACHED: usize = 4;
+
+#[derive(Clone, Debug)]
+enum Work {
+    Idle,
+    Working,
+    Done(Result<Arc<PathSymmetry>, String>),
+}
+
+/// One diagram's reacting mirrors, or why it has none, and the labels along its path.
 #[derive(Clone, Debug)]
 pub(crate) struct PathLabels {
     diagram: Weak<WalshDiagram>,
     mirrors: Result<Vec<Mirror>, &'static str>,
-    labels: Option<Result<Arc<PathSymmetry>, String>>,
+    work: Work,
 }
 
-/// Kept on the stored view: switching views reads it and never recomputes.
-pub(crate) type LabelCache = RefCell<Option<PathLabels>>;
+/// The last few paths' labels, most recently shown last. Kept on the tab, so a new
+/// view of the same path finds them.
+pub(crate) type LabelCache = RefCell<Vec<PathLabels>>;
 
-/// A path's mirror labels: Err with why the Symmetry view is unavailable, None until
-/// `compute` first asks for them.
-pub(crate) fn path_labels(
+/// A diagram, compared by allocation: the key a finished label job reports back to.
+#[derive(Clone, Debug)]
+pub(crate) struct Diagram(pub Weak<WalshDiagram>);
+
+impl PartialEq for Diagram {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+/// What the Symmetry view can show for a path now.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Labels {
+    /// Why Symmetry is off.
+    Off(String),
+    Idle,
+    Working,
+    Ready(Arc<PathSymmetry>),
+}
+
+/// The diagram's entry, found or made, as the most recently shown.
+fn entry<'a>(
+    cache: &'a mut Vec<PathLabels>,
+    path: &IrcPath,
+    diagram: &Arc<WalshDiagram>,
+    forming: &[[usize; 2]],
+) -> Option<&'a mut PathLabels> {
+    let found = cache
+        .iter()
+        .position(|e| std::ptr::eq(e.diagram.as_ptr(), Arc::as_ptr(diagram)));
+    let entry = match found {
+        Some(i) => cache.remove(i),
+        None => PathLabels {
+            diagram: Arc::downgrade(diagram),
+            mirrors: if forming.is_empty() {
+                Err(NO_FORMING)
+            } else if diagram.frames.iter().any(|f| f.basis.is_none()) {
+                Err(NO_ORBITALS)
+            } else {
+                Some(diagram.path_mirrors(path, forming, PLANE_TOLERANCE))
+                    .filter(|m| !m.is_empty())
+                    .ok_or(NO_MIRROR)
+            },
+            work: Work::Idle,
+        },
+    };
+    cache.push(entry);
+    if cache.len() > CACHED {
+        cache.remove(0);
+    }
+    cache.last_mut()
+}
+
+pub(crate) fn labels(
     cache: &LabelCache,
     path: &IrcPath,
     diagram: &Arc<WalshDiagram>,
     forming: &[[usize; 2]],
-    compute: bool,
-) -> Result<Option<Arc<PathSymmetry>>, String> {
+) -> Labels {
     let mut cache = cache.borrow_mut();
-    if cache
-        .as_ref()
-        .is_some_and(|e| !std::ptr::eq(e.diagram.as_ptr(), Arc::as_ptr(diagram)))
-    {
-        *cache = None;
+    let Some(entry) = entry(&mut cache, path, diagram, forming) else {
+        return Labels::Idle;
+    };
+    match (&entry.mirrors, &entry.work) {
+        (Err(reason), _) => Labels::Off((*reason).to_owned()),
+        (_, Work::Done(Err(error))) => Labels::Off(error.clone()),
+        (_, Work::Done(Ok(labels))) => Labels::Ready(labels.clone()),
+        (_, Work::Working) => Labels::Working,
+        (_, Work::Idle) => Labels::Idle,
     }
-    let entry = cache.get_or_insert_with(|| PathLabels {
-        diagram: Arc::downgrade(diagram),
-        mirrors: if forming.is_empty() {
-            Err(NO_FORMING)
-        } else if diagram.frames.iter().any(|f| f.basis.is_none()) {
-            Err(NO_ORBITALS)
-        } else {
-            Some(diagram.path_mirrors(path, forming, PLANE_TOLERANCE))
-                .filter(|m| !m.is_empty())
-                .ok_or(NO_MIRROR)
-        },
-        labels: None,
-    });
-    let mirrors = entry.mirrors.as_ref().map_err(|r| (*r).to_owned())?;
-    if compute && entry.labels.is_none() {
-        entry.labels = Some(
-            diagram
-                .label_path(path, mirrors, || false)
-                .map(Arc::new)
-                .map_err(|e| e.to_string()),
-        );
-    }
-    entry.labels.clone().transpose()
 }
 
-/// "Energy | Symmetry" over a path's canonical diagram. Symmetry stays off, with its
-/// reason beside it, where the path has no labels.
-pub(super) fn symmetry_switch(on: bool, reason: Option<String>) -> Element<'static, Message> {
-    let available = reason.is_none();
+/// Mark the diagram's labels as being worked out, once, and hand back its mirrors.
+pub(crate) fn begin(
+    cache: &LabelCache,
+    path: &IrcPath,
+    diagram: &Arc<WalshDiagram>,
+    forming: &[[usize; 2]],
+) -> Option<Vec<Mirror>> {
+    let mut cache = cache.borrow_mut();
+    let entry = entry(&mut cache, path, diagram, forming)?;
+    match (&entry.mirrors, &entry.work) {
+        (Ok(mirrors), Work::Idle) => {
+            let mirrors = mirrors.clone();
+            entry.work = Work::Working;
+            Some(mirrors)
+        }
+        _ => None,
+    }
+}
+
+/// Store finished labels, if their diagram is still cached.
+pub(crate) fn finish(
+    cache: &LabelCache,
+    diagram: &Weak<WalshDiagram>,
+    labels: Result<Arc<PathSymmetry>, String>,
+) {
+    if let Some(entry) = cache
+        .borrow_mut()
+        .iter_mut()
+        .find(|e| e.diagram.ptr_eq(diagram))
+    {
+        entry.work = Work::Done(labels);
+    }
+}
+
+/// "Energy | Symmetry" over a path's canonical diagram. Symmetry waits while its
+/// labels are worked out, and stays off with its reason where the path has none.
+pub(super) fn symmetry_switch(on: bool, labels: &Labels) -> Element<'static, Message> {
+    let (available, note) = match labels {
+        Labels::Off(reason) => (false, Some(reason.clone())),
+        Labels::Working => (false, Some(WORKING.to_owned())),
+        Labels::Idle | Labels::Ready(_) => (true, None),
+    };
     let mode = |id: &'static str, name: &'static str, label: &'static str, value: bool| {
         let active = on == value;
         accessible_command(id, name, label)
@@ -657,25 +813,26 @@ pub(super) fn symmetry_switch(on: bool, reason: Option<String>) -> Element<'stat
     ]
     .spacing(4)
     .align_y(iced::Alignment::Center);
-    if let Some(reason) = reason {
-        switch = switch.push(
-            text(reason)
-                .size(11)
-                .style(crate::app::workspace::muted_text),
-        );
+    if let Some(note) = note {
+        switch = switch.push(text(note).size(11).style(crate::app::workspace::muted_text));
     }
     switch.wrap().into()
 }
 
 /// Under a colored diagram: a scan's verdict or a path's symmetry note, what the
 /// colors and lines mean, the light caveat and any note the scan saved.
-pub(super) fn below(plot: &Plot, light: bool, result: &CalcResult) -> Element<'static, Message> {
+pub(super) fn below(
+    plot: &Plot,
+    light: bool,
+    range: (f64, f64),
+    result: &CalcResult,
+) -> Element<'static, Message> {
     let muted = crate::app::workspace::muted_text;
     let scan = plot.is_scan();
     let headline = if scan {
         plot.verdict_text(light)
     } else {
-        plot.symmetry_note().unwrap_or_default()
+        plot.symmetry_note(range).unwrap_or_default()
     };
     let mut rows = column![text(headline).size(12)].spacing(3);
     let lines = match (light, scan) {

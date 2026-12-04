@@ -1,7 +1,9 @@
 //! Mirror labels on a transition-state path. The scan fixtures stand in for an IRC:
 //! the same frames and orbitals, saved as a path search without scan labels.
 use super::*;
-use crate::app::xtb::ts::orbital_diagram::symmetry::{NO_FORMING, NO_MIRROR, NO_ORBITALS};
+use crate::app::xtb::ts::orbital_diagram::symmetry::{
+    Labels, NO_FORMING, NO_MIRROR, NO_ORBITALS, OUTDATED,
+};
 use reshiki::qcdata::walsh::WalshDiagram;
 use reshiki::qcdata::{CalcResult, Task as CalcTask};
 
@@ -80,8 +82,91 @@ fn mix_frontier(d: &mut WalshDiagram, frames: std::ops::Range<usize>) {
     }
 }
 
+/// Switch the view and let the label job finish, as the running app does.
 fn symmetry(app: &mut App, on: bool) {
-    send(app, TsAction::OrbitalDiagram(DiagramAction::Symmetry(on)));
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Symmetry(on),
+    ))));
+    finish(app, task);
+}
+
+fn finish(app: &mut App, task: iced::Task<Message>) {
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    while let Some(action) = runtime.block_on(stream.next()) {
+        if let iced_runtime::Action::Output(message) = action {
+            let next = app.update(message);
+            finish(app, next);
+        }
+    }
+}
+
+/// [`symmetry`] inside an async test, which already runs a runtime.
+async fn symmetry_async(app: &mut App, on: bool) {
+    use iced::futures::StreamExt;
+    let mut pending = vec![
+        app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+            DiagramAction::Symmetry(on),
+        )))),
+    ];
+    while let Some(task) = pending.pop() {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                pending.push(app.update(message));
+            }
+        }
+    }
+}
+
+/// The stand-in path's plot with labels measured straight from the engine, after
+/// `edit`: for the diagram edits the app cannot store.
+fn labelled(example: ScanExample, edit: impl FnOnce(&mut IrcPath, &mut WalshDiagram)) -> Plot {
+    let app = opened(example);
+    let mut scan = replay(&app.tab.doc, example);
+    as_path(&mut scan, edit);
+    let search = super::super::super::saved_search(&scan.result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let diagram = path.orbitals.get().unwrap();
+    let mirrors = diagram.path_mirrors(path, &search.forming_bonds, 0.25);
+    let labels = diagram.label_path(path, &mirrors, || false).unwrap();
+    let mut plot = Plot::new(path).unwrap();
+    plot.mirrors = symmetry::named_mirrors(&mirrors, &search.forming_bonds);
+    plot.path_labels = Some(Arc::new(labels));
+    plot
+}
+
+/// The tracks filled at R that empty by P, and the reverse, at the HOMO/LUMO of R.
+fn frontier_pair(d: &WalshDiagram) -> [usize; 2] {
+    let homo = d.frames[0].channels[0]
+        .occupations
+        .iter()
+        .filter(|&&q| q > 1.)
+        .count()
+        - 1;
+    [homo, homo + 1].map(|level| {
+        d.tracks
+            .iter()
+            .position(|t| t.channel == 0 && t.levels[0] as usize == level)
+            .unwrap()
+    })
+}
+
+/// The first sample after the two tracks exchange energy order.
+fn exchange(d: &WalshDiagram, [a, b]: [usize; 2]) -> usize {
+    let energy = |t: usize, k: usize| {
+        d.frames[k].channels[0].energies_hartree[d.tracks[t].levels[k] as usize]
+    };
+    (1..d.frames.len())
+        .find(|&k| (energy(a, k - 1) - energy(b, k - 1)) * (energy(a, k) - energy(b, k)) < 0.)
+        .unwrap()
 }
 
 /// HOMO−1 … LUMO+1 at the saddle.
@@ -98,13 +183,14 @@ fn a_symmetric_path_is_colored_by_its_mirror_labels() {
     // Energy is the default view, and Symmetry is one click away.
     assert!(chart(&app, &result).plot.path_labels.is_none());
     assert!(!chart(&app, &result).plot.colored());
-    assert_eq!(app.xtb_path_labels(&result, false), Ok(None));
+    assert_eq!(app.xtb_path_labels(&result, false), Labels::Idle);
     symmetry(&mut app, true);
-    let plot = chart(&app, &result).plot;
+    let chart = chart(&app, &result);
+    let plot = chart.plot;
     assert!(plot.colored() && !plot.is_scan());
     let n = plot.samples();
     assert_eq!(
-        plot.symmetry_note().as_deref(),
+        plot.symmetry_note(chart.range).as_deref(),
         Some(format!("Symmetry kept on all {n} sampled frames").as_str())
     );
     // The same labels as the scan's exact parities on the frontier orbitals.
@@ -164,14 +250,166 @@ fn switching_views_reuses_the_labels() {
     symmetry(&mut app, true);
     let again = chart(&app, &result).plot.path_labels.unwrap();
     assert!(Arc::ptr_eq(&first, &again), "labels are measured once");
+    // A fresh view of the same path, as after showing another one, finds them too:
+    // no job is needed.
+    app.tab.xtb.orbital_diagram = Default::default();
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Symmetry(true)),
+    );
+    let bound = chart(&app, &result).plot.path_labels.unwrap();
+    assert!(Arc::ptr_eq(&first, &bound));
+}
+
+#[test]
+fn symmetry_waits_for_its_labels_off_the_ui_thread() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Symmetry(true),
+    ))));
+    // Energy stays shown, and the switch waits, while the job runs.
+    assert_eq!(app.xtb_path_labels(&result, false), Labels::Working);
+    assert!(chart(&app, &result).plot.path_labels.is_none());
+    finish(&mut app, task);
+    assert!(matches!(
+        app.xtb_path_labels(&result, false),
+        Labels::Ready(_)
+    ));
+    assert!(chart(&app, &result).plot.path_labels.is_some());
+}
+
+#[test]
+fn an_outdated_path_keeps_energy() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    let before = app.tab.doc.clone();
+    let id = app.tab.doc.reactions[0].reactants[0].atoms[0];
+    app.tab.doc.atom_mut(id).unwrap().element = "N".into();
+    app.changed(before);
+    assert!(app.xtb_ts_result_stale(&result));
+    assert_eq!(
+        app.xtb_path_labels(&result, true),
+        Labels::Off(OUTDATED.to_owned())
+    );
+    symmetry(&mut app, true);
+    assert!(
+        app.xtb_orbital_chart(&result, None, true, true)
+            .unwrap()
+            .0
+            .plot
+            .path_labels
+            .is_none()
+    );
+}
+
+#[test]
+fn a_mixed_degenerate_pair_at_the_saddle_still_crosses() {
+    // The frontier pair made exactly degenerate where it exchanges order, mixed half
+    // and half there, with the saddle at that frame.
+    let mut sample = 0;
+    let plot = labelled(ScanExample::Cycloaddition, |path, d| {
+        let pair = frontier_pair(d);
+        let k = exchange(d, pair);
+        sample = k;
+        let s = &mut d.frames[k].channels[0];
+        let n = s.energies_hartree.len();
+        let [a, b] = pair.map(|t| d.tracks[t].levels[k] as usize);
+        let mean = (s.energies_hartree[a] + s.energies_hartree[b]) / 2.;
+        s.energies_hartree[a] = mean;
+        s.energies_hartree[b] = mean;
+        for i in 0..n {
+            let (x, y) = (s.coefficients[a * n + i], s.coefficients[b * n + i]);
+            s.coefficients[a * n + i] = (x + y) * std::f32::consts::FRAC_1_SQRT_2;
+            s.coefficients[b * n + i] = (x - y) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+        path.ts_index = d.frames[k].path_index;
+        path.arc_lengths_sqrt_amu_bohr =
+            IrcPath::geometric_arc_lengths(&path.trajectory, path.ts_index).unwrap();
+    });
+    assert_eq!(plot.ts, sample);
+    let crossings = plot.symmetry_crossings();
+    // The ring sits on the degenerate frame, not between its neighbours.
+    assert!(
+        crossings
+            .iter()
+            .any(|&(x, _)| (x - plot.coordinate(sample)).abs() < 1e-9),
+        "{crossings:?} at {}",
+        plot.coordinate(sample)
+    );
+    let note = plot.symmetry_note(plot.all_range()).unwrap();
+    assert!(!note.contains("lost at TS"), "{note}");
+}
+
+#[test]
+fn a_half_filled_exchange_or_an_open_end_circles_nothing() {
+    // Both tracks hold one electron at P: not a filled–empty exchange.
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let pair = frontier_pair(d);
+        let last = d.frames.len() - 1;
+        let levels = pair.map(|t| d.tracks[t].levels[last] as usize);
+        for level in levels {
+            d.frames[last].channels[0].occupations[level] = 1.;
+        }
+    });
+    assert_eq!(plot.symmetry_crossings(), vec![]);
+    // A path that ends away from the product.
+    let plot = labelled(ScanExample::Cycloaddition, |path, _| {
+        path.reached[1] = reshiki::qcdata::IrcEndpoint::Other;
+    });
+    assert_eq!(plot.ends[1], "End");
+    assert_eq!(plot.symmetry_crossings(), vec![]);
+    // Unchanged, the same path circles its forbidden exchange.
+    assert!(
+        !labelled(ScanExample::Cycloaddition, |_, _| {})
+            .symmetry_crossings()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_open_shell_path_reads_its_alpha_orbitals() {
+    // β exchanges a filled and an empty orbital; each α orbital keeps its filling
+    // along the path, the frontier pair both filled. Only α is drawn, so nothing is
+    // circled, and the note says α.
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let homo = frontier_pair(d).map(|t| d.tracks[t].levels[0] as usize)[0];
+        let tracks = d.tracks.clone();
+        for (k, f) in d.frames.iter_mut().enumerate() {
+            let mut beta = f.channels[0].clone();
+            for q in &mut beta.occupations {
+                *q /= 2.;
+            }
+            for t in tracks.iter().filter(|t| t.channel == 0) {
+                f.channels[0].occupations[t.levels[k] as usize] =
+                    if t.levels[0] as usize <= homo + 1 {
+                        1.
+                    } else {
+                        0.
+                    };
+            }
+            f.channels.push(beta);
+        }
+        d.tracks.extend(tracks.into_iter().map(|mut t| {
+            t.channel = 1;
+            t
+        }));
+    });
+    assert!(plot.unrestricted());
+    assert_eq!(
+        plot.symmetry_crossings(),
+        vec![],
+        "a β-only exchange is not α's"
+    );
+    let note = plot.symmetry_note(plot.all_range()).unwrap();
+    assert!(note.starts_with("Symmetry of α orbitals kept on"), "{note}");
 }
 
 #[test]
 fn a_path_that_leaves_the_mirror_fades_there() {
     let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| mix_frontier(d, 10..20));
     symmetry(&mut app, true);
-    let plot = chart(&app, &result).plot;
-    let note = plot.symmetry_note().unwrap();
+    let chart = chart(&app, &result);
+    let plot = chart.plot;
+    let note = plot.symmetry_note(chart.range).unwrap();
     // The saddle sits at frame 15, inside the mixed frames 10..20.
     assert_eq!(
         note,
@@ -217,7 +455,10 @@ fn without_a_mirror_plane_symmetry_is_off_with_its_reason() {
         ),
     ] {
         let (mut app, result) = path_of(ScanExample::Cycloaddition, edit);
-        assert_eq!(app.xtb_path_labels(&result, false), Err(reason.to_owned()));
+        assert_eq!(
+            app.xtb_path_labels(&result, false),
+            Labels::Off(reason.to_owned())
+        );
         symmetry(&mut app, true);
         assert!(chart(&app, &result).plot.path_labels.is_none(), "{reason}");
     }
@@ -235,7 +476,7 @@ fn without_a_mirror_plane_symmetry_is_off_with_its_reason() {
     });
     assert_eq!(
         app.xtb_path_labels(&result, false),
-        Err(NO_FORMING.to_owned())
+        Labels::Off(NO_FORMING.to_owned())
     );
     symmetry(&mut app, true);
     assert!(chart(&app, &result).plot.path_labels.is_none());
@@ -412,15 +653,20 @@ async fn real_paths_in_both_views() {
             *d = diagram;
         });
         let labels = std::time::Instant::now();
-        assert!(app.xtb_path_labels(&result, true).unwrap().is_some());
+        symmetry_async(&mut app, true).await;
+        assert!(matches!(
+            app.xtb_path_labels(&result, false),
+            Labels::Ready(_)
+        ));
         eprintln!("{name}: mirror labels {:?}", labels.elapsed());
         for symmetric in [false, true] {
-            symmetry(&mut app, symmetric);
-            let plot = chart(&app, &result).plot;
+            symmetry_async(&mut app, symmetric).await;
+            let chart = chart(&app, &result);
+            let plot = chart.plot;
             eprintln!(
                 "{name} {}: {:?} · {} tracker crossings, {} symmetry crossings circled",
                 if symmetric { "symmetry" } else { "energy" },
-                plot.symmetry_note(),
+                plot.symmetry_note(chart.range),
                 plot.crossings().count(),
                 plot.symmetry_crossings().len()
             );
@@ -508,4 +754,128 @@ async fn real_paths_in_both_views() {
             }
         }
     }
+}
+
+#[test]
+fn the_last_four_paths_keep_their_labels() {
+    let app = opened(ScanExample::Cycloaddition);
+    let mut scan = replay(&app.tab.doc, ScanExample::Cycloaddition);
+    as_path(&mut scan, |_, _| {});
+    let search = super::super::super::saved_search(&scan.result).unwrap();
+    let (path, forming) = (search.irc.as_ref().unwrap(), &search.forming_bonds);
+    let shown = path.orbitals.get().unwrap();
+    let paths: Vec<Arc<WalshDiagram>> = (0..5).map(|_| Arc::new((*shown).clone())).collect();
+    let cache = symmetry::LabelCache::default();
+    let labels = Arc::new(
+        shown
+            .label_path(path, &shown.path_mirrors(path, forming, 0.25), || false)
+            .unwrap(),
+    );
+    // A's labels arrive; B, C and D are shown; A again finds its labels.
+    assert!(symmetry::begin(&cache, path, &paths[0], forming).is_some());
+    symmetry::finish(&cache, &Arc::downgrade(&paths[0]), Ok(labels.clone()));
+    for other in &paths[1..4] {
+        assert_eq!(symmetry::labels(&cache, path, other, forming), Labels::Idle);
+    }
+    let ready = Labels::Ready(labels);
+    assert_eq!(symmetry::labels(&cache, path, &paths[0], forming), ready);
+    // A fifth path drops the least recently shown, B, not A.
+    let _ = symmetry::labels(&cache, path, &paths[4], forming);
+    assert_eq!(cache.borrow().len(), 4);
+    assert_eq!(symmetry::labels(&cache, path, &paths[0], forming), ready);
+}
+
+/// The GFN2-xTB [4+2] IRC from `reshiki --cli ts` with its sampled path orbitals.
+/// Its first frame is the relaxed reactant, 0.6 Å from the next: no frames between.
+fn diels_alder_irc() -> Plot {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        diagram: WalshDiagram,
+        path: IrcPath,
+    }
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/qcdata/tests/fixtures/wh-diels-alder-irc.json.zlib"
+    )))
+    .unwrap();
+    let Fixture { diagram, path } = serde_json::from_slice(&raw).unwrap();
+    let forming = [[0, 5], [3, 4]];
+    let mirrors = diagram.path_mirrors(&path, &forming, 0.25);
+    let labels = diagram.label_path(&path, &mirrors, || false).unwrap();
+    path.orbitals.publish(Arc::new(diagram));
+    let mut plot = Plot::new(&path).unwrap();
+    plot.mirrors = symmetry::named_mirrors(&mirrors, &forming);
+    plot.path_labels = Some(Arc::new(labels));
+    plot
+}
+
+#[test]
+fn a_real_path_breaks_its_lines_instead_of_jumping() {
+    let plot = diels_alder_irc();
+    let labels = plot.path_labels.clone().unwrap();
+    let (n, (x0, x1)) = (plot.samples(), plot.span);
+    let early = |x: f64| ((x - x0) / (x1 - x0)).abs() <= 0.1;
+    let jump = |t: usize, k: usize| {
+        let track = plot.track(t);
+        (plot.track_energy(track, k) - plot.track_energy(track, k - 1)).abs()
+    };
+    let mut broken = 0;
+    for (t, _) in plot.tracks() {
+        for k in 1..n {
+            let step = labels.step(t, k).unwrap();
+            if plot.joined(t, k) {
+                // No drawn segment leaps without an overlap that confirms it.
+                assert!(
+                    jump(t, k) <= symmetry::JUMP_EV || step >= symmetry::CONFIRMED,
+                    "{t} {k}"
+                );
+                // A line near R keeps its filling: nothing fills or empties there.
+                if early(plot.coordinate(k)) {
+                    let class = |k| symmetry::electrons_class(plot.electrons(false, t, k));
+                    assert_eq!(class(k - 1), class(k), "{t} {k}");
+                }
+            } else if jump(t, k) > symmetry::JUMP_EV {
+                broken += 1;
+            }
+        }
+    }
+    assert!(
+        broken > 0,
+        "the relaxed reactant's 6 eV swap is broken, not drawn"
+    );
+    // No filled and empty lines cross at the start of the reaction.
+    assert!(
+        plot.symmetry_crossings().iter().all(|&(x, _)| !early(x)),
+        "{:?}",
+        plot.symmetry_crossings()
+    );
+}
+
+#[test]
+fn the_gap_band_follows_the_drawn_frontier_lines() {
+    // At the [2+2] exchange the two frontier levels can share two electrons one each:
+    // the band keeps to the HOMO and LUMO ranks the electron count gives.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| {
+        let pair = frontier_pair(d);
+        let k = exchange(d, pair);
+        for t in pair {
+            let level = d.tracks[t].levels[k] as usize;
+            d.frames[k].channels[0].occupations[level] = 1.;
+        }
+    });
+    let plot = chart(&app, &result).plot;
+    let homo = plot.homo(0).unwrap();
+    let band = plot.gap_band().unwrap();
+    for (k, &(x, low, high)) in band.iter().enumerate() {
+        assert_eq!(plot.homo(k), Some(homo), "{k}");
+        assert_eq!(x, plot.coordinate(k));
+        assert_eq!(
+            (low, high),
+            (plot.energy(k, homo), plot.energy(k, homo + 1)),
+            "{k}"
+        );
+    }
+    // Once filled and empty lines cross, a band between ranks means nothing.
+    symmetry(&mut app, true);
+    assert_eq!(chart(&app, &result).plot.gap_band(), None);
 }

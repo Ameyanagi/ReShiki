@@ -439,6 +439,24 @@ fn a_relaxed_path_keeps_the_scan_labels_and_fades_where_its_geometry_breaks_them
         !(0..10).chain(20..30).any(faded),
         "the symmetric frames keep theirs"
     );
+    // A forming carbon moved off the planes, with the orbitals unchanged, loses its
+    // parity there: the reflected AOs no longer land on its partner's.
+    let mut moved_path = path.clone();
+    let width = 3 * moved_path.trajectory.numbers.len();
+    for k in 10..20 {
+        moved_path.trajectory.positions_angstrom[k * width] += 0.5;
+        moved_path.trajectory.positions_angstrom[k * width + 1] += 0.4;
+    }
+    let drifted = d.label_path(&moved_path, &mirrors, || false).unwrap();
+    let lost = |k: usize| {
+        (0..mirrors.len()).any(|m| {
+            [11, 12]
+                .iter()
+                .any(|&t| drifted.symbol(t, k, m) == Some('?'))
+        })
+    };
+    assert!((10..20).any(lost), "the moved frames lose their labels");
+    assert!(!(0..10).any(lost));
     // The fit follows the geometry: a moved atom tilts the refitted plane, which
     // stays a unit normal.
     let mut moved = path.orbital_frame(15).unwrap().positions_angstrom;
@@ -470,4 +488,96 @@ fn mix_frontier(d: &mut WalshDiagram, frames: std::ops::Range<usize>) {
             *a = (*a + *b) * std::f32::consts::FRAC_1_SQRT_2;
         }
     }
+}
+
+const BOHR: f64 = 0.529_177_210_903;
+
+fn s_shell(atom: u32, exponent: f64) -> crate::Shell {
+    crate::Shell {
+        atom,
+        l: 0,
+        pure: false,
+        exponents_per_bohr2: vec![exponent],
+        coefficients: vec![1.],
+    }
+}
+
+#[test]
+fn an_atom_the_mirror_fixes_loses_parity_off_the_plane() {
+    // An s Gaussian (1 bohr⁻²) 0.5 bohr off a plane through the centroid: its
+    // reflection sits 1 bohr away, overlap e^(−1/2) = 0.607, although σ fixes the atom.
+    let x = 0.5 * BOHR;
+    let xyz = [[x, 0., 0.], [-x / 2., 1., 0.], [-x / 2., -1., 0.]];
+    let basis = BasisSet {
+        shells: vec![s_shell(0, 1.)],
+    };
+    let plane = Mirror {
+        normal: [1., 0., 0.],
+        permutation: vec![0, 1, 2],
+    };
+    let orbital: &[f32] = &[1.];
+    let r = path::Reflection::new(&basis, &xyz, &plane, &[orbital], &|| false).unwrap();
+    assert!((r.value(&[orbital], 0, 0) - (-0.5_f64).exp()).abs() < 1e-4);
+    // On the plane it keeps its parity.
+    let on = [[0., 0., 0.], [0., 1., 0.], [0., -1., 0.]];
+    let r = path::Reflection::new(&basis, &on, &plane, &[orbital], &|| false).unwrap();
+    assert!((r.value(&[orbital], 0, 0) - 1.).abs() < 1e-6);
+}
+
+#[test]
+fn the_refitted_plane_follows_every_exchanged_pair_together() {
+    // Pairs separated by (∓0.3, 1, 0): the plane is ⊥ y, whatever the old normal x.
+    let xyz = [[0., 0., 0.], [0.3, 1., 0.], [0., 0., 1.], [-0.3, 1., 1.]];
+    let mirror = Mirror {
+        normal: [1., 0., 0.],
+        permutation: vec![1, 0, 3, 2],
+    };
+    let n = mirror.refit(&xyz).normal;
+    assert!(n[1].abs() > 0.99, "{n:?}");
+}
+
+#[test]
+fn a_reacting_mirror_maps_the_forming_bonds_onto_themselves() {
+    let forming = [[0, 1], [2, 3]];
+    let mirror = |permutation: Vec<usize>| Mirror {
+        normal: [1., 0., 0.],
+        permutation,
+    };
+    assert!(mirror(vec![2, 3, 0, 1]).exchanges_forming_bonds(&forming));
+    assert!(mirror(vec![1, 0, 3, 2]).exchanges_forming_bonds(&forming));
+    // Swapping only 0 and 2 sends bond 0–1 to 2–1: not a forming bond.
+    assert!(!mirror(vec![2, 1, 0, 3]).exchanges_forming_bonds(&forming));
+    // Fixing every forming atom cannot tell their orbitals apart.
+    assert!(!mirror(vec![0, 1, 2, 3]).exchanges_forming_bonds(&forming));
+}
+
+#[test]
+fn a_mixed_degenerate_pair_is_labelled_after_diagonalizing_the_mirror() {
+    // Two s Gaussians exchanged by the plane, far apart: S = χ1 + χ2, A = χ1 − χ2.
+    // A solver may return the degenerate pair as (S ± A)/√2, that is χ1 and χ2.
+    let xyz = [[-3., 0., 0.], [3., 0., 0.]];
+    let basis = BasisSet {
+        shells: vec![s_shell(0, 1.), s_shell(1, 1.)],
+    };
+    let plane = Mirror {
+        normal: [1., 0., 0.],
+        permutation: vec![1, 0],
+    };
+    let (one, two): (&[f32], &[f32]) = (&[1., 0.], &[0., 1.]);
+    let orbitals = [one, two];
+    let r = path::Reflection::new(&basis, &xyz, &plane, &orbitals, &|| false).unwrap();
+    assert!(
+        r.value(&orbitals, 0, 0).abs() < 1e-6,
+        "mixed: no parity alone"
+    );
+    let matrix: Vec<Vec<f64>> = (0..2)
+        .map(|a| (0..2).map(|b| r.value(&orbitals, a, b)).collect())
+        .collect();
+    let mut values = path::block_values(&matrix, &[Some(0.9), None]).unwrap();
+    assert!(
+        (values[0] - 1.).abs() < 1e-6,
+        "keeps the sign it had: {values:?}"
+    );
+    values.sort_by(f64::total_cmp);
+    assert!((values[0] + 1.).abs() < 1e-6 && (values[1] - 1.).abs() < 1e-6);
 }

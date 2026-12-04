@@ -14,6 +14,12 @@ use std::path::Path;
 /// transactional: the caller receives a diagram only after every frame succeeds.
 /// Both bond lists inform orbital character. Only forming bonds define the
 /// reactant AO population used for scan selection rules.
+/// A line carrying over between neighbouring samples with less overlap than this
+/// gets the path frames between them sampled too.
+const CONTINUOUS: f32 = 0.5;
+/// Extra samples added between weakly connected neighbours, at most.
+const DENSER: usize = 8;
+
 pub fn calculate(
     executable: &Path,
     path: &IrcPath,
@@ -24,18 +30,57 @@ pub fn calculate(
     progress: impl FnMut(usize, usize),
 ) -> Result<WalshDiagram, String> {
     path.validate().map_err(|e| e.to_string())?;
-    let indices = path.orbital_sample_indices();
-    let samples = indices
-        .into_iter()
-        .map(|i| {
-            let frame = path
-                .orbital_frame(i)
-                .ok_or("Missing sampled path geometry")?;
-            Ok((i, path.orbital_coordinates()[i], frame))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let samples = sample(executable, samples, settings, None, cancel, progress)?;
-    analyze(path, samples.frames, forming, breaking, cancel)
+    let at = |indices: Vec<usize>| {
+        indices
+            .into_iter()
+            .map(|i| {
+                let frame = path
+                    .orbital_frame(i)
+                    .ok_or("Missing sampled path geometry")?;
+                let coordinate = *path
+                    .orbital_coordinates()
+                    .get(i)
+                    .ok_or("Missing sampled path geometry")?;
+                Ok((i, coordinate, frame))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let mut frames = sample(
+        executable,
+        at(path.orbital_sample_indices())?,
+        settings,
+        None,
+        cancel,
+        progress,
+    )?
+    .frames;
+    let mut added = 0;
+    loop {
+        let diagram = analyze(path, frames.clone(), forming, breaking, cancel)?;
+        // Where a frontier line barely carries over, the frames between the two
+        // samples show what happened: sample them, then follow the lines again.
+        let weak = diagram
+            .weak_steps(
+                |i| path.orbital_frame(i).map(|f| f.positions_angstrom),
+                CONTINUOUS,
+                || cancel.is_cancelled(),
+            )
+            .map_err(|e| e.to_string())?;
+        let between: Vec<usize> = weak
+            .into_iter()
+            .filter_map(|k| {
+                let (a, b) = (frames.get(k - 1)?.path_index, frames.get(k)?.path_index);
+                (b > a + 1).then_some(a + (b - a) / 2)
+            })
+            .take(DENSER - added)
+            .collect();
+        if between.is_empty() {
+            return Ok(diagram);
+        }
+        added += between.len();
+        frames.extend(sample(executable, at(between)?, settings, None, cancel, |_, _| {})?.frames);
+        frames.sort_by_key(|f| f.path_index);
+    }
 }
 
 pub(crate) struct Samples {

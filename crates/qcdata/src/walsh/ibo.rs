@@ -4,7 +4,7 @@ use crate::{Error, Spin};
 use serde::{Deserialize, Serialize};
 
 mod character;
-mod dense;
+pub(super) mod dense;
 mod localize;
 mod pairs;
 mod path;
