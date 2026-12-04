@@ -106,6 +106,8 @@ pub(crate) struct Palette {
     step: Option<Step>,
     pub(super) profile: Option<ts::irc::Profile>,
     pub(super) irc_playback: Option<ts::irc::Playback>,
+    /// The Path tab's 3D box: its frames and the view chosen per result.
+    pub(super) irc_viewer: ts::irc::viewer::State,
     ts_views: Vec<TsView>,
     /// Why the previewed step was not used: the stereo check's findings.
     pub(super) confirm: Vec<String>,

@@ -967,6 +967,36 @@ impl App {
         {
             chart = column![chart, orbitals].spacing(8).into();
         }
+        // The path plays in its own 3D box: beside the plots in a wide dock,
+        // under them in the inspector or a narrow window. The drawing stays.
+        if is_irc && let Some(viewer) = self.xtb_irc_viewer() {
+            let wide = !inspector && self.window_size.width >= 780.;
+            let size = if wide {
+                (240., height.min(260.))
+            } else {
+                (0., 200.)
+            };
+            let model = container(
+                canvas(viewer)
+                    .width(if wide {
+                        Length::Fixed(size.0)
+                    } else {
+                        Length::Fill
+                    })
+                    .height(Length::Fixed(size.1)),
+            )
+            .style(irc::viewer::frame);
+            let model = column![
+                model,
+                text("Drag to turn · scroll to zoom · double-click resets").size(11)
+            ]
+            .spacing(4);
+            chart = if wide {
+                row![chart, model].spacing(8).into()
+            } else {
+                column![chart, model].spacing(8).into()
+            };
+        }
         if is_irc
             && let Some(path) = irc::saved(result).filter(|path| path.has_frames())
             && let Some(reference) = super::optimized_reactant_energy(result)

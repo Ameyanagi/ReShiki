@@ -13,6 +13,7 @@ use std::sync::{Arc, Weak};
 
 pub(crate) mod controls;
 pub(crate) mod focus;
+pub(crate) mod viewer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
@@ -319,6 +320,18 @@ impl App {
 }
 
 impl App {
+    /// The playback model, with the path orbital the box draws on it.
+    pub(super) fn xtb_irc_model(&self) -> Option<&reshiki::models3d::Model3d> {
+        self.xtb_irc_preview()?;
+        let playback = self.tab.xtb.palette.irc_playback.as_ref()?;
+        let atom = playback.atoms.iter().flatten().next()?;
+        playback
+            .doc
+            .models
+            .iter()
+            .find(|model| model.linked_atoms.contains(atom))
+    }
+
     /// The playback model while the IRC preview is shown, for a path orbital on it.
     pub(super) fn xtb_irc_model_mut(&mut self) -> Option<&mut reshiki::models3d::Model3d> {
         self.xtb_irc_preview()?;

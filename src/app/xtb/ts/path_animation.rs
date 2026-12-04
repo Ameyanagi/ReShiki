@@ -111,7 +111,10 @@ pub(in crate::app) fn geometries(path: &PathFrames) -> Option<Arc<[EnergyProfile
 
 /// The frames an object keeps of `path`, with the energy readout when the
 /// path has a reactant reference.
-fn path_frames(path: &IrcPath, reference: Option<f64>) -> Option<PathFrames> {
+pub(in crate::app::xtb) fn path_frames(
+    path: &IrcPath,
+    reference: Option<f64>,
+) -> Option<PathFrames> {
     let t = &path.trajectory;
     let samples = reference
         .and_then(|reference| {
@@ -134,7 +137,7 @@ fn path_frames(path: &IrcPath, reference: Option<f64>) -> Option<PathFrames> {
 }
 
 /// The view a new object opens with: the TS's broadest side.
-fn opening_view(geometry: &EnergyProfileGeometry) -> [f32; 4] {
+pub(in crate::app::xtb) fn opening_view(geometry: &EnergyProfileGeometry) -> [f32; 4] {
     let points: Vec<_> = geometry
         .frame
         .positions_angstrom
@@ -316,6 +319,13 @@ impl App {
             still_only: false,
             repaired: false,
         };
+        // The object starts as the Path tab's box shows the path.
+        if let Some(view) = self.xtb_irc_view_of(&result) {
+            animation.rotation = view.rotation;
+            animation.style = view.style;
+            animation.card = view.card;
+            animation.reach /= view.zoom;
+        }
         animation.surface = self.path_animation_still_figure(&animation);
         let doc = &self.tab.doc;
         let bond = doc.drawing_style.bond_length_world;
