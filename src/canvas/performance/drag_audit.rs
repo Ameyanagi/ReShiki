@@ -1014,31 +1014,23 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
     assert!(failures.is_empty(), "warm edit work: {failures:?}");
 }
 
+const BONDED_EDITS: &[(AuditKind, Mode)] = &[
+    (AuditKind::BondedLonePair, Mode::ArrowEnd),
+    (AuditKind::BondedLonePair, Mode::ArrowControl),
+    (AuditKind::BondedIntermolecular, Mode::AnchorAtom),
+    (AuditKind::BondedLeader, Mode::Caption),
+    (AuditKind::BondedReaction, Mode::ArrowEnd),
+];
+
 /// Exercise the same layer compositor at contact, back in clear space, and
-/// after release. The anchored case also checks the committed pair geometry.
+/// after release. The anchored cases also check the committed geometry.
 #[tokio::test]
 async fn dependent_edit_paint_matches_full_preview_and_release() {
     use AuditKind::*;
-    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
-    let mut renderer = <Renderer as Headless>::new(
-        iced::Font::with_name(reshiki::style::ui_font_family()),
-        iced::Pixels(16.),
-        Some(backend.as_deref().unwrap_or("tiny-skia")),
-    )
-    .await
-    .expect("headless renderer");
-    let fixture = placed_figures();
-    let orbital = placed_orbital_diagram();
-    let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
-    for (kind, mode) in [
+    let cases = [
         (Arrow, Mode::ArrowEnd),
         (Curly, Mode::ArrowControl),
         (PairArrow, Mode::AnchorAtom),
-        (BondedLonePair, Mode::ArrowEnd),
-        (BondedLonePair, Mode::ArrowControl),
-        (BondedIntermolecular, Mode::AnchorAtom),
-        (BondedLeader, Mode::Caption),
-        (BondedReaction, Mode::ArrowEnd),
         (Leader, Mode::AnchorAtom),
         (PenPath, Mode::PathNode),
         (Group, Mode::Member),
@@ -1046,7 +1038,29 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         (Uv, Mode::Member),
         (Correlation, Mode::Member),
         (Large, Mode::Atom),
-    ] {
+    ];
+    check_edit_pixels("tiny-skia", cases.iter().chain(BONDED_EDITS).copied()).await;
+}
+
+#[tokio::test]
+#[ignore = "Bonded drag pixel readback requires a wgpu adapter"]
+async fn bonded_edit_wgpu_pixels_match_full_preview_and_release() {
+    check_edit_pixels("wgpu", BONDED_EDITS.iter().copied()).await;
+}
+
+async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind, Mode)>) {
+    use AuditKind::*;
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some(backend),
+    )
+    .await
+    .expect("headless renderer");
+    let fixture = placed_figures();
+    let orbital = placed_orbital_diagram();
+    let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
+    for (kind, mode) in cases {
         let (mut doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, false, false);
         if matches!(kind, Arrow) {
             let label = caption(&mut doc, probe.point.offset(-110., -25.), "heat");
@@ -1104,7 +1118,7 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
                 );
             }
             let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
-            assert!(actual == full, "{kind:?} at {dx}");
+            assert!(actual == full, "{kind:?} {mode:?} at {dx}");
         }
         let at = state.cursor.unwrap();
         let edit = figure_event(
@@ -1176,8 +1190,17 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
             cursor: Some(at),
             ..Default::default()
         };
-        let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, false);
-        assert!(actual == full, "{kind:?} after release");
+        // Release uses the resting painter. A fresh widget rebuilds that whole
+        // scene and its geometry, including the same selection layers.
+        let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, true);
+        assert!(actual == full, "{kind:?} {mode:?} after release");
+        if renderer.name() == "tiny-skia" {
+            let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, false);
+            assert!(
+                actual == full,
+                "{kind:?} against the full preview after release"
+            );
+        }
     }
 }
 
