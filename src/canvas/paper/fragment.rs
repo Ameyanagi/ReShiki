@@ -19,6 +19,9 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
+mod edit;
+pub(in crate::canvas) use edit::EditPlan;
+
 #[cfg(test)]
 mod tests;
 
@@ -74,6 +77,8 @@ impl BoundsTree {
 #[cfg(test)]
 thread_local! {
     pub(in crate::canvas) static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The audit can measure dependent edits against the other drag caches alone.
+    pub(in crate::canvas) static EDIT_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Tests turn the split off to render the whole-preview reference.
     pub(in crate::canvas) static SPLIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
@@ -210,6 +215,32 @@ fn plot_source_moves(
             .any(|step| step_moves(step.source))
 }
 
+/// Test the whole extent first. For a nearby drawing, check only the
+/// individual boxes so empty space between pieces remains available.
+struct Footprint {
+    boxes: Vec<Bounds>,
+    extent: Bounds,
+}
+
+impl Footprint {
+    fn new(boxes: Vec<Bounds>) -> Option<Self> {
+        Some(Self {
+            extent: enclosing(&boxes)?,
+            boxes,
+        })
+    }
+
+    fn clear_of(&self, rest: &ScenePart, delta: World, margin: f32) -> bool {
+        let padded = |(lo, hi): Bounds| {
+            (
+                lo.offset(delta.x - margin, delta.y - margin),
+                hi.offset(delta.x + margin, delta.y + margin),
+            )
+        };
+        rest.apart(&[padded(self.extent)]) || self.boxes.iter().all(|&b| rest.apart(&[padded(b)]))
+    }
+}
+
 /// Both paint bands and the selection at the beginning of one rigid figure drag.
 pub(in crate::canvas) struct FigurePlan {
     remainder: Rc<ScenePart>,
@@ -217,8 +248,7 @@ pub(in crate::canvas) struct FigurePlan {
     pub(super) markers: Rc<Markers>,
     pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
     pub selection: Option<SelectionBox>,
-    footprint: Vec<Bounds>,
-    extent: Bounds,
+    footprint: Footprint,
     origin_clear: std::cell::Cell<Option<(f32, bool)>>,
     translation_checked: std::cell::OnceCell<bool>,
     /// Captions the active preview can lay out after translating the selection.
@@ -235,14 +265,7 @@ impl FigurePlan {
         bounds: Rectangle,
     ) -> Option<Self> {
         // These scopes can clip or derive ink across object boundaries.
-        if base.page_layout.is_some()
-            || !base.depth_appearance.is_empty()
-            || !base.generic.is_empty()
-            || base
-                .models
-                .iter()
-                .any(|m| m.cell.is_some() || m.turning || m.morph.is_some())
-        {
+        if !can_split_artwork(base) {
             return None;
         }
         let (remainder, moving, footprint, selection, markers) = match target {
@@ -283,11 +306,7 @@ impl FigurePlan {
                         .iter()
                         .map(|g| g.bounds_with_text_style(&style)),
                 );
-                footprint.extend(
-                    part.annotations
-                        .iter()
-                        .filter_map(|a| enclosing(&a.corners().map(|p| (p, p)))),
-                );
+                footprint.extend(part.annotations.iter().map(|a| a.bounds()));
                 (
                     rest.indexed(),
                     moving,
@@ -319,14 +338,13 @@ impl FigurePlan {
                 )
             }
         };
-        let extent = enclosing(&footprint)?;
+        let footprint = Footprint::new(footprint)?;
         Some(Self {
             remainder: Rc::new(remainder),
             moving: moving.into(),
             markers: Rc::new(markers),
             geometry: Default::default(),
             selection,
-            extent,
             footprint,
             origin_clear: Default::default(),
             translation_checked: Default::default(),
@@ -374,19 +392,7 @@ impl FigurePlan {
             3.
         } / camera.zoom
             + self.label_margin;
-        let apart = |d: World| {
-            let padded = |(lo, hi): Bounds| {
-                (
-                    lo.offset(d.x - margin, d.y - margin),
-                    hi.offset(d.x + margin, d.y + margin),
-                )
-            };
-            self.remainder.apart(&[padded(self.extent)])
-                || self
-                    .footprint
-                    .iter()
-                    .all(|&b| self.remainder.apart(&[padded(b)]))
-        };
+        let apart = |d| self.footprint.clear_of(&self.remainder, d, margin);
         // Drawing disjoint bands commutes. At either contact, return to the
         // original ordered painter, including all crossing and knockout passes.
         let origin_clear = match self.origin_clear.get() {
@@ -404,6 +410,16 @@ impl FigurePlan {
             figure: Some(self.clone()),
         })
     }
+}
+
+fn can_split_artwork(doc: &Document) -> bool {
+    doc.page_layout.is_none()
+        && doc.depth_appearance.is_empty()
+        && doc.generic.is_empty()
+        && !doc
+            .models
+            .iter()
+            .any(|m| m.cell.is_some() || m.turning || m.morph.is_some())
 }
 
 fn followed_captions(doc: &Document, target: &FigureTarget<'_>) -> Vec<(usize, bool)> {
@@ -635,6 +651,28 @@ fn changed_atoms(
     preview: &Document,
     original_graphics: &[Graphic],
 ) -> Option<HashSet<u64>> {
+    if !same_context(base, preview)
+        || base.annotations != preview.annotations
+        || base.arrows != preview.arrows
+        || base.arrow_labels != preview.arrow_labels
+        || base.groups != preview.groups
+        || original_graphics != base.graphics
+    {
+        return None;
+    }
+    let mut changed: HashSet<_> = differing(&base.atoms, &preview.atoms, |a| a.id)
+        .map(|a| a.id)
+        .collect();
+    changed.extend(differing(&base.bonds, &preview.bonds, |b| (b.a, b.b)).flat_map(|b| [b.a, b.b]));
+    changed.extend(
+        differing(&base.abbreviations, &preview.abbreviations, |g| g.anchor)
+            .flat_map(|g| g.members.iter().copied().chain([g.anchor])),
+    );
+    Some(changed)
+}
+
+/// Inputs outside the editable object collections that both bands must share.
+fn same_context(base: &Document, preview: &Document) -> bool {
     let Document {
         generic,
         canvas_theme,
@@ -642,22 +680,22 @@ fn changed_atoms(
         custom_theme,
         drawing_style,
         page_layout,
-        abbreviations,
+        abbreviations: _,
         atom_labels,
         ring_fills,
         highlight_style,
         depth_appearance,
         version,
-        atoms,
-        bonds,
-        annotations,
+        atoms: _,
+        bonds: _,
+        annotations: _,
         molecule_names,
         property_captions,
         compound_numbers,
-        arrows,
-        arrow_labels,
+        arrows: _,
+        arrow_labels: _,
         graphics: _,
-        groups,
+        groups: _,
         reactions,
         models,
         recent_colors,
@@ -667,7 +705,7 @@ fn changed_atoms(
         // Calculation data is never drawn.
         science: _,
     } = preview;
-    let same = depth_appearance.is_empty()
+    depth_appearance.is_empty()
         && base.depth_appearance.is_empty()
         && *models == base.models
         && *generic == base.generic
@@ -680,30 +718,13 @@ fn changed_atoms(
         && *ring_fills == base.ring_fills
         && *highlight_style == base.highlight_style
         && *version == base.version
-        && *annotations == base.annotations
         && *molecule_names == base.molecule_names
         && *property_captions == base.property_captions
         && *compound_numbers == base.compound_numbers
         && *piece_definitions == base.piece_definitions
         && *seats == base.seats
-        && *arrows == base.arrows
-        && *arrow_labels == base.arrow_labels
-        && original_graphics == base.graphics
-        && *groups == base.groups
         && *reactions == base.reactions
-        && *recent_colors == base.recent_colors;
-    if !same {
-        return None;
-    }
-    let mut changed: HashSet<_> = differing(&base.atoms, atoms, |a| a.id)
-        .map(|a| a.id)
-        .collect();
-    changed.extend(differing(&base.bonds, bonds, |b| (b.a, b.b)).flat_map(|b| [b.a, b.b]));
-    changed.extend(
-        differing(&base.abbreviations, abbreviations, |g| g.anchor)
-            .flat_map(|g| g.members.iter().copied().chain([g.anchor])),
-    );
-    Some(changed)
+        && *recent_colors == base.recent_colors
 }
 
 /// Entries of `a` or `b` without an equal entry under the same key in the
@@ -770,12 +791,20 @@ fn label_font(doc: &Document) -> f32 {
 /// Where `doc`'s drawing `scene` paints, and what automatic placement in
 /// another molecule would avoid even without ink: atoms, bonds (both may be
 /// invisible) and where each automatic indicator searches.
-fn layout(doc: &Document, scene: &[Primitive]) -> Vec<(World, World)> {
+fn layout(doc: &Document, scene: &[Primitive]) -> Vec<Bounds> {
+    layout_with(doc, scene, push_ink)
+}
+
+fn layout_with(
+    doc: &Document,
+    scene: &[Primitive],
+    ink: fn(&Primitive, &mut Vec<Bounds>),
+) -> Vec<Bounds> {
     #[cfg(test)]
     LAYOUT_BUILDS.update(|n| n + 1);
     let mut boxes = Vec::new();
     for p in scene {
-        push_ink(p, &mut boxes);
+        ink(p, &mut boxes);
     }
     boxes.extend(
         doc.atoms
