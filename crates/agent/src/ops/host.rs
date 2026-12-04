@@ -42,6 +42,13 @@ pub trait ToolHost: Send + Sync + 'static {
     /// [`ToolResult::is_error`] set for a tool execution error.
     fn call(&self, call: Call) -> impl Future<Output = Result<ToolResult, OpError>> + Send;
 
+    /// Asked by the transport just before it writes the result of the
+    /// principal's request `id`: the result to send in its place, when the
+    /// caller may no longer see all of it. Asked once per answer.
+    fn withheld(&self, _who: &Principal, _id: &RequestId) -> Option<ToolResult> {
+        None
+    }
+
     /// Cancels the principal's in-flight request `id`. Unknown and completed
     /// requests are ignored.
     fn cancel(&self, who: &Principal, id: &RequestId);

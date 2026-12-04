@@ -1992,6 +1992,13 @@ impl History {
             frame.operation = Some(operation);
         }
     }
+    /// Drops the newest undo frame without a redo step, for a host whose
+    /// commit failed after recording it and restores the drawing itself.
+    pub fn discard_last(&mut self) -> Option<Document> {
+        self.undo
+            .pop_back(&mut self.shared)
+            .map(|frame| frame.document)
+    }
     /// Undo frames, oldest first; the last is the next undo.
     pub fn undo_frames(
         &self,

@@ -485,6 +485,25 @@ pub struct State {
     pull_out: bool,
 }
 
+impl State {
+    /// A gesture the canvas started at a press and has not yet ended, or a
+    /// finger still on the drawing.
+    fn pressed(&self) -> bool {
+        self.gesture.is_some()
+            || self.relaxation.is_some()
+            || self.tube_bend_capture.is_some()
+            || self.equipment_trial.is_some()
+            || self.touch.down()
+    }
+
+    /// Ends a gesture without its release: Escape or a lost focus. The press
+    /// that started it goes too, so nothing of it is left held.
+    fn cancel_gesture(&mut self) -> Option<Gesture> {
+        self.selection_press = None;
+        self.end_gesture()
+    }
+}
+
 /// A context menu suspends pointer gestures, not the expensive drawing caches.
 /// Clear coordinates on both boundaries so the next press can use the live
 /// cursor even if menu motion never reached the canvas.
@@ -796,7 +815,61 @@ impl TubeBend {
     }
 }
 
+/// Whether the drawing holds a pointer gesture: something the canvas itself
+/// started at a press and ends at its release. The app reads it so an agent
+/// edit waits for the gesture, and for the edit its release sends.
+#[derive(Default)]
+pub(crate) struct Pointer(std::cell::Cell<Held>);
+
+#[derive(Clone, Copy, Default)]
+enum Held {
+    #[default]
+    Up,
+    Down,
+    Released(iced::time::Instant),
+}
+
+/// After a release, how long its own edit may still be on the way to `update`.
+const RELEASE_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Pointer {
+    #[cfg(test)]
+    pub(crate) fn press(&self) {
+        self.0.set(Held::Down);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.0.set(Held::Up);
+    }
+
+    /// Down, or let go so recently that the release's edit may be queued.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "The browser editor has no agent attach")
+    )]
+    pub(crate) fn held(&self) -> bool {
+        match self.0.get() {
+            Held::Up => false,
+            Held::Down => true,
+            Held::Released(at) => at.elapsed() < RELEASE_GRACE,
+        }
+    }
+
+    /// Follows the canvas's own gesture state after each event, so it sees
+    /// exactly the presses the canvas took, wherever the batch's cursor is.
+    fn follow(&self, active: bool) {
+        match (active, self.0.get()) {
+            (true, _) => self.0.set(Held::Down),
+            (false, Held::Down) => self.0.set(Held::Released(iced::time::Instant::now())),
+            (false, _) => {}
+        }
+    }
+}
+
 pub struct MoleculeCanvas<'a> {
+    /// Where the app learns that a pointer gesture is in progress.
+    pub(crate) pointer: Option<&'a Pointer>,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
@@ -874,6 +947,7 @@ impl<'a> MoleculeCanvas<'a> {
         styles: PreviewStyles<'a>,
     ) -> Self {
         Self {
+            pointer: None,
             nmr: None,
             locant_highlight: &[],
             problem_atom: None,
@@ -972,7 +1046,11 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Edit>> {
-        self.handle_event(state, event, bounds, cursor)
+        let action = self.handle_event(state, event, bounds, cursor);
+        if let Some(pointer) = self.pointer {
+            pointer.follow(state.pressed());
+        }
+        action
     }
     fn draw(
         &self,

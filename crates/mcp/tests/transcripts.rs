@@ -869,6 +869,11 @@ fn an_invalid_catalog_is_refused_before_serving() {
 struct EmptyTabs;
 
 impl LiveTabs for EmptyTabs {
+    /// The user never answers the prompt.
+    fn consent(&self, _: &Req) -> Result<(), OpError> {
+        Err(OpError::new(ErrorKind::Timeout, "no answer"))
+    }
+
     fn list(&self, _: &Req, _: &[LiveGrant]) -> Result<Vec<TabListing>, OpError> {
         Ok(Vec::new())
     }

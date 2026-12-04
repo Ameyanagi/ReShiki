@@ -87,6 +87,10 @@ pub struct Snapshot {
     pub kind: HandleKind,
     pub doc: Arc<Document>,
     pub revision: Revision,
+    /// Counts computed-label writes at the same revision. A live tab's label
+    /// refresh moves label geometry without a new revision; session documents
+    /// keep 0.
+    pub label_generation: u64,
 }
 
 /// The drawing and canvas selection from the same store read.
@@ -159,7 +163,14 @@ pub struct Change {
     /// The revision the change was computed from. Any other current revision
     /// makes the commit [`Stale`](super::error::ErrorKind::Stale).
     pub base: Revision,
+    /// The [`Snapshot::label_generation`] the change was prepared from. A live
+    /// store refuses the change, retryably, once a label refresh replaced the
+    /// geometry it was prepared against.
+    pub label_generation: u64,
     pub edit: Edit,
+    /// The objects the edit removed, by their IDs before it, including any
+    /// whose ID a new object now reuses.
+    pub deleted: Vec<u64>,
     /// When set, the commit stores its receipt under this key, and a repeated
     /// commit with the same key and digest returns it unchanged.
     pub key: Option<IdempotencyKey>,

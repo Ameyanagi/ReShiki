@@ -604,6 +604,8 @@ fn edit(
             };
             return Ok(Prepared::Commit(Change {
                 base: step.revision,
+                label_generation: 0,
+                deleted: Vec::new(),
                 edit: Edit::Step {
                     redo,
                     chemistry_changed,
@@ -663,11 +665,15 @@ fn edit(
         versions: versions.clone(),
         inserted: object_ids(inserted),
         id_remap: IdRemapJson::from(&id_remap),
-        deleted: object_ids(deleted),
+        deleted: object_ids(deleted.clone()),
         warnings: Vec::new(),
     };
-    replace(store, req, &snapshot, doc, key, &versions, |_| {
+    let prepared = replace(store, req, &snapshot, doc, key, &versions, |_| {
         report.receipt()
+    })?;
+    Ok(match prepared {
+        Prepared::Commit(change) => Prepared::Commit(Change { deleted, ..change }),
+        done => done,
     })
 }
 
@@ -682,7 +688,9 @@ pub(super) fn unchanged(
     let reconciled = transaction::replace(&mut doc, (*snapshot.doc).clone());
     Prepared::Commit(Change {
         base: snapshot.revision,
+        label_generation: snapshot.label_generation,
         edit: Edit::Replace { doc, reconciled },
+        deleted: Vec::new(),
         key,
         labels: None,
         receipt,
@@ -723,7 +731,9 @@ pub(super) fn replace(
     let receipt = receipt(&doc);
     Ok(Prepared::Commit(Change {
         base: snapshot.revision,
+        label_generation: snapshot.label_generation,
         edit: Edit::Replace { doc, reconciled },
+        deleted: Vec::new(),
         key,
         labels,
         receipt,

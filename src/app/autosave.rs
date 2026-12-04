@@ -241,6 +241,8 @@ impl App {
     /// Removes a closed tab's draft; a write still running for it finishes
     /// first, and its result, which finds no tab, starts the removal.
     pub(super) fn retire(&mut self, mut tab: DocumentTab) -> Task<Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(tab.id);
         tab.detach_office();
         self.retire_assistant(tab.id);
         let Some(recovery) = tab.recovery else {

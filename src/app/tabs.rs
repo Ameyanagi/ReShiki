@@ -294,6 +294,8 @@ impl App {
         self.nmr_leave_tab();
         self.xtb_clear_palette_status(None);
         self.retire_assistant(self.tab.id);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(self.tab.id);
         let old = std::mem::replace(
             &mut self.tab,
             DocumentTab::new(None, self.appearance.canvas_theme),

@@ -139,7 +139,7 @@ impl MoleculeCanvas<'_> {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => {
-                if matches!(state.end_gesture(), Some(Gesture::Erase { .. })) {
+                if matches!(state.cancel_gesture(), Some(Gesture::Erase { .. })) {
                     return Some(Action::publish(Edit::EraseEnd));
                 }
                 if self.arrows.source.is_some() {
@@ -149,7 +149,7 @@ impl MoleculeCanvas<'_> {
                 }
             }
             Event::Window(iced::window::Event::Unfocused) => {
-                let erasing = matches!(state.end_gesture(), Some(Gesture::Erase { .. }));
+                let erasing = matches!(state.cancel_gesture(), Some(Gesture::Erase { .. }));
                 state.last_click = None;
                 state.cursor = None;
                 Some(Action::publish(if erasing {

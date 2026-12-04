@@ -36,7 +36,7 @@
 //! cancelled when its call starts never reaches the host.
 use crate::{
     content,
-    framing::{self, Connection, Key, Limits, OnCancel, Tracker, WriterDone},
+    framing::{self, Connection, Key, Limits, OnCancel, Tracker, Withhold, WriterDone},
     log::{Level, Log},
     tools::Catalog,
     transport::{ENVELOPE_BYTES, Stdio, key_of},
@@ -144,7 +144,8 @@ const ATTACH_WORKFLOW: &str = concat!(
     "inspect for object IDs and render for a preview. document_new, import and compose create ",
     "scratch drawings. Copy from a readable drawing with apply. Live edits require Edit ",
     "access, the latest base_revision and an idempotency_key. Each live edit lands as one ",
-    "Undo step the user owns. Object IDs and revisions are decimal strings.",
+    "Undo step the user owns. When an error has retryable true, send the same call again, ",
+    "after retry_after_ms when given. Object IDs and revisions are decimal strings.",
 );
 
 /// Instructions for an attached connection.
@@ -275,13 +276,34 @@ where
         let principal = principal.clone();
         Arc::new(move |key: &Key| host.cancel(&principal, &request_id(key)))
     };
+    // An attached host may withhold a result whose tab was revoked after
+    // the call ended: the writer sends this error result in its place.
+    let withhold: Option<Withhold> = attached.then(|| {
+        let host = Arc::clone(&host);
+        let principal = principal.clone();
+        let versions = Versions::current(&identity.app_version);
+        let cap = limits.max_result_bytes;
+        Arc::new(move |key: &Key| {
+            let result = host.withheld(&principal, &request_id(key))?;
+            let result = content::to_mcp(result, &versions, cap);
+            serde_json::to_vec(&serde_json::json!({"jsonrpc": "2.0", "id": key, "result": result}))
+                .ok()
+        }) as Withhold
+    });
     let Connection {
         inbound,
         outbound,
         tracker,
         status,
         writer,
-    } = framing::start(reader, make_writer, limits, log.clone(), Some(on_cancel));
+    } = framing::start(
+        reader,
+        make_writer,
+        limits,
+        log.clone(),
+        Some(on_cancel),
+        withhold,
+    );
     let transport = Stdio {
         inbound,
         outbound,

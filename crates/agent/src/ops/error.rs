@@ -107,7 +107,7 @@ impl ErrorKind {
 
     /// Whether the same call can succeed when sent again unchanged: only
     /// [`ErrorKind::Busy`] and [`ErrorKind::Timeout`]. A stale call needs a
-    /// new base revision first.
+    /// new base revision first, unless [`OpError::retry`] says otherwise.
     pub fn retryable(self) -> bool {
         matches!(self, Self::Busy | Self::Timeout)
     }
@@ -134,6 +134,12 @@ pub struct OpError {
     pub param: Option<&'static str>,
     /// The document's revision, for [`ErrorKind::Stale`].
     pub current_revision: Option<u64>,
+    /// The same call may succeed when sent again unchanged, although its kind
+    /// alone is not retryable: a live edit prepared before a label refresh at
+    /// the same revision.
+    pub retry: bool,
+    /// How long to wait before retrying a [`ErrorKind::Busy`] call.
+    pub retry_after_ms: Option<u64>,
 }
 
 impl OpError {
@@ -153,6 +159,8 @@ impl OpError {
             reason: None,
             param: None,
             current_revision: None,
+            retry: false,
+            retry_after_ms: None,
         }
     }
 
@@ -172,13 +180,29 @@ impl OpError {
         }
     }
 
-    /// The wire form: `{code, message, retryable}`, then `reason`, `param`
-    /// and `current_revision` (a decimal string) when set.
+    /// Marks the call as retryable unchanged; see [`OpError::retry`].
+    pub fn retry_unchanged(self) -> Self {
+        Self {
+            retry: true,
+            ..self
+        }
+    }
+
+    /// Asks the caller to wait this long before retrying.
+    pub fn retry_after(self, wait: std::time::Duration) -> Self {
+        Self {
+            retry_after_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            ..self
+        }
+    }
+
+    /// The wire form: `{code, message, retryable}`, then `reason`, `param`,
+    /// `current_revision` (a decimal string) and `retry_after_ms` when set.
     pub fn json(&self) -> Value {
         let mut error = json!({
             "code": self.kind.code(),
             "message": self.message,
-            "retryable": self.kind.retryable(),
+            "retryable": self.retry || self.kind.retryable(),
         });
         if let Some(fields) = error.as_object_mut() {
             if let Some(reason) = self.reason {
@@ -189,6 +213,9 @@ impl OpError {
             }
             if let Some(revision) = self.current_revision {
                 fields.insert("current_revision".to_owned(), revision.to_string().into());
+            }
+            if let Some(wait) = self.retry_after_ms {
+                fields.insert("retry_after_ms".to_owned(), wait.into());
             }
         }
         error

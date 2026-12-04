@@ -52,7 +52,7 @@ impl App {
             #[cfg(any(windows, target_os = "linux"))]
             Message::Desktop(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Message::GitHub(_) => {}
+            Message::GitHub(_) | Message::Agent(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]

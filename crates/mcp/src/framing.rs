@@ -218,6 +218,10 @@ impl Status {
 /// Called once for each newly cancelled outstanding request.
 pub type OnCancel = Arc<dyn Fn(&Key) + Send + Sync>;
 
+/// Asked by the writer just before it writes the answer to a request: a line
+/// to write in its place, when the caller may no longer see that answer.
+pub type Withhold = Arc<dyn Fn(&Key) -> Option<Vec<u8>> + Send + Sync>;
+
 /// One framed connection.
 pub struct Connection {
     pub inbound: mpsc::Receiver<Inbound>,
@@ -249,6 +253,7 @@ pub fn start<R, W, F>(
     limits: Limits,
     log: Log,
     on_cancel: Option<OnCancel>,
+    withhold: Option<Withhold>,
 ) -> Connection
 where
     R: Read + Send + 'static,
@@ -265,6 +270,7 @@ where
         tracker: Arc::clone(&tracker),
         status: Arc::clone(&status),
         log: log.clone(),
+        withhold,
     };
     let spawned = thread::Builder::new()
         .name("reshiki-mcp-out".into())
@@ -535,6 +541,7 @@ struct Writer {
     tracker: Arc<Tracker>,
     status: Arc<Status>,
     log: Log,
+    withhold: Option<Withhold>,
 }
 
 impl Writer {
@@ -551,6 +558,14 @@ impl Writer {
             let cancelled = key
                 .as_ref()
                 .is_some_and(|key| self.tracker.is_cancelled(key));
+            // Asked for every answer, so the hook can forget the request.
+            if let Some(replacement) = key
+                .as_ref()
+                .zip(self.withhold.as_ref())
+                .and_then(|(key, withhold)| withhold(key))
+            {
+                line = replacement;
+            }
             if cancelled {
                 // The client cancelled this request: send nothing for it.
             } else if line.contains(&b'\n') {

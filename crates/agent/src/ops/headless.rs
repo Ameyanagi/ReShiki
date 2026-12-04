@@ -10,9 +10,9 @@ use super::{
     export, export_input, files,
     host::{Call, ToolHost},
     import, inspect, label_atoms,
-    live::CompositeStore,
+    live::{self, CompositeStore},
     naming::{self, Hook, Naming},
-    policy::unknown_document,
+    policy::{Access, unknown_document},
     predict_nmr, read_output, render,
     result::ToolResult,
     schema, selection,
@@ -21,7 +21,10 @@ use super::{
     wire::{Principal, RequestId},
 };
 use crate::{access::Grants, engine::LocalEngine, envelope::Versions, tool_spec::ToolSpec};
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Serves the [`catalog`] tools over a document store, running every call
 /// on a bounded [`Executor`].
@@ -35,7 +38,36 @@ pub struct HeadlessHost {
     grants: Arc<Grants>,
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
+    /// The live handles of attached results not yet written, by request.
+    unsent: Mutex<HashMap<RequestId, Unsent>>,
 }
+
+/// An attached result the transport has not written yet.
+struct Unsent {
+    /// The live handles it was read from or names.
+    handles: Vec<String>,
+    /// A document_list result, which loses a revoked tab's row instead of
+    /// being withheld whole.
+    list: Option<ToolResult>,
+}
+
+/// The live tab handles a document_list result names.
+fn listed(result: &ToolResult) -> impl Iterator<Item = &str> {
+    documents(&result.value)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("document")?.as_str())
+        .filter(|handle| live::is_tab_str(handle))
+}
+
+fn documents(
+    value: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&Vec<serde_json::Value>> {
+    value.get("value")?.get("documents")?.as_array()
+}
+
+/// The arguments that name a document.
+const HANDLE_FIELDS: [&str; 4] = ["document", "source", "handle", "style_document"];
 
 impl HeadlessHost {
     /// A host whose results report `app_version`; the app passes
@@ -62,6 +94,7 @@ impl HeadlessHost {
             grants: Arc::new(Grants::none()),
             naming: None,
             calculations: None,
+            unsent: Mutex::default(),
         }
     }
 
@@ -210,6 +243,15 @@ impl ToolHost for HeadlessHost {
                 return Ok(ToolResult::error(&error, &self.versions));
             }
         }
+        // The live handles this call names, to withhold its result if one
+        // of them is revoked before it is sent.
+        let handles: Vec<String> = HANDLE_FIELDS
+            .iter()
+            .filter_map(|field| arguments.get(field)?.as_str())
+            .filter(|value| live::is_tab_str(value))
+            .map(str::to_owned)
+            .collect();
+        let id = request.clone();
         let op = match catalog::decode(
             &tool,
             arguments,
@@ -221,14 +263,19 @@ impl ToolHost for HeadlessHost {
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        let listing = matches!(op, Op::DocumentList);
+        let mut ask = false;
         if let Some(store) = &self.attach
             && !matches!(op, Op::Info | Op::Schema(_))
         {
             let document = !matches!(op, Op::Convert(_) | Op::ExportInput(_) | Op::Calculate(_));
-            if let Err(error) = store.check_call(document) {
-                return Ok(ToolResult::error(&error, &self.versions));
+            match store.check_call(document) {
+                Ok(first) => ask = first,
+                Err(error) => return Ok(ToolResult::error(&error, &self.versions)),
             }
         }
+        let attach = self.attach.clone();
+        let consent = attach.as_ref().filter(|_| ask).map(CompositeStore::asking);
         let who = principal.clone();
         let store = Arc::clone(&self.store);
         let engine = self.engine.clone();
@@ -244,27 +291,94 @@ impl ToolHost for HeadlessHost {
         };
         let outcome = self
             .exec
-            .run(principal, request, progress, deadline, move |ctx| {
-                run(
-                    op,
-                    ctx,
-                    who,
-                    store,
-                    engine,
-                    versions,
-                    budgets,
-                    grants,
-                    naming,
-                    calculations,
-                    attached,
-                )
-            })
+            .run(
+                principal,
+                request,
+                progress,
+                deadline,
+                move |ctx| async move {
+                    // The first document call waits here, under the executor's
+                    // cancellation and deadline, for the user's answer.
+                    if let Some(asking) = consent {
+                        let req = ctx.request(who.clone(), Access::Read);
+                        ctx.blocking(move || asking.wait(&req)).await?;
+                    }
+                    run(
+                        op,
+                        ctx,
+                        who,
+                        store,
+                        engine,
+                        versions,
+                        budgets,
+                        grants,
+                        naming,
+                        calculations,
+                        attached,
+                    )
+                    .await
+                },
+            )
             .await;
         match outcome {
-            Ok(result) => Ok(result),
             Err(error) if error.kind == ErrorKind::Cancelled => Err(error),
-            Err(error) => Ok(ToolResult::error(&error, &self.versions)),
+            // Nothing derived from a tab revoked meanwhile reaches the agent.
+            _ if attach
+                .as_ref()
+                .is_some_and(|store| store.suppressed(handles.iter().map(String::as_str))) =>
+            {
+                Ok(ToolResult::error(&unknown_document(), &self.versions))
+            }
+            outcome => {
+                let result =
+                    outcome.unwrap_or_else(|error| ToolResult::error(&error, &self.versions));
+                // The transport asks again just before it writes the result.
+                let mut handles = handles;
+                if listing {
+                    handles.extend(listed(&result).map(str::to_owned));
+                }
+                if attach.is_some() && !handles.is_empty() {
+                    let list = listing.then(|| result.clone());
+                    self.unsent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id, Unsent { handles, list });
+                }
+                Ok(result)
+            }
         }
+    }
+
+    fn withheld(&self, who: &Principal, id: &RequestId) -> Option<ToolResult> {
+        let store = self.attach.as_ref()?;
+        let Unsent { handles, list } = self
+            .unsent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id)?;
+        if who != store.principal() {
+            return None;
+        }
+        let revoked = store.revoked(handles.iter().map(String::as_str));
+        if revoked.is_empty() {
+            return None;
+        }
+        let Some(mut list) = list else {
+            return Some(ToolResult::error(&unknown_document(), &self.versions));
+        };
+        if let Some(rows) = list
+            .value
+            .get_mut("value")
+            .and_then(|value| value.get_mut("documents"))
+            .and_then(|rows| rows.as_array_mut())
+        {
+            rows.retain(|row| {
+                row.get("document")
+                    .and_then(|handle| handle.as_str())
+                    .is_none_or(|handle| !revoked.contains(&handle))
+            });
+        }
+        Some(list)
     }
 
     fn cancel(&self, who: &Principal, id: &RequestId) {

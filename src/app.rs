@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 mod abbreviations;
 mod accessibility;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
@@ -207,6 +209,9 @@ pub enum Message {
     #[cfg(target_os = "linux")]
     LinuxClipboardWindow(iced::window::Id),
     Accessibility(accessibility::Action),
+    /// A request from an attached agent, or the user's answer about its access.
+    #[cfg(not(target_arch = "wasm32"))]
+    Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
     ObjectToolbar(object_toolbar::Action),
@@ -511,6 +516,10 @@ enum Pending {
 
 pub struct App {
     accessibility: accessibility::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    agent: agent::State,
+    /// A pointer gesture on the drawing, which agent edits wait for.
+    canvas_pointer: canvas::Pointer,
     /// The active document; see `document_tab` for what is per document.
     tab: DocumentTab,
     tabs: tabs::State,
@@ -642,6 +651,8 @@ impl App {
         self.cancel_engine_job();
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.tab.xtb.stop_path_orbitals();
@@ -673,8 +684,13 @@ impl App {
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
         let appearance = crate::appearance::Settings::load();
+        #[cfg(not(target_arch = "wasm32"))]
+        agent::install();
         let mut app = Self {
             accessibility: accessibility::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent: agent::State::default(),
+            canvas_pointer: canvas::Pointer::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),
@@ -837,6 +853,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             accessibility::subscription(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent::subscription(),
             self.pdf_copy_subscription(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop::subscription(self),
@@ -1048,22 +1066,23 @@ impl App {
         }
     }
     fn commit_changed(&mut self, reconciled: reshiki::transaction::Reconciled, continuing: bool) {
-        self.tab.recent_molecules.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
-        self.tab.keyboard_drawing.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
+        let unit_cell_removed = self.observe_commit(reconciled.before(), continuing);
+        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.finish_commit(committed, unit_cell_removed);
+    }
+    /// What follows a change from `before` to the drawing now. Returns
+    /// whether the change removed a unit cell.
+    fn observe_commit(&mut self, before: &Document, continuing: bool) -> bool {
+        self.tab
+            .recent_molecules
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
+        self.tab
+            .keyboard_drawing
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
         self.tab
             .nmr
             .invalidate_if_changed(&self.tab.doc, self.tab.file_epoch);
-        let unit_cell_removed = reconciled.before().models.iter().any(|old| {
+        let unit_cell_removed = before.models.iter().any(|old| {
             old.cell.is_some()
                 && !self.tab.doc.models.iter().any(|m| {
                     m.cell.is_some()
@@ -1071,8 +1090,15 @@ impl App {
                         && old.atoms.iter().all(|atom| m.contains(atom.id))
                 })
         });
-        self.retain_transformed_profile_animation(reconciled.before());
-        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.retain_transformed_profile_animation(before);
+        unit_cell_removed
+    }
+    /// What every committed edit needs once history has recorded it.
+    fn finish_commit(
+        &mut self,
+        committed: reshiki::transaction::Committed,
+        unit_cell_removed: bool,
+    ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
             self.drawing_revised(committed.chemistry_changed);
@@ -1453,6 +1479,12 @@ impl App {
         if let Message::Accessibility(action) = message {
             return ControlFlow::Break(self.accessibility_action(action));
         }
+        // Agent requests check the app's state themselves (see agent.rs), so
+        // no gate may drop their tickets. `update` still runs its tail.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Agent(action) = message {
+            return ControlFlow::Break(self.agent_action(action));
+        }
         let message = match message {
             Message::Settings(
                 action @ (settings_page::Action::Preview(..) | settings_page::Action::CloseUps(..)),
@@ -1619,24 +1651,7 @@ impl App {
         if let Some(point) = release_point {
             self.keyboard_pointer_target(Some(point), true);
         }
-        let task = Task::batch([
-            task,
-            self.start_label_refresh(),
-            self.start_caption_names(),
-            self.start_autosave(),
-        ]);
-        self.tab.nmr.invalidate_if_changed_cached(
-            &self.tab.doc,
-            self.tab.file_epoch,
-            self.tab.revision,
-        );
-        self.invalidate_locant_hover();
-        self.invalidate_locant_numbering();
-        self.sync_numeric_transforms();
-        if refresh_dimensions {
-            self.refresh_numeric_dimensions();
-        }
-        self.sync_mapping_preview();
+        let task = Task::batch([task, self.sync_drawing_follow_ups(refresh_dimensions)]);
         if !background
             && inspector_before.0 == self.tab.id
             && inspector_before.1 == self.tab.file_epoch
@@ -1663,6 +1678,30 @@ impl App {
         } else {
             task
         }
+    }
+
+    /// What follows any update of the drawing in front, whoever changed it:
+    /// labels, caption names and drafts start, and the NMR cache, locant
+    /// hovers, numeric fields and the mapping preview catch up.
+    fn sync_drawing_follow_ups(&mut self, refresh_dimensions: bool) -> Task<Message> {
+        let task = Task::batch([
+            self.start_label_refresh(),
+            self.start_caption_names(),
+            self.start_autosave(),
+        ]);
+        self.tab.nmr.invalidate_if_changed_cached(
+            &self.tab.doc,
+            self.tab.file_epoch,
+            self.tab.revision,
+        );
+        self.invalidate_locant_hover();
+        self.invalidate_locant_numbering();
+        self.sync_numeric_transforms();
+        if refresh_dimensions {
+            self.refresh_numeric_dimensions();
+        }
+        self.sync_mapping_preview();
+        task
     }
 
     /// Open completions bypass modal gates inside the routed front update,

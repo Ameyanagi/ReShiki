@@ -93,6 +93,9 @@ enum Completion {
     /// MacFiles(Open), the native file-open receipt.
     #[cfg(target_os = "macos")]
     MacFiles,
+    /// Agent(Request), answered before tab routing and modal gates.
+    #[cfg(not(target_arch = "wasm32"))]
+    Agent,
 }
 
 impl Completion {
@@ -137,6 +140,8 @@ impl Completion {
             Self::Desktop => Owner::App,
             #[cfg(target_os = "macos")]
             Self::MacFiles => Owner::App,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Agent => Owner::App,
         }
     }
 }
@@ -252,6 +257,8 @@ fn admission(completion: Completion) -> Admission {
         Completion::Desktop => NOWHERE,
         #[cfg(target_os = "macos")]
         Completion::MacFiles => NOWHERE,
+        #[cfg(not(target_arch = "wasm32"))]
+        Completion::Agent => NOWHERE,
     }
 }
 
@@ -756,6 +763,13 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open(..) => Some(Completion::MacFiles),
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Agent(action) => match action {
+            super::agent::Action::Request(..) => Some(Completion::Agent),
+            super::agent::Action::Answer { .. }
+            | super::agent::Action::Revoke(..)
+            | super::agent::Action::Disconnect(..) => None,
+        },
         Message::Saved(..) => Some(Completion::Save),
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)

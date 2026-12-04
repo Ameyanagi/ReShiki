@@ -18,16 +18,24 @@ use std::{
     collections::HashSet,
     hash::{BuildHasher, RandomState},
     sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const TAB_HANDLE_PREFIX: &str = "tab_";
+/// How long the first document call waits for the user's answer to the
+/// consent banner.
+pub const CONSENT_WAIT: Duration = Duration::from_secs(60);
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn is_tab(handle: &DocHandle) -> bool {
-    handle.as_str().starts_with(TAB_HANDLE_PREFIX)
+    is_tab_str(handle.as_str())
+}
+
+pub(super) fn is_tab_str(handle: &str) -> bool {
+    handle.starts_with(TAB_HANDLE_PREFIX)
 }
 
 /// Consent on an authenticated connection. The app observes Pending to
@@ -66,6 +74,11 @@ pub enum SnapshotScope<'a> {
 /// claiming an edit. The same check covers any live source in `Req::source`
 /// on receipt lookups and commits. No grant lock is held across these calls.
 pub trait LiveTabs: Send + Sync {
+    /// Asks the user for access and blocks until they answer or the
+    /// request's deadline passes. The app answers after it calls
+    /// [`CompositeStore::allow`] or [`CompositeStore::deny`].
+    fn consent(&self, req: &Req) -> Result<(), OpError>;
+
     fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError>;
 
     /// Check the object limit before copying the drawing or its projection.
@@ -115,12 +128,65 @@ impl State {
         Ok(grant)
     }
 
+    /// The grant still holds as given, and so does any live source.
+    fn check(&self, req: &Req, grant: &LiveGrant) -> Result<Option<LiveGrant>, OpError> {
+        if self.resolve(&req.who, &grant.handle, req.access)? != grant {
+            return Err(unknown_document());
+        }
+        Ok(self.source(req)?.cloned())
+    }
+
     fn source(&self, req: &Req) -> Result<Option<&LiveGrant>, OpError> {
         req.source
             .as_ref()
             .filter(|handle| is_tab(handle))
             .map(|source| self.resolve(&req.who, source, Access::Read))
             .transpose()
+    }
+}
+
+/// The first document call while it waits for the user's answer. Dropped
+/// before the answer or the end of the wait (the call was cancelled, or never
+/// ran), it hands the prompt back, so the next document call asks again.
+pub(super) struct Asking {
+    store: Arc<CompositeStore>,
+    settled: bool,
+}
+
+impl Asking {
+    /// Waits at most [`CONSENT_WAIT`] for the answer. Without one the call is
+    /// refused, and the prompt stays until the user answers it or the
+    /// connection closes.
+    pub(super) fn wait(mut self, req: &Req) -> Result<(), OpError> {
+        let wait = Instant::now().checked_add(CONSENT_WAIT);
+        let deadline = match (req.deadline, wait) {
+            (Some(deadline), Some(wait)) => Some(deadline.min(wait)),
+            (deadline, wait) => deadline.or(wait),
+        };
+        let req = Req {
+            deadline,
+            ..req.clone()
+        };
+        match self.store.tabs.consent(&req) {
+            Ok(()) => {
+                self.settled = true;
+                self.store.check_call(true).map(drop)
+            }
+            Err(error) if error.kind == ErrorKind::Timeout => {
+                self.settled = true;
+                Err(OpError::new(ErrorKind::Rejected, "No answer in ReShiki"))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let mut state = self.store.lock();
+        if !self.settled && state.consent == Consent::Pending {
+            state.consent = Consent::Unrequested;
+        }
     }
 }
 
@@ -131,6 +197,18 @@ pub struct CompositeStore {
     tabs: Arc<dyn LiveTabs>,
     state: Mutex<State>,
     budgets: Budgets,
+    /// Revocations from the UI thread that found `state` held; whoever
+    /// takes it next applies them before reading a grant.
+    revoked: Mutex<Vec<Revocation>>,
+    /// Set on disconnect; the UI thread reads it without the state lock.
+    disconnected: AtomicBool,
+}
+
+/// What the UI thread revokes.
+enum Revocation {
+    /// Every grant for this tab ID.
+    Tab(u64),
+    Connection,
 }
 
 impl CompositeStore {
@@ -147,11 +225,70 @@ impl CompositeStore {
                 scratch: Some(Arc::new(SessionStore::new(budgets.clone()))),
             }),
             budgets,
+            revoked: Mutex::default(),
+            disconnected: AtomicBool::new(false),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle(&mut state);
+        state
+    }
+
+    /// The state without waiting, for the UI thread: a scratch commit from a
+    /// live source holds it for its whole effect.
+    fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        self.settle(&mut state);
+        Some(state)
+    }
+
+    /// Applies the revocations the UI thread queued.
+    fn settle(&self, state: &mut State) {
+        let revoked =
+            std::mem::take(&mut *self.revoked.lock().unwrap_or_else(PoisonError::into_inner));
+        for revocation in revoked {
+            match revocation {
+                Revocation::Tab(id) => state.grants.retain(|grant| grant.tab.id != id),
+                Revocation::Connection => {
+                    state.consent = Consent::Disconnected;
+                    state.grants.clear();
+                    state.scratch = None;
+                }
+            }
+        }
+    }
+
+    /// Revokes from the UI thread, which never waits on a worker: at once
+    /// when the state is free, else as whoever holds it next takes it, and
+    /// always before any grant is read again.
+    fn revoke_soon(&self, revocation: Revocation) {
+        self.revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(revocation);
+        drop(self.try_lock());
+    }
+
+    /// [`CompositeStore::drop_tab`] for the UI thread.
+    pub fn drop_tab_soon(&self, id: u64) {
+        self.revoke_soon(Revocation::Tab(id));
+    }
+
+    /// [`CompositeStore::revoke_connection`] for the UI thread.
+    pub fn disconnect_soon(&self) {
+        self.disconnected.store(true, Ordering::Release);
+        self.revoke_soon(Revocation::Connection);
+    }
+
+    /// Whether the connection was disconnected, without the state lock.
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
     }
 
     /// The unique identity for this connection's requests and grants.
@@ -163,15 +300,16 @@ impl CompositeStore {
         self.lock().consent
     }
 
-    /// Moves the first decoded document call to Pending. The app layer
-    /// will park that call while it waits for its consent ticket.
-    pub(super) fn check_call(&self, document: bool) -> Result<(), OpError> {
+    /// Moves the first decoded document call to Pending and returns true:
+    /// that call waits for the user's answer with [`CompositeStore::ask`].
+    /// Every other call before consent is refused.
+    pub(super) fn check_call(&self, document: bool) -> Result<bool, OpError> {
         let mut state = self.lock();
         let message = match state.consent {
-            Consent::Allowed => return Ok(()),
+            Consent::Allowed => return Ok(false),
             Consent::Unrequested if document => {
                 state.consent = Consent::Pending;
-                "Waiting for access in ReShiki"
+                return Ok(true);
             }
             Consent::Unrequested => "Call document_list to request access in ReShiki",
             Consent::Pending => "Waiting for access in ReShiki",
@@ -179,6 +317,35 @@ impl CompositeStore {
             Consent::Disconnected => return Err(unknown_document()),
         };
         Err(OpError::new(ErrorKind::Rejected, message))
+    }
+
+    /// The call [`CompositeStore::check_call`] chose to wait for the answer.
+    pub(super) fn asking(self: &Arc<Self>) -> Asking {
+        Asking {
+            store: Arc::clone(self),
+            settled: false,
+        }
+    }
+
+    /// Whether a result that used these handles must not reach the agent:
+    /// one of its live handles was revoked or disconnected meanwhile.
+    pub(super) fn suppressed<'a>(&self, handles: impl Iterator<Item = &'a str>) -> bool {
+        !self.revoked(handles).is_empty()
+    }
+
+    /// The live handles among these that are no longer granted, all judged
+    /// at one moment, under one lock, after every queued revocation.
+    pub(super) fn revoked<'a>(&self, handles: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let state = self.lock();
+        handles
+            .filter(|handle| {
+                is_tab_str(handle)
+                    && !state
+                        .grants
+                        .iter()
+                        .any(|grant| grant.handle.as_str() == *handle)
+            })
+            .collect()
     }
 
     /// Approves the exact tabs offered by the app when the user consents.
@@ -237,6 +404,7 @@ impl CompositeStore {
 
     /// Invalidates all handles and clears the connection's scratch store.
     pub fn revoke_connection(&self) -> Vec<LiveGrant> {
+        self.disconnected.store(true, Ordering::Release);
         let mut state = self.lock();
         state.consent = Consent::Disconnected;
         let scratch = state.scratch.take();
@@ -249,11 +417,24 @@ impl CompositeStore {
     /// Recheck a grant and the request's live source on the app thread, just
     /// before using the tab. The app also checks its actual tab epoch.
     pub fn check_grant(&self, req: &Req, grant: &LiveGrant) -> Result<Option<LiveGrant>, OpError> {
-        let state = self.lock();
-        if state.resolve(&req.who, &grant.handle, req.access)? != grant {
-            return Err(unknown_document());
-        }
-        Ok(state.source(req)?.cloned())
+        self.lock().check(req, grant)
+    }
+
+    /// [`CompositeStore::check_grant`] for the UI thread: Busy instead of
+    /// waiting while a worker holds the connection's state.
+    pub fn check_grant_now(
+        &self,
+        req: &Req,
+        grant: &LiveGrant,
+    ) -> Result<Option<LiveGrant>, OpError> {
+        let state = self.try_lock().ok_or_else(|| {
+            OpError::new(
+                ErrorKind::Busy,
+                "ReShiki is finishing another request from this agent; try again shortly",
+            )
+            .retry_after(Duration::from_millis(50))
+        })?;
+        state.check(req, grant)
     }
 
     fn grant(&self, req: &Req, handle: &DocHandle, access: Access) -> Result<LiveGrant, OpError> {
@@ -415,9 +596,8 @@ impl Documents for CompositeStore {
                 Edit::Replace { doc, .. } => self.budgets.check_objects(doc)?,
             }
             apply::require_live_key(change.key.as_ref())?;
-            // Once the app claims an edit, preserve its outcome here.
-            // The app writer will replace unsent results for revoked grants
-            // with UnknownDocument when it is wired up in PR 6.
+            // Once the app claims an edit, its outcome is final here. The
+            // host still withholds it when the tab is revoked before it is sent.
             self.tabs.commit(req, &grant, change)
         } else if req.source.as_ref().is_some_and(is_tab) {
             // Keep source authorization and the scratch effect together.
