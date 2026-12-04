@@ -349,6 +349,16 @@ impl ToolHost for HeadlessHost {
         }
     }
 
+    fn client_named(&self, who: &Principal, name: &str) {
+        if let Some(store) = self
+            .attach
+            .as_ref()
+            .filter(|store| who == store.principal())
+        {
+            store.set_client(name);
+        }
+    }
+
     fn withheld(&self, who: &Principal, id: &RequestId) -> Option<ToolResult> {
         let store = self.attach.as_ref()?;
         let Unsent { handles, list } = self

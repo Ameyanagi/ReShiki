@@ -182,6 +182,28 @@ impl App {
         before.iter().chain([&self.tab]).chain(after)
     }
 
+    /// What an attached agent may do with this tab, for its accessible name.
+    fn agent_access(&self, id: TabId) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.agent_tab_access(id);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// Whether an attached agent may use this tab.
+    fn shared_with_agent(&self, id: TabId) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.agent_shared(id).is_some();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     /// Whether a tab has unsaved changes; tabs behind the front remember theirs.
     pub(super) fn edited(&self, tab: &DocumentTab) -> bool {
         if tab.id == self.tab.id {
@@ -729,6 +751,10 @@ impl App {
                     DOT + SPACING
                 } else {
                     0.
+                } + if self.shared_with_agent(tab.id) {
+                    DOT + SPACING
+                } else {
+                    0.
                 };
                 let badge = if self.repo_badge(tab).is_some() {
                     BADGE + SPACING
@@ -782,12 +808,18 @@ impl App {
         let edited = self.shown_edited(tab);
         let repo = self.repo_badge(tab);
         let badge = if repo.is_some() { BADGE + SPACING } else { 0. };
+        #[cfg(not(target_arch = "wasm32"))]
+        let shared = self.agent_tab_mark(tab.id);
+        #[cfg(target_arch = "wasm32")]
+        let shared: Option<(Element<'a, Message>, String)> = None;
         let room = width
             - 2. * TAB_PADDING
             - SPACING
             - CLOSE
             - badge
-            - if edited { DOT + SPACING } else { 0. };
+            - if edited { DOT + SPACING } else { 0. }
+            - if shared.is_some() { DOT + SPACING } else { 0. };
+        let (shared_mark, shared_hint) = shared.unzip();
         let (badge, underline, hint, spoken, menu) = match repo {
             Some(repo) => (
                 Some(repo.badge),
@@ -800,6 +832,7 @@ impl App {
         };
         let mut label = row![]
             .push(badge)
+            .push(shared_mark)
             .push(
                 text(elide(&tab.label(), room))
                     .size(12)
@@ -874,6 +907,10 @@ impl App {
         if edited {
             hint.push_str(" · Edited");
         }
+        if let Some(shared) = shared_hint {
+            hint.push_str(" · ");
+            hint.push_str(&shared);
+        }
         if active && self.office_document() {
             hint.push_str(&format!(
                 " · {} updates {}",
@@ -902,7 +939,7 @@ impl App {
     /// a GitHub tab names its repository after "tab".
     fn tab_label(&self, tab: &DocumentTab, repo: Option<&str>) -> String {
         format!(
-            "{} tab{}{}{}",
+            "{} tab{}{}{}{}",
             tab.name(),
             repo.map(|repo| format!(", {repo}")).unwrap_or_default(),
             if self.shown_edited(tab) {
@@ -910,6 +947,9 @@ impl App {
             } else {
                 ""
             },
+            self.agent_access(tab.id)
+                .map(|what| format!(", {what}"))
+                .unwrap_or_default(),
             if tab.id == self.tab.id {
                 ", selected"
             } else {

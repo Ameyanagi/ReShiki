@@ -400,6 +400,20 @@ async fn the_first_document_call_waits_for_the_answer_to_the_prompt() {
 }
 
 #[tokio::test]
+async fn revoking_the_last_tab_asks_again_on_the_next_document_call() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    allow(&host, &who, &store, &[FIRST, SECOND], Access::Edit).await;
+    store.drop_tab_soon(FIRST.id);
+    assert_eq!(store.consent(), Consent::Allowed);
+    store.drop_tab_soon(SECOND.id);
+    assert_eq!(store.consent(), Consent::Unrequested);
+    *tabs.answer.lock().unwrap() = Some((Arc::downgrade(&store), Ok(Access::Read)));
+    assert_eq!(list(&host, &who).await.len(), 1);
+    assert_eq!(store.consent(), Consent::Allowed);
+}
+
+#[tokio::test]
 async fn an_idempotency_key_that_looks_like_a_handle_is_not_a_handle() {
     let tabs = Arc::new(Tabs::new(chain()));
     let (who, store, host) = setup(tabs.clone());
@@ -704,12 +718,23 @@ async fn import_and_compose_create_scratch_drawings_and_convert_needs_no_tab() {
         json!({"format": "smiles", "text": "CC"}),
     )
     .await);
+    // With no tab left the next document call asks again, and the scratch
+    // drawings are there once the user answers.
     store.revoke_tab(FIRST).unwrap();
-    assert!(
+    let convert = json!({"input": {"format": "smiles", "text": "CC"}, "to": "smiles"});
+    error(
+        &invoke(&host, &who, "convert", convert).await,
+        ErrorKind::Rejected,
+    );
+    assert_eq!(store.consent(), Consent::Unrequested);
+    allow(&host, &who, &store, &[FIRST], Access::Read).await;
+    assert_eq!(
         list(&host, &who)
             .await
             .iter()
-            .all(|doc| doc["kind"] == "scratch")
+            .filter(|doc| doc["kind"] == "scratch")
+            .count(),
+        2
     );
     ok(invoke(
         &host,
@@ -970,8 +995,6 @@ async fn attach_calculate_uses_only_xyz_and_does_not_request_consent() {
             .is_none()
     );
 
-    store.revoke_tab(FIRST).unwrap();
-    assert!(list(&host, &who).await.is_empty());
     let result = invoke(&host, &who, "calculate", args).await;
     error(&result, ErrorKind::Failed);
     assert_eq!(
@@ -992,7 +1015,7 @@ async fn reads_discard_a_snapshot_revoked_before_the_backend_returns() {
             &invoke(&host, &who, tool, json!({field: shared})).await,
             ErrorKind::UnknownDocument,
         );
-        assert!(list(&host, &who).await.is_empty());
+        assert_eq!(store.consent(), Consent::Unrequested);
     }
 }
 

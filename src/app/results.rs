@@ -767,6 +767,13 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Agent(action) => match action {
             super::agent::Action::Request(..) => Some(Completion::Agent),
             super::agent::Action::Answer { .. }
+            | super::agent::Action::Banner(..)
+            | super::agent::Action::Scope(..)
+            | super::agent::Action::PickScope(..)
+            | super::agent::Action::Pill
+            | super::agent::Action::ClosePopover
+            | super::agent::Action::HidePopover
+            | super::agent::Action::Armed
             | super::agent::Action::Revoke(..)
             | super::agent::Action::Disconnect(..) => None,
         },

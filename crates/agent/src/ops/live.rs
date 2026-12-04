@@ -79,6 +79,9 @@ pub trait LiveTabs: Send + Sync {
     /// [`CompositeStore::allow`] or [`CompositeStore::deny`].
     fn consent(&self, req: &Req) -> Result<(), OpError>;
 
+    /// The client gave its name, which [`CompositeStore::client`] now returns.
+    fn named(&self) {}
+
     fn list(&self, req: &Req, grants: &[LiveGrant]) -> Result<Vec<TabListing>, OpError>;
 
     /// Check the object limit before copying the drawing or its projection.
@@ -170,7 +173,9 @@ impl Asking {
         match self.store.tabs.consent(&req) {
             Ok(()) => {
                 self.settled = true;
-                self.store.check_call(true).map(drop)
+                // Not a new request: a tab revoked since the answer leaves
+                // the next document call to ask again.
+                self.store.check_call(false).map(drop)
             }
             Err(error) if error.kind == ErrorKind::Timeout => {
                 self.settled = true;
@@ -202,6 +207,9 @@ pub struct CompositeStore {
     revoked: Mutex<Vec<Revocation>>,
     /// Set on disconnect; the UI thread reads it without the state lock.
     disconnected: AtomicBool,
+    /// The name the client gave itself when it initialized: a hint for the
+    /// user, never a credential.
+    client: std::sync::OnceLock<String>,
 }
 
 /// What the UI thread revokes.
@@ -227,6 +235,7 @@ impl CompositeStore {
             budgets,
             revoked: Mutex::default(),
             disconnected: AtomicBool::new(false),
+            client: std::sync::OnceLock::new(),
         }
     }
 
@@ -248,7 +257,8 @@ impl CompositeStore {
         Some(state)
     }
 
-    /// Applies the revocations the UI thread queued.
+    /// Applies the revocations the UI thread queued. With no tab left, the
+    /// next document call asks the user again.
     fn settle(&self, state: &mut State) {
         let revoked =
             std::mem::take(&mut *self.revoked.lock().unwrap_or_else(PoisonError::into_inner));
@@ -261,6 +271,9 @@ impl CompositeStore {
                     state.scratch = None;
                 }
             }
+        }
+        if state.consent == Consent::Allowed && state.grants.is_empty() {
+            state.consent = Consent::Unrequested;
         }
     }
 
@@ -284,6 +297,33 @@ impl CompositeStore {
     pub fn disconnect_soon(&self) {
         self.disconnected.store(true, Ordering::Release);
         self.revoke_soon(Revocation::Connection);
+    }
+
+    /// Records the client's own name, once: at most 48 printable characters,
+    /// without the invisible ones that reorder or hide text.
+    pub fn set_client(&self, name: &str) {
+        let invisible = |c: &char| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        };
+        let name: String = name.chars().filter(|c| !invisible(c)).take(48).collect();
+        if self.client.set(name.trim().to_owned()).is_ok() {
+            self.tabs.named();
+        }
+    }
+
+    /// The client's own name, unverified, when it gave one.
+    pub fn client(&self) -> Option<&str> {
+        self.client
+            .get()
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
     }
 
     /// Whether the connection was disconnected, without the state lock.
@@ -348,12 +388,13 @@ impl CompositeStore {
             .collect()
     }
 
-    /// Approves the exact tabs offered by the app when the user consents.
-    /// Late consent after denial or disconnect has no effect.
-    pub fn allow(&self, tabs: &[TabKey], access: Access) {
+    /// Approves the exact tabs offered by the app when the user consents,
+    /// and says whether it did. Late consent after denial, disconnect or a
+    /// withdrawn request has no effect.
+    pub fn allow(&self, tabs: &[TabKey], access: Access) -> bool {
         let mut state = self.lock();
         if state.consent != Consent::Pending || tabs.is_empty() {
-            return;
+            return false;
         }
         let seeds = (RandomState::new(), RandomState::new());
         let mut seen = HashSet::new();
@@ -376,13 +417,17 @@ impl CompositeStore {
             })
             .collect();
         state.consent = Consent::Allowed;
+        true
     }
 
-    pub fn deny(&self) {
+    /// Refuses a pending request, and says whether there was one.
+    pub fn deny(&self) -> bool {
         let mut state = self.lock();
-        if state.consent == Consent::Pending {
+        let pending = state.consent == Consent::Pending;
+        if pending {
             state.consent = Consent::Denied;
         }
+        pending
     }
 
     /// Invalidates the handle for this exact tab drawing. The returned grant

@@ -26,7 +26,6 @@ fn chain() -> Document {
 /// What a test sees of each request around `update`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Transport,
     Consent,
     List,
@@ -40,6 +39,7 @@ impl Envelope {
         match self.0.lock().unwrap().as_ref().map(|(_, request)| request) {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Some(Request::Connected | Request::Closed) => Kind::Transport,
+            Some(Request::Named) => Kind::Transport,
             Some(Request::Consent(_)) => Kind::Consent,
             Some(Request::List(..)) => Kind::List,
             Some(Request::Snapshot { .. }) => Kind::Snapshot,
@@ -731,4 +731,306 @@ async fn an_agent_edit_refreshes_the_numeric_fields_like_any_edit() {
         .app
         .update(Message::NumericTransform(Numeric::Apply(Field::Width)));
     assert_eq!(agent.app.tab.doc, survivor);
+}
+
+#[test]
+fn the_agent_is_named_as_its_client_calls_itself() {
+    assert_eq!(label(Some("claude-code")), "Claude Code");
+    assert_eq!(label(Some("codex-mcp-client")), "Codex");
+    assert_eq!(label(Some("my-agent")), "my-agent");
+    assert_eq!(label(Some("codex-impostor")), "codex-impostor");
+    assert_eq!(label(None), "Agent");
+    // Characters that hide or reorder text never reach the banner.
+    let store = connect(mpsc::channel(1).0);
+    store.set_client("claude\u{202E}-code\u{200B}\n");
+    assert_eq!(store.client(), Some("claude-code"));
+}
+
+/// A tab switch, through `update` as a click on the tab would.
+fn bring_forward(app: &mut App, id: TabId) {
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(id)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_banner_asks_again_for_a_drawing_brought_forward() {
+    let mut agent = Agent::new(chain());
+    let first = agent.app.tab.id;
+    agent.app.add_tab();
+    let second = agent.app.tab.id;
+    let call = agent.spawn("document_list", json!({}));
+    let who = agent.who();
+    agent
+        .pump(call, |app, kind, when| {
+            if kind != Kind::Consent || when != When::After {
+                return;
+            }
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            // The first drawing comes forward just before the click: the
+            // banner now asks for it, and ignores that click.
+            bring_forward(app, first);
+            assert_eq!(
+                app.status,
+                format!("Agent is asking for {}", app.tab.name())
+            );
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(app.agent.asking(&who));
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            // A switch that skips `update`'s tail, as resolving a GitHub
+            // conflict does: the click asks afresh instead of answering.
+            let index = app.tab_index(second).unwrap();
+            app.select_tab(index);
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(app.agent.asking(&who));
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+        })
+        .await;
+    assert_eq!(agent.app.agent_shared(second), Some(Access::Edit));
+    assert_eq!(agent.app.agent_shared(first), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_banner_left_by_a_call_that_gave_up_changes_nothing() {
+    let mut agent = Agent::new(chain());
+    let who = agent.who();
+    let request = RequestId::Int(-1);
+    let host = Arc::clone(&agent.host);
+    let call = tokio::spawn({
+        let (who, request) = (who.clone(), request.clone());
+        async move {
+            let call = Call {
+                principal: who,
+                request,
+                tool: "document_list".into(),
+                arguments: json!({}),
+                progress: None,
+            };
+            let _ = host.call(call).await;
+            Value::Null
+        }
+    });
+    let host = Arc::clone(&agent.host);
+    agent
+        .pump(call, |app, kind, when| {
+            if kind != Kind::Consent || when != When::After {
+                return;
+            }
+            host.cancel(&who, &request);
+            let gave_up = Instant::now();
+            while app.agent.prompt().is_some() {
+                assert!(gave_up.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+        })
+        .await;
+    assert_eq!(agent.app.agent_shared(agent.app.tab.id), None);
+    assert_eq!(
+        agent.store.consent(),
+        reshiki_agent::ops::live::Consent::Unrequested
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
+    let mut agent = Agent::new(chain());
+    agent.app.add_tab();
+    agent.app.tab.doc = chain();
+    agent.store.set_client("claude-code");
+    let call = agent.spawn("document_list", json!({}));
+    let who = agent.who();
+    let mut named = false;
+    let listed = agent
+        .pump(call, |app, kind, when| {
+            if kind == Kind::Transport && when == When::After {
+                assert_eq!(app.status, "Claude Code connected", "announced once named");
+                named = true;
+            }
+            if kind != Kind::Consent || when != When::After {
+                return;
+            }
+            assert!(app.agent_pill().is_some(), "the pill shows while it asks");
+            assert_eq!(
+                app.status,
+                format!("Claude Code is asking for {}", app.tab.name())
+            );
+            // A click right as the banner appears does not answer it.
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(app.agent.asking(&who));
+            let _ = app.update(Message::Agent(Action::Scope(Sharing::AllTabs)));
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(!app.agent.asking(&who));
+        })
+        .await;
+    assert_eq!(
+        listed["value"]["documents"].as_array().unwrap().len(),
+        2,
+        "{listed}"
+    );
+    let tabs: Vec<_> = agent.app.strip().map(|tab| tab.id).collect();
+    for id in tabs {
+        assert_eq!(agent.app.agent_shared(id), Some(Access::Edit));
+        // Spoken in the tab's accessible name, and shown as its tooltip.
+        assert_eq!(
+            agent.app.agent_tab_access(id).as_deref(),
+            Some("shared with Claude Code, which can edit it")
+        );
+        assert_eq!(
+            agent.app.agent_tab_mark(id).map(|(_, tip)| tip).as_deref(),
+            Some("Shared with Claude Code, which can edit it")
+        );
+    }
+    assert_eq!(
+        agent.app.status,
+        "Claude Code can edit 2 tabs · each edit is one Undo step"
+    );
+    // The menu goes back to this tab for the next prompt.
+    assert_eq!(agent.app.agent.scope, Sharing::ThisTab);
+    assert!(named, "the name reaches the app");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_answered_before_it_arrives_goes_on_at_once() {
+    let mut agent = Agent::new(chain());
+    let front = tab_key(&agent.app.tab);
+    let store = Arc::clone(&agent.store);
+    let call = agent.spawn("document_list", json!({}));
+    let listed = agent
+        .pump(call, |app, kind, when| {
+            // As a click on a banner an earlier call left would.
+            if kind == Kind::Consent && when == When::Before {
+                assert!(store.allow(&[front], Access::Read));
+            }
+            if kind == Kind::Consent && when == When::After {
+                assert!(app.agent.prompt().is_none(), "no banner for it");
+            }
+        })
+        .await;
+    assert_eq!(
+        listed["value"]["documents"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn denying_in_the_banner_shares_nothing() {
+    let mut agent = Agent::new(chain());
+    let call = agent.spawn("document_list", json!({}));
+    let refused = agent
+        .pump(call, |app, kind, when| {
+            if kind == Kind::Consent && when == When::After {
+                std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+                let _ = app.update(Message::Agent(Action::Banner(None)));
+            }
+        })
+        .await;
+    assert_eq!(code(&refused), "rejected");
+    assert_eq!(agent.app.agent_shared(agent.app.tab.id), None);
+    assert_eq!(agent.app.status, "Agent was not given access");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_access_list_revokes_disconnects_and_escape_returns_to_the_drawing() {
+    let mut agent = Agent::new(chain());
+    agent.app.add_tab();
+    agent.app.tab.doc = chain();
+    agent.allow(Some(Access::Edit), true).await;
+    let who = agent.who();
+    let (front, back) = (agent.app.tab.id, agent.app.tabs.background[0].id);
+    let _ = agent.app.update(Message::Agent(Action::Pill));
+    assert!(agent.app.agent.popover);
+    // Escape closes it and hands the keyboard back to the drawing.
+    let task = agent.app.update(Message::Agent(Action::ClosePopover));
+    assert!(!agent.app.agent.popover);
+    assert!(task.units() > 0, "focus returns to the drawing");
+    // A click elsewhere only hides it.
+    let _ = agent.app.update(Message::Agent(Action::Pill));
+    let task = agent.app.update(Message::Agent(Action::HidePopover));
+    assert!(!agent.app.agent.popover);
+    assert_eq!(task.units(), 0);
+
+    let _ = agent.app.update(Message::Agent(Action::Pill));
+    let _ = agent
+        .app
+        .update(Message::Agent(Action::Revoke(who.clone(), back)));
+    assert_eq!(agent.app.agent_shared(back), None);
+    assert_eq!(agent.app.agent_shared(front), Some(Access::Edit));
+    assert!(
+        agent
+            .store
+            .revoke_tab(tab_key(&agent.app.tabs.background[0]))
+            .is_none()
+    );
+    // With no tab left, the agent's next document call asks again.
+    let _ = agent
+        .app
+        .update(Message::Agent(Action::Revoke(who.clone(), front)));
+    let listed = agent.allow(Some(Access::Read), false).await;
+    assert_eq!(code(&listed), "ok");
+    assert_eq!(agent.app.agent_shared(front), Some(Access::Read));
+    // Disconnected from the other tab, the front one's kept status goes too:
+    // brought back, it never claims access that ended.
+    bring_forward(&mut agent.app, back);
+    let _ = agent.app.update(Message::Agent(Action::Disconnect(who)));
+    assert!(agent.app.agent_pill().is_none());
+    assert!(!agent.app.agent.popover);
+    assert_eq!(agent.app.status, "Agent disconnected");
+    bring_forward(&mut agent.app, front);
+    assert_eq!(agent.app.status, "");
+}
+
+/// Renders the consent UI as the PR's evidence: before an agent attaches,
+/// connected, asking, allowed and the access list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Writes PNG evidence to RESHIKI_AGENT_QA_DIR"]
+async fn consent_ui_evidence() {
+    use crate::app::drawing_polish_qa::Ui;
+    let directory = std::env::var_os("RESHIKI_AGENT_QA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("reshiki-agent-qa"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let size = iced::Size::new(1280., 820.);
+    let doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    let mut agent = Agent::new(doc);
+    let app = &mut agent.app;
+    app.recovered.clear();
+    app.appearance.mode = crate::appearance::Mode::Light;
+    app.tab.path = Some("Esterification.rsk".into());
+    app.tab.saved = app.tab.doc.clone();
+    app.tab.labels_dirty = false;
+    app.fit();
+    let front = app.tab.id;
+    app.add_tab();
+    let index = app.tab_index(front).unwrap();
+    app.select_tab(index);
+    let mut ui = Ui::new(size, false).await;
+    let shot = |ui: &mut Ui, app: &App, name: &str| {
+        ui.capture(app, Some(&directory.join(name)));
+    };
+    shot(&mut ui, &agent.app, "1-before.png");
+    agent.store.set_client("claude-code");
+    let named = agent.receiver.try_recv().unwrap();
+    let _ = agent.app.update(Message::Agent(Action::Request(named)));
+    shot(&mut ui, &agent.app, "2-connected.png");
+    let call = agent.spawn("document_list", json!({}));
+    let mut asked = false;
+    agent
+        .pump(call, |app, kind, when| {
+            if kind == Kind::Consent && when == When::After && !asked {
+                asked = true;
+                std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+                ui.capture(app, Some(&directory.join("3-asking.png")));
+                let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            }
+        })
+        .await;
+    shot(&mut ui, &agent.app, "4-allowed.png");
+    let _ = agent.app.update(Message::Agent(Action::Pill));
+    shot(&mut ui, &agent.app, "5-access-list.png");
 }

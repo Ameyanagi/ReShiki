@@ -1303,7 +1303,17 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::GitHub(action) = message {
             let task = self.github_action(action);
-            return Task::batch([task, self.github_follow(), self.accessibility_refresh()]);
+            // Resolving a conflict can bring another drawing forward. The
+            // banner follows it; GitHub's message stays.
+            let said = (self.status.clone(), self.error);
+            let follow = self.agent_follow_front();
+            (self.status, self.error) = said;
+            return Task::batch([
+                task,
+                self.github_follow(),
+                follow,
+                self.accessibility_refresh(),
+            ]);
         }
         // A touch can confirm its mouse press and move/release together. Each
         // edit still passes through the same focus and preview gates as a mouse.
@@ -1348,6 +1358,10 @@ impl App {
         self.xtb_finish_pending_scheme();
         self.xtb_clear_selection_hint();
         let document_changed = document != (self.tab.id, self.tab.file_epoch);
+        #[cfg(not(target_arch = "wasm32"))]
+        if document_changed {
+            task = Task::batch([task, self.agent_follow_front()]);
+        }
         if !xtb_page_was_shown || document_changed {
             self.nmr_clear_status_if_xtb();
         }
@@ -1505,7 +1519,15 @@ impl App {
         // no gate may drop their tickets. `update` still runs its tail.
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::Agent(action) = message {
-            return ControlFlow::Break(self.agent_action(action));
+            // The user's own actions change the banner or the access list, so
+            // the native tree follows; requests refresh it where they do.
+            let request = matches!(action, agent::Action::Request(..));
+            let task = self.agent_action(action);
+            return ControlFlow::Break(if request {
+                task
+            } else {
+                Task::batch([task, self.accessibility_refresh()])
+            });
         }
         let message = match message {
             Message::Settings(
