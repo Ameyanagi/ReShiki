@@ -101,9 +101,8 @@ pub(super) fn save(
     }
 }
 
-/// Expose the composed SVG for still-frame evidence as well as GIF/MP4 export.
-/// Each painter owns its own orbital mesh cache and preserves its placed view.
-#[cfg(test)]
+/// Render a full sample sequence for the xTB orbital raster tests.
+#[cfg(all(test, feature = "xtb"))]
 pub(super) fn renderer<'a>(
     panels: &'a [OrbitalPanel],
     source: &Source,
