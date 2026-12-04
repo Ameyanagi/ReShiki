@@ -117,14 +117,12 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         } else {
             orbital.into()
         };
-        let energy = checkbox(o.plot && !o.turntable && source.has_energy())
+        let has_readout = source.has_energy() && (multi || !o.turntable);
+        let energy = checkbox(o.plot && has_readout)
             .label("Energy readout")
             .size(15)
             .text_size(12)
-            .on_toggle_maybe(
-                (!o.turntable && source.has_energy())
-                    .then_some(|on| Message::GifExport(Action::Plot(on))),
-            );
+            .on_toggle_maybe(has_readout.then_some(|on| Message::GifExport(Action::Plot(on))));
         let content = row![text("Content").size(12).width(90)];
         let content = if multi {
             content

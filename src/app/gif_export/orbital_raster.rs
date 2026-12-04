@@ -188,19 +188,24 @@ fn renderer_for_sequence<'a>(
         }
         #[cfg(test)]
         let start = std::time::Instant::now();
-        let readout = if options.plot && !options.turntable && first.path.has_energy() {
-            first.path.readout(index).ok_or("Missing path energy.")?
-        } else {
-            format!("Frame {} / {}", index + 1, first.path.animation.frames())
-        };
         let mut annotation = labels.clone();
-        annotation.push_str(&placed::text_line(
-            &readout,
-            360.,
-            688.,
-            20.,
-            options.background,
-        ));
+        if options.plot {
+            let mut readout = if first.path.has_energy() {
+                first.path.readout(index).ok_or("Missing path energy.")?
+            } else {
+                format!("Frame {} / {}", index + 1, first.path.animation.frames())
+            };
+            if options.turntable {
+                readout = format!("TS‡ · {readout}");
+            }
+            annotation.push_str(&placed::text_line(
+                &readout,
+                360.,
+                688.,
+                20.,
+                options.background,
+            ));
+        }
         let svg = placed::frame_svg(&artwork, options.background, &annotation);
         #[cfg(test)]
         work.paint_nanos

@@ -1488,3 +1488,79 @@ fn projected_product_axis_and_energy_use_the_same_endpoint_label() {
         unit.format(-0.01 * reshiki::qcdata::KCAL_PER_HARTREE)
     )));
 }
+
+#[tokio::test]
+async fn frontier_tracks_are_visible_before_the_full_list_and_light_rows_explain_why() {
+    let (mut app, result, diagram) = surface_app();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::View(crate::app::xtb::results::View::Path),
+    )));
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(iced::Size::new(1120., 760.), false).await;
+    let snap = ui.semantics(&app);
+    assert!(
+        snap.nodes
+            .iter()
+            .any(|n| n.id == format!("xtb-orbitals-export-canonical-{HOMO}"))
+    );
+    assert!(
+        !snap
+            .nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-canonical-0")
+    );
+    ui.activate(&mut app, "xtb-orbitals-more-tracks");
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-canonical-0")
+    );
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    let path = irc::saved(&result).unwrap();
+    path.orbitals.publish(Arc::new(diagram.light()));
+    let snap = ui.semantics(&app);
+    assert!(
+        snap.nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-animation" && !n.enabled)
+    );
+    assert!(snap.nodes.iter().any(|n| n.checked == Some(true)
+        && !n.enabled
+        && n.name.contains("Compute path orbitals with full results")));
+}
+
+#[test]
+fn exported_open_shell_tracks_carry_the_spin_channel_in_the_panel_label() {
+    let (mut app, result, diagram) = surface_app();
+    let mut diagram = (*diagram).clone();
+    for frame in &mut diagram.frames {
+        frame.channels.push(frame.channels[0].clone());
+    }
+    let path = irc::saved(&result).unwrap();
+    path.orbitals.publish(Arc::new(diagram));
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    let selected = app.xtb_orbital_export_selection(&result, path, &Plot::new(path).unwrap());
+    assert!(selected[0].1.starts_with("α "));
+}
+
+#[test]
+fn selecting_an_unrelated_canvas_molecule_keeps_the_original_result_ticks() {
+    let (mut app, result, _) = surface_app();
+    let chosen = surfaces::Orbital::Canonical(HOMO);
+    let _ = app.update(select_for_export(chosen, true));
+    let selected = app.tab.selected.clone();
+    let other = app
+        .tab
+        .doc
+        .add_atom("O", reshiki::document::Point::new(800., 0.));
+    app.tab.selected = vec![other];
+    assert!(app.xtb_shown_entry().is_none());
+    let _ = app.xtb_path_orbitals_sync();
+    app.tab.selected = selected;
+    let _ = app.xtb_path_orbitals_sync();
+    let path = irc::saved(&result).unwrap();
+    assert_eq!(
+        app.xtb_orbital_export_selection(&result, path, &Plot::new(path).unwrap())[0].0,
+        chosen
+    );
+}

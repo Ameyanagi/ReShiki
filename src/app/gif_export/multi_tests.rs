@@ -36,7 +36,7 @@ fn separate_gifs_use_the_selected_tracks_and_publish_together() {
             Format::Gif,
             &sequence,
             work.clone(),
-            base.clone(),
+            SeparateFiles::inspect(&base, panels.iter().map(|p| p.label.as_str()), "gif").unwrap(),
         )
         .unwrap()
         .unwrap();
@@ -52,7 +52,7 @@ fn separate_gifs_use_the_selected_tracks_and_publish_together() {
             let path = dir.path().join(format!(
                 "comparison-mo-{}_{}",
                 i + 1,
-                encode::file_name(&panel.label, "gif")
+                encode::orbital_file_name(&panel.label, "gif")
             ));
             if cancel {
                 assert!(!path.exists());
@@ -225,4 +225,98 @@ async fn dock_export_dialog_keeps_the_actions_visible_at_both_window_sizes() {
             ui.capture(&app, Some(&PathBuf::from(dir).join("orbital-dialog.png")));
         }
     }
+}
+
+#[tokio::test]
+async fn separate_picker_confirms_all_replacements_before_rendering() {
+    let (mut app, _, _) = orbital_diagram::tests::surface_app();
+    for i in [
+        orbital_diagram::tests::HOMO,
+        orbital_diagram::tests::HOMO + 1,
+    ] {
+        let _ = app.update(orbital_diagram::select_for_export(
+            PathOrbital::Canonical(i),
+            true,
+        ));
+    }
+    let _ = app.gif_export_action(Action::OpenOrbitals);
+    let _ = app.gif_export_action(Action::Separate(true));
+    let _ = app.gif_export_action(Action::Format(Format::Gif));
+    let dir = tempfile::tempdir().unwrap();
+    let d = app.gif_export.as_ref().unwrap();
+    let Motion::Orbitals(panels) = &d.source.motion else {
+        unreachable!()
+    };
+    let old: Vec<_> = panels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let path = dir.path().join(format!(
+                "comparison-mo-{}_{}",
+                i + 1,
+                encode::orbital_file_name(&p.label, "gif")
+            ));
+            std::fs::write(&path, b"old").unwrap();
+            path
+        })
+        .collect();
+    let id = d.id;
+    let _ = app.gif_export_action(Action::Save);
+    let _ = app.gif_export_action(Action::Picked(id, Some(dir.path().join("comparison.gif"))));
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(iced::Size::new(1120., 760.), false).await;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == "orbital-replace" && n.enabled),
+        "offer one replacement confirmation"
+    );
+    for path in &old {
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+    }
+    let _ = app.gif_export_action(Action::Cancel);
+    assert!(matches!(
+        app.gif_export.as_ref().unwrap().stage,
+        Stage::Options
+    ));
+    assert!(app.gif_export.as_ref().unwrap().options.multi.separate);
+    let _ = app.gif_export_action(Action::Save);
+    let _ = app.gif_export_action(Action::Picked(id, Some(dir.path().join("comparison.gif"))));
+    app.gif_export.as_mut().unwrap().options.size = 160;
+    let replace = app.gif_export_action(Action::Replace);
+    assert!(matches!(
+        app.gif_export.as_ref().unwrap().stage,
+        Stage::Rendering(..)
+    ));
+    use iced::futures::StreamExt;
+    let mut events = iced_runtime::task::into_stream(replace).unwrap();
+    while let Some(event) = events.next().await {
+        if let iced_runtime::Action::Output(message) = event {
+            let _ = app.update(message);
+        }
+    }
+    assert!(app.gif_export.is_none() && !app.error, "{}", app.status);
+    for path in old {
+        assert!(std::fs::read(path).unwrap().starts_with(b"GIF"));
+    }
+}
+
+#[test]
+fn a_failed_worker_keeps_the_options_and_error_visible() {
+    let (mut app, _, _) = orbital_diagram::tests::surface_app();
+    let _ = app.update(orbital_diagram::select_for_export(
+        PathOrbital::Canonical(orbital_diagram::tests::HOMO),
+        true,
+    ));
+    let _ = app.gif_export_action(Action::OpenOrbitals);
+    let _ = app.gif_export_action(Action::Separate(true));
+    let _ = app.gif_export_action(Action::Format(Format::Gif));
+    let id = app.gif_export.as_ref().unwrap().id;
+    app.gif_export.as_mut().unwrap().stage = Stage::Rendering(Arc::default(), 2);
+    let _ = app.gif_export_action(Action::Finished(id, Err("No free space".into())));
+    let d = app.gif_export.as_ref().expect("retry the same export");
+    assert!(
+        matches!(d.stage, Stage::Options) && d.options.multi.separate && d.format == Format::Gif
+    );
+    assert!(app.status.contains("No free space"));
 }

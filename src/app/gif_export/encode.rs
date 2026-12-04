@@ -22,6 +22,10 @@ pub(super) fn file_name(stem: &str, extension: &str) -> String {
     )
 }
 
+pub(super) fn orbital_file_name(label: &str, extension: &str) -> String {
+    file_name(&label.replace('π', "pi").replace('σ', "sigma"), extension)
+}
+
 pub(super) fn irc_frames(
     len: usize,
     ts_index: usize,

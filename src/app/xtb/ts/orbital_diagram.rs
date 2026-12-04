@@ -8,7 +8,9 @@ use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
 use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
-use iced::widget::{checkbox, column, rich_text, row, text};
+#[cfg(not(target_arch = "wasm32"))]
+use iced::widget::checkbox;
+use iced::widget::{column, rich_text, row, text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use reshiki::qcdata::walsh::{
     CharacterTrack, CrossingKind, OrbitalKind, OrbitalLabel, WalshDiagram,
@@ -57,7 +59,9 @@ pub(crate) enum Action {
     SelectLocalized(Option<usize>),
     /// List the localized tracks that change little.
     MoreLocalized(bool),
+    MoreCanonical(bool),
     /// Include a canonical or localized track in an animation export.
+    #[cfg(not(target_arch = "wasm32"))]
     ExportSelection(surfaces::Orbital, bool),
     /// Draw the candidate curly arrows of the shown result on its reactant.
     PlaceArrows(Shown),
@@ -92,6 +96,7 @@ fn send(action: Action) -> Message {
 }
 
 /// The same update sent by the Path tab's animation checkboxes.
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::app) fn select_for_export(
     orbital: reshiki::graphics::PathOrbital,
     selected: bool,
@@ -115,6 +120,7 @@ pub(crate) struct View {
     pub(super) light: bool,
     /// A path's lines are colored by mirror symmetry.
     pub(super) symmetry: bool,
+    more_canonical: bool,
     /// Shared by the Canonical and Localized lists, scoped to one result.
     exports: Vec<surfaces::Orbital>,
     export_result: std::sync::Weak<CalcResult>,
@@ -188,7 +194,11 @@ impl View {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const FULL_EXPORT_HINT: &str = "Compute path orbitals with full results to export animations";
+
 /// A checkbox beside a track's existing preview row.
+#[cfg(not(target_arch = "wasm32"))]
 fn export_checkbox(
     orbital: surfaces::Orbital,
     name: &str,
@@ -202,7 +212,11 @@ fn export_checkbox(
     let message = enabled.then(|| select_for_export(orbital, !checked));
     reshiki::accessibility::button(
         id,
-        format!("Include {name} in the animation export"),
+        if enabled {
+            format!("Include {name} in the animation export")
+        } else {
+            format!("{name}. {FULL_EXPORT_HINT}")
+        },
         checkbox(checked)
             .size(14)
             .on_toggle_maybe(message.clone().map(|message| move |_| message.clone())),
@@ -214,6 +228,18 @@ fn export_checkbox(
         text_color: theme.palette().text,
         ..Default::default()
     })
+    .into()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn export_heading(ready: bool) -> Element<'static, Message> {
+    text(if ready {
+        "Select orbitals to export"
+    } else {
+        FULL_EXPORT_HINT
+    })
+    .size(11)
+    .style(crate::app::workspace::muted_text)
     .into()
 }
 
@@ -635,6 +661,14 @@ impl Plot {
                 || self.frontier_name(0, self.level(track, 0)),
                 |c| bond_name(c),
             ),
+        }
+    }
+
+    fn spin_label(&self, name: String) -> String {
+        if self.unrestricted() {
+            format!("α {name}")
+        } else {
+            name
         }
     }
 
@@ -1399,17 +1433,30 @@ impl canvas::Program<Message> for Chart {
 }
 
 impl App {
-    /// A different shown result drops the previous result's checkboxes, even
-    /// when no orbital control was used before switching back.
+    /// Drop checked tracks once their underlying calculation is removed or replaced.
     fn xtb_orbital_export_sync(&mut self) {
-        let result = self
-            .xtb_shown_entry()
-            .map(|(_, stored)| Arc::downgrade(&stored.result))
-            .unwrap_or_default();
-        let view = &mut self.tab.xtb.orbital_diagram;
-        if !view.export_result.ptr_eq(&result) {
+        let view = &self.tab.xtb.orbital_diagram;
+        if view.exports.is_empty()
+            || self.xtb_shown_entry().is_some_and(|(_, stored)| {
+                std::ptr::eq(view.export_result.as_ptr(), Arc::as_ptr(&stored.result))
+            })
+        {
+            return;
+        }
+        // A canvas selection can temporarily show another molecule. Keep the
+        // original tracks until that result is removed or replaced. of_result
+        // hides them when the dock displays any other result.
+        if !self
+            .tab
+            .doc
+            .science
+            .results
+            .iter()
+            .any(|stored| std::ptr::eq(view.export_result.as_ptr(), Arc::as_ptr(&stored.result)))
+        {
+            let view = &mut self.tab.xtb.orbital_diagram;
             view.exports.clear();
-            view.export_result = result;
+            view.export_result = std::sync::Weak::new();
         }
     }
 
@@ -1498,6 +1545,8 @@ impl App {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
             Action::MoreLocalized(more) => view.more = more,
+            Action::MoreCanonical(more) => view.more_canonical = more,
+            #[cfg(not(target_arch = "wasm32"))]
             Action::ExportSelection(orbital, selected) => {
                 let valid = match orbital {
                     surfaces::Orbital::Canonical(id) => plot
@@ -1809,11 +1858,23 @@ impl App {
             .colored()
             .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result));
         let name = chart.plot.accessible_name(chart.light, chart.range);
-        let tracks: Vec<_> = chart
-            .plot
-            .tracks()
-            .map(|(id, _)| (id, chart.plot.track_name(id)))
-            .collect();
+        let homo = chart.plot.homo(chart.plot.ts);
+        let mut tracks = Vec::new();
+        let mut has_other_tracks = false;
+        for (id, track) in chart.plot.tracks() {
+            let rank = chart.plot.level(track, chart.plot.ts);
+            let frontier = homo
+                .is_none_or(|h| (h.saturating_sub(FRONTIER)..=h + 1 + FRONTIER).contains(&rank));
+            has_other_tracks |= !frontier;
+            if frontier
+                || view.more_canonical
+                || view.selected == Some(id)
+                || view.pinned == Some(id)
+                || view.exports.contains(&surfaces::Orbital::Canonical(id))
+            {
+                tracks.push((id, chart.plot.spin_label(chart.plot.track_name(id))));
+            }
+        }
         let mut section = column![
             header,
             reshiki::accessibility::image(
@@ -1880,37 +1941,57 @@ impl App {
                     .style(crate::app::workspace::muted_text),
             );
         }
-        section = section.push(
-            text("Select orbitals to export")
-                .size(11)
-                .style(crate::app::workspace::muted_text),
-        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            section = section.push(export_heading(export_ready));
+        }
         for (id, name) in tracks {
-            let orbital = surfaces::Orbital::Canonical(id);
             let selected = view.selected == Some(id);
+            #[cfg(not(target_arch = "wasm32"))]
+            let checks = {
+                let orbital = surfaces::Orbital::Canonical(id);
+                row![export_checkbox(
+                    orbital,
+                    &name,
+                    view.exports.contains(&orbital),
+                    export_ready
+                )]
+            };
+            #[cfg(target_arch = "wasm32")]
+            let checks = row![];
             section = section.push(
-                row![
-                    export_checkbox(
-                        orbital,
-                        &name,
-                        view.exports.contains(&orbital),
-                        export_ready
-                    ),
-                    reshiki::accessibility::button(
-                        format!("xtb-orbitals-track-{id}"),
-                        name.clone(),
-                        text(name).size(12),
+                checks
+                    .push(
+                        reshiki::accessibility::button(
+                            format!("xtb-orbitals-track-{id}"),
+                            name.clone(),
+                            text(name).size(12),
+                        )
+                        .width(Length::Fill)
+                        .padding([3, 4])
+                        .checked(selected)
+                        .style(crate::app::workspace::control(selected))
+                        .on_press_maybe(
+                            interactive.then(|| send(Action::Select((!selected).then_some(id)))),
+                        ),
                     )
-                    .width(Length::Fill)
-                    .padding([3, 4])
-                    .checked(selected)
-                    .style(crate::app::workspace::control(selected))
-                    .on_press_maybe(
-                        interactive.then(|| send(Action::Select((!selected).then_some(id))))
-                    )
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center),
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
+            );
+        }
+        if has_other_tracks {
+            let label = if view.more_canonical {
+                "Show frontier tracks"
+            } else {
+                "Show all tracks"
+            };
+            section = section.push(
+                reshiki::accessibility::button(
+                    "xtb-orbitals-more-tracks",
+                    label,
+                    text(label).size(12),
+                )
+                .on_press(send(Action::MoreCanonical(!view.more_canonical))),
             );
         }
         Some(section.into())
@@ -1926,11 +2007,16 @@ impl App {
         let view = self.tab.xtb.orbital_diagram.of_result(path, result);
         let names = self.xtb_ibo_names(result);
         plot.tracks()
-            .map(|(id, _)| (surfaces::Orbital::Canonical(id), plot.track_name(id)))
+            .map(|(id, _)| {
+                (
+                    surfaces::Orbital::Canonical(id),
+                    plot.spin_label(plot.track_name(id)),
+                )
+            })
             .chain(plot.diagram.ibos.iter().enumerate().map(|(rank, track)| {
                 (
                     surfaces::Orbital::Localized(rank),
-                    localized::label(track, &names),
+                    plot.spin_label(localized::label(track, &names)),
                 )
             }))
             .filter(|(orbital, _)| view.exports.contains(orbital))

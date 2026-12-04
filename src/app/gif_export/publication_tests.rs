@@ -4,9 +4,12 @@ use super::*;
 fn separate_files_publish_with_numbered_track_names() {
     let dir = tempfile::tempdir().unwrap();
     let job = PreparedExport::separate(
-        dir.path().join("Example.gif"),
-        ["π C3=C4 → σ C4–C5", "LUMO+1"].into_iter(),
-        "gif",
+        SeparateFiles::inspect(
+            &dir.path().join("Example.gif"),
+            ["π C3=C4 → σ C4–C5", "LUMO+1"].into_iter(),
+            "gif",
+        )
+        .unwrap(),
         Arc::default(),
     )
     .unwrap();
@@ -17,7 +20,7 @@ fn separate_files_publish_with_numbered_track_names() {
     assert!(!dir.path().join("Example.gif").exists());
     assert!(ready.publish().unwrap().is_some());
     assert_eq!(
-        std::fs::read(dir.path().join("Example-mo-1_π-c3-c4-σ-c4-c5.gif")).unwrap(),
+        std::fs::read(dir.path().join("Example-mo-1_pi-c3-c4-sigma-c4-c5.gif")).unwrap(),
         [0]
     );
     assert_eq!(
@@ -31,9 +34,12 @@ fn canceled_separate_export_publishes_none_of_its_files() {
     let dir = tempfile::tempdir().unwrap();
     let work = Arc::new(Work::default());
     let job = PreparedExport::separate(
-        dir.path().join("sample.mp4"),
-        ["HOMO", "LUMO"].into_iter(),
-        "mp4",
+        SeparateFiles::inspect(
+            &dir.path().join("sample.mp4"),
+            ["HOMO", "LUMO"].into_iter(),
+            "mp4",
+        )
+        .unwrap(),
         work.clone(),
     )
     .unwrap();
@@ -48,9 +54,12 @@ fn canceled_separate_export_publishes_none_of_its_files() {
 fn existing_separate_file_survives_and_earlier_new_files_are_rolled_back() {
     let dir = tempfile::tempdir().unwrap();
     let job = PreparedExport::separate(
-        dir.path().join("sample.glb"),
-        ["HOMO", "LUMO"].into_iter(),
-        "glb",
+        SeparateFiles::inspect(
+            &dir.path().join("sample.glb"),
+            ["HOMO", "LUMO"].into_iter(),
+            "glb",
+        )
+        .unwrap(),
         Arc::default(),
     )
     .unwrap();
@@ -63,4 +72,52 @@ fn existing_separate_file_survives_and_earlier_new_files_are_rolled_back() {
     assert!(ready.publish().is_err());
     assert_eq!(std::fs::read(existing).unwrap(), b"existing");
     assert!(!dir.path().join("sample-mo-1_homo.glb").exists());
+}
+
+#[test]
+fn confirmed_replacement_restores_old_files_if_a_later_rename_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("example.gif");
+    let names = ["π", "σ", "α LUMO"];
+    let first = dir.path().join("example-mo-1_pi.gif");
+    let second = dir.path().join("example-mo-2_sigma.gif");
+    let third = dir.path().join("example-mo-3_α-lumo.gif");
+    for complete in [false, true] {
+        std::fs::write(&first, b"old one").unwrap();
+        std::fs::write(&second, b"old two").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let files = SeparateFiles::inspect(&base, names.into_iter(), "gif").unwrap();
+        assert_eq!(files.replacements(), 2);
+        let job = PreparedExport::separate(files, Arc::default()).unwrap();
+        std::fs::write(job.staged_at(0), b"new one").unwrap();
+        std::fs::write(job.staged_at(1), b"new two").unwrap();
+        if complete {
+            std::fs::write(job.staged_at(2), b"new three").unwrap();
+        }
+        let result = job.ready().unwrap().publish();
+        if complete {
+            assert!(result.unwrap().is_some());
+            assert_eq!(std::fs::read(&first).unwrap(), b"new one");
+            assert_eq!(std::fs::read(&second).unwrap(), b"new two");
+            assert_eq!(std::fs::read(&third).unwrap(), b"new three");
+        } else {
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&first).unwrap(), b"old one");
+            assert_eq!(std::fs::read(&second).unwrap(), b"old two");
+            assert!(!third.exists());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+    assert!(!base.exists());
 }

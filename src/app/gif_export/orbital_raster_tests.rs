@@ -505,3 +505,24 @@ fn dense_grids_keep_positive_model_space_and_bound_complete_track_labels() {
         assert!(visible > 20, "dense label rendered no visible text");
     }
 }
+
+#[test]
+fn orbital_readout_is_optional_and_identifies_the_turntable_saddle() {
+    let (source, panels) = fixture(1);
+    let work = Work::default();
+    for (plot, turntable) in [(false, false), (false, true), (true, true)] {
+        let options = Options {
+            plot,
+            turntable,
+            ..Options::default()
+        };
+        let mut draw =
+            orbital_raster::renderer(&panels, &source, options, Format::Gif, 0., &work).unwrap();
+        let svg = draw(0, panels[0].path.animation.ts).unwrap();
+        assert_eq!(svg.contains("TS‡"), plot && turntable);
+        assert_eq!(svg.contains("ΔE"), plot);
+        if !plot {
+            assert!(!svg.contains("Frame ") && !svg.contains("frame "));
+        }
+    }
+}

@@ -140,15 +140,7 @@ impl AnimatedOrbitalGlb {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 panel.samples.entry(frame.sample)
             {
-                let bytes = mesh.positions.len().saturating_mul(24).saturating_add(
-                    mesh.triangles.len().saturating_mul(
-                        if frame.look.mesh || frame.look.fill == Fill::None {
-                            36
-                        } else {
-                            12
-                        },
-                    ),
-                );
+                let bytes = surface_bytes(mesh, frame.look);
                 self.mesh_bytes = self
                     .mesh_bytes
                     .checked_add(bytes)
@@ -527,15 +519,7 @@ impl Scene {
         if mesh.triangles.is_empty() {
             return Ok(None);
         }
-        let bytes = mesh.positions.len().saturating_mul(24).saturating_add(
-            mesh.triangles.len().saturating_mul(
-                if sample.look.mesh || sample.look.fill == Fill::None {
-                    36
-                } else {
-                    12
-                },
-            ),
-        );
+        let bytes = surface_bytes(mesh, sample.look);
         if self.data.binary.len().saturating_add(bytes) > MAX_BINARY_BYTES {
             return Err("The orbital animation exceeds the GLB mesh limit (256 MiB).".into());
         }
@@ -585,7 +569,8 @@ impl Scene {
             };
             if sample.look.fill != Fill::None {
                 let material = self.material(surface_material(color, positive, sample.look, false));
-                let indices = self.indices(triangles.iter().flatten().copied())?;
+                let indices =
+                    self.indices(mesh.positions.len(), triangles.iter().flatten().copied())?;
                 primitives.push(json!({"attributes":{"POSITION":positions,"NORMAL":normals},"indices":indices,"material":material,"mode":4}));
             }
             if sample.look.mesh || sample.look.fill == Fill::None {
@@ -596,7 +581,7 @@ impl Scene {
                     }
                 }
                 let material = self.material(surface_material(color, positive, sample.look, true));
-                let indices = self.indices(edges.into_iter().flatten())?;
+                let indices = self.indices(mesh.positions.len(), edges.into_iter().flatten())?;
                 primitives.push(json!({"attributes":{"POSITION":positions},"indices":indices,"material":material,"mode":1}));
             }
         }
@@ -606,14 +591,26 @@ impl Scene {
         Ok(Some(index))
     }
 
-    fn indices(&mut self, indices: impl IntoIterator<Item = u32>) -> Result<usize, String> {
+    fn indices(
+        &mut self,
+        vertices: usize,
+        indices: impl IntoIterator<Item = u32>,
+    ) -> Result<usize, String> {
         let start = self.data.binary.len();
         let mut count = 0;
+        let short = vertices <= usize::from(u16::MAX);
         for index in indices {
-            self.data.binary.extend_from_slice(&index.to_le_bytes());
+            if short {
+                let index = u16::try_from(index).map_err(|_| "Invalid orbital mesh index.")?;
+                self.data.binary.extend_from_slice(&index.to_le_bytes());
+            } else {
+                self.data.binary.extend_from_slice(&index.to_le_bytes());
+            }
             count += 1;
         }
-        let accessor = self.data.accessor(start, 5125, "SCALAR", count);
+        let accessor = self
+            .data
+            .accessor(start, if short { 5123 } else { 5125 }, "SCALAR", count);
         self.buffer_target(34963)?;
         Ok(accessor)
     }
@@ -636,6 +633,21 @@ impl Scene {
             index
         }
     }
+}
+
+fn surface_bytes(mesh: &SurfaceMesh, look: Look) -> usize {
+    let index_bytes = if mesh.positions.len() <= usize::from(u16::MAX) {
+        2
+    } else {
+        4
+    };
+    let triangle_indices = 3 * usize::from(look.fill != Fill::None);
+    let edge_indices = 6 * usize::from(look.mesh || look.fill == Fill::None);
+    mesh.positions.len().saturating_mul(24).saturating_add(
+        mesh.triangles
+            .len()
+            .saturating_mul(index_bytes * (triangle_indices + edge_indices)),
+    )
 }
 
 fn surface_material(color: [u8; 3], positive: bool, look: Look, lines: bool) -> Value {
@@ -862,6 +874,13 @@ mod tests {
         assert!((translation[1] + 0.01).abs() < 1e-7);
         let surface = &document["meshes"][2]["primitives"];
         assert_eq!(surface.as_array().unwrap().len(), 2);
+        for primitive in surface.as_array().unwrap() {
+            let index = primitive["indices"].as_u64().unwrap() as usize;
+            assert_eq!(
+                document["accessors"][index]["componentType"], 5123,
+                "small orbital meshes use 16-bit indices"
+            );
+        }
         assert_eq!(
             document["accessors"][surface[0]["indices"].as_u64().unwrap() as usize]["count"],
             3
@@ -870,6 +889,21 @@ mod tests {
             document["accessors"][surface[1]["indices"].as_u64().unwrap() as usize]["count"],
             3
         );
+    }
+
+    #[test]
+    fn index_width_changes_at_65536_vertices_and_keeps_buffers_aligned() {
+        let mut scene = Scene::default();
+        for (vertices, last, component, offset, len) in
+            [(65_535, 65_534, 5123, 0, 6), (65_536, 65_535, 5125, 8, 12)]
+        {
+            let id = scene.indices(vertices, [0, 1, last]).unwrap();
+            assert_eq!(scene.data.accessors[id]["componentType"], component);
+            assert_eq!(scene.data.views[id]["byteOffset"], offset);
+            assert_eq!(scene.data.views[id]["byteLength"], len);
+        }
+        assert_eq!(&scene.data.binary[4..6], &65_534u16.to_le_bytes());
+        assert_eq!(&scene.data.binary[16..20], &65_535u32.to_le_bytes());
     }
 
     #[test]

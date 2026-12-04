@@ -30,6 +30,7 @@ mod publication;
 use super::xtb::ts::path_animation::export::PathSource;
 use placed::Background;
 pub use publication::PreparedExport;
+use publication::SeparateFiles;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod mp4;
 
@@ -186,6 +187,7 @@ pub enum Action {
     Plot(bool),
     Save,
     Picked(u64, Option<PathBuf>),
+    Replace,
     Progress,
     CloseTimeout(u64),
     Finished(u64, Result<Option<Arc<PreparedExport>>, String>),
@@ -195,6 +197,7 @@ pub enum Action {
 enum Stage {
     Options,
     Picking,
+    ConfirmReplace(SeparateFiles),
     Rendering(Arc<Work>, usize),
 }
 
@@ -209,9 +212,64 @@ pub(super) struct Dialog {
     mp4_default: bool,
     stage: Stage,
     waiting_for_close: bool,
+    error: Option<String>,
+}
+
+enum ExportDestination {
+    Single(PathBuf),
+    Separate(SeparateFiles),
 }
 
 impl Dialog {
+    fn start(&mut self, destination: ExportDestination) -> Task<Message> {
+        let id = self.id;
+        let work = Arc::new(Work::default());
+        let source = Arc::clone(&self.source);
+        let options = self.options;
+        let sequence = source.sequence(options);
+        let format = self.format;
+        let files = match &source.motion {
+            Motion::Orbitals(panels) if options.multi.separate => panels.len(),
+            _ => 1,
+        };
+        self.stage = Stage::Rendering(Arc::clone(&work), sequence.len() * files);
+        Task::batch([
+            iced::widget::operation::focus(CANCEL_ID),
+            Task::perform(
+                async move {
+                    export_thread(move || {
+                        let path = match destination {
+                            ExportDestination::Single(path) => path,
+                            ExportDestination::Separate(files) => {
+                                let Motion::Orbitals(panels) = &source.motion else {
+                                    return Err("Select orbital tracks to export.".into());
+                                };
+                                return multi::separate(
+                                    panels, &source, options, format, &sequence, work, files,
+                                );
+                            }
+                        };
+                        let prepared = PreparedExport::new(path, work.clone())?;
+                        if render(
+                            &source,
+                            options,
+                            format,
+                            &sequence,
+                            &work,
+                            &prepared.staged(),
+                        )? {
+                            Ok(Some(prepared.ready()?))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .await?
+                },
+                move |result| Message::GifExport(Action::Finished(id, result)),
+            ),
+        ])
+    }
+
     fn can_save(&self) -> bool {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self.format == Format::Mp4 {
@@ -403,6 +461,7 @@ impl App {
                     mp4_default,
                     stage: Stage::Options,
                     waiting_for_close: false,
+                    error: None,
                 });
                 let focus = iced::widget::operation::focus(ACTION_ID);
                 #[cfg(any(windows, target_os = "linux"))]
@@ -481,6 +540,10 @@ impl App {
                     dialog.format = Format::Gif;
                 }
             }
+            Action::Cancel if matches!(dialog.stage, Stage::ConfirmReplace(_)) => {
+                dialog.stage = Stage::Options;
+                return iced::widget::operation::focus(ACTION_ID);
+            }
             Action::Cancel => {
                 if let Stage::Rendering(work, _) = &dialog.stage {
                     work.cancel();
@@ -517,6 +580,7 @@ impl App {
                 dialog.options.plot = value && matches!(dialog.source.motion, Motion::Irc { .. });
             }
             Action::Save if matches!(dialog.stage, Stage::Options) && dialog.can_save() => {
+                dialog.error = None;
                 dialog.stage = Stage::Picking;
                 let id = dialog.id;
                 let format = dialog.format;
@@ -538,50 +602,37 @@ impl App {
                 if id == dialog.id && matches!(dialog.stage, Stage::Picking) =>
             {
                 let Some(path) = path else {
-                    self.gif_export = None;
-                    return super::focus_drawing();
+                    dialog.stage = Stage::Options;
+                    return iced::widget::operation::focus(ACTION_ID);
                 };
-                let work = Arc::new(Work::default());
-                let source = Arc::clone(&dialog.source);
-                let options = dialog.options;
-                let sequence = source.sequence(options);
-                let format = dialog.format;
-                let files = match &source.motion {
-                    Motion::Orbitals(panels) if options.multi.separate => panels.len(),
-                    _ => 1,
-                };
-                dialog.stage = Stage::Rendering(Arc::clone(&work), sequence.len() * files);
-                return Task::batch([
-                    iced::widget::operation::focus(CANCEL_ID),
-                    Task::perform(
-                        async move {
-                            export_thread(move || {
-                                if let Motion::Orbitals(panels) = &source.motion
-                                    && options.multi.separate
-                                {
-                                    return multi::separate(
-                                        panels, &source, options, format, &sequence, work, path,
-                                    );
-                                }
-                                let prepared = PreparedExport::new(path, work.clone())?;
-                                if render(
-                                    &source,
-                                    options,
-                                    format,
-                                    &sequence,
-                                    &work,
-                                    &prepared.staged(),
-                                )? {
-                                    Ok(Some(prepared.ready()?))
-                                } else {
-                                    Ok(None)
-                                }
-                            })
-                            .await?
-                        },
-                        move |result| Message::GifExport(Action::Finished(id, result)),
-                    ),
-                ]);
+                if let Motion::Orbitals(panels) = &dialog.source.motion
+                    && dialog.options.multi.separate
+                {
+                    match SeparateFiles::inspect(
+                        &path,
+                        panels.iter().map(|p| p.label.as_str()),
+                        dialog.format.extension(),
+                    ) {
+                        Ok(files) if files.replacements() > 0 => {
+                            dialog.stage = Stage::ConfirmReplace(files);
+                            return iced::widget::operation::focus(CANCEL_ID);
+                        }
+                        Ok(files) => return dialog.start(ExportDestination::Separate(files)),
+                        Err(reason) => {
+                            dialog.stage = Stage::Options;
+                            dialog.error = Some(reason);
+                            return iced::widget::operation::focus(ACTION_ID);
+                        }
+                    }
+                }
+                return dialog.start(ExportDestination::Single(path));
+            }
+            Action::Replace if matches!(dialog.stage, Stage::ConfirmReplace(_)) => {
+                if let Stage::ConfirmReplace(files) =
+                    std::mem::replace(&mut dialog.stage, Stage::Options)
+                {
+                    return dialog.start(ExportDestination::Separate(files));
+                }
             }
             Action::CloseTimeout(id) if id == dialog.id && dialog.waiting_for_close => {
                 self.gif_export = None;
@@ -611,7 +662,6 @@ impl App {
                     Some(file) => file.publish(),
                     None => Ok(None),
                 });
-                self.gif_export = None;
                 match result {
                     Ok(Some(path)) => {
                         self.status = if let Some(count) = file_count.filter(|&n| n > 1) {
@@ -623,11 +673,15 @@ impl App {
                         self.error = false;
                     }
                     Err(error) => {
+                        dialog.stage = Stage::Options;
+                        dialog.error = Some(error.clone());
                         self.status = format!("Could not export the animation. {error}");
                         self.error = true;
+                        return iced::widget::operation::focus(ACTION_ID);
                     }
                     Ok(None) => {}
                 }
+                self.gif_export = None;
                 return super::focus_drawing();
             }
             _ => {}
@@ -749,6 +803,12 @@ impl App {
                 content = content.push(text(summary).size(12).style(muted_text));
                 true
             }
+            (Stage::ConfirmReplace(files), _) => {
+                let count = files.replacements();
+                let noun = if count == 1 { "file" } else { "files" };
+                content = content.push(text(format!("Replace {count} {noun}?")).size(14));
+                true
+            }
             (Stage::Picking, _) => {
                 content =
                     content.push(text(format!("Choose where to save the {format}.")).size(12));
@@ -772,6 +832,9 @@ impl App {
                 state != CANCELED
             }
         };
+        if let Some(reason) = &dialog.error {
+            content = content.push(text(reason.clone()).size(12));
+        }
         let cancel_button =
             reshiki::accessibility::button(CANCEL_ID, "Cancel", text("Cancel").size(12))
                 .padding([6, 12])
@@ -792,8 +855,25 @@ impl App {
                         .then_some(Message::GifExport(Action::Save)),
                 )
         });
-        content =
-            content.push(row![iced::widget::space::horizontal(), cancel_button, save].spacing(6));
+        let replace = matches!(dialog.stage, Stage::ConfirmReplace(_)).then(|| {
+            reshiki::accessibility::button(
+                "orbital-replace",
+                "Replace files",
+                text("Replace").size(12),
+            )
+            .padding([6, 12])
+            .style(crate::appearance::primary)
+            .on_press(Message::GifExport(Action::Replace))
+        });
+        content = content.push(
+            row![
+                iced::widget::space::horizontal(),
+                cancel_button,
+                save,
+                replace
+            ]
+            .spacing(6),
+        );
         modal(
             base,
             content.into(),

@@ -2,58 +2,103 @@
 use super::*;
 
 #[derive(Debug)]
+struct Destination {
+    path: PathBuf,
+    replace: bool,
+}
+
+/// The exact names shown by the picker confirmation. Only previously seen
+/// destinations may be replaced, even if another file appears during encoding.
+#[derive(Debug)]
+pub(super) struct SeparateFiles {
+    files: Vec<Destination>,
+}
+
+impl SeparateFiles {
+    pub(super) fn inspect<'a>(
+        base: &Path,
+        labels: impl Iterator<Item = &'a str>,
+        extension: &str,
+    ) -> Result<Self, String> {
+        let stem = base
+            .file_stem()
+            .ok_or("Choose a base filename for the orbitals.")?;
+        let mut files = Vec::new();
+        for (i, label) in labels.enumerate() {
+            let mut name = stem.to_os_string();
+            name.push(format!(
+                "-mo-{}_{}",
+                i + 1,
+                encode::orbital_file_name(label, extension)
+            ));
+            let path = base.with_file_name(name);
+            let replace = existing_file(&path)?;
+            files.push(Destination { path, replace });
+        }
+        Ok(Self { files })
+    }
+
+    pub(super) fn replacements(&self) -> usize {
+        self.files.iter().filter(|file| file.replace).count()
+    }
+}
+
+fn existing_file(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() || m.is_symlink() => Ok(true),
+        Ok(_) => Err(format!(
+            "{} is not a file. Choose another base filename.",
+            path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Could not check {}. {e}", path.display())),
+    }
+}
+
+#[derive(Debug)]
 pub struct PreparedExport {
     path: PathBuf,
-    destinations: Vec<PathBuf>,
+    destinations: Vec<Destination>,
     separate: bool,
     directory: tempfile::TempDir,
+    keep_backups: std::sync::atomic::AtomicBool,
     work: Arc<Work>,
 }
 
 impl PreparedExport {
     pub(super) fn new(path: PathBuf, work: Arc<Work>) -> Result<Self, String> {
         let destination = reshiki::storage::save_destination(&path)?;
-        Self::create(path, vec![destination], false, work)
+        Self::create(
+            path,
+            vec![Destination {
+                path: destination,
+                replace: true,
+            }],
+            false,
+            work,
+        )
     }
 
-    pub(super) fn separate<'a>(
-        base: PathBuf,
-        labels: impl Iterator<Item = &'a str>,
-        extension: &str,
-        work: Arc<Work>,
-    ) -> Result<Self, String> {
-        let stem = base
-            .file_stem()
-            .ok_or("Choose a base filename for the orbitals.")?;
-        let mut destinations = Vec::new();
-        for (i, label) in labels.enumerate() {
-            let mut name = stem.to_os_string();
-            name.push(format!(
-                "-mo-{}_{}",
-                i + 1,
-                encode::file_name(label, extension)
-            ));
-            let path = base.with_file_name(name);
-            if path.try_exists().map_err(|e| e.to_string())? || path.is_symlink() {
-                return Err(format!(
-                    "{} already exists. Choose another base filename.",
-                    path.display()
-                ));
-            }
-            destinations.push(path);
-        }
-        Self::create(base, destinations, true, work)
+    pub(super) fn separate(files: SeparateFiles, work: Arc<Work>) -> Result<Self, String> {
+        let path = files
+            .files
+            .first()
+            .ok_or("Select an orbital to export.")?
+            .path
+            .clone();
+        Self::create(path, files.files, true, work)
     }
 
     fn create(
         path: PathBuf,
-        destinations: Vec<PathBuf>,
+        destinations: Vec<Destination>,
         separate: bool,
         work: Arc<Work>,
     ) -> Result<Self, String> {
         let parent = destinations
             .first()
             .ok_or("Select an orbital to export.")?
+            .path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
@@ -66,6 +111,7 @@ impl PreparedExport {
             destinations,
             separate,
             directory,
+            keep_backups: false.into(),
             work,
         })
     }
@@ -80,14 +126,13 @@ impl PreparedExport {
 
     pub(super) fn ready(self) -> Result<Arc<Self>, String> {
         #[cfg(unix)]
-        if !self.separate
-            && let Some(metadata) = self
-                .destinations
-                .first()
-                .and_then(|p| std::fs::metadata(p).ok())
-        {
-            std::fs::set_permissions(self.staged(), metadata.permissions())
-                .map_err(|e| e.to_string())?;
+        for (i, file) in self.destinations.iter().enumerate() {
+            if file.replace
+                && let Ok(metadata) = std::fs::metadata(&file.path)
+            {
+                std::fs::set_permissions(self.staged_at(i), metadata.permissions())
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(Arc::new(self))
     }
@@ -98,37 +143,69 @@ impl PreparedExport {
             return Ok(None);
         }
         if self.separate {
-            for (i, dest) in self.destinations.iter().enumerate() {
-                let result = tempfile::TempPath::try_from_path(self.staged_at(i))
-                    .and_then(|staged| staged.persist_noclobber(dest).map_err(|e| e.error));
-                if let Err(e) = result {
-                    let mut message = format!("Could not save {}. {e}", dest.display());
-                    for written in self.destinations.iter().take(i) {
-                        if let Err(undo) = std::fs::remove_file(written) {
-                            message.push_str(&format!(
-                                " Could not remove {}. {undo}",
-                                written.display()
-                            ));
-                        }
-                    }
-                    return Err(message);
-                }
-            }
-            Ok(self.destinations.first().cloned())
+            self.publish_separate()?;
         } else {
-            let destination = self
+            let dest = self
                 .destinations
                 .first()
                 .ok_or("Missing animation destination.")?;
-            std::fs::rename(self.staged(), destination).map_err(|e| e.to_string())?;
-            Ok(Some(self.path.clone()))
+            std::fs::rename(self.staged(), &dest.path).map_err(|e| e.to_string())?;
         }
+        Ok(Some(self.path.clone()))
+    }
+
+    fn publish_separate(&self) -> Result<(), String> {
+        let mut written = Vec::new();
+        for (i, file) in self.destinations.iter().enumerate() {
+            let backup = self.directory.path().join(format!("{i}.original"));
+            let result = (|| {
+                if existing_file(&file.path)? {
+                    if !file.replace {
+                        return Err(format!(
+                            "{} appeared during export. Try again to confirm replacement.",
+                            file.path.display()
+                        ));
+                    }
+                    std::fs::rename(&file.path, &backup).map_err(|e| e.to_string())?;
+                    written.push((&file.path, Some(backup)));
+                } else {
+                    // Record a new destination only after its rename succeeds.
+                    std::fs::rename(self.staged_at(i), &file.path).map_err(|e| e.to_string())?;
+                    written.push((&file.path, None));
+                    return Ok(());
+                }
+                std::fs::rename(self.staged_at(i), &file.path).map_err(|e| e.to_string())
+            })();
+            if let Err(e) = result {
+                let mut message = format!("Could not save {}. {e}", file.path.display());
+                for (path, backup) in written.into_iter().rev() {
+                    let undo = match backup {
+                        Some(original) => std::fs::rename(&original, path).inspect_err(|_| {
+                            // A failed restoration must survive staged-file cleanup.
+                            message.push_str(&format!(
+                                " Original retained at {}.",
+                                original.display()
+                            ));
+                            self.keep_backups.store(true, Relaxed);
+                        }),
+                        None => std::fs::remove_file(path),
+                    };
+                    if let Err(undo) = undo {
+                        message.push_str(&format!(" Could not restore {}. {undo}", path.display()));
+                    }
+                }
+                return Err(message);
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for PreparedExport {
     fn drop(&mut self) {
-        if self.work.state.load(Relaxed) == CANCELED {
+        if self.keep_backups.load(Relaxed) {
+            self.directory.disable_cleanup(true);
+        } else if self.work.state.load(Relaxed) == CANCELED {
             // Even removing the staged file can block on an unresponsive volume.
             // At shutdown, leave it in place if best-effort cleanup cannot run.
             self.directory.disable_cleanup(true);

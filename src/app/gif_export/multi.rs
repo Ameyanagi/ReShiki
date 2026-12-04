@@ -159,14 +159,9 @@ pub(super) fn separate(
     format: Format,
     sequence: &[usize],
     work: Arc<Work>,
-    destination: PathBuf,
+    files: SeparateFiles,
 ) -> Result<Option<Arc<PreparedExport>>, String> {
-    let job = PreparedExport::separate(
-        destination,
-        panels.iter().map(|p| p.label.as_str()),
-        format.extension(),
-        work.clone(),
-    )?;
+    let job = PreparedExport::separate(files, work.clone())?;
     for (i, panel) in panels.iter().enumerate() {
         if i > 0 {
             // Each encoder transitions to SAVING when its staged file is finished.
