@@ -167,15 +167,25 @@ impl App {
 
     /// The box, or `None` when the shown result has no traced frames.
     pub(in crate::app::xtb) fn xtb_irc_viewer(&self) -> Option<Viewer> {
-        let (frames, _) = self.xtb_irc_viewer_frames()?;
+        let (frames, result) = self.xtb_irc_viewer_frames()?;
         let frame = self.xtb_irc_shown_frame()?;
         let model = self.xtb_irc_model();
         let doc = &self.tab.doc;
+        let surface = model.and_then(|m| m.surface.clone());
+        // One fit for the whole path: the selected orbital at the saddle, as
+        // a placed animation fits its still frame's orbital.
+        let path = super::saved(&result)?;
+        let ts = path.ts_index.min(frames.geometries.len() - 1);
+        let fit = surface.as_ref().and_then(|_| {
+            let orbital = self.tab.xtb.orbital_diagram.shown_on(path)?;
+            App::xtb_path_figure(path, orbital, ts, self.tab.xtb.orbitals.appearance(), false)
+        });
         Some(Viewer {
             geometry: frames.geometries.get(frame)?.clone(),
             view: self.xtb_irc_view()?,
             reach: frames.reach,
-            surface: model.and_then(|m| m.surface.clone()),
+            surface,
+            fit: (frames.geometries.get(ts)?.clone(), fit),
             moving: model.is_some_and(|m| m.turning) || self.xtb_irc_playing(),
             frame,
             frames: frames.geometries.len(),
@@ -196,6 +206,8 @@ pub(crate) struct Viewer {
     pub view: View,
     reach: f32,
     surface: Option<Figure>,
+    /// The saddle frame and its orbital, which set one scale for every frame.
+    fit: (EnergyProfileGeometry, Option<Figure>),
     moving: bool,
     pub frame: usize,
     frames: usize,
@@ -237,11 +249,11 @@ impl Viewer {
             ends: [IrcEndpoint::Other; 2],
             reach: self.reach / self.view.zoom,
             still: StillFrame::Ts,
-            still_geometry: self.geometry.clone(),
+            still_geometry: self.fit.0.clone(),
             rotation: self.view.rotation,
             style: self.view.style,
             orbital: None,
-            surface: None,
+            surface: self.fit.1.clone(),
             card: self.view.card,
             turn: false,
             still_only: false,

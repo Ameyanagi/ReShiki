@@ -255,6 +255,7 @@ async fn manual_irc_box_frames() {
         view,
         reach,
         surface: None,
+        fit: (frames[path.ts_index].clone(), None),
         moving: true,
         frame,
         frames: frames.len(),
@@ -472,4 +473,141 @@ async fn left_and_right_turn_the_clicked_box_and_step_the_clicked_plots() {
         mouse::Cursor::Available(plots),
     );
     assert_eq!(steps(&messages), 1, "the focused plots step");
+}
+
+/// A registered path orbital: an octahedron `half` Å out from the frame's
+/// centre of mass of its atoms, far wider than the molecule.
+fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
+    use reshiki::models3d::surface::{OrbitalRef, draw, mesh::Mesh};
+    let points = &frame.frame.positions_angstrom;
+    let n = points.len() as f32;
+    let [x, y, z] = points.iter().fold([0_f32; 3], |[a, b, c], p| {
+        [
+            a + p[0] as f32 / n,
+            b + p[1] as f32 / n,
+            c + p[2] as f32 / n,
+        ]
+    });
+    let positions = vec![
+        [x + half, y, z],
+        [x - half, y, z],
+        [x, y + half, z],
+        [x, y - half, z],
+        [x, y, z + half],
+        [x, y, z - half],
+    ];
+    let normals = positions
+        .iter()
+        .map(|[a, b, c]| [(a - x) / half, (b - y) / half, (c - z) / half])
+        .collect();
+    let mesh = Mesh {
+        positions,
+        normals,
+        triangles: vec![
+            [0, 2, 4],
+            [2, 1, 4],
+            [1, 3, 4],
+            [3, 0, 4],
+            [2, 0, 5],
+            [1, 2, 5],
+            [3, 1, 5],
+            [0, 3, 5],
+        ],
+        // One sign per triangle: upper lobes positive, lower negative.
+        positive: vec![true, true, true, true, false, false, false, false],
+        esp: None,
+        truncated: false,
+    };
+    let key = format!("path:viewer-diffuse-{half}");
+    draw::register_path(key.clone(), Arc::new([mesh.clone(), mesh]));
+    Figure {
+        orbital: OrbitalRef {
+            result: key,
+            spin: reshiki::qcdata::Spin::Alpha,
+            index: 0,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    }
+}
+
+/// A diffuse orbital stays inside the box on every frame, at one scale
+/// across the path; without an orbital, the fit is the atoms' alone.
+#[test]
+fn a_diffuse_orbital_stays_inside_the_box_at_one_scale() {
+    use reshiki::scene::Primitive;
+    let path = crate::app::xtb::ts::orbital_diagram::evidence::claisen();
+    let frames = geometries(&path_frames(&path, None).unwrap()).unwrap();
+    let reach = frames
+        .iter()
+        .filter_map(|g| frame_reach(g, Style::default()))
+        .fold(0., f32::max);
+    let ts = path.ts_index;
+    let view = View {
+        rotation: opening_view(&frames[ts]),
+        zoom: 1.,
+        style: Style::default(),
+        card: true,
+    };
+    let (width, height) = (240., 200.);
+    let viewer = |frame: usize, surface: Option<Figure>, fit: Option<Figure>| Viewer {
+        geometry: frames[frame].clone(),
+        view,
+        reach,
+        surface,
+        fit: (frames[ts].clone(), fit),
+        moving: false,
+        frame,
+        frames: frames.len(),
+        doc: Document::default(),
+    };
+    // The scale a frame draws at: its widest ball.
+    let scale = |ink: &[Primitive]| {
+        ink.iter()
+            .filter_map(|p| match p {
+                Primitive::Sphere { radius, .. } => Some(*radius),
+                _ => None,
+            })
+            .fold(0., f32::max)
+    };
+    // The orbital selected in the box, at the saddle and on each frame.
+    let fit = diffuse(&frames[ts], 7.);
+    let mut scales = vec![];
+    for k in (0..frames.len()).step_by(20).chain([ts, frames.len() - 1]) {
+        let ink = viewer(
+            k,
+            Some(diffuse(&frames[k], 6.5 + 0.5 * (k % 3) as f32)),
+            Some(fit.clone()),
+        )
+        .ink(width, height, false);
+        let drawn: Vec<Primitive> = ink
+            .iter()
+            .filter(|p| !matches!(p, Primitive::Card { .. }))
+            .cloned()
+            .collect();
+        assert!(
+            drawn.iter().any(|p| matches!(p, Primitive::Surface { .. })),
+            "frame {k} draws the orbital"
+        );
+        let (lo, hi) = reshiki::scene::bounds(&drawn);
+        assert!(
+            lo.x >= -0.5 && lo.y >= -0.5 && hi.x <= width + 0.5 && hi.y <= height + 0.5,
+            "frame {k}: {lo:?}–{hi:?} leaves the {width}×{height} box"
+        );
+        // Against the same frame's atoms alone: the orbital's growth.
+        let atoms = scale(&viewer(k, None, None).ink(width, height, false));
+        scales.push(scale(&ink) / atoms);
+    }
+    assert!(scales[0] < 0.99, "the orbital grows the fit: {scales:?}");
+    // Each frame's own orbital moves the camera a little (under 0.2%); a
+    // growth taken from it would differ by about 7% across these orbitals.
+    assert!(
+        scales.windows(2).all(|w| (w[0] / w[1] - 1.).abs() < 5e-3),
+        "one growth for every frame: {scales:?}"
+    );
+    // No orbital to fit: growth 1, even with an orbital drawn.
+    let atoms = scale(&viewer(ts, None, None).ink(width, height, false));
+    let handed = scale(&viewer(ts, Some(diffuse(&frames[ts], 7.)), None).ink(width, height, false));
+    assert!((handed - atoms).abs() < 1e-4, "{handed} against {atoms}");
 }
