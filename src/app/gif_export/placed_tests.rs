@@ -1095,3 +1095,53 @@ async fn manual_linux_dialog_recovers_after_installing_ffmpeg() {
     assert_eq!(app.gif_export.as_ref().unwrap().format, Format::Mp4);
     assert_eq!(finish_linux_mp4_probe(&mut app, open).await, None);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn selected_orbitals_use_the_same_linux_mp4_probe_and_encoder() {
+    use reshiki::graphics::PathOrbital;
+    let (mut app, _, _) = orbital_diagram::tests::surface_app();
+    for track in [
+        orbital_diagram::tests::HOMO,
+        orbital_diagram::tests::HOMO + 1,
+    ] {
+        let _ = app.update(orbital_diagram::select_for_export(
+            PathOrbital::Canonical(track),
+            true,
+        ));
+    }
+    let open = app.gif_export_action(Action::OpenOrbitals);
+    let initial = app.gif_export.as_ref().unwrap().mp4_available;
+    let probed = finish_linux_mp4_probe(&mut app, open).await;
+    let d = app.gif_export.as_ref().unwrap();
+    let available = d.mp4_available.unwrap();
+    assert_eq!(probed, (initial != Some(true)).then_some(available));
+    assert!(d.can_save());
+    if available {
+        assert_eq!(d.format, Format::Mp4);
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("two-orbitals.mp4");
+        assert!(
+            render(
+                &d.source,
+                Options {
+                    size: 160,
+                    ..d.options
+                },
+                d.format,
+                &[0, 1],
+                &Work::default(),
+                &destination
+            )
+            .unwrap()
+        );
+        let bytes = std::fs::read(destination).unwrap();
+        assert_eq!(&bytes[4..8], b"ftyp");
+    } else {
+        assert_eq!(d.format, Format::Gif);
+        assert_eq!(
+            placed::mp4_availability_note(d.mp4_available),
+            Some("Install ffmpeg to export MP4")
+        );
+    }
+}

@@ -22,9 +22,14 @@ use std::time::Duration;
 
 mod encode;
 mod frame_cache;
+mod multi;
+mod orbital_glb;
+mod orbital_raster;
 mod placed;
+mod publication;
 use super::xtb::ts::path_animation::export::PathSource;
 use placed::Background;
+pub use publication::PreparedExport;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod mp4;
 
@@ -48,7 +53,13 @@ pub(super) struct Source {
     pub(super) speed: f32,
 }
 
+pub(super) struct OrbitalPanel {
+    pub(super) label: String,
+    pub(super) path: PathSource,
+}
+
 pub(super) enum Motion {
+    Orbitals(Vec<OrbitalPanel>),
     Path(Box<PathSource>),
     Profile {
         id: u64,
@@ -66,8 +77,16 @@ pub(super) enum Motion {
 }
 
 impl Source {
+    fn path(&self) -> Option<&PathSource> {
+        match &self.motion {
+            Motion::Path(path) => Some(path),
+            Motion::Orbitals(panels) => panels.first().map(|panel| &panel.path),
+            _ => None,
+        }
+    }
     fn sequence(&self, options: Options) -> Vec<usize> {
         match &self.motion {
+            Motion::Orbitals(panels) => multi::sequence(panels, self, options),
             Motion::Path(path) => placed::sequence(path, options.turntable, self.mode, self.speed),
             Motion::Profile { timeline, .. } => timeline.sequence(FPS, self.mode, self.speed),
             Motion::Irc {
@@ -84,6 +103,7 @@ impl Source {
 
 #[derive(Clone, Copy)]
 struct Options {
+    multi: multi::Settings,
     size: u16,
     background: Background,
     turntable: bool,
@@ -94,6 +114,7 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            multi: multi::Settings::DEFAULT,
             size: 480,
             background: Background::White,
             turntable: false,
@@ -146,6 +167,10 @@ pub enum Action {
     OpenMode,
     OpenProfile,
     OpenPath(u64),
+    OpenOrbitals,
+    Separate(bool),
+    Spin(bool),
+    Speed(super::animation::PlaybackSpeed),
     Background(Background),
     #[cfg(any(
         windows,
@@ -186,68 +211,6 @@ pub(super) struct Dialog {
     waiting_for_close: bool,
 }
 
-/// The worker owns only a temporary file. The window publishes it after receiving Finished.
-#[derive(Debug)]
-pub struct PreparedExport {
-    path: PathBuf,
-    destination: PathBuf,
-    directory: tempfile::TempDir,
-    work: Arc<Work>,
-}
-
-impl PreparedExport {
-    fn new(path: PathBuf, work: Arc<Work>) -> Result<Self, String> {
-        let destination = reshiki::storage::save_destination(&path)?;
-        let parent = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let directory = tempfile::Builder::new()
-            .prefix(".reshiki-export-")
-            .tempdir_in(parent)
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            path,
-            destination,
-            directory,
-            work,
-        })
-    }
-    fn staged(&self) -> PathBuf {
-        self.directory.path().join("animation")
-    }
-    fn ready(self) -> Result<Arc<Self>, String> {
-        #[cfg(unix)]
-        if let Ok(metadata) = std::fs::metadata(&self.destination) {
-            std::fs::set_permissions(self.staged(), metadata.permissions())
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(Arc::new(self))
-    }
-    fn publish(&self) -> Result<Option<PathBuf>, String> {
-        // Cancellation and this rename are ordered by the window's event loop.
-        if self.work.state.load(Relaxed) == CANCELED {
-            return Ok(None);
-        }
-        std::fs::rename(self.staged(), &self.destination).map_err(|e| e.to_string())?;
-        Ok(Some(self.path.clone()))
-    }
-}
-
-impl Drop for PreparedExport {
-    fn drop(&mut self) {
-        if self.work.state.load(Relaxed) == CANCELED {
-            // Even removing the staged file can block on an unresponsive volume.
-            // At shutdown, leave it in place if best-effort cleanup cannot run.
-            self.directory.disable_cleanup(true);
-            let path = self.directory.path().to_owned();
-            let _ = std::thread::Builder::new().spawn(move || {
-                let _ = std::fs::remove_dir_all(path);
-            });
-        }
-    }
-}
-
 impl Dialog {
     fn can_save(&self) -> bool {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -275,6 +238,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 struct Work {
     state: AtomicU8,
     completed: AtomicUsize,
+    previous_frames: AtomicUsize,
     #[cfg(test)]
     mesh_nanos: AtomicU64,
     #[cfg(test)]
@@ -369,21 +333,31 @@ impl App {
     pub(super) fn gif_export_action(&mut self, action: Action) -> Task<Message> {
         if matches!(
             action,
-            Action::OpenIrc | Action::OpenMode | Action::OpenProfile | Action::OpenPath(_)
+            Action::OpenIrc
+                | Action::OpenMode
+                | Action::OpenProfile
+                | Action::OpenPath(_)
+                | Action::OpenOrbitals
         ) {
             if self.gif_export.is_some() {
                 return Task::none();
             }
             let source = match action {
                 Action::OpenIrc => self.xtb_irc_gif_source(),
-                Action::OpenPath(id) => match self.placed_export_source(id) {
-                    Ok(source) => Some(source),
-                    Err(reason) => {
-                        self.status = reason.into();
-                        self.error = true;
-                        return Task::none();
+                Action::OpenPath(_) | Action::OpenOrbitals => {
+                    match if let Action::OpenPath(id) = action {
+                        self.placed_export_source(id)
+                    } else {
+                        self.orbital_export_source()
+                    } {
+                        Ok(source) => Some(source),
+                        Err(reason) => {
+                            self.status = reason.into();
+                            self.error = true;
+                            return Task::none();
+                        }
                     }
-                },
+                }
                 Action::OpenProfile => self.profile_export_source(),
                 _ => self.xtb_vibration_gif_source(),
             };
@@ -396,9 +370,12 @@ impl App {
                 #[cfg(not(any(windows, target_os = "linux")))]
                 let mp4_available = Some(cfg!(target_os = "macos"));
                 let (options, format) = match &source.motion {
-                    Motion::Path(_) => (
+                    Motion::Path(_) | Motion::Orbitals(_) => (
                         Options {
                             size: 720,
+                            orbital: matches!(source.motion, Motion::Orbitals(_)),
+                            plot: matches!(source.motion, Motion::Orbitals(_))
+                                && source.path().is_some_and(PathSource::has_energy),
                             ..Options::default()
                         },
                         if mp4_available == Some(false) {
@@ -411,11 +388,11 @@ impl App {
                 };
                 let id = NEXT_DIALOG.fetch_add(1, Relaxed);
                 #[cfg(windows)]
-                let probe = matches!(source.motion, Motion::Path(_)) && mp4_available.is_none();
+                let probe = source.path().is_some() && mp4_available.is_none();
                 #[cfg(target_os = "linux")]
-                let probe = matches!(source.motion, Motion::Path(_)) && mp4_available != Some(true);
+                let probe = source.path().is_some() && mp4_available != Some(true);
                 #[cfg(target_os = "linux")]
-                let mp4_default = matches!(source.motion, Motion::Path(_));
+                let mp4_default = source.path().is_some();
                 self.gif_export = Some(Dialog {
                     id,
                     source: Arc::new(source),
@@ -450,9 +427,14 @@ impl App {
         let Some(dialog) = &mut self.gif_export else {
             return Task::none();
         };
-        #[cfg(target_os = "linux")]
-        if matches!(dialog.stage, Stage::Options) && matches!(dialog.source.motion, Motion::Path(_))
+        if matches!(dialog.source.motion, Motion::Orbitals(_))
+            && matches!(dialog.stage, Stage::Options)
+            && multi::edit(&action, &mut dialog.options)
         {
+            return Task::none();
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(dialog.stage, Stage::Options) && dialog.source.path().is_some() {
             match &action {
                 Action::Format(Format::Gif) => dialog.mp4_default = false,
                 Action::Format(Format::Glb)
@@ -467,7 +449,7 @@ impl App {
                 _ => {}
             }
         }
-        if let (Stage::Options, Motion::Path(path)) = (&dialog.stage, &dialog.source.motion)
+        if let (Stage::Options, Some(path)) = (&dialog.stage, dialog.source.path())
             && placed::edit(
                 &action,
                 &mut dialog.options,
@@ -541,7 +523,7 @@ impl App {
                 let name = encode::file_name(&dialog.source.name, format.extension());
                 let title = if matches!(
                     dialog.source.motion,
-                    Motion::Profile { .. } | Motion::Path(_)
+                    Motion::Profile { .. } | Motion::Path(_) | Motion::Orbitals(_)
                 ) {
                     "Export animation"
                 } else {
@@ -564,12 +546,23 @@ impl App {
                 let options = dialog.options;
                 let sequence = source.sequence(options);
                 let format = dialog.format;
-                dialog.stage = Stage::Rendering(Arc::clone(&work), sequence.len());
+                let files = match &source.motion {
+                    Motion::Orbitals(panels) if options.multi.separate => panels.len(),
+                    _ => 1,
+                };
+                dialog.stage = Stage::Rendering(Arc::clone(&work), sequence.len() * files);
                 return Task::batch([
                     iced::widget::operation::focus(CANCEL_ID),
                     Task::perform(
                         async move {
                             export_thread(move || {
+                                if let Motion::Orbitals(panels) = &source.motion
+                                    && options.multi.separate
+                                {
+                                    return multi::separate(
+                                        panels, &source, options, format, &sequence, work, path,
+                                    );
+                                }
                                 let prepared = PreparedExport::new(path, work.clone())?;
                                 if render(
                                     &source,
@@ -610,6 +603,10 @@ impl App {
                         super::focus_drawing()
                     };
                 }
+                let file_count = match &dialog.source.motion {
+                    Motion::Orbitals(panels) if dialog.options.multi.separate => Some(panels.len()),
+                    _ => None,
+                };
                 let result = result.and_then(|ready| match ready {
                     Some(file) => file.publish(),
                     None => Ok(None),
@@ -617,7 +614,12 @@ impl App {
                 self.gif_export = None;
                 match result {
                     Ok(Some(path)) => {
-                        self.status = format!("Saved {}", path.display());
+                        self.status = if let Some(count) = file_count.filter(|&n| n > 1) {
+                            let folder = path.parent().unwrap_or(Path::new("."));
+                            format!("Saved {count} orbital files in {}", folder.display())
+                        } else {
+                            format!("Saved {}", path.display())
+                        };
                         self.error = false;
                     }
                     Err(error) => {
@@ -644,7 +646,9 @@ impl App {
         let profile = matches!(dialog.source.motion, Motion::Profile { .. });
         let formats = Format::available(profile);
         let format = dialog.format.title();
-        let placed = matches!(dialog.source.motion, Motion::Path(_));
+        let placed = dialog.source.path().is_some();
+        let multi = matches!(dialog.source.motion, Motion::Orbitals(_));
+        let configuring_panels = multi && matches!(dialog.stage, Stage::Options);
         let title = if profile || placed {
             "Export animation"
         } else {
@@ -652,6 +656,18 @@ impl App {
         };
         let mut content = column![text(title).size(16)].spacing(12);
         let cancel_available = match (&dialog.stage, &dialog.source.motion) {
+            (Stage::Options, Motion::Orbitals(panels)) => {
+                if let Some(panel) = panels.first() {
+                    let settings = column![
+                        multi::controls(panels, dialog),
+                        placed::controls(&panel.path, dialog)
+                    ]
+                    .spacing(10)
+                    .padding([0, 4]);
+                    content = content.push(iced::widget::scrollable(settings).height(Length::Fill));
+                }
+                true
+            }
             (Stage::Options, Motion::Path(path)) => {
                 content = content.push(placed::controls(path, dialog));
                 true
@@ -739,7 +755,7 @@ impl App {
                 false
             }
             (Stage::Rendering(work, total), _) => {
-                let done = work.completed.load(Relaxed);
+                let done = work.previous_frames.load(Relaxed) + work.completed.load(Relaxed);
                 let state = work.state.load(Relaxed);
                 content = content
                     .push(
@@ -782,14 +798,20 @@ impl App {
             base,
             content.into(),
             if placed { 460. } else { 420. },
-            if placed {
+            if configuring_panels {
+                590.
+            } else if placed {
                 425.
             } else if profile {
                 345.
             } else {
                 315.
             },
-            Placement::Fit,
+            if configuring_panels {
+                Placement::Center
+            } else {
+                Placement::Fit
+            },
             cancel,
         )
     }
@@ -842,6 +864,9 @@ fn render(
         )
     };
     match &source.motion {
+        Motion::Orbitals(panels) => {
+            multi::render(panels, source, options, format, sequence, work, path)
+        }
         Motion::Path(path_source) => {
             placed::render(path_source, source, options, format, sequence, work, path)
         }
@@ -947,3 +972,8 @@ mod profile_tests;
 
 #[cfg(all(test, feature = "xtb"))]
 mod placed_tests;
+
+#[cfg(all(test, feature = "xtb"))]
+mod multi_tests;
+#[cfg(all(test, feature = "xtb"))]
+mod orbital_raster_tests;

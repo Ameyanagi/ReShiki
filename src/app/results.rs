@@ -791,6 +791,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenOrbitals
+                | Action::Separate(_)
+                | Action::Spin(_)
+                | Action::Speed(_)
                 | Action::OpenPath(_)
                 | Action::Background(_)
                 | Action::Turntable(_)

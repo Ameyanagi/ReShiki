@@ -1,6 +1,8 @@
 //! Animated reaction paths with rigidly skinned atoms and bonds in core glTF.
+mod orbital;
 mod skin;
 use super::{MAX_BINARY_BYTES, Mesh, cylinder, package, sphere};
+pub use orbital::{AnimatedOrbitalGlb, OrbitalGlbFrame};
 use reshiki_model::models3d::export_geometry::Geometry;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -149,12 +151,25 @@ impl AnimatedGlb {
     /// Finish the timed clip, with optional rotation around screen Y. The scene's
     /// default pose is the requested poster key even in viewers without playback.
     pub fn finish(
-        mut self,
+        self,
         duration: f32,
         degrees_per_second: f32,
         poster: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.finish_scene(duration, degrees_per_second, poster, canceled)?
+            .map(|(document, binary)| package(document, binary))
+            .transpose()
+    }
+
+    /// Keep the ordinary molecule encoder's scene intact when composing panels.
+    fn finish_scene(
+        mut self,
+        duration: f32,
+        degrees_per_second: f32,
+        poster: usize,
+        canceled: impl Fn() -> bool,
+    ) -> Result<Option<(Value, Vec<u8>)>, String> {
         if self.tracks.is_empty()
             || !duration.is_finite()
             || !degrees_per_second.is_finite()
@@ -277,7 +292,7 @@ impl AnimatedGlb {
         if canceled() {
             return Ok(None);
         }
-        package(document, data.binary).map(Some)
+        Ok(Some((document, data.binary)))
     }
 }
 

@@ -8,7 +8,7 @@ use crate::app::workspace::accessible_command;
 use crate::app::{App, Message};
 use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
-use iced::widget::{column, rich_text, row, text};
+use iced::widget::{checkbox, column, rich_text, row, text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use reshiki::qcdata::walsh::{
     CharacterTrack, CrossingKind, OrbitalKind, OrbitalLabel, WalshDiagram,
@@ -57,6 +57,8 @@ pub(crate) enum Action {
     SelectLocalized(Option<usize>),
     /// List the localized tracks that change little.
     MoreLocalized(bool),
+    /// Include a canonical or localized track in an animation export.
+    ExportSelection(surfaces::Orbital, bool),
     /// Draw the candidate curly arrows of the shown result on its reactant.
     PlaceArrows(Shown),
     /// The reactant, TS and product thumbnail scenes are ready.
@@ -89,6 +91,14 @@ fn send(action: Action) -> Message {
     )))
 }
 
+/// The same update sent by the Path tab's animation checkboxes.
+pub(in crate::app) fn select_for_export(
+    orbital: reshiki::graphics::PathOrbital,
+    selected: bool,
+) -> Message {
+    send(Action::ExportSelection(orbital, selected))
+}
+
 /// What the Path tab shows for one path's diagram. A different path starts
 /// fresh except for the Canonical | Localized choice.
 #[derive(Clone, Debug, Default)]
@@ -105,6 +115,9 @@ pub(crate) struct View {
     pub(super) light: bool,
     /// A path's lines are colored by mirror symmetry.
     pub(super) symmetry: bool,
+    /// Shared by the Canonical and Localized lists, scoped to one result.
+    exports: Vec<surfaces::Orbital>,
+    export_result: std::sync::Weak<CalcResult>,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
@@ -164,6 +177,67 @@ impl View {
                 ..Self::default()
             }
         }
+    }
+
+    fn of_result(&self, path: &IrcPath, result: &CalcResult) -> Self {
+        let mut view = self.of(path);
+        if !std::ptr::eq(view.export_result.as_ptr(), result) {
+            view.exports.clear();
+        }
+        view
+    }
+}
+
+/// A checkbox beside a track's existing preview row.
+fn export_checkbox(
+    orbital: surfaces::Orbital,
+    name: &str,
+    checked: bool,
+    enabled: bool,
+) -> Element<'static, Message> {
+    let id = match orbital {
+        surfaces::Orbital::Canonical(id) => format!("xtb-orbitals-export-canonical-{id}"),
+        surfaces::Orbital::Localized(rank) => format!("xtb-orbitals-export-localized-{rank}"),
+    };
+    let message = enabled.then(|| select_for_export(orbital, !checked));
+    reshiki::accessibility::button(
+        id,
+        format!("Include {name} in the animation export"),
+        checkbox(checked)
+            .size(14)
+            .on_toggle_maybe(message.clone().map(|message| move |_| message.clone())),
+    )
+    .checked(checked)
+    .on_press_maybe(message)
+    .padding([4, 2])
+    .style(|theme: &Theme, _| iced::widget::button::Style {
+        text_color: theme.palette().text,
+        ..Default::default()
+    })
+    .into()
+}
+
+fn export_animation_button(view: &View, enabled: bool) -> Option<Element<'static, Message>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (!view.exports.is_empty()).then(|| {
+            accessible_command(
+                "xtb-orbitals-export-animation",
+                "Export the selected orbital animations",
+                "Export animation…",
+            )
+            .padding([2, 6])
+            .style(crate::app::workspace::control(false))
+            .on_press_maybe(enabled.then_some(Message::GifExport(
+                crate::app::gif_export::Action::OpenOrbitals,
+            )))
+            .into()
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (view, enabled);
+        None
     }
 }
 
@@ -1325,6 +1399,20 @@ impl canvas::Program<Message> for Chart {
 }
 
 impl App {
+    /// A different shown result drops the previous result's checkboxes, even
+    /// when no orbital control was used before switching back.
+    fn xtb_orbital_export_sync(&mut self) {
+        let result = self
+            .xtb_shown_entry()
+            .map(|(_, stored)| Arc::downgrade(&stored.result))
+            .unwrap_or_default();
+        let view = &mut self.tab.xtb.orbital_diagram;
+        if !view.export_result.ptr_eq(&result) {
+            view.exports.clear();
+            view.export_result = result;
+        }
+    }
+
     /// The shown result, its attachment and its path.
     fn xtb_orbital_path(&self) -> Option<(Arc<CalcResult>, u64, &IrcPath)> {
         let stored = self.xtb_shown()?.stored;
@@ -1360,7 +1448,8 @@ impl App {
             return iced::Task::none();
         };
         let mut labels = iced::Task::none();
-        let mut view = self.tab.xtb.orbital_diagram.of(path);
+        let mut view = self.tab.xtb.orbital_diagram.of_result(path, &result);
+        view.export_result = Arc::downgrade(&result);
         // Only a click on a line or row opens the 3D path, not a view switch.
         // Light changes the scan's verdict: the status line follows.
         let light = matches!(action, Action::Light(_));
@@ -1409,6 +1498,21 @@ impl App {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
             Action::MoreLocalized(more) => view.more = more,
+            Action::ExportSelection(orbital, selected) => {
+                let valid = match orbital {
+                    surfaces::Orbital::Canonical(id) => plot
+                        .diagram
+                        .tracks
+                        .get(id)
+                        .is_some_and(|track| track.channel == 0),
+                    surfaces::Orbital::Localized(rank) => rank < plot.diagram.ibos.len(),
+                };
+                if valid && selected && !view.exports.contains(&orbital) {
+                    view.exports.push(orbital);
+                } else if !selected {
+                    view.exports.retain(|&chosen| chosen != orbital);
+                }
+            }
             // The button may outlive its path: place only on the same, current result.
             Action::PlaceArrows(Shown(shown)) => {
                 if !std::ptr::eq(shown.as_ptr(), Arc::as_ptr(&result))
@@ -1562,7 +1666,7 @@ impl App {
     ) -> Option<(Chart, View)> {
         let path = irc::saved(result)?;
         let plot = self.xtb_plot(result, stale)?;
-        let view = self.tab.xtb.orbital_diagram.of(path);
+        let view = self.tab.xtb.orbital_diagram.of_result(path, result);
         let full = plot.all_range();
         let chart = Chart {
             cursor: cursor.and_then(|f| path.orbital_coordinates().get(f).copied()),
@@ -1593,6 +1697,10 @@ impl App {
         stale: bool,
     ) -> Option<Element<'static, Message>> {
         let (chart, view) = self.xtb_orbital_chart(result, cursor, interactive, stale)?;
+        let export_ready = interactive
+            && !stale
+            && chart.plot.diagram.has_coefficients()
+            && irc::saved(result).is_some_and(IrcPath::has_frames);
         let frontier = chart.frontier;
         let command = |id: &'static str, name: &'static str, label: &'static str, action| {
             accessible_command(id, name, label)
@@ -1634,13 +1742,14 @@ impl App {
             return Some(
                 column![
                     switch,
-                    self.xtb_localized_orbitals(&chart, &view, result, interactive)
+                    export_animation_button(&view, export_ready),
+                    self.xtb_localized_orbitals(&chart, &view, result, interactive, export_ready)
                 ]
                 .spacing(4)
                 .into(),
             );
         }
-        let mut header = column![switch].spacing(4);
+        let mut header = column![switch, export_animation_button(&view, export_ready)].spacing(4);
         if chart.plot.is_scan() {
             header = header.push(symmetry::light_switch(chart.light));
         } else {
@@ -1700,6 +1809,11 @@ impl App {
             .colored()
             .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result));
         let name = chart.plot.accessible_name(chart.light, chart.range);
+        let tracks: Vec<_> = chart
+            .plot
+            .tracks()
+            .map(|(id, _)| (id, chart.plot.track_name(id)))
+            .collect();
         let mut section = column![
             header,
             reshiki::accessibility::image(
@@ -1766,7 +1880,61 @@ impl App {
                     .style(crate::app::workspace::muted_text),
             );
         }
+        section = section.push(
+            text("Select orbitals to export")
+                .size(11)
+                .style(crate::app::workspace::muted_text),
+        );
+        for (id, name) in tracks {
+            let orbital = surfaces::Orbital::Canonical(id);
+            let selected = view.selected == Some(id);
+            section = section.push(
+                row![
+                    export_checkbox(
+                        orbital,
+                        &name,
+                        view.exports.contains(&orbital),
+                        export_ready
+                    ),
+                    reshiki::accessibility::button(
+                        format!("xtb-orbitals-track-{id}"),
+                        name.clone(),
+                        text(name).size(12),
+                    )
+                    .width(Length::Fill)
+                    .padding([3, 4])
+                    .checked(selected)
+                    .style(crate::app::workspace::control(selected))
+                    .on_press_maybe(
+                        interactive.then(|| send(Action::Select((!selected).then_some(id))))
+                    )
+                ]
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+            );
+        }
         Some(section.into())
+    }
+
+    /// Exact list names in display order, independent of the order of clicks.
+    pub(in crate::app::xtb) fn xtb_orbital_export_selection(
+        &self,
+        result: &Arc<CalcResult>,
+        path: &IrcPath,
+        plot: &Plot,
+    ) -> Vec<(surfaces::Orbital, String)> {
+        let view = self.tab.xtb.orbital_diagram.of_result(path, result);
+        let names = self.xtb_ibo_names(result);
+        plot.tracks()
+            .map(|(id, _)| (surfaces::Orbital::Canonical(id), plot.track_name(id)))
+            .chain(plot.diagram.ibos.iter().enumerate().map(|(rank, track)| {
+                (
+                    surfaces::Orbital::Localized(rank),
+                    localized::label(track, &names),
+                )
+            }))
+            .filter(|(orbital, _)| view.exports.contains(orbital))
+            .collect()
     }
 }
 

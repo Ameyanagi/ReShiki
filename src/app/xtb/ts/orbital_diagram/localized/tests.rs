@@ -115,6 +115,58 @@ fn the_claisen_list_names_the_three_changing_bonds_first_and_collapses_the_rest(
 }
 
 #[test]
+fn canonical_and_localized_animation_checkboxes_share_selection_and_exact_names() {
+    use crate::app::gif_export::Motion;
+    use reshiki::graphics::PathOrbital;
+
+    let (mut app, result) = claisen_app();
+    let path = irc::saved(&result).unwrap();
+    let plot = Plot::new(path).unwrap();
+    let canonical = plot.track_at(plot.ts, plot.homo(plot.ts).unwrap()).unwrap();
+    let before = app.tab.doc.clone();
+    for orbital in [
+        PathOrbital::Localized(2),
+        PathOrbital::Canonical(canonical),
+        PathOrbital::Localized(0),
+    ] {
+        let _ = app.update(super::super::select_for_export(orbital, true));
+    }
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::MoreLocalized(true));
+    act(&mut app, Action::Localized(false));
+    let selected = app.xtb_orbital_export_selection(&result, path, &plot);
+    assert_eq!(
+        selected,
+        [
+            (
+                PathOrbital::Canonical(canonical),
+                plot.track_name(canonical)
+            ),
+            (
+                PathOrbital::Localized(0),
+                "π C5=C6 → π C4=C5 · 0.99 e".into()
+            ),
+            (
+                PathOrbital::Localized(2),
+                "σ O3–C4 → π C2=O3 · 0.81 e".into()
+            ),
+        ]
+    );
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = source.motion else {
+        panic!("Expected canonical and localized orbital panels")
+    };
+    assert_eq!(panels.len(), selected.len());
+    for (panel, (orbital, label)) in panels.iter().zip(selected) {
+        assert_eq!(panel.label, label);
+        assert_eq!(panel.path.animation.orbital, Some(orbital));
+        assert!(panel.path.has_orbital());
+        assert_eq!(panel.path.animation.frames(), path.steps());
+    }
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn switching_to_localized_selects_a_track_on_the_3d_path_and_back_restores_canonical() {
     let (mut app, result) = claisen_app();
     assert!(!view(&app, &result).localized);

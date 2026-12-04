@@ -74,6 +74,7 @@ pub(super) fn edit(
 pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static, Message> {
     let o = dialog.options;
     let raster = dialog.format != Format::Glb;
+    let multi = matches!(dialog.source.motion, Motion::Orbitals(_));
     let mut rows = column![choice(
         "Motion",
         &[
@@ -124,11 +125,13 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
                 (!o.turntable && source.has_energy())
                     .then_some(|on| Message::GifExport(Action::Plot(on))),
             );
-        rows = rows.push(
-            row![text("Content").size(12).width(90), orbital, energy]
-                .spacing(8)
-                .align_y(Alignment::Center),
-        );
+        let content = row![text("Content").size(12).width(90)];
+        let content = if multi {
+            content
+        } else {
+            content.push(orbital)
+        };
+        rows = rows.push(content.push(energy).spacing(8).align_y(Alignment::Center));
     }
     rows = rows.push(choice(
         "Background",
@@ -187,12 +190,18 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         ));
     }
     let summary = if o.turntable {
-        "One full turn · 6 s · TS‡".into()
+        let duration = if multi {
+            6. / o.multi.speed(&dialog.source)
+        } else {
+            6.
+        };
+        format!("One full turn · {duration} s · TS‡")
     } else {
         format!("{} · {} · {FPS} fps", source.route(), dialog.source.mode)
     };
     rows = rows.push(text(summary).size(12).style(muted_text));
     let note = match dialog.format {
+        Format::Glb if multi => "Each model includes its selected orbital.",
         Format::Glb => {
             "Molecule only. PowerPoint: Insert → 3D Models, then 3D Model → Scenes → Scene 1."
         }
@@ -257,16 +266,44 @@ pub(super) fn sequence(
     if turntable {
         return vec![a.ts; 6 * FPS];
     }
+    path_sequence(path, mode, speed, FPS)
+}
+
+pub(super) fn path_sequence(
+    path: &PathSource,
+    mode: PlaybackMode,
+    speed: f32,
+    sample_rate: usize,
+) -> Vec<usize> {
+    let a = &path.animation;
     let len = a.frames();
     let last = len.saturating_sub(1);
     let ts = if path.reversed() { last - a.ts } else { a.ts };
-    let mut frames = encode::irc_frames(len, ts, mode, speed);
+    let mut frames = encode::irc_frames_at_rate(len, ts, mode, speed, sample_rate);
     if path.reversed() {
         for i in &mut frames {
             *i = last - *i;
         }
     }
     frames
+}
+
+pub(super) fn spin(
+    path: &PathSource,
+    mode: PlaybackMode,
+    speed: f32,
+    turntable: bool,
+    frames: usize,
+) -> f32 {
+    if turntable {
+        60.
+    } else if path.animation.turn && mode != PlaybackMode::Once {
+        360. * FPS as f32 / frames.max(1) as f32
+    } else if path.animation.turn {
+        3. * speed / PATH_FRAME_SECONDS
+    } else {
+        0.
+    }
 }
 
 pub(super) fn render(
@@ -278,51 +315,216 @@ pub(super) fn render(
     work: &Work,
     destination: &Path,
 ) -> Result<bool, String> {
-    let spin = if options.turntable {
-        60.
-    } else if path.animation.turn && source.mode != PlaybackMode::Once {
-        360. * FPS as f32 / sequence.len().max(1) as f32
-    } else if path.animation.turn {
-        3. * source.speed / PATH_FRAME_SECONDS
-    } else {
-        0.
-    };
+    let spin = spin(
+        path,
+        source.mode,
+        source.speed,
+        options.turntable,
+        sequence.len(),
+    );
     if format == Format::Glb {
         return save_glb(path, &source.doc, sequence, spin, work, destination);
     }
-    // The movie background replaces the object's canvas card. Leave space below
-    // the molecule only when an energy readout is requested.
     let energy = options.plot && !options.turntable;
-    let mut animation = path.animation.clone();
-    animation.card = false;
-    let side = if energy { 626. } else { 696. };
-    let graphic = Graphic::path_animation(
-        1,
+    let mut draw = artwork(
+        path,
+        drawing_document(source, options.background),
+        options,
+        format,
+        spin,
+        work,
         Point::new(360., if energy { 330. } else { 360. }),
-        side,
-        side,
-        animation,
+        if energy { 626. } else { 696. },
     );
-    let animation = graphic
-        .path_animation
-        .as_deref()
-        .ok_or("Missing path animation")?;
-    let theme = if options.background == Background::Dark {
-        CanvasTheme::Dark
-    } else {
-        CanvasTheme::Light
+    let render = |i: usize, index: usize| {
+        let artwork = draw(i, index)?;
+        #[cfg(test)]
+        let start = std::time::Instant::now();
+        let annotation = if energy {
+            let readout = path.readout(index).ok_or("Missing path energy.")?;
+            text_line(&readout, 360., 680., 20., options.background)
+        } else {
+            String::new()
+        };
+        let pixels = raster_animation_frame(
+            frame_svg(&artwork, options.background, &annotation)?,
+            u32::from(options.size),
+            720.,
+            true,
+        );
+        #[cfg(test)]
+        work.paint_nanos
+            .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        pixels
     };
-    let doc = Document {
-        canvas_theme: theme,
+    save_raster(
+        source,
+        options,
+        format,
+        sequence,
+        spin,
+        work,
+        destination,
+        render,
+    )
+}
+
+pub(super) fn drawing_document(source: &Source, background: Background) -> Document {
+    Document {
+        canvas_theme: if background == Background::Dark {
+            CanvasTheme::Dark
+        } else {
+            CanvasTheme::Light
+        },
         color_theme: source.doc.color_theme,
         custom_theme: source.doc.custom_theme.clone(),
         drawing_style: source.doc.drawing_style.clone(),
         ..Document::default()
-    };
+    }
+}
+
+/// Prepare one independent orbital/molecule view. Its meshes survive camera
+/// turns, while finished encoded frames are reused by the shared frame cache.
+pub(super) struct PreparedArtwork {
+    pub(super) reach: f32,
+    pub(super) orbitals:
+        std::collections::HashMap<usize, crate::app::xtb::ts::path_animation::export::Meshes>,
+    pub(super) geometry: std::collections::HashMap<usize, reshiki::graphics::EnergyProfileGeometry>,
+}
+
+impl PreparedArtwork {
+    fn empty(path: &PathSource) -> Self {
+        Self {
+            reach: path.animation.reach,
+            orbitals: Default::default(),
+            geometry: Default::default(),
+        }
+    }
+}
+
+/// Fit the complete selected trajectory once, including the full orbital
+/// surface. A bounding sphere keeps the same scale through every camera turn.
+pub(super) fn prepare_artwork(
+    path: &PathSource,
+    sequence: &[usize],
+    work: &Work,
+) -> Result<PreparedArtwork, String> {
+    let mut prepared = PreparedArtwork::empty(path);
+    let indices: std::collections::BTreeSet<_> = sequence.iter().copied().collect();
+    for index in indices {
+        if work.state.load(Relaxed) == CANCELED {
+            return Err("The animation export was canceled.".into());
+        }
+        let geometry = path.geometry(index)?;
+        #[cfg(test)]
+        let start = std::time::Instant::now();
+        let (_, meshes) = path.orbital(index, &mut prepared.orbitals)?;
+        #[cfg(test)]
+        work.mesh_nanos
+            .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        prepared.reach = prepared
+            .reach
+            .max(
+                reshiki::graphics::path_animation::frame_reach(&geometry, path.animation.style)
+                    .ok_or("Invalid orbital-path geometry.")?,
+            )
+            .max(orbital_reach(&geometry, &meshes)?);
+        prepared.geometry.insert(index, geometry);
+    }
+    Ok(prepared)
+}
+
+/// Match the 3D view's heavy-atom center, including the all-hydrogen fallback.
+pub(super) fn orbital_reach(
+    geometry: &reshiki::graphics::EnergyProfileGeometry,
+    meshes: &[reshiki::models3d::surface::mesh::Mesh; 2],
+) -> Result<f32, String> {
+    let numbers = &geometry.frame.numbers;
+    let positions = &geometry.frame.positions_angstrom;
+    if numbers.len() != positions.len() || positions.is_empty() {
+        return Err("Invalid orbital-path geometry.".into());
+    }
+    let heavy = numbers.iter().any(|&number| number != 1);
+    let count = numbers
+        .iter()
+        .filter(|&&number| !heavy || number != 1)
+        .count() as f32;
+    let center = numbers
+        .iter()
+        .zip(positions)
+        .filter(|(number, _)| !heavy || **number != 1)
+        .fold([0.; 3], |[cx, cy, cz], (_, point)| {
+            let [x, y, z] = point.map(|v| v as f32 / count);
+            [cx + x, cy + y, cz + z]
+        });
+    meshes
+        .iter()
+        .flat_map(|mesh| &mesh.positions)
+        .try_fold(0_f32, |reach, point| {
+            let distance = point
+                .iter()
+                .zip(center)
+                .map(|(&a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            if distance.is_finite() {
+                Ok(reach.max(distance))
+            } else {
+                Err("The orbital surface has invalid coordinates.".into())
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn artwork<'a>(
+    path: &'a PathSource,
+    doc: Document,
+    options: Options,
+    format: Format,
+    spin: f32,
+    work: &'a Work,
+    center: Point,
+    side: f32,
+) -> impl FnMut(usize, usize) -> Result<Vec<reshiki::scene::Primitive>, String> + 'a {
+    artwork_prepared(
+        path,
+        doc,
+        options,
+        format,
+        spin,
+        work,
+        center,
+        side,
+        PreparedArtwork::empty(path),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn artwork_prepared<'a>(
+    path: &'a PathSource,
+    doc: Document,
+    options: Options,
+    format: Format,
+    spin: f32,
+    work: &'a Work,
+    center: Point,
+    side: f32,
+    prepared: PreparedArtwork,
+) -> impl FnMut(usize, usize) -> Result<Vec<reshiki::scene::Primitive>, String> + 'a {
+    #[cfg(not(test))]
+    let _ = work;
+    let mut animation = path.animation.clone();
+    animation.card = false;
+    animation.reach = prepared.reach;
+    let graphic = Graphic::path_animation(1, center, side, side, animation);
     let mut cached = None;
-    let mut orbital_cache = std::collections::HashMap::new();
-    let render = |i: usize, _key: usize| {
-        let index = *sequence.get(i).ok_or("Missing path frame.")?;
+    let mut orbital_cache = prepared.orbitals;
+    let mut geometries = prepared.geometry;
+    move |i, index| {
+        let animation = graphic
+            .path_animation
+            .as_deref()
+            .ok_or("Missing path animation")?;
         if cached.as_ref().is_none_or(|(last, _, _)| *last != index) {
             #[cfg(test)]
             let start = std::time::Instant::now();
@@ -339,7 +541,11 @@ pub(super) fn render(
             {
                 figure.look.opacity = 100;
             }
-            cached = Some((index, path.geometry(index)?, figure));
+            let geometry = match geometries.remove(&index) {
+                Some(geometry) => geometry,
+                None => path.geometry(index)?,
+            };
+            cached = Some((index, geometry, figure));
         }
         #[cfg(test)]
         let start = std::time::Instant::now();
@@ -357,53 +563,93 @@ pub(super) fn render(
             }
             None => draw(None),
         };
-        if artwork.is_empty() {
-            return Err("The path frame has no visible artwork.".into());
-        }
-        let svg = reshiki::scene::svg_part_on(
-            &artwork,
-            Point::new(0., 0.),
-            Point::new(720., 720.),
-            theme,
-            options.background.rgb(),
-        );
-        let (tag, body) = svg.split_once('>').ok_or("Invalid path frame SVG.")?;
-        let body = body
-            .strip_suffix("</svg>")
-            .ok_or("Invalid path frame SVG.")?;
-        let mut svg = format!("{tag}>");
-        if let Some([r, g, b]) = options.background.rgb() {
-            svg.push_str(&format!(
-                r##"<rect width="720" height="720" fill="#{r:02x}{g:02x}{b:02x}"/>"##
-            ));
-        }
-        svg.push_str(body);
-        if energy {
-            let readout = path.readout(index).ok_or("Missing path energy.")?;
-            let fill = if theme.is_dark() {
-                "#eeeeee"
-            } else {
-                "#26282b"
-            };
-            svg.push_str(&format!(r#"<text x="360" y="680" font-family="sans-serif" font-size="20" text-anchor="middle" fill="{fill}">{readout}</text>"#));
-        }
-        svg.push_str("</svg>");
-        let pixels = raster_animation_frame(svg, u32::from(options.size), 720., true);
         #[cfg(test)]
         work.paint_nanos
             .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
-        pixels
+        if artwork.is_empty() {
+            return Err("The path frame has no visible artwork.".into());
+        }
+        Ok(artwork)
+    }
+}
+
+pub(super) fn frame_svg(
+    artwork: &[reshiki::scene::Primitive],
+    background: Background,
+    annotation: &str,
+) -> Result<String, String> {
+    let theme = if background == Background::Dark {
+        CanvasTheme::Dark
+    } else {
+        CanvasTheme::Light
     };
-    // A turning model has different ink even when two output frames hold the same geometry.
+    let svg = reshiki::scene::svg_part_on(
+        artwork,
+        Point::new(0., 0.),
+        Point::new(720., 720.),
+        theme,
+        background.rgb(),
+    );
+    let (tag, body) = svg.split_once('>').ok_or("Invalid path frame SVG.")?;
+    let body = body
+        .strip_suffix("</svg>")
+        .ok_or("Invalid path frame SVG.")?;
+    let mut svg = format!("{tag}>");
+    if let Some([r, g, b]) = background.rgb() {
+        svg.push_str(&format!(
+            r##"<rect width="720" height="720" fill="#{r:02x}{g:02x}{b:02x}"/>"##
+        ));
+    }
+    svg.push_str(body);
+    svg.push_str(annotation);
+    svg.push_str("</svg>");
+    Ok(svg)
+}
+
+pub(super) fn text_line(text: &str, x: f32, y: f32, size: f32, background: Background) -> String {
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    let fill = if background == Background::Dark {
+        "#eeeeee"
+    } else {
+        "#26282b"
+    };
+    format!(
+        r#"<text x="{x}" y="{y}" font-family="sans-serif" font-size="{size}" text-anchor="middle" fill="{fill}">{text}</text>"#
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn save_raster(
+    source: &Source,
+    options: Options,
+    format: Format,
+    sequence: &[usize],
+    spin: f32,
+    work: &Work,
+    destination: &Path,
+    render: impl FnMut(usize, usize) -> Result<Vec<u8>, String>,
+) -> Result<bool, String> {
+    // A changing view needs unique ink even when its geometry is held.
     let keys: std::borrow::Cow<'_, [usize]> = if spin == 0. {
         sequence.into()
     } else {
         (0..sequence.len()).collect::<Vec<_>>().into()
     };
-    // The placed readout follows the geometry index, including on the return pass.
+    // These readouts follow geometry indices on holds and returns.
     let encoding = Options {
         plot: false,
         ..options
+    };
+    // The backend receives a unique key for turning frames, so translate it
+    // back to the geometry index before invoking the shared drawing callback.
+    let mut render = render;
+    let render = |i, _key| {
+        let &index = sequence.get(i).ok_or("Missing path frame.")?;
+        render(i, index)
     };
     match format {
         Format::Gif => encode::save(destination, encoding, source.mode, &keys, work, render),

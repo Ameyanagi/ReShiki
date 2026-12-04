@@ -333,6 +333,7 @@ impl App {
         view: &View,
         result: &Arc<CalcResult>,
         interactive: bool,
+        export_ready: bool,
     ) -> Element<'static, Message> {
         let d = &chart.plot.diagram;
         let small = |s: String| text(s).size(11).style(muted_text);
@@ -435,13 +436,21 @@ impl App {
             .width(Length::Fill)
             .height(SPARK_HEIGHT);
             let name = label(track, &names);
-            section = section.push(
+            let orbital = surfaces::Orbital::Localized(rank);
+            section = section.push(iced::widget::stack![
                 reshiki::accessibility::button(
                     format!("xtb-ibo-{rank}"),
                     name.clone(),
-                    // Only the text is inset: the sparkline keeps the shared path axis.
+                    // The checkbox occupies the title's left inset; the
+                    // sparkline retains the shared profile axis below it.
                     column![
-                        iced::widget::container(text(name).size(12)).padding([0, 4]),
+                        iced::widget::container(text(name.clone()).size(12)).padding(
+                            iced::Padding {
+                                left: 24.,
+                                right: 4.,
+                                ..iced::Padding::ZERO
+                            }
+                        ),
                         spark
                     ]
                     .spacing(1),
@@ -453,7 +462,13 @@ impl App {
                 .on_press_maybe(
                     interactive.then(|| send(Action::SelectLocalized((!selected).then_some(rank)))),
                 ),
-            );
+                super::export_checkbox(
+                    orbital,
+                    &name,
+                    view.exports.contains(&orbital),
+                    export_ready
+                ),
+            ]);
             if !selected {
                 continue;
             }

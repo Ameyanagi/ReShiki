@@ -100,8 +100,12 @@ explains how the crates and modules fit together.
 - `src/app/gif_export/encode.rs`
 - `src/app/gif_export/frame_cache.rs`: Keep finished frames through their last use in holds and reverse passes.
 - `src/app/gif_export/mp4.rs`: Safe, cancellable MP4 export with atomic destination replacement.
+- `src/app/gif_export/multi.rs`: Synchronized orbital panels and separate-file animation jobs.
 - `src/app/gif_export/nv12.rs`: Pixel layout and color conversion shared by the native H.264 encoders.
+- `src/app/gif_export/orbital_glb.rs`: Actual saved orbital isosurfaces in a synchronized, multi-panel GLB scene.
+- `src/app/gif_export/orbital_raster.rs`: Labeled orbital panels sharing one synchronized raster animation frame.
 - `src/app/gif_export/placed.rs`: Options, timing and rendering for a placed reaction-path export.
+- `src/app/gif_export/publication.rs`: Staged animation files and publication after the window accepts a completed job.
 - `src/app/github.rs`: GitHub in the editor
 - `src/app/github/account.rs`: The sign-in dialog
 - `src/app/github/compare.rs`: Two versions of a drawing side by side, with what changed marked by kind
@@ -277,7 +281,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/app/xtb/ts/path_animation.rs`: A placed reaction-path animation
-- `src/app/xtb/ts/path_animation/export.rs`: Immutable input for exporting a placed reaction path on a worker thread.
+- `src/app/xtb/ts/path_animation/export.rs`: Immutable input for exporting placed paths and selected orbitals on a worker thread.
 - `src/app/xtb/ts/path_animation/view.rs`: Properties and the right-click menu of a placed path animation.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
@@ -785,6 +789,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
 - `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
 - `crates/io/src/model_export/glb/animation.rs`: Animated reaction paths with rigidly skinned atoms and bonds in core glTF.
+- `crates/io/src/model_export/glb/animation/orbital.rs`: Sampled orbital surfaces composed with the ordinary rigidly skinned molecule.
 - `crates/io/src/model_export/glb/animation/skin.rs`: A single glTF skin with one rigid joint per atom sphere or bond half.
 - `crates/io/src/model_export/stl.rs`: A single union boundary for slicers, rather than intersecting primitive shells.
 - `crates/io/src/native_windows.rs`: Windows print geometry is passed to the isolated Rust platform crate.
