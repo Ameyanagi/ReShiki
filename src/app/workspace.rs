@@ -2191,6 +2191,7 @@ impl App {
         ]
         .spacing(HISTORY_GAP)
         .align_y(iced::Alignment::Center);
+        let mut pinned = None;
         let body = match self.inspector_tab {
             _ if self.tube_bend_active() => self.tube_bend_panel(),
             _ if self.tab.equipment_authoring.is_some() => self.equipment_authoring_panel(),
@@ -2201,7 +2202,11 @@ impl App {
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
             InspectorTab::Properties => self.properties_panel(),
-            InspectorTab::Predict => self.predict_inspector(),
+            InspectorTab::Predict => {
+                let (body, transport) = self.predict_inspector_parts();
+                pinned = transport;
+                body
+            }
             InspectorTab::Labels => self.atom_labels_panel(),
             InspectorTab::Abbreviations => self.abbreviations_panel(),
             InspectorTab::Templates => self.templates_panel(),
@@ -2245,6 +2250,10 @@ impl App {
             content = content.push(container(self.optimization_footer()).padding([10, 16]));
             // The 3D preview is modal: Tab cycles its controls, Cancel and Apply last.
             return self.inspector_frame(reshiki::accessibility::focus_scope(content));
+        }
+        // The xTB Path tab's Play and slider stay in view however far it scrolls.
+        if let Some(transport) = pinned {
+            content = content.push(container(transport).padding([8, 16]));
         }
         if let Some(footer) = self.xtb_run_footer() {
             content = content.push(container(footer).padding([10, 16]));

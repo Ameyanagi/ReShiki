@@ -154,7 +154,11 @@ fn animate_irc_previews_only_traced_frames_and_loops_without_editing_the_model()
     assert_ne!(path.frame(path.steps() - 1), path.relaxed_frame(1));
     assert_eq!(app.xtb_profile(&result), irc::Profile::Irc);
     send(&mut app, XtbAction::Ts(Action::PlayIrc));
-    for step in 0..path.steps() {
+    // Animate IRC starts at the saddle the box and scrubber already show.
+    let ts = path.ts_index;
+    assert_eq!(app.xtb_irc_frame(), Some(ts));
+    for i in 0..path.steps() {
+        let step = (ts + i) % path.steps();
         let expected = path.frame(step).unwrap().positions_angstrom;
         assert_eq!(
             model(app.xtb_irc_preview().unwrap()),
@@ -166,19 +170,19 @@ fn animate_irc_previews_only_traced_frames_and_loops_without_editing_the_model()
     assert!(app.xtb_irc_playing());
     assert_eq!(
         app.xtb_irc_frame(),
-        Some(0),
-        "Loop returns to the first traced frame"
+        Some(ts),
+        "Loop wraps through the first traced frame back to the saddle"
     );
     send(&mut app, XtbAction::Ts(Action::IrcTick));
     send(&mut app, XtbAction::Ts(Action::PlayIrc));
     assert!(!app.xtb_irc_playing());
     assert_eq!(
         app.xtb_irc_frame(),
-        Some(1),
+        Some(ts + 1),
         "Pause keeps the current geometry visible"
     );
     send(&mut app, XtbAction::Ts(Action::IrcTick));
-    assert_eq!(app.xtb_irc_frame(), Some(1));
+    assert_eq!(app.xtb_irc_frame(), Some(ts + 1));
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
 

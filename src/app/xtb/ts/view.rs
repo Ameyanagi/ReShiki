@@ -739,7 +739,7 @@ impl App {
             let delta = |energy: f64| (energy - reference) * KCAL_PER_HARTREE;
             chart.irc = true;
             chart.interactive = path.has_frames() && !shown.stale && !self.xtb_running();
-            chart.selected = self.xtb_irc_frame();
+            chart.selected = self.xtb_irc_shown_frame();
             chart.climbing = path.ts_index;
             chart.coordinates = path.arc_lengths_sqrt_amu_bohr.clone();
             if !refinement {
@@ -908,6 +908,45 @@ impl App {
         controls.wrap().vertical_spacing(4).into()
     }
 
+    /// The IRC's readout, frame slider and Play row, which the dock and the
+    /// inspector pin below the scrolling Path tab.
+    pub(in crate::app::xtb) fn xtb_irc_transport(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Element<'static, Message>> {
+        let result = &shown.stored.result;
+        let path = irc::saved(result)
+            .filter(|path| path.has_frames() && self.xtb_profile(result) == Profile::Irc)?;
+        let reference = super::optimized_reactant_energy(result)?;
+        let frame = self.xtb_irc_shown_frame()?;
+        let sample = crate::app::animation::PathSample::from_irc(path, reference, frame)?;
+        Some(irc::controls::view(
+            "xtb-animate-irc",
+            irc::controls::State {
+                frame,
+                len: path.steps(),
+                playing: self.xtb_irc_playing(),
+                active: self.xtb_irc_preview().is_some(),
+                enabled: !self.xtb_running() && !shown.stale,
+                initial_label: "Animate IRC",
+                mode: self.appearance.playback_mode,
+                speed: self.appearance.playback_speed,
+            },
+            sample,
+            self.appearance.energy_unit,
+            irc::controls::Actions {
+                toggle: send(Action::PlayIrc),
+                place: Some(send(Action::Animation(
+                    super::path_animation::Action::Place,
+                ))),
+                seek: |frame| send(Action::IrcSeek(frame)),
+                step: |direction| send(Action::IrcStep(direction)),
+                mode: |mode| send(Action::IrcMode(mode)),
+                speed: |speed| send(Action::IrcSpeed(speed)),
+            },
+        ))
+    }
+
     pub(in crate::app::xtb) fn xtb_ts_path<'a>(
         &'a self,
         shown: &Shown<'a>,
@@ -953,13 +992,13 @@ impl App {
             (crate::app::xtb::palette::dock_height(self.window_size.height) - 148.)
                 .clamp(146., 212.)
         } + if narrow_models { 76. } else { 0. };
-        let frame = self.xtb_irc_frame().unwrap_or(0);
+        let frame = self.xtb_irc_shown_frame().unwrap_or(0);
         let mut chart = chart.widget_height(height);
         // The orbital diagram shares the x axis and the frame scrubber.
         if is_irc
             && let Some(orbitals) = self.xtb_orbital_diagram(
                 result,
-                self.xtb_irc_frame(),
+                Some(frame),
                 if inspector { 200. } else { 220. },
                 interactive && !shown.stale,
                 shown.stale,
@@ -976,6 +1015,7 @@ impl App {
             } else {
                 (0., 200.)
             };
+            let name = viewer.name();
             let model = container(
                 canvas(viewer)
                     .width(if wide {
@@ -986,6 +1026,12 @@ impl App {
                     .height(Length::Fixed(size.1)),
             )
             .style(irc::viewer::frame);
+            // Focused, the box takes its own keys; screen readers hear its frame.
+            let model = irc::focus::keys(
+                "xtb-irc-viewer",
+                irc::viewer::key,
+                reshiki::accessibility::image("xtb-irc-viewer-frame", name, model),
+            );
             let model = column![
                 model,
                 text("Drag to turn · scroll to zoom · double-click resets").size(11)
@@ -997,41 +1043,17 @@ impl App {
                 column![chart, model].spacing(8).into()
             };
         }
-        if is_irc
-            && let Some(path) = irc::saved(result).filter(|path| path.has_frames())
-            && let Some(reference) = super::optimized_reactant_energy(result)
-            && let Some(sample) =
-                crate::app::animation::PathSample::from_irc(path, reference, frame)
-        {
-            profile = profile.push(irc::controls::view(
-                "xtb-animate-irc",
-                irc::controls::State {
-                    frame,
-                    len: path.steps(),
-                    playing: self.xtb_irc_playing(),
-                    active: self.xtb_irc_preview().is_some(),
-                    enabled: interactive && !shown.stale,
-                    initial_label: "Animate IRC",
-                    mode: self.appearance.playback_mode,
-                    speed: self.appearance.playback_speed,
-                },
-                sample,
-                unit,
-                irc::controls::Actions {
-                    toggle: send(Action::PlayIrc),
-                    place: Some(send(Action::Animation(
-                        super::path_animation::Action::Place,
-                    ))),
-                    seek: |frame| send(Action::IrcSeek(frame)),
-                    step: |direction| send(Action::IrcStep(direction)),
-                    mode: |mode| send(Action::IrcMode(mode)),
-                    speed: |speed| send(Action::IrcSpeed(speed)),
-                },
+        // Clicking the plots focuses them: then Left and Right step the paused path.
+        profile = profile.push(if is_irc {
+            irc::focus::scope(
+                "xtb-animate-irc-plots",
+                !self.xtb_irc_playing() && interactive && !shown.stale,
+                |direction| send(Action::IrcStep(direction)),
                 chart,
-            ));
+            )
         } else {
-            profile = profile.push(chart);
-        }
+            chart
+        });
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
             profile = profile.push(text(selection_label(delta, unit)).size(12));
         }

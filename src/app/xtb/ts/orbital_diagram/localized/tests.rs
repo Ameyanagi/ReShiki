@@ -127,16 +127,23 @@ fn switching_to_localized_selects_a_track_on_the_3d_path_and_back_restores_canon
     act(&mut app, Action::SelectLocalized(Some(1)));
     let v = view(&app, &result);
     assert_eq!(v.shown(), Some(surfaces::Orbital::Localized(1)));
-    // The 3D path shows this localized orbital's phase-aligned row at the nearest sample.
+    // The 3D path shows this localized orbital's phase-aligned row at the
+    // sample nearest the scrubber, which is back at the saddle.
     let path = irc::saved(&result).unwrap();
+    assert_eq!(app.xtb_irc_frame(), Some(path.ts_index));
     let d = path.orbitals.get().unwrap();
     let iso = app.tab.xtb.orbitals.appearance().0;
-    let frame = path.orbital_frame(d.frames[0].path_index).unwrap();
-    let key = surfaces::key(&d, surfaces::Orbital::Localized(1), 0, iso, &frame).unwrap();
+    let k = d
+        .frames
+        .iter()
+        .position(|f| f.path_index == path.ts_index)
+        .expect("a saddle sample");
+    let frame = path.orbital_frame(d.frames[k].path_index).unwrap();
+    let key = surfaces::key(&d, surfaces::Orbital::Localized(1), k, iso, &frame).unwrap();
     assert_eq!(path_surface(&mut app), Some(key.clone()));
     assert_ne!(
         Some(key),
-        surfaces::key(&d, surfaces::Orbital::Localized(0), 0, iso, &frame)
+        surfaces::key(&d, surfaces::Orbital::Localized(0), k, iso, &frame)
     );
     // Out-of-range ranks are ignored; a second click clears the selection.
     act(&mut app, Action::SelectLocalized(Some(99)));
@@ -973,14 +980,20 @@ fn selecting_an_orbital_shows_it_on_the_3d_path_before_any_scrubbing() {
     assert_eq!(app.xtb_irc_frame(), None);
     act(&mut app, Action::Localized(true));
     act(&mut app, Action::SelectLocalized(Some(1)));
-    assert_eq!(app.xtb_irc_frame(), Some(0));
+    // At the scrubber's frame: the saddle, before anything plays.
     let path = irc::saved(&result).unwrap();
+    assert_eq!(app.xtb_irc_frame(), Some(path.ts_index));
     let d = path.orbitals.get().unwrap();
-    let frame = path.orbital_frame(d.frames[0].path_index).unwrap();
+    let k = d
+        .frames
+        .iter()
+        .position(|f| f.path_index == path.ts_index)
+        .expect("a saddle sample");
+    let frame = path.orbital_frame(d.frames[k].path_index).unwrap();
     let iso = app.tab.xtb.orbitals.appearance().0;
     assert_eq!(
         path_surface(&mut app),
-        surfaces::key(&d, surfaces::Orbital::Localized(1), 0, iso, &frame)
+        surfaces::key(&d, surfaces::Orbital::Localized(1), k, iso, &frame)
     );
     // Switching views with a remembered selection does not reopen it.
     app.tab.xtb.palette.irc_playback = None;
@@ -991,7 +1004,10 @@ fn selecting_an_orbital_shows_it_on_the_3d_path_before_any_scrubbing() {
     let (mut app, _, _) = super::super::tests::surface_app();
     app.tab.xtb.palette.irc_playback = None;
     act(&mut app, Action::Select(Some(super::super::tests::HOMO)));
-    assert_eq!(app.xtb_irc_frame(), Some(0));
+    let ts = irc::saved(&app.tab.doc.science.results[0].result)
+        .unwrap()
+        .ts_index;
+    assert_eq!(app.xtb_irc_frame(), Some(ts));
 }
 
 #[test]
@@ -1182,4 +1198,83 @@ async fn a_long_result_title_never_overlaps_the_dock_commands_in_the_inspector()
         .unwrap()
         .save(std::path::Path::new(&dir).join("inspector-header.png"))
         .unwrap();
+}
+
+/// The Path tab's box turned over the real GFN2-xTB Claisen IBO at the saddle:
+/// the cost of one move (ink and its raster) while dragged, which draws the
+/// coarse turning mesh, against the same moves at rest with the fine mesh.
+/// Run in release mode.
+#[tokio::test]
+#[ignore = "Opt-in timing over a real orbital; run with --release"]
+async fn manual_irc_box_drag_with_a_real_orbital() {
+    use crate::app::xtb::ts::irc::viewer::{Action as View, Pointer};
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas::Program;
+    use reshiki::models3d::surface::draw;
+    let (mut app, result) = claisen_app();
+    act(&mut app, Action::Localized(true));
+    let path = irc::saved(&result).unwrap();
+    let d = path.orbitals.get().unwrap();
+    let plot = Plot::new(path).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    let k = plot.ts;
+    let frame = path.orbital_frame(d.frames[k].path_index).unwrap();
+    let key = surfaces::key(&d, surfaces::Orbital::Localized(1), k, iso, &frame).unwrap();
+    let (row, basis) = surfaces::row(&d, surfaces::Orbital::Localized(1), k).unwrap();
+    let row: Vec<f64> = row.iter().map(|&c| f64::from(c)).collect();
+    let points: Vec<_> = frame
+        .positions_angstrom
+        .iter()
+        .map(|p| p.map(|x| x as f32))
+        .collect();
+    let meshes = crate::app::xtb::orbitals::compute::meshes(basis, &row, &points, iso).unwrap();
+    draw::register_path(key, meshes.0);
+    let _ = app.update(send(Action::SelectLocalized(Some(1))));
+    assert_eq!(app.xtb_irc_frame(), Some(path.ts_index));
+    assert!(path_surface(&mut app).is_some(), "the box has the orbital");
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let bounds = Rectangle::with_size(iced::Size::new(240., 260.));
+    let mut report = vec![];
+    for dragged in [true, false] {
+        let mut pointer = Pointer::default();
+        pointer.last = dragged.then_some(iced::Point::ORIGIN);
+        let mut times = vec![];
+        for _ in 0..80 {
+            let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcView(View::Turn(
+                6., 2.,
+            )))));
+            // Paused and settled: only the drag itself may coarsen the mesh.
+            app.xtb_irc_model_mut().unwrap().turning = false;
+            let viewer = app.xtb_irc_viewer().unwrap();
+            let started = std::time::Instant::now();
+            let layers = viewer.draw(
+                &pointer,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Unavailable,
+            );
+            times.push(started.elapsed().as_secs_f64() * 1_000.);
+            assert!(!layers.is_empty());
+        }
+        // The first moves warm caches; time the rest.
+        let mut times = times.split_off(10);
+        times.sort_by(f64::total_cmp);
+        report.push(format!(
+            "BOX_DRAG,dragged={dragged},moves={},median_ms={:.2},p95_ms={:.2}",
+            times.len(),
+            times[times.len() / 2],
+            times[times.len() * 95 / 100]
+        ));
+    }
+    assert!(path_surface(&mut app).is_some(), "the box drew the orbital");
+    for line in report {
+        println!("{line}");
+    }
 }

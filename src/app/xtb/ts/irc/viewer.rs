@@ -38,29 +38,27 @@ pub(crate) struct View {
 
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=4.;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// One arrow key turns as far as a 16 px drag.
+const KEY_TURN: f32 = 16.;
+/// One scroll line, or one + or − key.
+const ZOOM_STEP: f32 = 1.1;
 
 /// Every frame of the shown path, ready to draw, and the view it opens with.
 pub(in crate::app::xtb) struct Frames {
     result: Weak<CalcResult>,
+    /// The result's identity: an edit that copies the result keeps it.
+    key: String,
     geometries: Arc<[EnergyProfileGeometry]>,
     /// The widest frame's reach: one scale for every frame.
     reach: f32,
-    ts: usize,
     initial: View,
 }
 
-/// The box's frames and the view chosen for each result this session.
+/// The box's frames and the view chosen for each result this session, by result key.
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {
     frames: Option<Frames>,
-    views: Vec<(Weak<CalcResult>, View)>,
-}
-
-fn find<'a>(views: &'a [(Weak<CalcResult>, View)], result: &Arc<CalcResult>) -> Option<&'a View> {
-    views
-        .iter()
-        .find(|(weak, _)| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(result)))
-        .map(|(_, view)| view)
+    views: Vec<(String, View)>,
 }
 
 impl App {
@@ -110,9 +108,9 @@ impl App {
         };
         self.tab.xtb.palette.irc_viewer.frames = (reach > 0.).then(|| Frames {
             result: Arc::downgrade(&result),
+            key: reshiki::science::result_key(&result),
             geometries,
             reach,
-            ts,
             initial,
         });
     }
@@ -127,8 +125,14 @@ impl App {
 
     /// The box's view of the shown path: the one chosen, else the drawing's.
     pub(in crate::app::xtb) fn xtb_irc_view(&self) -> Option<View> {
-        let (frames, result) = self.xtb_irc_viewer_frames()?;
-        Some(find(&self.tab.xtb.palette.irc_viewer.views, &result).map_or(frames.initial, |v| *v))
+        let (frames, _) = self.xtb_irc_viewer_frames()?;
+        let views = &self.tab.xtb.palette.irc_viewer.views;
+        Some(
+            views
+                .iter()
+                .find(|(key, _)| *key == frames.key)
+                .map_or(frames.initial, |(_, view)| *view),
+        )
     }
 
     /// The box's view for `result`, if the box shows that result.
@@ -139,17 +143,11 @@ impl App {
             .flatten()
     }
 
-    /// The frame the box shows: Animate IRC's, else the saddle.
-    pub(in crate::app::xtb) fn xtb_irc_viewer_frame(&self) -> Option<usize> {
-        let (frames, _) = self.xtb_irc_viewer_frames()?;
-        Some(self.xtb_irc_frame().unwrap_or(frames.ts))
-    }
-
     pub(in crate::app::xtb) fn xtb_irc_viewer_action(&mut self, action: Action) {
-        let Some((frames, result)) = self.xtb_irc_viewer_frames() else {
+        let Some((frames, _)) = self.xtb_irc_viewer_frames() else {
             return;
         };
-        let initial = frames.initial;
+        let (initial, key) = (frames.initial, frames.key.clone());
         let current = self.xtb_irc_view().unwrap_or(initial);
         let next = match action {
             Action::Turn(dx, dy) => View {
@@ -163,16 +161,14 @@ impl App {
             Action::Reset => initial,
         };
         let views = &mut self.tab.xtb.palette.irc_viewer.views;
-        views.retain(|(weak, _)| {
-            weak.strong_count() > 0 && !std::ptr::eq(weak.as_ptr(), Arc::as_ptr(&result))
-        });
-        views.push((Arc::downgrade(&result), next));
+        views.retain(|(k, _)| *k != key);
+        views.push((key, next));
     }
 
     /// The box, or `None` when the shown result has no traced frames.
     pub(in crate::app::xtb) fn xtb_irc_viewer(&self) -> Option<Viewer> {
         let (frames, _) = self.xtb_irc_viewer_frames()?;
-        let frame = self.xtb_irc_viewer_frame()?;
+        let frame = self.xtb_irc_shown_frame()?;
         let model = self.xtb_irc_model();
         let doc = &self.tab.doc;
         Some(Viewer {
@@ -207,8 +203,23 @@ pub(crate) struct Viewer {
 }
 
 impl Viewer {
-    /// The frame's ink in a `width × height` box at the origin.
-    pub(crate) fn ink(&self, width: f32, height: f32) -> Vec<reshiki::scene::Primitive> {
+    /// What a screen reader says for the box: the frame it shows and its keys.
+    pub(crate) fn name(&self) -> String {
+        format!(
+            "3D view of IRC frame {} of {}. Arrow keys turn, plus and minus zoom, 0 or Esc resets",
+            self.frame + 1,
+            self.frames
+        )
+    }
+
+    /// The frame's ink in a `width × height` box at the origin. A box being
+    /// dragged draws the coarse turning mesh, as the canvas does while turning.
+    pub(crate) fn ink(
+        &self,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Vec<reshiki::scene::Primitive> {
         let animation = PathAnimation {
             link: OrbitalPathLink {
                 result: "viewer".into(),
@@ -252,7 +263,7 @@ impl Viewer {
             &self.geometry,
             self.view.rotation,
             self.surface.as_ref(),
-            self.moving,
+            self.moving || dragged,
             &self.doc,
         )
     }
@@ -276,9 +287,33 @@ fn send(action: Action) -> Message {
     )))
 }
 
+/// The focused box's keys: arrows turn, + and − zoom, 0 or Escape resets.
+pub(crate) fn key(event: &iced::Event) -> Option<Message> {
+    use iced::keyboard::{Event, Key, key::Named};
+    let iced::Event::Keyboard(Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    // Shift types + on most layouts; other modifiers stay shortcuts.
+    if modifiers.command() || modifiers.control() || modifiers.alt() {
+        return None;
+    }
+    let action = match key.as_ref() {
+        Key::Named(Named::ArrowLeft) => Action::Turn(-KEY_TURN, 0.),
+        Key::Named(Named::ArrowRight) => Action::Turn(KEY_TURN, 0.),
+        Key::Named(Named::ArrowUp) => Action::Turn(0., -KEY_TURN),
+        Key::Named(Named::ArrowDown) => Action::Turn(0., KEY_TURN),
+        Key::Character("+" | "=") => Action::Zoom(ZOOM_STEP),
+        Key::Character("-" | "_") => Action::Zoom(ZOOM_STEP.recip()),
+        Key::Character("0") | Key::Named(Named::Escape) => Action::Reset,
+        _ => return None,
+    };
+    Some(send(action))
+}
+
 #[derive(Default)]
 pub(crate) struct Pointer {
-    last: Option<Point>,
+    /// Where the drag last was; the box is dragged while this is set.
+    pub(crate) last: Option<Point>,
     clicked: Option<Instant>,
 }
 
@@ -321,7 +356,8 @@ impl canvas::Program<Message> for Viewer {
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 state.last.take()?;
-                Some(canvas::Action::capture())
+                // Back to the fine mesh once the drag ends.
+                Some(canvas::Action::request_redraw().and_capture())
             }
             mouse::Event::WheelScrolled { delta } => {
                 cursor.position_in(bounds)?;
@@ -329,7 +365,10 @@ impl canvas::Program<Message> for Viewer {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => y / 40.,
                 };
-                Some(canvas::Action::publish(send(Action::Zoom(1.1_f32.powf(lines)))).and_capture())
+                Some(
+                    canvas::Action::publish(send(Action::Zoom(ZOOM_STEP.powf(lines))))
+                        .and_capture(),
+                )
             }
             _ => None,
         }
@@ -337,7 +376,7 @@ impl canvas::Program<Message> for Viewer {
 
     fn draw(
         &self,
-        _: &Pointer,
+        pointer: &Pointer,
         renderer: &iced::Renderer,
         theme: &iced::Theme,
         bounds: Rectangle,
@@ -349,7 +388,7 @@ impl canvas::Program<Message> for Viewer {
         } else {
             reshiki::canvas_theme::CanvasTheme::Light
         };
-        let ink = self.ink(bounds.width, bounds.height);
+        let ink = self.ink(bounds.width, bounds.height, pointer.last.is_some());
         crate::canvas::ModelImage::new(
             ink,
             reshiki::document::Point::new(0., 0.),

@@ -53,7 +53,103 @@ fn the_box_shows_the_frame_animate_irc_is_on() {
             viewer.geometry.frame.positions_angstrom,
             kept(&path.frame(frame).unwrap())
         );
-        assert!(!viewer.ink(240., 200.).is_empty());
+        assert!(!viewer.ink(240., 200., false).is_empty());
+    }
+}
+
+#[test]
+fn the_box_slider_and_readout_share_one_frame_before_play() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let path = saved_path(&app);
+    let saddle = path.ts_index;
+    assert_eq!(app.xtb_irc_frame(), None, "nothing plays yet");
+    assert_eq!(app.xtb_irc_shown_frame(), Some(saddle));
+    let viewer = app.xtb_irc_viewer().unwrap();
+    assert_eq!(viewer.frame, saddle);
+    assert!(
+        viewer.name().starts_with(&format!(
+            "3D view of IRC frame {} of {}",
+            saddle + 1,
+            path.steps()
+        )),
+        "{}",
+        viewer.name()
+    );
+    // The first Right Arrow steps from the saddle, not from frame 1.
+    ts(&mut app, TsAction::IrcStep(1));
+    assert_eq!(app.xtb_irc_frame(), Some(saddle + 1));
+    assert_eq!(app.xtb_irc_viewer().unwrap().frame, saddle + 1);
+    // Animate IRC starts where everything already is.
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    ts(&mut app, TsAction::PlayIrc);
+    assert_eq!(app.xtb_irc_frame(), Some(saddle));
+    assert_eq!(app.xtb_irc_viewer().unwrap().frame, saddle);
+}
+
+#[test]
+fn the_box_view_outlives_an_edit_that_copies_the_result() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    ts(&mut app, TsAction::IrcView(Action::Turn(40., 12.)));
+    ts(&mut app, TsAction::IrcView(Action::Zoom(2.)));
+    let turned = app.xtb_irc_view().unwrap();
+    // Deleting the reaction arrow copies the result to drop its link
+    // (`science::prune`): a new Arc, the same result.
+    let stored = &mut app.tab.doc.science.results[0];
+    stored.result = Arc::new((*stored.result).clone());
+    app.xtb_irc_viewer_sync();
+    assert_eq!(app.xtb_irc_view(), Some(turned));
+}
+
+#[test]
+fn the_focused_box_keys_turn_zoom_and_reset() {
+    use iced::keyboard::{
+        self, Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    let press = |key: Key, modifiers: Modifiers| {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::F24),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let initial = app.xtb_irc_view().unwrap();
+    let mut apply = |key: Key, modifiers: Modifiers| {
+        let message = super::key(&press(key, modifiers)).expect("the box takes this key");
+        let _ = app.update(message);
+        app.xtb_irc_view().unwrap()
+    };
+    for arrow in [
+        Named::ArrowLeft,
+        Named::ArrowRight,
+        Named::ArrowUp,
+        Named::ArrowDown,
+    ] {
+        assert_ne!(
+            apply(Key::Named(arrow), Modifiers::empty()).rotation,
+            initial.rotation
+        );
+        apply(Key::Named(Named::Escape), Modifiers::empty());
+    }
+    assert!((apply(Key::Character("+".into()), Modifiers::SHIFT).zoom - 1.1).abs() < 1e-5);
+    assert!((apply(Key::Character("-".into()), Modifiers::empty()).zoom - 1.).abs() < 1e-5);
+    apply(Key::Named(Named::ArrowRight), Modifiers::empty());
+    assert_eq!(
+        apply(Key::Character("0".into()), Modifiers::empty()),
+        initial
+    );
+    // Shortcuts and other keys stay with the app.
+    for (key, modifiers) in [
+        (Key::Named(Named::ArrowRight), Modifiers::COMMAND),
+        (Key::Character("0".into()), Modifiers::CTRL),
+        (Key::Character("a".into()), Modifiers::empty()),
+    ] {
+        assert!(super::key(&press(key, modifiers)).is_none());
     }
 }
 
@@ -197,4 +293,58 @@ async fn manual_irc_box_frames() {
         times[times.len() / 2],
         times[times.len() * 95 / 100]
     );
+}
+
+/// Play and the slider stay in view in the 320 pt inspector and in short or
+/// narrow bottom docks, however tall the Path tab's plots and box are.
+#[tokio::test]
+#[ignore = "Opt-in renderer layout check"]
+async fn play_and_the_slider_stay_in_view_in_the_inspector_and_short_docks() {
+    use iced::Size;
+    use iced::advanced::{renderer::Headless, widget::operation};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    for (inspector, size) in [
+        (true, Size::new(1040., 680.)),
+        (false, Size::new(1040., 560.)),
+        (false, Size::new(720., 600.)),
+    ] {
+        let (mut app, _) = super::super::super::tests::irc_profile::finished();
+        let _ = app.update(Message::Xtb(XtbAction::Palette(
+            crate::app::xtb::palette::Action::Show,
+        )));
+        app.window_size = size;
+        app.xtb.dock.inspector = inspector;
+        app.inspector_open = inspector;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = crate::app::xtb::Page::Xtb;
+        app.tab.xtb.palette.view = crate::app::xtb::results::View::Path;
+        app.tab.xtb.palette.collapsed = false;
+        assert!(app.xtb_irc_viewer().is_some());
+        let mut ui =
+            iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        let snapshot = collect.snapshot();
+        for id in ["xtb-animate-irc", "xtb-animate-irc-place"] {
+            let node = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("{id} at {size:?}"));
+            let visible = node
+                .visible_bounds
+                .unwrap_or_else(|| panic!("{id} scrolled away at {size:?}, inspector {inspector}"));
+            assert!(
+                (visible.height - node.bounds.height).abs() < 0.5
+                    && (visible.width - node.bounds.width).abs() < 0.5,
+                "{id} fully in view at {size:?}, inspector {inspector}: {node:?}"
+            );
+        }
+    }
 }

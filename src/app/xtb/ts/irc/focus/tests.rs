@@ -53,10 +53,10 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
     let renderer = <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), None)
         .await
         .expect("headless renderer");
+    let step: fn(i32) -> Message = |step| Message::Xtb(XtbAction::Ts(Action::IrcStep(step)));
     let mut scope = Scope {
         id: Id::new("test-irc-path"),
-        paused: true,
-        step: |step| Message::Xtb(XtbAction::Ts(Action::IrcStep(step))),
+        keys: Keys::Steps { paused: true, step },
         content: container(text("Reaction path"))
             .width(200)
             .height(100)
@@ -100,7 +100,10 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
         [Message::Xtb(XtbAction::Ts(Action::IrcStep(1)))]
     ));
 
-    scope.paused = false;
+    scope.keys = Keys::Steps {
+        paused: false,
+        step,
+    };
     let (status, messages) = event(
         &mut scope,
         &mut tree,
@@ -112,7 +115,7 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
     assert_eq!(status, iced::event::Status::Captured);
     assert!(messages.is_empty());
 
-    scope.paused = true;
+    scope.keys = Keys::Steps { paused: true, step };
     event(
         &mut scope,
         &mut tree,
