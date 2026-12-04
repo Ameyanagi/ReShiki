@@ -3,14 +3,11 @@
 //! Independently meshed isosurfaces need not have matching topology. Each saved
 //! sample is bound rigidly to one joint in its molecule’s skin. Closely spaced
 //! LINEAR scale keys switch the visible sample at its presentation time.
-use super::{AnimatedGlb, Buffers, Clip, Geometry, MAX_BINARY_BYTES, metres};
+use super::{AnimatedGlb, Buffers, Clip, Geometry, HIDDEN_SCALE, MAX_BINARY_BYTES, metres};
 use reshiki_model::models3d::surface::{Fill, Look, mesh::Mesh as SurfaceMesh};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-// A zero-scale joint can reactivate mirrored in PowerPoint.
-const HIDDEN_SCALE: f32 = 1. / 1024.;
 
 /// One selected orbital and the molecular frame below it. Mesh coordinates are
 /// the saved sample's original coordinates in Å. `center` is the current
@@ -926,6 +923,7 @@ mod tests {
     fn geometry() -> Geometry {
         Geometry {
             balls: vec![Ball {
+                atom: 0,
                 center: [0.; 3],
                 radius: 0.5,
                 color: [120; 3],

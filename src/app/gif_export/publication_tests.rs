@@ -121,3 +121,34 @@ fn confirmed_replacement_restores_old_files_if_a_later_rename_fails() {
     }
     assert!(!base.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn separate_export_preserves_a_numbered_symlink_and_updates_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("sample-mo-1_homo.gif");
+    let target = dir.path().join("slides.gif");
+    std::fs::write(&target, b"old").unwrap();
+    std::os::unix::fs::symlink("slides.gif", &link).unwrap();
+    let files = SeparateFiles::inspect(&dir.path().join("sample.gif"), ["HOMO"].into_iter(), "gif")
+        .unwrap();
+    assert_eq!(files.replacements(), 1);
+    let export = PreparedExport::separate(files, Arc::default()).unwrap();
+    std::fs::write(export.staged_at(0), b"new").unwrap();
+    assert_eq!(
+        export.ready().unwrap().publish().unwrap(),
+        Some(link.clone())
+    );
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(target).unwrap(), b"new");
+
+    std::os::unix::fs::symlink("./slides.gif", dir.path().join("sample-mo-2_lumo.gif")).unwrap();
+    assert!(
+        SeparateFiles::inspect(
+            &dir.path().join("sample.gif"),
+            ["HOMO", "LUMO"].into_iter(),
+            "gif"
+        )
+        .is_err()
+    );
+}

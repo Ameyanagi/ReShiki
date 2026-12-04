@@ -433,16 +433,30 @@ fn diffuse_lobes_fit_before_clipping_and_keep_one_scale_through_camera_turns() {
 
 #[test]
 fn dock_middle_frame_keeps_precomputed_panel_scale() {
+    let width = dock_panel_ink_width(reshiki::models3d::Style::BallStick);
+    assert!(width.abs_diff(203) <= 2, "expected 203 ±2 px, got {width}");
+}
+
+#[test]
+fn space_filling_dock_panel_keeps_precomputed_scale() {
+    let width = dock_panel_ink_width(reshiki::models3d::Style::SpaceFilling);
+    // Applying the style growth twice shrank this panel to 158 px.
+    assert!(width >= 195, "SpaceFilling panel shrank to {width} px");
+}
+
+fn dock_panel_ink_width(style: reshiki::models3d::Style) -> usize {
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
     let _ = app.update(orbital_diagram::select_for_export(
         PathOrbital::Canonical(orbital_diagram::tests::HOMO),
         true,
     ));
+    app.xtb_irc_model_mut().unwrap().style = style;
     let source = app.orbital_export_source().unwrap();
     let Motion::Orbitals(panels) = &source.motion else {
         panic!("expected orbital panels")
     };
     let path = &panels[0].path;
+    assert_eq!(path.animation.style, style);
     let work = Work::default();
     let indices: Vec<_> = (0..path.animation.frames()).collect();
     let prepared = placed::prepare_artwork(path, &indices, &work).unwrap();
@@ -461,6 +475,12 @@ fn dock_middle_frame_keeps_precomputed_panel_scale() {
         prepared,
     );
     let frame = painter(0, indices[indices.len() / 2]).unwrap();
+    // Test the unclipped artwork on both axes before compositing the slot.
+    let (lo, hi) = primitive_ink_bounds(&frame);
+    assert!(
+        lo.x > 240. && hi.x < 480. && lo.y > 180. && hi.y < 420.,
+        "{lo:?}..{hi:?}"
+    );
     let pixels = crate::app::models3d::thumbnail::raster_animation_frame(
         placed::frame_svg(&frame, Background::Transparent, "").unwrap(),
         720,
@@ -478,12 +498,8 @@ fn dock_middle_frame_keeps_precomputed_panel_scale() {
     }
     assert!(left <= right);
     let width = right - left + 1;
-    // At this 240-unit panel size, the original trajectory-wide fit paints
-    // 203 px of ink in the middle frame. Allow two pixels for antialiasing.
-    assert!(
-        width.abs_diff(203) <= 2,
-        "expected 203 pixels of orbital ink, got {width}"
-    );
+    eprintln!("{style:?}: {width} px in a 240-unit slot");
+    width
 }
 
 fn primitive_ink_bounds(

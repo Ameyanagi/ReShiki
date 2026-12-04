@@ -553,7 +553,7 @@ pub fn frame_reach(geometry: &EnergyProfileGeometry, style: Style) -> Option<f32
 /// stored orbital than as ball-and-stick, which [`PathAnimation::reach`]
 /// measures. Every frame has the same atoms, so this grows the shared reach
 /// for all. An orbital handed in for one frame never changes the scale.
-fn growth(animation: &PathAnimation) -> f32 {
+pub fn style_growth(animation: &PathAnimation) -> f32 {
     let still = &animation.still_geometry;
     let Some(plain) = frame_reach(still, Style::default()) else {
         return 1.;
@@ -599,7 +599,7 @@ pub fn frame_primitives(
     let Some(reach) = models3d::view_reach(&doc, &model) else {
         return vec![];
     };
-    model.size = fit * reach / (animation.reach * growth(animation));
+    model.size = fit * reach / (animation.reach * style_growth(animation));
     let Some(origin) = models3d::frame_origin(&doc, &model) else {
         return vec![];
     };

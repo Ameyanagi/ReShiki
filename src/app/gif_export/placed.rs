@@ -513,7 +513,12 @@ pub(super) fn artwork_prepared<'a>(
     let _ = work;
     let mut animation = path.animation.clone();
     animation.card = false;
-    animation.reach = prepared.reach;
+    if !prepared.geometry.is_empty() {
+        // The trajectory fit includes the selected style and orbital. Store it
+        // in the ball-and-stick units expected by the shared frame renderer.
+        animation.reach =
+            prepared.reach / reshiki::graphics::path_animation::style_growth(&animation);
+    }
     let graphic = Graphic::path_animation(1, center, side, side, animation);
     let mut cached = None;
     let mut orbital_cache = prepared.orbitals;

@@ -11,6 +11,7 @@ struct Destination {
 /// destinations may be replaced, even if another file appears during encoding.
 #[derive(Debug)]
 pub(super) struct SeparateFiles {
+    first_name: Option<PathBuf>,
     files: Vec<Destination>,
 }
 
@@ -24,6 +25,8 @@ impl SeparateFiles {
             .file_stem()
             .ok_or("Choose a base filename for the orbitals.")?;
         let mut files = Vec::new();
+        let mut first_name = None;
+        let mut targets = std::collections::HashSet::new();
         for (i, label) in labels.enumerate() {
             let mut name = stem.to_os_string();
             name.push(format!(
@@ -31,11 +34,19 @@ impl SeparateFiles {
                 i + 1,
                 encode::orbital_file_name(label, extension)
             ));
-            let path = base.with_file_name(name);
+            let numbered = base.with_file_name(name);
+            let path = reshiki::storage::save_destination(&numbered)?;
+            first_name.get_or_insert(numbered);
+            if !targets.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
+                return Err(
+                    "Two numbered outputs point to the same file. Choose another base filename."
+                        .into(),
+                );
+            }
             let replace = existing_file(&path)?;
             files.push(Destination { path, replace });
         }
-        Ok(Self { files })
+        Ok(Self { first_name, files })
     }
 
     pub(super) fn replacements(&self) -> usize {
@@ -80,12 +91,7 @@ impl PreparedExport {
     }
 
     pub(super) fn separate(files: SeparateFiles, work: Arc<Work>) -> Result<Self, String> {
-        let path = files
-            .files
-            .first()
-            .ok_or("Select an orbital to export.")?
-            .path
-            .clone();
+        let path = files.first_name.ok_or("Select an orbital to export.")?;
         Self::create(path, files.files, true, work)
     }
 
