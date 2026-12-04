@@ -1,4 +1,5 @@
-//! Arrow-key stepping belongs to the focused path, never a document shortcut.
+//! Arrow-key stepping belongs to the focused path, and the 3D box's keys to
+//! the focused box, never a document shortcut.
 use crate::app::Message;
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, renderer,
@@ -18,16 +19,36 @@ pub(crate) fn scope<'a>(
 ) -> Element<'a, Message> {
     Element::new(Scope {
         id: Id::from(id.into()),
-        paused,
-        step,
+        keys: Keys::Steps { paused, step },
         content: content.into(),
     })
 }
 
+/// A focusable box whose keys `keys` turns into messages.
+pub(crate) fn keys<'a>(
+    id: impl Into<String>,
+    keys: fn(&Event) -> Option<Message>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(Scope {
+        id: Id::from(id.into()),
+        keys: Keys::Map(keys),
+        content: content.into(),
+    })
+}
+
+enum Keys {
+    /// Left and Right step the paused path.
+    Steps {
+        paused: bool,
+        step: fn(i32) -> Message,
+    },
+    Map(fn(&Event) -> Option<Message>),
+}
+
 struct Scope<'a> {
     id: Id,
-    paused: bool,
-    step: fn(i32) -> Message,
+    keys: Keys,
     content: Element<'a, Message>,
 }
 
@@ -170,15 +191,20 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
                 shell.request_redraw();
             }
         }
-        if focus.is_focused()
-            && !shell.is_event_captured()
-            && let Some(direction) = step_direction(event)
-        {
-            if self.paused {
-                shell.publish((self.step)(direction));
+        if focus.is_focused() && !shell.is_event_captured() {
+            let message = match self.keys {
+                Keys::Steps { paused, step } => {
+                    step_direction(event).map(|direction| paused.then(|| step(direction)))
+                }
+                Keys::Map(keys) => keys(event).map(Some),
+            };
+            if let Some(message) = message {
+                if let Some(message) = message {
+                    shell.publish(message);
+                }
+                shell.capture_event();
+                return;
             }
-            shell.capture_event();
-            return;
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],

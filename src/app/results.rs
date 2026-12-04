@@ -838,6 +838,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Charge(..)
                 | Action::Unpaired(..)
                 | Action::Solvent(..)
+                | Action::Level(..)
                 | Action::HoldFixed(..)
                 | Action::Tight(..)
                 | Action::Threads(..)

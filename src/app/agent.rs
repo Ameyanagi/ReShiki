@@ -78,11 +78,10 @@ pub(super) fn subscription() -> Subscription<Message> {
     })
 }
 
-/// A new connection's store, whose requests reach this window. The attach
-/// transport calls it once a connection authenticates.
+/// A new connection's store, whose requests reach this window.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "The attach transport opens connections")
+    all(windows, not(test)),
+    expect(dead_code, reason = "The Windows attach pipe opens connections")
 )]
 pub(crate) fn connect(sender: mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
     Arc::new_cyclic(|store| {
@@ -93,10 +92,27 @@ pub(crate) fn connect(sender: mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
     })
 }
 
-/// The app-wide sender, for [`connect`].
-#[expect(dead_code, reason = "The attach transport opens connections")]
+/// The app-wide sender, for [`open`].
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn sender() -> Option<mpsc::Sender<Envelope>> {
     SENDER.get().cloned()
+}
+
+/// A connection the attach transport just authenticated: its store, which
+/// the app knows from now on, before any request.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn open(sender: &mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
+    let store = connect(sender.clone());
+    let _ = sender.blocking_send(Envelope::new(Arc::downgrade(&store), Request::Connected));
+    store
+}
+
+/// The connection's transport ended: its access ends at once, and the app
+/// forgets it. Called outside any async runtime.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn close(sender: &mpsc::Sender<Envelope>, store: &Arc<CompositeStore>) {
+    store.disconnect_soon();
+    let _ = sender.blocking_send(Envelope::new(Arc::downgrade(store), Request::Closed));
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +131,10 @@ pub enum Action {
     #[cfg_attr(not(test), expect(dead_code, reason = "The access list revokes"))]
     Revoke(Principal, TabId),
     /// Ends a connection's access to every tab and its scratch drawings.
-    #[cfg_attr(not(test), expect(dead_code, reason = "The access list disconnects"))]
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "The Windows attach pipe closes connections")
+    )]
     Disconnect(Principal),
 }
 
@@ -152,6 +171,12 @@ impl Envelope {
     reason = "one request is built per call and moved to the UI thread once"
 )]
 pub(crate) enum Request {
+    /// A transport authenticated this connection.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Connected,
+    /// The connection's transport ended.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Closed,
     Consent(Ticket<()>),
     List(Vec<LiveGrant>, Ticket<Vec<TabListing>>),
     Snapshot {
@@ -450,12 +475,18 @@ impl App {
     }
 
     fn agent_request(&mut self, store: Arc<CompositeStore>, request: Request) -> Task<Message> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if matches!(request, Request::Closed) {
+            return self.agent_action(Action::Disconnect(store.principal().clone()));
+        }
         // A request queued before Disconnect ends with its dropped ticket.
         if store.is_disconnected() {
             return Task::none();
         }
         self.agent.register(&store);
         match request {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Request::Connected | Request::Closed => {}
             Request::Consent(ticket) => {
                 if let Some(connection) = self.agent.find(store.principal()) {
                     connection.asking = Some(ticket);
@@ -838,3 +869,6 @@ fn tab_key(tab: &DocumentTab) -> TabKey {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod transport_tests;

@@ -169,7 +169,7 @@ impl App {
         if self.xtb.dock.inspector {
             return None;
         }
-        let content = self.xtb_palette_content(false)?;
+        let (content, _) = self.xtb_palette_content(false)?;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
         let height = if self.tab.xtb.palette.collapsed {
@@ -200,16 +200,31 @@ impl App {
         )
     }
 
-    /// Results use the same surface and padding as the other inspector cards.
+    /// The inspector's palette with its pinned Path controls under it.
+    #[cfg(test)]
     pub(in crate::app) fn xtb_inspector_palette(&self) -> Option<Element<'_, Message>> {
+        self.xtb_inspector_palette_parts()
+            .map(|(palette, pinned)| column![palette].extend(pinned).spacing(8).into())
+    }
+
+    /// Results use the same surface and padding as the other inspector cards.
+    /// The Path tab's Play and slider come apart, for the inspector to pin.
+    pub(in crate::app) fn xtb_inspector_palette_parts(
+        &self,
+    ) -> Option<(Element<'_, Message>, Option<Element<'_, Message>>)> {
         if !self.xtb.dock.inspector {
             return None;
         }
         self.xtb_palette_content(true)
-            .map(|content| card(container(content).padding(10)))
+            .map(|(content, pinned)| (card(container(content).padding(10)), pinned))
     }
 
-    fn xtb_palette_content(&self, inspector: bool) -> Option<Element<'_, Message>> {
+    /// The palette, and in the inspector the Path tab's Play and slider,
+    /// which the inspector pins below its scroll area.
+    fn xtb_palette_content(
+        &self,
+        inspector: bool,
+    ) -> Option<(Element<'_, Message>, Option<Element<'_, Message>>)> {
         if !self.tab.xtb.palette.open {
             return None;
         }
@@ -221,17 +236,20 @@ impl App {
                 View::Path,
                 inspector,
             );
-            return Some(if collapsed {
-                header
-            } else {
-                let path = self.xtb_discovered_path(PathSource::Scheme, inspector);
-                let body = if inspector {
-                    path
+            return Some((
+                if collapsed {
+                    header
                 } else {
-                    scrollable(path).height(Length::Fill).into()
-                };
-                column![header, body].spacing(8).into()
-            });
+                    let path = self.xtb_discovered_path(PathSource::Scheme, inspector);
+                    let body = if inspector {
+                        path
+                    } else {
+                        scrollable(path).height(Length::Fill).into()
+                    };
+                    column![header, body].spacing(8).into()
+                },
+                None,
+            ));
         }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(progress) = self.xtb_scan_progress() {
@@ -241,26 +259,32 @@ impl App {
                 View::Path,
                 inspector,
             );
-            return Some(if collapsed {
-                header
-            } else {
-                column![header, progress].spacing(8).into()
-            });
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    column![header, progress].spacing(8).into()
+                },
+                None,
+            ));
         }
         if let Some(live) = self.xtb_palette_live_ts() {
             let title = results::title(None, Some(&live.request.context.title));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                let chart = self.xtb_ts_live_path(live);
-                let body = if inspector {
-                    chart
+            return Some((
+                if collapsed {
+                    header
                 } else {
-                    scrollable(chart).height(Length::Fill).into()
-                };
-                column![header, body].spacing(8).into()
-            });
+                    let chart = self.xtb_ts_live_path(live);
+                    let body = if inspector {
+                        chart
+                    } else {
+                        scrollable(chart).height(Length::Fill).into()
+                    };
+                    column![header, body].spacing(8).into()
+                },
+                None,
+            ));
         }
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
@@ -286,44 +310,50 @@ impl App {
         );
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
             let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                {
-                    let card = column![self.xtb_failure_card(failed, inspector)]
-                        .extend(self.xtb_previous_result(failed, inspector))
-                        .spacing(8);
-                    let card: Element<'_, Message> = if inspector {
-                        card.into()
-                    } else {
-                        scrollable(card).height(Length::Fill).into()
-                    };
-                    column![header, card].spacing(8).into()
-                }
-            });
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    {
+                        let card = column![self.xtb_failure_card(failed, inspector)]
+                            .extend(self.xtb_previous_result(failed, inspector))
+                            .spacing(8);
+                        let card: Element<'_, Message> = if inspector {
+                            card.into()
+                        } else {
+                            scrollable(card).height(Length::Fill).into()
+                        };
+                        column![header, card].spacing(8).into()
+                    }
+                },
+                None,
+            ));
         }
         let Some(shown) = shown else {
             if arrow.is_some() {
                 return None;
             }
             let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                column![
-                    header,
-                    line("No xTB result for the selected molecule yet.", Tone::Muted),
-                ]
-                .spacing(8)
-                .into()
-            });
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    column![
+                        header,
+                        line("No xTB result for the selected molecule yet.", Tone::Muted),
+                    ]
+                    .spacing(8)
+                    .into()
+                },
+                None,
+            ));
         };
         let palette = &self.tab.xtb.palette;
         let views = View::available(&shown.stored.result);
         let view = effective_view(palette.view, &views);
         let header = self.xtb_palette_header(title, views, view, inspector);
         if collapsed {
-            return Some(header);
+            return Some((header, None));
         }
 
         // A failed rerun stays above the scrolling body, before its previous result.
@@ -368,6 +398,8 @@ impl App {
         {
             content = content.push(alert(true, warning, String::new(), vec![]));
         }
+        // Play and the slider never scroll away.
+        let mut transport = None;
         let body = match view {
             View::Summary => summary(&shown, inspector, false),
             View::Vibrations => self.xtb_vibrations(&shown, inspector),
@@ -381,7 +413,10 @@ impl App {
             View::Path if super::ts::wh::is_scan(&shown.stored.result) => {
                 self.xtb_scan_path(&shown, inspector)
             }
-            View::Path => self.xtb_ts_path(&shown, inspector),
+            View::Path => {
+                transport = self.xtb_irc_transport(&shown);
+                self.xtb_ts_path(&shown, inspector)
+            }
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
         };
         content = content.push(container(body).padding([6, 0]));
@@ -400,7 +435,13 @@ impl App {
                 .height(Length::Shrink)
                 .into()
         };
-        Some(dock.push(middle).push(footer).into())
+        if inspector {
+            return Some((dock.push(middle).push(footer).into(), transport));
+        }
+        Some((
+            dock.push(middle).extend(transport).push(footer).into(),
+            None,
+        ))
     }
 
     /// The result title, tabs with `view` chosen, and dock commands.

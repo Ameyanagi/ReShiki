@@ -247,6 +247,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/conformers/search.rs`: A conformer search as the app runs it
 - `src/app/xtb/conformers/view.rs`: The card's Conformers fields, the Conformers tab and its footer.
 - `src/app/xtb/history.rs`: Name the calculation or attached geometry restored by drawing history.
+- `src/app/xtb/level.rs`: The drawing's calculation level
 - `src/app/xtb/orbitals.rs`: The results palette's Orbitals tab
 - `src/app/xtb/orbitals/compute.rs`: Work off the UI thread
 - `src/app/xtb/orbitals/diagram.rs`: Placed MO diagram edits and the orbital rows a picture is waiting for.
@@ -270,7 +271,8 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/export.rs`: Feed the existing input-export dialog from the saved TS, without depending on the current drawing or the geometry temporarily previewed on the canvas.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
-- `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, never a document shortcut.
+- `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
+- `src/app/xtb/ts/irc/viewer.rs`: The Path tab's own 3D box
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
@@ -321,6 +323,10 @@ explains how the crates and modules fit together.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.
 - `src/assistant/mod.rs`: Reviewed, editable drawing proposals.
 - `src/assistant/settings.rs`: Catalog-driven assistant choices with an application default and explicit overrides.
+- `src/attach.rs`: Live attach on macOS and Linux, through a private socket for each window.
+- `src/attach/endpoint.rs`: The attach folder and each window's lock, socket, key and record in it.
+- `src/attach/listener.rs`: The window's side of live attach, which serves MCP for one agent at a time.
+- `src/attach/proof.rs`: The handshake in which each side proves it holds the window's key.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
@@ -445,6 +451,7 @@ explains how the crates and modules fit together.
 - `src/kept_fonts.rs`: The fonts the browser editor kept from earlier visits, by SHA-256, in the order they are added as fallbacks once text needs them.
 - `src/keyboard_drawing.rs`: A keyboard drawing hotspot, independent of pointer hover and selection.
 - `src/launch.rs`: Headless entry points selected by the first command-line token.
+- `src/launch/attach.rs`: The `reshiki --mcp --attach` bridge to the open ReShiki window.
 - `src/launch/mcp.rs`: MCP request parsing, grants, stdio serving and bounded shutdown.
 - `src/lib.rs`
 - `src/libreoffice.rs`: Bounded subprocess protocol for the optional LibreOffice UNO extension.
@@ -1265,6 +1272,7 @@ explains how the crates and modules fit together.
 ## reshiki-macos
 
 - `native/macos/src/accessibility.rs`: Owner-thread AccessKit lifecycle.
+- `native/macos/src/attach.rs`: The two macOS calls live attach needs that no safe wrapper offers.
 - `native/macos/src/clipboard.rs`: Explicit, bounded access to one pasteboard item.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.

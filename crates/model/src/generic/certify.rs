@@ -185,6 +185,7 @@ fn restore_translation(
         on_other_canvas: _,
         seats: _,
         science,
+        calc_level: _,
     } = restored;
     for attachment in &mut science.attachments {
         for id in attachment.atoms.iter_mut().flatten() {

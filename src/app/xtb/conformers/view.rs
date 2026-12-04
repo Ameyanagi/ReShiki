@@ -146,7 +146,7 @@ impl App {
         target: Option<&[u64]>,
     ) -> Element<'_, Message> {
         let settings = &self.xtb.conformers;
-        let method = self.xtb.settings.method;
+        let method = self.xtb_level().method;
         let set = |action: Action| idle.then(|| send(action));
         let on = |f: fn(String) -> Action| idle.then_some(f);
 

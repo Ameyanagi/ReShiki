@@ -31,7 +31,7 @@ pub fn solvent(model: SolventModel, name: &str) -> Solvent {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
-pub(crate) fn solvent_correction(method: XtbMethod) -> Option<SolventCorrection> {
+pub fn solvent_correction(method: XtbMethod) -> Option<SolventCorrection> {
     (method.capabilities().solvent == SolventSupport::Gfn2Correction)
         .then_some(SolventCorrection::Gfn2)
 }

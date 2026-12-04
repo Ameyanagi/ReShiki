@@ -987,6 +987,7 @@ impl Attachment<'_> {
             seats: _,
             // A removed atom leaves its attachments when the edit is reconciled.
             science: _,
+            calc_level: _,
         } = &mut result;
         atoms.retain(|a| !mapping.contains_key(&a.id));
         // A multi-edge fusion may map both endpoints of a genuinely new

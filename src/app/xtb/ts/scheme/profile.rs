@@ -246,7 +246,7 @@ fn build_from_drawing(
             cycle_steps.push(index);
         }
     }
-    let method = report.steps.first()?.as_ref()?.method.label().into();
+    let method = report.steps.first()?.as_ref()?.level.label();
     let mut figure = EnergyProfile::new(
         plan.cycle.unwrap_or(first.arrow),
         profile::source_key(doc, &reaction),

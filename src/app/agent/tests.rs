@@ -26,6 +26,8 @@ fn chain() -> Document {
 /// What a test sees of each request around `update`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Transport,
     Consent,
     List,
     Snapshot,
@@ -36,6 +38,8 @@ enum Kind {
 impl Envelope {
     fn kind(&self) -> Kind {
         match self.0.lock().unwrap().as_ref().map(|(_, request)| request) {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Some(Request::Connected | Request::Closed) => Kind::Transport,
             Some(Request::Consent(_)) => Kind::Consent,
             Some(Request::List(..)) => Kind::List,
             Some(Request::Snapshot { .. }) => Kind::Snapshot,

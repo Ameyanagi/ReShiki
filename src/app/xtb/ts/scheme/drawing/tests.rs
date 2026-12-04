@@ -7,7 +7,7 @@ use crate::app::xtb::{
         run::{self, DiscoveredGap, DiscoveredMinimum, DiscoveredSegment, StepOptions, StepValue},
     },
 };
-use reshiki::qcdata::{CalcResult, Status, Task, XtbMethod};
+use reshiki::qcdata::{CalcResult, Status, Task};
 use std::{cell::Cell, sync::Arc};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,7 +74,7 @@ fn report(path: DiscoveredPath, arrow: u64) -> Report {
         species: vec![],
         steps: vec![Some(StepValue {
             arrow,
-            method: XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
             transition_state_requested: true,
             ts: None,
             discovered: Some(path),
@@ -445,7 +445,7 @@ fn app() -> App {
     app.tab.xtb.scheme = Some(State {
         options: vec![StepOptions::default(); plan.steps.len()],
         plan,
-        method: XtbMethod::Gfn2Xtb,
+        level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         sheet: false,
         original: None,
         reviews: None,

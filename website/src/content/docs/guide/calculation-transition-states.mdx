@@ -49,9 +49,13 @@ Otherwise the card says **No reliable transition state found** and why, for exam
 
 _This failure came from a build without the conformer fold described below: the search started from a stretched 3D model and found only a bond rotation. The same drawing now gives the card above._
 
-## Method choice and refinement
+## Level: method and solvent
 
-In the reaction card’s Calculate settings, choose **GFN2-xTB** (the default) or **g-xTB**. The selection applies to the reaction energy and the entire barrier search. g-xTB aims for energies closer to DFT and is slower for large molecules.
+Above each Calculate button, in the reaction card and in every review sheet (reaction energy, barrier, **Orbitals along the path** and **Calculate scheme**), **Level** sets the method and the ALPB solvent. The button names what will run, for example **Calculate reaction energy · g-xTB · water**. The level applies to the reaction energy and the entire barrier search. g-xTB aims for energies closer to DFT and is slower for large molecules. Methods that cannot do the task are greyed with the reason: GFN-FF has no transition-state search and no orbitals, and **Orbitals along the path** runs GFN2-xTB only.
+
+The level belongs to the drawing and is saved with the file; choosing it changes no other drawing, and new drawings start at GFN2-xTB in the gas phase. Running the same reaction again at another level keeps the earlier result: the card shows the energy at the chosen level, and **Also** links each other level's energy, one click to switch. Each result names its method and solvent.
+
+## Refinement
 
 After a verified GFN2-xTB search, **Refine with g-xTB** starts at the saved saddle with a fresh g-xTB Hessian and relaxes both endpoints in g-xTB. The card keeps the GFN2-xTB result and shows a second barrier only after g-xTB finds a converged saddle, both frequency checks find one significant imaginary mode, and the IRC reaches both endpoints. Use **Path** to inspect each result.
 

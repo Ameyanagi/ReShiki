@@ -427,7 +427,7 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
                 .position(|text| text == value)
                 .unwrap_or_else(|| panic!("missing {value:?} in {:?}", card.texts))
         };
-        let recalculate = displayed("Recalculate");
+        let recalculate = displayed("Recalculate · GFN2-xTB");
         for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
             assert!(displayed(value) < recalculate);
         }

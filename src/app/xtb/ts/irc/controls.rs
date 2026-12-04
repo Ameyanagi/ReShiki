@@ -27,13 +27,13 @@ pub(crate) struct State {
     pub speed: PlaybackSpeed,
 }
 
+/// The readout, frame slider and Play row, pinned under the path's plots.
 pub(crate) fn view(
     prefix: &'static str,
     state: State,
     sample: PathSample,
     unit: EnergyUnit,
     actions: Actions,
-    chart: Element<'static, Message>,
 ) -> Element<'static, Message> {
     let label = if state.playing {
         "Pause"
@@ -87,7 +87,7 @@ pub(crate) fn view(
         sample.readout(unit, state.frame, state.len),
         sample.direction()
     );
-    let mut timeline = column![chart, text(readout).size(12)].spacing(6);
+    let mut timeline = column![text(readout).size(12)].spacing(6);
     if state.enabled && state.len > 1 {
         let seek = actions.seek;
         timeline = timeline.push(

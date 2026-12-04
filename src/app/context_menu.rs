@@ -247,7 +247,7 @@ impl App {
             Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::OptimizeGfn2))))
         {
             return (self.xtb.settings.task == super::xtb::CalcTask::Optimize
-                && self.xtb.settings.method == reshiki::qcdata::XtbMethod::Gfn2Xtb)
+                && self.xtb_level().method == reshiki::qcdata::XtbMethod::Gfn2Xtb)
                 .then(super::xtb::rerun_keys)
                 .filter(|keys| !keys.is_empty());
         }

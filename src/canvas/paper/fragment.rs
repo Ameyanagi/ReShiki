@@ -704,6 +704,7 @@ fn same_context(base: &Document, preview: &Document) -> bool {
         seats,
         // Calculation data is never drawn.
         science: _,
+        calc_level: _,
     } = preview;
     depth_appearance.is_empty()
         && base.depth_appearance.is_empty()

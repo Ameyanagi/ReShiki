@@ -391,6 +391,7 @@ pub(super) fn completion() -> (Launch, Completion) {
         checked: Ok(checked),
         endpoint_thermo: None,
         method: qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
         engine: crate::app::xtb::run::example_engine(),
         changes: Changes {
             form: vec![(0, 1)],

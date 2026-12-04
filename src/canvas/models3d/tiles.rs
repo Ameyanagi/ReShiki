@@ -86,6 +86,8 @@ pub(crate) struct ModelImage {
     lo: World,
     hi: World,
     key: u64,
+    /// Device pixels per logical pixel.
+    oversample: f32,
 }
 
 impl ModelImage {
@@ -104,7 +106,15 @@ impl ModelImage {
             lo,
             hi,
             key: hasher.finish(),
+            oversample: OVERSAMPLE,
         }
+    }
+
+    /// Rasterized at the turning resolution while the image is dragged
+    /// round: a quarter of the pixels, sharp again once it stops.
+    pub(crate) fn turning(mut self) -> Self {
+        self.oversample = TURNING;
+        self
     }
 
     /// Draw at `origin`, with `scale` logical pixels per drawing unit.
@@ -115,7 +125,7 @@ impl ModelImage {
         scale: f32,
         theme: reshiki::canvas_theme::CanvasTheme,
     ) {
-        let raster_scale = scale * OVERSAMPLE;
+        let raster_scale = scale * self.oversample;
         let width = ((self.hi.x - self.lo.x) * raster_scale).ceil();
         let height = ((self.hi.y - self.lo.y) * raster_scale).ceil();
         if !raster_scale.is_finite()
@@ -138,7 +148,10 @@ impl ModelImage {
             return;
         };
         frame.draw_image(
-            Rectangle::new(origin, Size::new(width / OVERSAMPLE, height / OVERSAMPLE)),
+            Rectangle::new(
+                origin,
+                Size::new(width / self.oversample, height / self.oversample),
+            ),
             canvas::Image::new(handle),
         );
     }

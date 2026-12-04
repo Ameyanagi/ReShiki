@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 mod abbreviations;
 mod accessibility;
 #[cfg(not(target_arch = "wasm32"))]
-mod agent;
+pub(crate) mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
@@ -689,6 +689,14 @@ impl App {
         let appearance = crate::appearance::Settings::load();
         #[cfg(not(target_arch = "wasm32"))]
         agent::install();
+        // Until Settings › Agents has its switch, the listener starts only
+        // when asked for.
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+        if std::env::var_os(crate::attach::ENABLE_VARIABLE).is_some_and(|value| value == "1")
+            && let Err(error) = crate::attach::start("ReShiki")
+        {
+            eprintln!("reshiki: agent attach is unavailable: {error}");
+        }
         let mut app = Self {
             accessibility: accessibility::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1334,6 +1342,7 @@ impl App {
         let mut task = self.handle(message);
         self.sync_profile_animation();
         self.sync_path_animation();
+        self.xtb_irc_viewer_sync();
         self.xtb_sync_conformer_inversion();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_finish_pending_scheme();

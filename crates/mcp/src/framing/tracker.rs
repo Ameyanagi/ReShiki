@@ -20,6 +20,8 @@ pub enum Admit {
 struct Entry {
     bytes: usize,
     cancelled: bool,
+    /// Its reply was handed to the writer, which may still be writing it.
+    answered: bool,
 }
 
 #[derive(Default)]
@@ -89,6 +91,7 @@ impl Tracker {
             Entry {
                 bytes,
                 cancelled: false,
+                answered: false,
             },
         );
         state.retained = state.retained.saturating_add(bytes);
@@ -116,6 +119,23 @@ impl Tracker {
             .outstanding
             .get(key)
             .is_some_and(|entry| entry.cancelled)
+    }
+
+    /// Marks `key`'s reply as handed to the writer: its call has finished,
+    /// even while a client that stopped reading keeps it from being written.
+    pub fn answered(&self, key: &Key) {
+        if let Some(entry) = self.state().outstanding.get_mut(key) {
+            entry.answered = true;
+        }
+    }
+
+    /// Requests admitted whose reply has not been handed to the writer yet.
+    pub fn unreplied(&self) -> usize {
+        self.state()
+            .outstanding
+            .values()
+            .filter(|entry| !entry.answered)
+            .count()
     }
 
     /// Frees the slot of `key`, if it holds one.

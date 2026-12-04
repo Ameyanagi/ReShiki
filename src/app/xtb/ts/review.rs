@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::{Action as TsAction, Retry, energy::Species, scheme};
 use crate::app::reaction_mapping::{Preview, calculate, with_roles};
+use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, MapChip};
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -2112,6 +2113,7 @@ impl App {
 
     pub(super) fn xtb_review_action(&mut self, action: Action) -> Task<Message> {
         let at = self.review_stamp();
+        let method = self.xtb_level().method;
         let Some(dialog) = self.tab.xtb.ts_review.as_mut() else {
             return Task::none();
         };
@@ -2249,7 +2251,10 @@ impl App {
                 return self.xtb_scheme_skip_barrier(index);
             }
             Action::Scan => {
-                if dialog.scan_ready() != Some(Ok(())) || !self.xtb_can_start() {
+                if dialog.scan_ready() != Some(Ok(()))
+                    || Use::Scan.refusal(method).is_some()
+                    || !self.xtb_can_start()
+                {
                     return Task::none();
                 }
                 if let Some(dialog) = self.tab.xtb.ts_review.take() {
@@ -2257,7 +2262,17 @@ impl App {
                 }
             }
             Action::Accept => {
-                if dialog.validate().is_err() || (dialog.scheme.is_none() && !self.xtb_can_start())
+                let task = if dialog.mode == Mode::Energy || dialog.energy_only() {
+                    Use::Energy
+                } else {
+                    Use::Barrier
+                };
+                let refused = dialog.scheme.is_none()
+                    && dialog.retry.is_none()
+                    && task.refusal(method).is_some();
+                if refused
+                    || dialog.validate().is_err()
+                    || (dialog.scheme.is_none() && !self.xtb_can_start())
                 {
                     return Task::none();
                 }

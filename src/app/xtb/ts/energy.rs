@@ -2,6 +2,7 @@
 //! results remain attached to each molecule; only the queue and summary live
 //! with the open document.
 use crate::app::workspace::accessible_command;
+use crate::app::xtb::level::Level;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, CalcTask, EnergyUnit, Outcome, Request, state};
 use crate::app::{App, Message};
@@ -38,7 +39,7 @@ struct Batch {
     arrow: u64,
     species: Vec<Species>,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
     snapshot: String,
     barrier_refusal: Option<String>,
     next: usize,
@@ -58,7 +59,7 @@ struct Summary {
     arrow: u64,
     species: Vec<Species>,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
     snapshot: String,
     barrier_refusal: Option<String>,
     reused: usize,
@@ -103,7 +104,7 @@ impl Input {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Totals {
-    pub method: qcdata::XtbMethod,
+    pub level: Level,
     pub energy: f64,
     pub gibbs: Option<f64>,
 }
@@ -118,7 +119,7 @@ impl Totals {
         format!(
             "Reaction energy · ΔE {} · {}",
             unit.format(self.energy),
-            self.method.label()
+            self.level.label()
         )
     }
 
@@ -313,19 +314,19 @@ pub(in crate::app::xtb) fn matching_thermo(result: &CalcResult, frame: &Frame) -
         && thermo.gibbs_correction_hartree.is_finite()
 }
 
-/// Keep the entire reaction on the selected gas-phase Hamiltonian, with
+/// Keep the entire reaction on the selected level (method and solvent), with
 /// unconstrained optimized minima. Threads do not change result eligibility.
 fn matching(
     result: &CalcResult,
     frame: &Frame,
     species: &Species,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
     };
-    optimized_at_method(result, frame, species, method)
+    optimized_at_level(result, frame, species, level)
         && settings.convergence
             == Some(if task == CalcTask::OptFreq {
                 qcdata::Convergence::Tight
@@ -337,21 +338,15 @@ fn matching(
 
 /// Common chemistry and Hamiltonian checks. A scheme may reuse a Tight
 /// electronic optimization even when no frequencies were requested with it.
-fn optimized_at_method(
-    result: &CalcResult,
-    frame: &Frame,
-    species: &Species,
-    method: qcdata::XtbMethod,
-) -> bool {
+fn optimized_at_level(result: &CalcResult, frame: &Frame, species: &Species, level: Level) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
     };
     let optimized = result.task == qcdata::Task::Optimize
         && result.status == qcdata::Status::Converged
         && result.energy_hartree.is_some_and(f64::is_finite);
-    let settings_match = settings.method == method
+    let settings_match = level.matches(settings)
         && settings.conventions == qcdata::XtbConventions::Axtb
-        && settings.solvent.is_none()
         && settings.electronic_temperature_k.is_none()
         && settings.accuracy.is_none()
         && settings.max_iterations.is_none()
@@ -367,7 +362,7 @@ fn eligible(
     view: &science::ResultView<'_>,
     species: &Species,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> bool {
     view.freshness == Freshness::Current
         && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -375,20 +370,15 @@ fn eligible(
             .atoms
             .iter()
             .all(|id| view.attachment.atoms.contains(&Some(*id)))
-        && matching(&view.stored.result, view.frame, species, task, method)
+        && matching(&view.stored.result, view.frame, species, task, level)
 }
 
-fn reusable(
-    doc: &Document,
-    species: &Species,
-    task: CalcTask,
-    method: qcdata::XtbMethod,
-) -> Option<Input> {
+fn reusable(doc: &Document, species: &Species, task: CalcTask, level: Level) -> Option<Input> {
     let &atom = species.atoms.first()?;
     science::results_for(doc, atom)
         .into_iter()
         .rev()
-        .find(|view| eligible(view, species, task, method))
+        .find(|view| eligible(view, species, task, level))
         .map(|view| Input::from_view(&view))
 }
 
@@ -404,7 +394,7 @@ pub(in crate::app::xtb) fn scheme_reusable(
     atoms: &[u64],
     charge: i32,
     multiplicity: u32,
-    method: qcdata::XtbMethod,
+    level: Level,
     frequencies: bool,
 ) -> Option<(Arc<Frame>, Arc<CalcResult>, science::Launch)> {
     let species = Species {
@@ -418,13 +408,13 @@ pub(in crate::app::xtb) fn scheme_reusable(
         .into_iter()
         .rev()
         .find(|view| {
-            eligible(view, &species, CalcTask::OptFreq, method)
+            eligible(view, &species, CalcTask::OptFreq, level)
                 && view.stored.result.vibrations.as_ref().is_some_and(|v| {
                     v.frequencies_cm1
                         .iter()
                         .all(|frequency| frequency.is_finite() && *frequency >= -20.)
                 })
-                || !frequencies && eligible(view, &species, CalcTask::Optimize, method)
+                || !frequencies && eligible(view, &species, CalcTask::Optimize, level)
                 || !frequencies
                     && view.freshness == Freshness::Current
                     && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -434,7 +424,7 @@ pub(in crate::app::xtb) fn scheme_reusable(
                         .all(|id| view.attachment.atoms.contains(&Some(*id)))
                     && matches!(&view.stored.result.settings, qcdata::Settings::Xtb(settings)
                         if settings.convergence == Some(qcdata::Convergence::Tight))
-                    && optimized_at_method(&view.stored.result, view.frame, &species, method)
+                    && optimized_at_level(&view.stored.result, view.frame, &species, level)
         })
         .and_then(|view| {
             Some((
@@ -451,29 +441,24 @@ pub(in crate::app::xtb) fn scheme_reusable(
 
 /// Called immediately after ordinary storage. Only that newly stored result
 /// can finish the active term, even if another eligible result exists.
-fn completed(
-    doc: &Document,
-    species: &Species,
-    task: CalcTask,
-    method: qcdata::XtbMethod,
-) -> Option<Input> {
+fn completed(doc: &Document, species: &Species, task: CalcTask, level: Level) -> Option<Input> {
     let index = doc.science.results.len().checked_sub(1)?;
     science::results_for(doc, *species.atoms.first()?)
         .into_iter()
-        .find(|view| view.index == index && eligible(view, species, task, method))
+        .find(|view| view.index == index && eligible(view, species, task, level))
         .map(|view| Input::from_view(&view))
 }
 
 fn totals<'a>(
     values: impl IntoIterator<Item = (&'a Species, &'a CalcResult)>,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> Option<Totals> {
     let mut energy = 0.;
     let mut gibbs = (task == CalcTask::OptFreq).then_some(0.);
     for (species, result) in values {
         if result.status != qcdata::Status::Converged
-            || !matches!(&result.settings, qcdata::Settings::Xtb(settings) if settings.method == method)
+            || !matches!(&result.settings, qcdata::Settings::Xtb(settings) if level.matches(settings))
         {
             return None;
         }
@@ -488,7 +473,7 @@ fn totals<'a>(
     let energy = energy * KCAL_PER_HARTREE;
     let gibbs = gibbs.map(|g| g * KCAL_PER_HARTREE);
     (energy.is_finite() && gibbs.is_none_or(f64::is_finite)).then_some(Totals {
-        method,
+        level,
         energy,
         gibbs,
     })
@@ -499,9 +484,9 @@ fn input_totals(
     species: &[Species],
     inputs: &[Input],
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> Option<Totals> {
-    current_totals(doc, species, inputs.iter(), task, method)
+    current_totals(doc, species, inputs.iter(), task, level)
 }
 
 fn current_totals<'a>(
@@ -509,7 +494,7 @@ fn current_totals<'a>(
     species: &[Species],
     inputs: impl Iterator<Item = &'a Input> + Clone,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> Option<Totals> {
     let science = &doc.science;
     if inputs.clone().count() != species.len()
@@ -533,7 +518,7 @@ fn current_totals<'a>(
             .iter()
             .zip(inputs.map(|input| input.result.as_ref())),
         task,
-        method,
+        level,
     )
 }
 
@@ -542,9 +527,9 @@ fn profile_data<'a>(
     species: &[Species],
     inputs: impl Iterator<Item = &'a Input> + Clone,
     task: CalcTask,
-    method: qcdata::XtbMethod,
+    level: Level,
 ) -> Option<EndpointResult> {
-    let totals = current_totals(doc, species, inputs.clone(), task, method)?;
+    let totals = current_totals(doc, species, inputs.clone(), task, level)?;
     let mut frames = [vec![], vec![]];
     for (species, input) in species.iter().zip(inputs) {
         frames
@@ -568,16 +553,16 @@ impl State {
             .as_ref()
             .filter(|b| b.arrow == arrow && b.active == Some(serial) && b.is_current(doc))?;
         let (current, remaining) = batch.species.get(batch.next..)?.split_first()?;
-        let mut tail = vec![completed(doc, current, batch.task, batch.method)?];
+        let mut tail = vec![completed(doc, current, batch.task, batch.level)?];
         for species in remaining {
-            tail.push(reusable(doc, species, batch.task, batch.method)?);
+            tail.push(reusable(doc, species, batch.task, batch.level)?);
         }
         profile_data(
             doc,
             &batch.species,
             batch.inputs.iter().chain(&tail),
             batch.task,
-            batch.method,
+            batch.level,
         )
     }
 
@@ -664,23 +649,20 @@ impl App {
         task: CalcTask,
         barrier_refusal: Option<String>,
     ) -> Task<Message> {
-        self.xtb_reaction_energy_begin_at_method(
-            arrow,
-            species,
-            task,
-            barrier_refusal,
-            self.xtb.settings.barrier_method,
-        )
+        let level = self.xtb_level();
+        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level)
     }
 
-    pub(super) fn xtb_reaction_energy_begin_at_method(
+    pub(super) fn xtb_reaction_energy_begin_at_level(
         &mut self,
         arrow: u64,
         species: Vec<Species>,
         task: CalcTask,
         barrier_refusal: Option<String>,
-        method: qcdata::XtbMethod,
+        level: Level,
     ) -> Task<Message> {
+        // GFN-FF in any solvent is the gas phase, one level.
+        let level = level.effective();
         if !xtb::available() || !self.xtb_can_start() {
             return Task::none();
         }
@@ -699,7 +681,7 @@ impl App {
             arrow,
             species,
             task,
-            method,
+            level,
             snapshot,
             barrier_refusal,
             next: 0,
@@ -728,7 +710,7 @@ impl App {
                     &batch.species,
                     &batch.inputs,
                     batch.task,
-                    batch.method,
+                    batch.level,
                 ) else {
                     self.status = "Reaction energy stopped: a species result is stale".into();
                     self.tab.xtb.energy_state.stopped = Some((batch.arrow, self.status.clone()));
@@ -752,12 +734,12 @@ impl App {
                     .xtb
                     .energy_state
                     .summaries
-                    .retain(|s| s.arrow != batch.arrow);
+                    .retain(|s| s.arrow != batch.arrow || s.level != batch.level);
                 self.tab.xtb.energy_state.summaries.push(Summary {
                     arrow: batch.arrow,
                     species: batch.species,
                     task: batch.task,
-                    method: batch.method,
+                    level: batch.level,
                     snapshot: batch.snapshot,
                     barrier_refusal: batch.barrier_refusal,
                     reused: batch.reused,
@@ -767,7 +749,7 @@ impl App {
                 self.xtb_follow_energy_batch_profile(batch.arrow);
                 return Task::none();
             };
-            if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.method) {
+            if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
                 batch.inputs.push(input);
                 batch.next += 1;
                 batch.reused += 1;
@@ -776,10 +758,10 @@ impl App {
             }
             let config = state::Config {
                 task: batch.task,
-                method: batch.method,
+                method: batch.level.method,
                 charge: species.charge,
                 unpaired: species.multiplicity - 1,
-                solvent: None,
+                solvent: batch.level.solvent(),
                 xtb68: false,
                 accuracy: None,
                 temperature_k: None,
@@ -836,7 +818,7 @@ impl App {
             .filter(|species| batch.active == Some(serial) && species.atoms.is_empty())
             .and_then(|species| {
                 pending.frames.into_iter().next().filter(|frame| {
-                    matching(&pending.result, frame, species, batch.task, batch.method)
+                    matching(&pending.result, frame, species, batch.task, batch.level)
                 })
             });
         let Some(frame) = frame else {
@@ -882,7 +864,7 @@ impl App {
                 batch
                     .species
                     .get(batch.next)
-                    .and_then(|species| completed(&self.tab.doc, species, batch.task, batch.method))
+                    .and_then(|species| completed(&self.tab.doc, species, batch.task, batch.level))
             })
             .flatten();
         let Some(input) = input else {
@@ -899,13 +881,72 @@ impl App {
         self.xtb_reaction_energy_next()
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn xtb_energy_result(
         &self,
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> (Option<Totals>, Option<&str>) {
-        let (result, refusal) = self.xtb_endpoint_result(&self.tab.doc, arrow, newer_ts, None);
+        let (result, refusal, _) = self.xtb_endpoint_result(&self.tab.doc, arrow, newer_ts, None);
         (result.map(|result| result.totals), refusal)
+    }
+
+    /// The energies a card can show for `arrow`, one per level, the one at
+    /// the drawing's level first (else the newest): unchanged chemistry,
+    /// inputs that still validate and, after a newer search `newer_ts`, only
+    /// energies calculated with it. The rest are the card's Also links.
+    fn xtb_energy_candidates<'a>(
+        &'a self,
+        doc: &Document,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Vec<(&'a Summary, EndpointResult)> {
+        let mut valid: Vec<(&Summary, EndpointResult)> = Vec::new();
+        for summary in self.tab.xtb.energy_state.summaries.iter().rev() {
+            if summary.arrow != arrow
+                || valid.iter().any(|(kept, _)| kept.level == summary.level)
+                || newer_ts.is_some_and(|result| {
+                    !summary
+                        .preceding_ts
+                        .iter()
+                        .any(|previous| xtb::is(previous, result))
+                })
+                || snapshot(doc, arrow, &summary.species).as_ref() != Some(&summary.snapshot)
+            {
+                continue;
+            }
+            if let Some(result) = profile_data(
+                doc,
+                &summary.species,
+                summary.inputs.iter(),
+                summary.task,
+                summary.level,
+            ) {
+                valid.push((summary, result));
+            }
+        }
+        let level = self.xtb_level().effective();
+        if let Some(index) = valid.iter().position(|(summary, _)| summary.level == level) {
+            let shown = valid.remove(index);
+            valid.insert(0, shown);
+        }
+        valid
+    }
+
+    /// The energy shown for `arrow` and the other levels the card links.
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn xtb_energy_levels(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> (Option<EndpointResult>, Vec<Level>) {
+        let mut candidates = self.xtb_energy_candidates(doc, arrow, newer_ts).into_iter();
+        let shown = candidates.next().map(|(_, result)| result);
+        (
+            shown,
+            candidates.map(|(summary, _)| summary.level).collect(),
+        )
     }
 
     pub(super) fn xtb_endpoint_result<'a>(
@@ -914,30 +955,16 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
         finishing_serial: Option<u64>,
-    ) -> (Option<EndpointResult>, Option<&'a str>) {
+    ) -> (Option<EndpointResult>, Option<&'a str>, Vec<Level>) {
         let state = &self.tab.xtb.energy_state;
-        let summary = state.summaries.iter().find(|summary| {
-            summary.arrow == arrow
-                && newer_ts.is_none_or(|result| {
-                    summary
-                        .preceding_ts
-                        .iter()
-                        .any(|previous| xtb::is(previous, result))
-                })
-                && snapshot(doc, arrow, &summary.species).as_ref() == Some(&summary.snapshot)
-        });
+        let mut candidates = self.xtb_energy_candidates(doc, arrow, newer_ts).into_iter();
+        let shown = candidates.next();
+        let others = candidates.map(|(summary, _)| summary.level).collect();
+        let summary = shown.as_ref().map(|(summary, _)| *summary);
         let result = if let Some(serial) = finishing_serial {
             state.finishing_result(doc, arrow, serial)
         } else {
-            summary.and_then(|summary| {
-                profile_data(
-                    doc,
-                    &summary.species,
-                    summary.inputs.iter(),
-                    summary.task,
-                    summary.method,
-                )
-            })
+            shown.map(|(_, result)| result)
         };
         // Like a summary, a running batch speaks only for unchanged chemistry.
         let refusal = match state.batch.as_ref().filter(|batch| {
@@ -947,7 +974,7 @@ impl App {
             Some(batch) => batch.barrier_refusal.as_deref(),
             None => summary.and_then(|summary| summary.barrier_refusal.as_deref()),
         };
-        (result, refusal)
+        (result, refusal, others)
     }
 
     pub(super) fn xtb_energy_has_summary(&self, arrow: u64) -> bool {
@@ -960,21 +987,24 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
-        let summary = self
-            .tab
-            .xtb
-            .energy_state
-            .summaries
-            .iter()
-            .find(|summary| summary.arrow == arrow)?;
-        let totals = self.xtb_energy_result(arrow, None).0?;
-        Some(totals.line_with_species(self.appearance.energy_unit, &summary.species))
+        let (summary, result) = self
+            .xtb_energy_candidates(&self.tab.doc, arrow, None)
+            .into_iter()
+            .next()?;
+        Some(
+            result
+                .totals
+                .line_with_species(self.appearance.energy_unit, &summary.species),
+        )
     }
 
+    /// `others`: the levels with energies the card can show instead, after
+    /// the same checks as the energy it shows.
     pub(super) fn xtb_energy_feedback(
         &self,
         arrow: u64,
         showing_batch: bool,
+        others: Vec<Level>,
     ) -> Option<Element<'_, Message>> {
         let state = &self.tab.xtb.energy_state;
         if let Some(batch) = state.batch.as_ref().filter(|batch| batch.arrow == arrow) {
@@ -998,30 +1028,58 @@ impl App {
             );
         }
         let stopped = state.stopped.as_ref().filter(|(at, _)| *at == arrow);
-        let summary = state.summaries.iter().find(|s| s.arrow == arrow);
-        if stopped.is_none() && summary.is_none() {
+        let any = state.summaries.iter().any(|summary| summary.arrow == arrow);
+        if stopped.is_none() && !any {
             return None;
         }
         let mut body = column![].spacing(4);
         if let Some((_, reason)) = stopped {
             body = body.push(line(reason, Tone::Warning));
         }
-        if let Some(summary) = summary {
-            if !showing_batch && self.xtb_energy_result(arrow, None).0.is_none() {
-                body = body.push(line(
-                    "The reaction or a species result changed; calculate again for current energies.",
-                    Tone::Warning,
-                ));
-            } else if showing_batch && summary.reused > 0 {
-                body = body.push(line(
-                    format!(
-                        "Reused {} current species result{}",
-                        summary.reused,
-                        if summary.reused == 1 { "" } else { "s" }
-                    ),
-                    Tone::Muted,
-                ));
+        if any {
+            let shown = self
+                .xtb_energy_candidates(&self.tab.doc, arrow, None)
+                .into_iter()
+                .next();
+            match shown {
+                None if !showing_batch => {
+                    body = body.push(line(
+                        "The reaction or a species result changed; calculate again for current energies.",
+                        Tone::Warning,
+                    ));
+                }
+                Some((summary, _)) if showing_batch && summary.reused > 0 => {
+                    body = body.push(line(
+                        format!(
+                            "Reused {} current species result{}",
+                            summary.reused,
+                            if summary.reused == 1 { "" } else { "s" }
+                        ),
+                        Tone::Muted,
+                    ));
+                }
+                _ => {}
             }
+        }
+        // Energies at other levels stay; one click on a level shows its energy.
+        if !others.is_empty() {
+            let idle = !self.tab.busy && self.tab.xtb.run.is_none();
+            let mut also = iced::widget::row![line("Also:", Tone::Muted)]
+                .spacing(4)
+                .align_y(iced::Alignment::Center);
+            for (index, level) in others.into_iter().enumerate() {
+                also = also.push(
+                    accessible_command(
+                        format!("xtb-energy-also-{index}"),
+                        format!("Show the reaction energy at {}", level.label()),
+                        level.label(),
+                    )
+                    .style(iced::widget::button::text)
+                    .padding([1, 4])
+                    .on_press_maybe(idle.then_some(Message::Xtb(xtb::Action::Level(level)))),
+                );
+            }
+            body = body.push(also.wrap());
         }
         Some(body.into())
     }

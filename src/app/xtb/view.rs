@@ -41,7 +41,17 @@ pub(super) fn segment<'a>(
 
 impl App {
     /// Predict: the NMR · xTB switch above its page.
+    #[cfg(test)]
     pub(in crate::app) fn predict_inspector(&self) -> Element<'_, Message> {
+        self.predict_inspector_parts().0
+    }
+
+    /// The Predict page, and the xTB Path tab's Play and slider for the
+    /// inspector to pin below its scroll area.
+    pub(in crate::app) fn predict_inspector_parts(
+        &self,
+    ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
+        let mut pinned = None;
         let page = self.xtb.page;
         let switch = row([(Page::Nmr, "NMR", "nmr"), (Page::Xtb, "xTB", "xtb")].map(
             |(choice, name, id)| {
@@ -67,7 +77,13 @@ impl App {
                         None => self.xtb_card(),
                     }
                 };
-                content = match self.xtb_inspector_palette() {
+                let palette = self
+                    .xtb_inspector_palette_parts()
+                    .map(|(palette, transport)| {
+                        pinned = transport;
+                        palette
+                    });
+                content = match palette {
                     // Keep the failed calculation's diagnosis above an older result.
                     Some(palette)
                         if self.xtb_cycle_setup_error().is_some()
@@ -83,7 +99,7 @@ impl App {
                 };
             }
         }
-        content.into()
+        (content.into(), pinned)
     }
 
     /// "Show results" when the palette could show something it does not.
@@ -106,10 +122,9 @@ impl App {
         }
         // A search whose minimizer is an xTB method runs with it: the card
         // shows and checks that method.
-        let settings = &super::conformers::effective(&self.xtb.settings, &self.xtb.conformers);
-        let fixed_method = settings.method != self.xtb.settings.method
-            || (settings.task == CalcTask::Conformers
-                && self.xtb.conformers.minimizer.xtb().is_some());
+        let card = self.xtb_card_settings();
+        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
+        let fixed_method = self.xtb_method_fixed(&card, settings);
         let run = self.tab.xtb.run.as_ref();
         let idle = run.is_none();
         let target = self.xtb_target().filter(|atoms| !atoms.is_empty());
@@ -350,6 +365,13 @@ impl App {
         self.inspector_section(Section::Xtb, "xTB calculation", subtitle, true, body)
     }
 
+    /// A search whose minimizer is an xTB method runs with it, whatever the level says.
+    fn xtb_method_fixed(&self, card: &Settings, effective: &Settings) -> bool {
+        effective.method != card.method
+            || (effective.task == CalcTask::Conformers
+                && self.xtb.conformers.minimizer.xtb().is_some())
+    }
+
     /// Keep Run in reach while the calculation settings scroll.
     pub(in crate::app) fn xtb_run_footer(&self) -> Option<Element<'_, Message>> {
         if !super::available()
@@ -363,7 +385,8 @@ impl App {
         {
             return None;
         }
-        let settings = &super::conformers::effective(&self.xtb.settings, &self.xtb.conformers);
+        let card = self.xtb_card_settings();
+        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
         let target = self.xtb_target().unwrap_or_default();
         let first = target.first().copied();
         let numbers = self
@@ -403,7 +426,18 @@ impl App {
                     .then(|| line(self.xtb_selection_hint().1, Tone::Muted)),
             ]
             .spacing(10)
-            .align_y(Alignment::Center)
+            .align_y(Alignment::Center),
+            // A search's xTB minimizer sets the method; the line shows it, fixed.
+            super::level::molecule_line(
+                super::level::Level {
+                    method: settings.method,
+                    solvent: settings.solvent,
+                },
+                self.xtb_method_fixed(&card, settings)
+                    .then(|| format!("Set by the {} minimizer", settings.method.label())),
+                !self.tab.busy,
+                self.xtb.settings.advanced,
+            ),
         ]
         .spacing(6);
         if count > limit {
@@ -483,7 +517,7 @@ impl App {
         .spacing(4);
         // SCF fields: empty is the method's default, shown greyed.
         let scf_idle = idle && electronic;
-        let default_kelvin = if settings.method == reshiki::qcdata::XtbMethod::GXtb {
+        let default_kelvin = if self.xtb_level().method == reshiki::qcdata::XtbMethod::GXtb {
             "0"
         } else {
             "300"

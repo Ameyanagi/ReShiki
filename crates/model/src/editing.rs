@@ -340,6 +340,7 @@ fn expansion_selection(
         on_other_canvas: doc.on_other_canvas.clone(),
         seats: doc.seats.clone(),
         science: doc.science.clone(),
+        calc_level: doc.calc_level.clone(),
     };
     if !keep_plot_sources {
         for mo in part.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
@@ -738,6 +739,7 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
         on_other_canvas: _,
         seats,
         science,
+        calc_level: _,
     } = doc;
     let map = |id: &mut u64| {
         *id = *mapping.get(id)?;

@@ -31,6 +31,41 @@ pub const MAX_SCIENCE_RECORDS: usize = 10_000;
 /// Saved results above this size make Save offer "Make lighter".
 pub const LIGHTER_BYTES: usize = 5_000_000;
 
+/// Implicit (ALPB) solvents a drawing's level may name, as xtb spells them.
+pub const SOLVENTS: [&str; 9] = [
+    "water",
+    "methanol",
+    "DMSO",
+    "chloroform",
+    "toluene",
+    "acetone",
+    "acetonitrile",
+    "THF",
+    "hexane",
+];
+
+/// The method and implicit solvent a drawing's next calculation uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Level {
+    pub method: reshiki_qcdata::XtbMethod,
+    /// One of [`SOLVENTS`]; absent for the gas phase. GFN-FF runs ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solvent: Option<String>,
+}
+
+impl Level {
+    /// Only listed solvents are offered. GFN-FF keeps but ignores one.
+    pub fn check(&self) -> Result<(), String> {
+        match &self.solvent {
+            Some(name) if !SOLVENTS.contains(&name.as_str()) => {
+                Err(format!("Unknown calculation-level solvent {name:?}"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Frames, results and their links to the drawing. Empty in drawings
 /// without calculations, and then absent from the file.
 #[derive(Debug, Clone, Default, Serialize)]

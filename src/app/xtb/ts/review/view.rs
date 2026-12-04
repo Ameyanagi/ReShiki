@@ -5,9 +5,11 @@ use super::{Action, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, spe
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
 use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
+use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
 use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
+use reshiki::qcdata::XtbMethod;
 
 fn pin(atom: u64) -> Message {
     send(Action::Pin(atom))
@@ -302,12 +304,29 @@ impl App {
                 content = content.push(line(reason.to_string(), Tone::Muted));
             }
         }
+        // A scheme step only accepts its map, and a retry keeps its search's level.
+        let level = (dialog.scheme.is_none() && dialog.retry.is_none()).then(|| self.xtb_level());
+        let task = if dialog.mode == Mode::Energy || dialog.energy_only() {
+            Use::Energy
+        } else {
+            Use::Barrier
+        };
         let valid = if current {
             let checked = species::validate(&dialog.inputs);
             if checked.is_ok() {
                 content = content.push(line("Atoms and charge balance", Tone::Good));
             }
-            checked.and_then(|species| dialog.can_run(&species))
+            checked
+                .and_then(|species| dialog.can_run(&species))
+                .and_then(
+                    |()| match level.and_then(|level| task.refusal(level.method)) {
+                        Some(reason) => Err(format!(
+                            "{}: {reason}",
+                            level.map_or("", |l| l.method.label())
+                        )),
+                        None => Ok(()),
+                    },
+                )
         } else {
             Err("The reaction drawing changed. Close this review and try again.".into())
         };
@@ -323,7 +342,10 @@ impl App {
                 },
             ));
         }
-        let run = dialog.run_label();
+        let run = match level {
+            Some(level) => level.button(&dialog.run_label()),
+            None => dialog.run_label(),
+        };
         let edit = if dialog.detached_map {
             accessible_command(
                 "ts.review.skip-barrier",
@@ -362,17 +384,24 @@ impl App {
             .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
         // The second action: an orbital-symmetry scan of the same map.
         let scan = dialog.scan_ready().map(|ready| {
+            let level = self.xtb_level();
+            let label = match Use::Scan.refusal(level.method) {
+                None => level.button("Orbitals along the path"),
+                Some(_) => "Orbitals along the path".into(),
+            };
             let ready = ready.and_then(|()| {
-                if current {
-                    Ok(())
-                } else {
+                if !current {
                     Err("The reaction drawing changed. Close this review and try again.".into())
+                } else if let Some(reason) = Use::Scan.refusal(level.method) {
+                    Err(format!("{}: {reason}", level.method.label()))
+                } else {
+                    Ok(())
                 }
             });
             let button = accessible_command(
                 "ts.review.scan",
                 "Follow the orbitals from reactants to product (orbital symmetry)",
-                "Orbitals along the path",
+                label,
             )
             .style(crate::appearance::secondary)
             .on_press_maybe(ready.is_ok().then(|| send(Action::Scan)));
@@ -387,6 +416,19 @@ impl App {
             actions
         });
         let mut actions = column![scrollable(content).height(Length::Fill), edit_row].spacing(12);
+        if let Some(level) = level {
+            let mut block = column![level::block(
+                level,
+                task,
+                self.tab.xtb.run.is_none() && !self.tab.busy
+            )]
+            .spacing(4);
+            // The card's own estimate, for the default method only.
+            if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
+                block = block.push(line("About 5–10 s for small molecules", Tone::Muted));
+            }
+            actions = actions.push(block);
+        }
         if let Some(scan) = scan {
             actions = actions.push(scan);
         }

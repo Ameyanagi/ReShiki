@@ -530,6 +530,10 @@ impl App {
             self.tab.doc = document.clone();
             // An imported file has no canvas of its own: it opens on the
             // remembered one, as a new drawing does. Other imports keep the tab's.
+            // Engine edits keep the drawing's calculation level.
+            if !matches!(kind, Job::ImportFile(_)) {
+                self.tab.doc.calc_level.clone_from(&before.calc_level);
+            }
             match kind {
                 Job::ImportFile(_) => self.tab.doc.canvas_theme = self.appearance.canvas_theme,
                 Job::Import => self.tab.doc.canvas_theme = before.canvas_theme,

@@ -41,6 +41,7 @@ fn animation(app: &App, id: u64) -> PathAnimation {
 fn place_animation_is_one_linked_object_and_one_undo_step() {
     let (mut app, result) = shown_app();
     let graphics = app.tab.doc.graphics.len();
+    let view = app.xtb_irc_view().unwrap();
     let id = place(&mut app);
     assert_eq!(app.tab.doc.graphics.len(), graphics + 1);
     let a = animation(&app, id);
@@ -55,7 +56,12 @@ fn place_animation_is_one_linked_object_and_one_undo_step() {
         a.still_geometry.frame.positions_angstrom,
         path.frame(path.ts_index).unwrap().positions_angstrom
     );
-    assert!(a.reach > 0. && a.card);
+    // It starts as the Path tab's box shows the path, which matches the drawing.
+    assert!(a.reach > 0.);
+    assert_eq!(
+        (a.rotation, a.style, a.card),
+        (view.rotation, view.style, view.card)
+    );
     assert_eq!(app.tab.selected, vec![id]);
     assert!(app.tab.doc.validate().is_ok());
     assert!(app.outdated_figures().is_empty());
@@ -147,8 +153,8 @@ fn the_live_frame_also_shows_over_the_irc_preview() {
     let _ = app.update(Message::Xtb(XtbAction::Ts(super::super::Action::PlayIrc)));
     assert!(app.xtb_irc_preview().is_some(), "Animate IRC runs");
     assert!(
-        !std::ptr::eq(app.display_document(), &app.tab.doc),
-        "Animate IRC shows its preview"
+        std::ptr::eq(app.display_document(), &app.tab.doc),
+        "Animate IRC plays in the Path tab's box, not in the drawing"
     );
     let frame = app.path_animation_overlay().expect("live frame").frame;
     let _ = app.update(send(Action::Tick));
@@ -366,8 +372,10 @@ fn turning_and_resetting_the_view_are_undoable_edits() {
     let turned = reshiki::models3d::turn(opening, 40., 10., false);
     let _ = app.update(send(Action::Edit(id, Edit::View(turned))));
     assert_eq!(animation(&app, id).rotation, turned);
+    // Reset view turns it to the saddle's broadest side.
     let _ = app.update(send(Action::Edit(id, Edit::ResetView)));
-    assert_eq!(animation(&app, id).rotation, opening);
+    let a = animation(&app, id);
+    assert_eq!(a.rotation, opening_view(&a.still_geometry));
     let _ = app.update(Message::Undo);
     assert_eq!(animation(&app, id).rotation, turned);
 }

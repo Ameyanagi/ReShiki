@@ -642,6 +642,7 @@ impl Harness {
             Log::silent(),
             Some(on_cancel),
             None,
+            Duration::ZERO,
         );
         let seen = Arc::new(AtomicUsize::new(0));
         let initialized = Arc::new(AtomicUsize::new(0));
@@ -1005,6 +1006,7 @@ fn the_writer_refuses_multi_line_messages_and_completes_their_slot() {
         Log::silent(),
         None,
         None,
+        Duration::ZERO,
     );
     assert_eq!(tracker.admit(&Key::Int(1), 8), Admit::Ok);
     let refused = Outbound {
@@ -1051,6 +1053,7 @@ fn the_writer_sends_the_withheld_line_in_place_of_an_answer() {
         Log::silent(),
         None,
         Some(withhold),
+        Duration::ZERO,
     );
     for id in [1, 2] {
         assert_eq!(tracker.admit(&Key::Int(id), 8), Admit::Ok);
@@ -1095,6 +1098,7 @@ fn a_failed_closing_flush_is_a_writer_failure() {
         Log::silent(),
         None,
         None,
+        Duration::ZERO,
     );
     // Nothing is queued, so only the closing flush runs.
     drop(outbound);
