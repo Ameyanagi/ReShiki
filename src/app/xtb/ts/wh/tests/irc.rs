@@ -879,3 +879,83 @@ fn the_gap_band_follows_the_drawn_frontier_lines() {
     symmetry(&mut app, true);
     assert_eq!(chart(&app, &result).plot.gap_band(), None);
 }
+
+/// Release timing on the real [4+2] IRC: the label job, and the redraw when the view
+/// toggles Energy ↔ Symmetry with the labels cached — the view update, the chart
+/// and its geometry from an empty canvas cache, as after the key changes.
+#[tokio::test]
+#[ignore = "timing: run with --release"]
+async fn manual_symmetry_toggle_redraw() {
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas::Program;
+    use iced::{Rectangle, Size, Theme, mouse};
+    let plot = diels_alder_irc();
+    let (path, diagram) = {
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/qcdata/tests/fixtures/wh-diels-alder-irc.json.zlib"
+        )))
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let path: IrcPath = serde_json::from_value(v["path"].clone()).unwrap();
+        let diagram: WalshDiagram = serde_json::from_value(v["diagram"].clone()).unwrap();
+        (path, diagram)
+    };
+    let mirrors = plot.path_labels.as_ref().unwrap().mirrors.clone();
+    let mut label_times = vec![];
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        std::hint::black_box(diagram.label_path(&path, &mirrors, || false).unwrap());
+        label_times.push(started.elapsed().as_secs_f64() * 1e3);
+    }
+    label_times.sort_by(f64::total_cmp);
+    println!(
+        "PERF,labels,[4+2] 30 samples,median_ms,{:.1}",
+        label_times[2]
+    );
+    let (mut app, result) = path_of(ScanExample::DielsAlder, move |p, d| {
+        *p = path;
+        *d = diagram;
+    });
+    symmetry_async(&mut app, true).await;
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for (place, size) in [
+        ("inspector", Size::new(288., 220.)),
+        ("dock", Size::new(760., 260.)),
+    ] {
+        for on in [false, true] {
+            let mut times = vec![];
+            for _ in 0..40 {
+                let started = std::time::Instant::now();
+                send(
+                    &mut app,
+                    TsAction::OrbitalDiagram(DiagramAction::Symmetry(on)),
+                );
+                let (chart, _) = app.xtb_orbital_chart(&result, None, true, false).unwrap();
+                assert_eq!(chart.plot.path_labels.is_some(), on);
+                std::hint::black_box(chart.draw(
+                    &Default::default(),
+                    &renderer,
+                    &Theme::Light,
+                    Rectangle::with_size(size),
+                    mouse::Cursor::Unavailable,
+                ));
+                times.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "PERF,toggle to {},{place},median_ms,{:.2},p95_ms,{:.2},max_ms,{:.2}",
+                if on { "Symmetry" } else { "Energy" },
+                times[times.len() / 2],
+                times[times.len() * 95 / 100],
+                times[times.len() - 1]
+            );
+        }
+    }
+}
