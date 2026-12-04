@@ -1132,7 +1132,7 @@ fn orbital_animation_source_requires_a_selection_and_full_orbital_data() {
 }
 
 #[test]
-fn stored_xyz_animation_reach_matches_the_standard_per_frame_fit() {
+fn stored_xyz_animation_reach_uses_ball_and_stick_units_in_every_style() {
     use crate::app::gif_export::Motion;
     use reshiki::models3d::Style;
 
@@ -1154,7 +1154,7 @@ fn stored_xyz_animation_reach_matches_the_standard_per_frame_fit() {
         let standard = geometries
             .iter()
             .map(|geometry| {
-                reshiki::graphics::path_animation::frame_reach(geometry, animation.style).unwrap()
+                reshiki::graphics::path_animation::frame_reach(geometry, Style::BallStick).unwrap()
             })
             .fold(0., f32::max);
         assert!(

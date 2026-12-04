@@ -69,7 +69,7 @@ impl App {
             Style::Wireframe | Style::Ellipsoids => Style::BallStick,
             style => style,
         };
-        let reach = stored_reach(&frames, &still, style, &self.tab.doc)
+        let reach = stored_reach(&frames, &still, &self.tab.doc)
             .ok_or("The path frames could not be drawn.")?;
         if reach <= 0. {
             return Err("The path frames could not be drawn.");
@@ -173,22 +173,21 @@ impl App {
 }
 
 /// Fit the immutable xyz array without perceiving every frame's bonds or
-/// making a scratch drawing for each one. Atom radii come from the standard
-/// TS solid export; the centroid matches the 3D renderer's heavy-atom centre.
-fn stored_reach(
-    frames: &PathFrames,
-    still: &EnergyProfileGeometry,
-    style: Style,
-    doc: &Document,
-) -> Option<f32> {
+/// making a scratch drawing for each one. PathAnimation stores the widest
+/// ball-and-stick radius about the 3D renderer's heavy-atom centre.
+fn stored_reach(frames: &PathFrames, still: &EnergyProfileGeometry, doc: &Document) -> Option<f32> {
     let atoms = frames.numbers.len();
     let width = atoms.checked_mul(3).filter(|&width| width > 0)?;
     if frames.is_empty() || !frames.positions.len().is_multiple_of(width) {
         return None;
     }
-    let solids =
-        reshiki::graphics::path_animation::frame_solids(still, doc, style, [1., 0., 0., 0.])
-            .ok()?;
+    let solids = reshiki::graphics::path_animation::frame_solids(
+        still,
+        doc,
+        Style::BallStick,
+        [1., 0., 0., 0.],
+    )
+    .ok()?;
     let radii: Vec<_> = solids.balls.iter().map(|ball| ball.radius).collect();
     if radii.len() != atoms {
         return None;

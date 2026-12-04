@@ -7,7 +7,7 @@ use reshiki::{
     document::Point,
     graphics::{
         Graphic,
-        path_animation::{frame_primitives, frame_solids},
+        path_animation::{frame_primitives, frame_solids, style_growth},
     },
 };
 
@@ -393,7 +393,7 @@ pub(super) struct PreparedArtwork {
 impl PreparedArtwork {
     fn empty(path: &PathSource) -> Self {
         Self {
-            reach: path.animation.reach,
+            reach: path.animation.reach * style_growth(&path.animation),
             orbitals: Default::default(),
             geometry: Default::default(),
         }
@@ -516,8 +516,7 @@ pub(super) fn artwork_prepared<'a>(
     if !prepared.geometry.is_empty() {
         // The trajectory fit includes the selected style and orbital. Store it
         // in the ball-and-stick units expected by the shared frame renderer.
-        animation.reach =
-            prepared.reach / reshiki::graphics::path_animation::style_growth(&animation);
+        animation.reach = prepared.reach / style_growth(&animation);
     }
     let graphic = Graphic::path_animation(1, center, side, side, animation);
     let mut cached = None;

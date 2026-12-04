@@ -444,6 +444,73 @@ fn space_filling_dock_panel_keeps_precomputed_scale() {
     assert!(width >= 195, "SpaceFilling panel shrank to {width} px");
 }
 
+#[test]
+fn space_filling_turntable_keeps_the_wider_endpoint_fit() {
+    use reshiki::graphics::path_animation::frame_reach;
+    use reshiki::models3d::Style;
+    let (source, mut panels) = fixture(1);
+    let options = Options {
+        turntable: true,
+        orbital: true,
+        ..Options::default()
+    };
+    let sequence = multi::sequence(&panels, &source, options);
+    let path = &mut panels[0].path;
+    path.animation.style = Style::SpaceFilling;
+    path.animation.surface = None;
+    let ts = path.animation.ts;
+    assert!(sequence.iter().all(|&index| index == ts));
+    // Enlarge the last endpoint of the saved path. Its ball-and-stick radius
+    // sets the full-path fit, although the movie only turns the saddle.
+    let frames = &mut path.animation.path;
+    let width = frames.numbers.len() * 3;
+    let positions = Arc::make_mut(&mut frames.positions);
+    let last = positions.len() - width;
+    for coordinate in &mut positions[last..] {
+        *coordinate *= 2.;
+    }
+    path.animation.source = frames.fingerprint();
+    let endpoint = path.geometry(path.animation.frames() - 1).unwrap();
+    let end_base = frame_reach(&endpoint, Style::BallStick).unwrap();
+    path.animation.reach = end_base;
+    let work = Work::default();
+    let prepared = placed::prepare_artwork(path, &sequence, &work).unwrap();
+    let saddle = &prepared.geometry[&ts];
+    let saddle_base = frame_reach(saddle, Style::BallStick).unwrap();
+    let saddle_styled = frame_reach(saddle, Style::SpaceFilling).unwrap();
+    assert!(end_base > saddle_styled && saddle_styled > saddle_base);
+    let expected = end_base * (saddle_styled / saddle_base);
+    let fitted = prepared.reach;
+    let slot = &orbital_raster::layout(1)[0];
+    let mut painter = placed::artwork_prepared(
+        path,
+        placed::drawing_document(&source, options.background),
+        options,
+        Format::Gif,
+        60.,
+        &work,
+        slot.center,
+        slot.side,
+        prepared,
+    );
+    let half = slot.side / 2.;
+    for ordinal in (0..sequence.len()).step_by(sequence.len() / 4) {
+        let (lo, hi) = primitive_ink_bounds(&painter(ordinal, ts).unwrap());
+        assert!(lo.x < hi.x && lo.y < hi.y);
+        assert!(
+            lo.x >= slot.center.x - half
+                && hi.x <= slot.center.x + half
+                && lo.y >= slot.center.y - half
+                && hi.y <= slot.center.y + half,
+            "turntable ink exceeds its slot at frame {ordinal}: {lo:?}..{hi:?}"
+        );
+    }
+    assert!(
+        (fitted - expected).abs() < 1e-5,
+        "turntable fitted {fitted:.4} Å, expected {expected:.4} Å from the wider endpoint"
+    );
+}
+
 fn dock_panel_ink_width(style: reshiki::models3d::Style) -> usize {
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
     let _ = app.update(orbital_diagram::select_for_export(
