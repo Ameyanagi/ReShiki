@@ -133,8 +133,11 @@ pub enum Action {
     /// The banner's answer to the prompt it shows: `None` denies. Clicks in
     /// the first moments after the banner appears are ignored.
     Banner(Option<Access>),
-    /// The banner's scope: every tab open now, or the tab in front.
+    /// The banner's scope, from the arrow keys: every tab open now, or the
+    /// tab in front.
     Scope(Sharing),
+    /// The banner's scope, picked from its menu with the pointer.
+    PickScope(Sharing),
     /// Opens or closes the access list under the status-bar pill.
     Pill,
     /// Closes the access list and returns to the drawing: Escape.
@@ -550,7 +553,11 @@ impl App {
             Action::Armed => Task::none(),
             Action::Scope(scope) => {
                 self.agent.scope = scope;
-                // A focused menu would turn later arrow keys into scope changes.
+                Task::none()
+            }
+            // A menu left focused would turn later arrow keys into scope changes.
+            Action::PickScope(scope) => {
+                self.agent.scope = scope;
                 super::focus_drawing()
             }
             Action::Pill => {

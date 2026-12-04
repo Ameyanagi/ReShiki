@@ -205,7 +205,7 @@ impl App {
                     self.agent.scope.to_string(),
                     |scope| message(Action::Scope(scope)),
                     pick_list(Sharing::ALL, Some(self.agent.scope), |scope| {
-                        message(Action::Scope(scope))
+                        message(Action::PickScope(scope))
                     })
                     .text_size(12)
                     .padding([4, 8]),

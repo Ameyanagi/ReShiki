@@ -769,6 +769,7 @@ fn completion(message: &Message) -> Option<Completion> {
             super::agent::Action::Answer { .. }
             | super::agent::Action::Banner(..)
             | super::agent::Action::Scope(..)
+            | super::agent::Action::PickScope(..)
             | super::agent::Action::Pill
             | super::agent::Action::ClosePopover
             | super::agent::Action::HidePopover
