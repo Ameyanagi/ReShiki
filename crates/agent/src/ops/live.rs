@@ -382,12 +382,13 @@ impl CompositeStore {
             .collect()
     }
 
-    /// Approves the exact tabs offered by the app when the user consents.
-    /// Late consent after denial or disconnect has no effect.
-    pub fn allow(&self, tabs: &[TabKey], access: Access) {
+    /// Approves the exact tabs offered by the app when the user consents,
+    /// and says whether it did. Late consent after denial, disconnect or a
+    /// withdrawn request has no effect.
+    pub fn allow(&self, tabs: &[TabKey], access: Access) -> bool {
         let mut state = self.lock();
         if state.consent != Consent::Pending || tabs.is_empty() {
-            return;
+            return false;
         }
         let seeds = (RandomState::new(), RandomState::new());
         let mut seen = HashSet::new();
@@ -410,13 +411,17 @@ impl CompositeStore {
             })
             .collect();
         state.consent = Consent::Allowed;
+        true
     }
 
-    pub fn deny(&self) {
+    /// Refuses a pending request, and says whether there was one.
+    pub fn deny(&self) -> bool {
         let mut state = self.lock();
-        if state.consent == Consent::Pending {
+        let pending = state.consent == Consent::Pending;
+        if pending {
             state.consent = Consent::Denied;
         }
+        pending
     }
 
     /// Invalidates the handle for this exact tab drawing. The returned grant

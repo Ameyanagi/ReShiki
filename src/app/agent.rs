@@ -28,7 +28,7 @@ use reshiki_agent::ops::{
     budget,
     error::{ErrorKind, OpError},
     live::{
-        CompositeStore, LiveTabs, SnapshotScope, TabListing,
+        CompositeStore, Consent, LiveTabs, SnapshotScope, TabListing,
         ticket::{self, Ticket},
     },
     policy::{Access, HandleKind, LiveGrant, TabKey, unknown_document},
@@ -393,15 +393,14 @@ impl State {
         self.connections.first()
     }
 
-    /// The prompt the banner shows, while its call still waits.
+    /// The prompt the banner shows, while the request stands. A call that
+    /// timed out leaves it standing, so a late answer serves the agent's
+    /// next call; a cancelled one withdraws it. Pending, no call holds the
+    /// store's lock.
     pub(super) fn prompt(&self) -> Option<(&Connection, Prompt)> {
         let connection = self.connection()?;
         let prompt = connection.prompt?;
-        connection
-            .asking
-            .as_ref()
-            .is_some_and(Ticket::is_open)
-            .then_some((connection, prompt))
+        (connection.store.consent() == Consent::Pending).then_some((connection, prompt))
     }
 
     /// Whether a connection's prompt is waiting for the user.
@@ -535,6 +534,10 @@ impl App {
                 if !prompt.armed() {
                     return Task::none();
                 }
+                // Brought forward without passing `update`'s tail: ask afresh.
+                if prompt.tab != tab_key(&self.tab) {
+                    return self.agent_follow_front();
+                }
                 let who = connection.store.principal().clone();
                 let tabs: Vec<_> = match self.agent.scope {
                     Sharing::AllTabs => self.strip().map(tab_key).collect(),
@@ -615,14 +618,14 @@ impl App {
             // Announced once named, since the name comes after the transport
             // connects; a request already waiting keeps its message.
             Request::Named => {
-                if self
-                    .agent
-                    .find(store.principal())
-                    .is_some_and(|connection| connection.prompt.is_none())
-                {
-                    let label = label(store.client());
-                    self.agent_status(&label, format!("{label} connected"));
-                }
+                let label = label(store.client());
+                let message = if self.agent.prompt().is_some() {
+                    format!("{label} is asking for {}", self.tab.name())
+                } else {
+                    format!("{label} connected")
+                };
+                self.agent_status(&label, message);
+                return self.accessibility_refresh();
             }
             Request::Consent(ticket) => {
                 if let Some(connection) = self.agent.find(store.principal()) {
@@ -697,7 +700,10 @@ impl App {
         let Some(connection) = self.agent.connections.first_mut() else {
             return Task::none();
         };
-        if connection.asking.is_none() || connection.prompt.is_some_and(|p| p.tab == front) {
+        if connection.asking.is_none()
+            || connection.prompt.is_some_and(|p| p.tab == front)
+            || connection.store.consent() != Consent::Pending
+        {
             return Task::none();
         }
         connection.prompt = Some(Prompt {
@@ -706,9 +712,12 @@ impl App {
         });
         let label = label(connection.store.client());
         self.agent_status(&label, format!("{label} is asking for {name}"));
-        Task::perform(tokio::time::sleep(ACTIVATION), |()| {
-            Message::Agent(Action::Armed)
-        })
+        Task::batch([
+            Task::perform(tokio::time::sleep(ACTIVATION), |()| {
+                Message::Agent(Action::Armed)
+            }),
+            self.accessibility_refresh(),
+        ])
     }
 
     /// Shows an attach message. Earlier ones kept by other tabs go, so a tab
@@ -724,7 +733,7 @@ impl App {
     }
 
     /// Answers a connection's prompt: `access` for `tabs`, or `None` to deny.
-    /// Nothing changes when the call gave up waiting. The store acts only
+    /// Nothing changes once the request was withdrawn. The store acts only
     /// while the prompt is pending, when no call can be holding the
     /// connection's state, so this never waits.
     fn agent_answer(&mut self, who: &Principal, access: Option<Access>, tabs: &[TabKey]) {
@@ -733,13 +742,13 @@ impl App {
             return;
         };
         connection.prompt = None;
-        let Some(claim) = connection.asking.take().and_then(|ticket| ticket.claim()) else {
-            return;
-        };
+        let asking = connection.asking.take();
         let label = label(connection.store.client());
         let message = match access {
             Some(access) => {
-                connection.store.allow(tabs, access);
+                if !connection.store.allow(tabs, access) {
+                    return;
+                }
                 connection.shared = tabs.iter().map(|tab| (TabId(tab.id), access)).collect();
                 let what = if tabs.len() > 1 {
                     format!("{} tabs", tabs.len())
@@ -752,11 +761,16 @@ impl App {
                 }
             }
             None => {
-                connection.store.deny();
+                if !connection.store.deny() {
+                    return;
+                }
                 format!("{label} was not given access")
             }
         };
-        claim.reply(Ok(()));
+        // A call that timed out is gone; the agent's next call finds the answer.
+        if let Some(ticket) = asking {
+            ticket.answer(Ok(()));
+        }
         self.agent_status(&label, message);
     }
 

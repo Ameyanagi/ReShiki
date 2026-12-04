@@ -1509,7 +1509,15 @@ impl App {
         // no gate may drop their tickets. `update` still runs its tail.
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::Agent(action) = message {
-            return ControlFlow::Break(self.agent_action(action));
+            // The user's own actions change the banner or the access list, so
+            // the native tree follows; requests refresh it where they do.
+            let request = matches!(action, agent::Action::Request(..));
+            let task = self.agent_action(action);
+            return ControlFlow::Break(if request {
+                task
+            } else {
+                Task::batch([task, self.accessibility_refresh()])
+            });
         }
         let message = match message {
             Message::Settings(

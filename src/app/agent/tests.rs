@@ -775,11 +775,18 @@ async fn the_banner_asks_again_for_a_drawing_brought_forward() {
             let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
             assert!(app.agent.asking(&who));
             std::thread::sleep(ACTIVATION + Duration::from_millis(100));
+            // A switch that skips `update`'s tail, as resolving a GitHub
+            // conflict does: the click asks afresh instead of answering.
+            let index = app.tab_index(second).unwrap();
+            app.select_tab(index);
+            let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
+            assert!(app.agent.asking(&who));
+            std::thread::sleep(ACTIVATION + Duration::from_millis(100));
             let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
         })
         .await;
-    assert_eq!(agent.app.agent_shared(first), Some(Access::Edit));
-    assert_eq!(agent.app.agent_shared(second), None);
+    assert_eq!(agent.app.agent_shared(second), Some(Access::Edit));
+    assert_eq!(agent.app.agent_shared(first), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -833,10 +840,12 @@ async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
     agent.store.set_client("claude-code");
     let call = agent.spawn("document_list", json!({}));
     let who = agent.who();
+    let mut named = false;
     let listed = agent
         .pump(call, |app, kind, when| {
             if kind == Kind::Transport && when == When::After {
                 assert_eq!(app.status, "Claude Code connected", "announced once named");
+                named = true;
             }
             if kind != Kind::Consent || when != When::After {
                 return;
@@ -871,6 +880,7 @@ async fn the_banner_ignores_early_clicks_then_shares_what_its_menu_says() {
     );
     // The menu goes back to this tab for the next prompt.
     assert_eq!(agent.app.agent.scope, Sharing::ThisTab);
+    assert!(named, "the name reaches the app");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
