@@ -186,36 +186,45 @@ fn turning_zooming_and_resetting_the_box_view() {
 
 #[test]
 fn place_animation_copies_the_box_view() {
-    let (mut app, _) = super::super::super::tests::irc_profile::finished();
-    let _ = app.update(Message::Xtb(XtbAction::Palette(
-        crate::app::xtb::palette::Action::Show,
-    )));
-    ts(&mut app, TsAction::IrcView(Action::Turn(-30., 25.)));
-    ts(&mut app, TsAction::IrcView(Action::Zoom(2.)));
-    let view = app.xtb_irc_view().unwrap();
-    let reach = app
-        .tab
-        .xtb
-        .palette
-        .irc_viewer
-        .frames
-        .as_ref()
-        .unwrap()
-        .reach;
-    ts(
-        &mut app,
-        TsAction::Animation(crate::app::xtb::ts::path_animation::Action::Place),
-    );
-    let placed = app
-        .tab
-        .doc
-        .graphics
-        .iter()
-        .find_map(|g| g.path_animation.as_deref())
-        .expect("placed");
-    assert_eq!(placed.rotation, view.rotation);
-    assert_eq!((placed.style, placed.card), (view.style, view.card));
-    assert!((placed.reach - reach / 2.).abs() < 1e-5);
+    // Zoomed out, the object shows the path as small as the box does; zoomed
+    // in, it keeps its fit, so nothing paints past its frame.
+    for (zoom, wider) in [(2., 1.), (0.5, 2.)] {
+        let (mut app, _) = super::super::super::tests::irc_profile::finished();
+        let _ = app.update(Message::Xtb(XtbAction::Palette(
+            crate::app::xtb::palette::Action::Show,
+        )));
+        ts(&mut app, TsAction::IrcView(Action::Turn(-30., 25.)));
+        ts(&mut app, TsAction::IrcView(Action::Zoom(zoom)));
+        let view = app.xtb_irc_view().unwrap();
+        let reach = app
+            .tab
+            .xtb
+            .palette
+            .irc_viewer
+            .frames
+            .as_ref()
+            .unwrap()
+            .reach;
+        ts(
+            &mut app,
+            TsAction::Animation(crate::app::xtb::ts::path_animation::Action::Place),
+        );
+        let placed = app
+            .tab
+            .doc
+            .graphics
+            .iter()
+            .find_map(|g| g.path_animation.as_deref())
+            .expect("placed");
+        assert_eq!(placed.rotation, view.rotation);
+        assert_eq!((placed.style, placed.card), (view.style, view.card));
+        assert!(
+            (placed.reach - reach * wider).abs() < 1e-5,
+            "zoom {zoom}: {} against {}",
+            placed.reach,
+            reach * wider
+        );
+    }
 }
 
 /// The box's cost per frame (ink and its raster) over the real GFN2-xTB

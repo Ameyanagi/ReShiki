@@ -1244,7 +1244,7 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
     for dragged in [true, false] {
         let mut pointer = Pointer::default();
         pointer.last = dragged.then_some(iced::Point::ORIGIN);
-        let mut times = vec![];
+        let (mut times, mut inks) = (vec![], vec![]);
         for _ in 0..80 {
             let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcView(View::Turn(
                 6., 2.,
@@ -1252,6 +1252,9 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
             // Paused and settled: only the drag itself may coarsen the mesh.
             app.xtb_irc_model_mut().unwrap().turning = false;
             let viewer = app.xtb_irc_viewer().unwrap();
+            let started = std::time::Instant::now();
+            std::hint::black_box(viewer.ink(bounds.width, bounds.height, dragged));
+            inks.push(started.elapsed().as_secs_f64() * 1_000.);
             let started = std::time::Instant::now();
             let layers = viewer.draw(
                 &pointer,
@@ -1264,14 +1267,16 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
             assert!(!layers.is_empty());
         }
         // The first moves warm caches; time the rest.
-        let mut times = times.split_off(10);
-        times.sort_by(f64::total_cmp);
-        report.push(format!(
-            "BOX_DRAG,dragged={dragged},moves={},median_ms={:.2},p95_ms={:.2}",
-            times.len(),
-            times[times.len() / 2],
-            times[times.len() * 95 / 100]
-        ));
+        for (name, times) in [("BOX_DRAG", times), ("BOX_INK", inks)] {
+            let mut times = times[10..].to_vec();
+            times.sort_by(f64::total_cmp);
+            report.push(format!(
+                "{name},dragged={dragged},moves={},median_ms={:.2},p95_ms={:.2}",
+                times.len(),
+                times[times.len() / 2],
+                times[times.len() * 95 / 100]
+            ));
+        }
     }
     assert!(path_surface(&mut app).is_some(), "the box drew the orbital");
     for line in report {

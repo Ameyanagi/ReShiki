@@ -324,7 +324,9 @@ impl App {
             animation.rotation = view.rotation;
             animation.style = view.style;
             animation.card = view.card;
-            animation.reach /= view.zoom;
+            // Zoomed in, the box shows less than the frame holds: the object
+            // keeps its fit, so nothing paints past its frame.
+            animation.reach /= view.zoom.min(1.);
         }
         animation.surface = self.path_animation_still_figure(&animation);
         let doc = &self.tab.doc;

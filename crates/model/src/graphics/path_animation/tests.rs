@@ -124,35 +124,6 @@ fn every_frame_shares_one_scale_inside_the_frame() {
 }
 
 #[test]
-fn a_zoomed_view_paints_only_inside_the_frame() {
-    let frames = [geometry(1.54), geometry(2.2), geometry(3.0)];
-    let mut a = animation(&frames);
-    // The Path tab's box at 4× zoom, copied by Place.
-    a.reach /= 4.;
-    let g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
-    let (lo, hi) = g.frame_box();
-    let ink = frame_primitives(
-        &g,
-        &a,
-        &frames[2],
-        a.rotation,
-        None,
-        false,
-        &Document::default(),
-    );
-    assert!(
-        balls(&ink)
-            .iter()
-            .any(|(c, r)| c.x - r < lo.x || c.x + r > hi.x || c.y - r < lo.y || c.y + r > hi.y),
-        "the zoomed frame reaches past the object"
-    );
-    let [Primitive::Clip { corners, .. }] = ink.as_slice() else {
-        panic!("one clip holds the frame's ink");
-    };
-    assert_eq!(*corners, g.frame_corners());
-}
-
-#[test]
 fn the_scene_draws_the_still_frame_unless_playback_hides_it() {
     let frames = [geometry(1.54), geometry(2.2), geometry(3.0)];
     let mut a = animation(&frames);

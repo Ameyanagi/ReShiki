@@ -388,13 +388,15 @@ impl canvas::Program<Message> for Viewer {
         } else {
             reshiki::canvas_theme::CanvasTheme::Light
         };
-        let ink = self.ink(bounds.width, bounds.height, pointer.last.is_some());
-        crate::canvas::ModelImage::new(
-            ink,
+        // A dragged box draws the coarse mesh at the turning resolution.
+        let dragged = pointer.last.is_some();
+        let image = crate::canvas::ModelImage::new(
+            self.ink(bounds.width, bounds.height, dragged),
             reshiki::document::Point::new(0., 0.),
             reshiki::document::Point::new(bounds.width, bounds.height),
-        )
-        .draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
+        );
+        let image = if dragged { image.turning() } else { image };
+        image.draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
         frame.fill_text(canvas::Text {
             content: format!("Frame {} / {}", self.frame + 1, self.frames),
             position: Point::new(8., 6.),
