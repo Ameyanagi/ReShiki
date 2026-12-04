@@ -187,23 +187,53 @@ impl Reflection {
     }
 }
 
-/// σ diagonalized inside a degenerate block: each orbital takes the eigenvalue whose
-/// eigenvector it carries most, ties going to the sign it had at the previous sample.
+/// The mirrors diagonalized together inside a degenerate block: they commute, so a
+/// generic combination Σ cₘσₘ has one eigenbasis whose states carry every mirror's
+/// label at once. Diagonalizing each mirror alone could pair signs no state has.
+/// `matrices` holds ⟨ψ_a|σₘψ_b⟩ per mirror, `previous` each orbital's values at the
+/// previous sample per mirror; the result is per orbital, per mirror. Each orbital
+/// takes the eigenstate it carries most, ties going to the signs it had before.
 pub(super) fn block_values(
-    matrix: &[Vec<f64>],
-    previous: &[Option<f32>],
-) -> Result<Vec<f64>, Error> {
-    let n = matrix.len();
-    let eigen = Eigen::symmetric(Matrix::from_fn(n, n, |i, j| {
-        (matrix[i][j] + matrix[j][i]) / 2.
-    }))?;
+    matrices: &[Vec<Vec<f64>>],
+    previous: &[Vec<Option<f32>>],
+) -> Result<Vec<Vec<f64>>, Error> {
+    let n = matrices.first().map_or(0, Vec::len);
+    let element = |m: &[Vec<f64>], i: usize, j: usize| (m[i][j] + m[j][i]) / 2.;
+    // Irrational weights keep distinct label combinations apart.
+    let weight = |m: usize| std::f64::consts::FRAC_1_SQRT_2.powi(m as i32) * (1. + 0.1 * m as f64);
+    let combined = Matrix::from_fn(n, n, |i, j| {
+        matrices
+            .iter()
+            .enumerate()
+            .map(|(m, matrix)| weight(m) * element(matrix, i, j))
+            .sum()
+    });
+    let eigen = Eigen::symmetric(combined)?;
+    // Each mirror's value on each eigenstate: vᵀ σₘ v.
+    let labels: Vec<Vec<f64>> = (0..n)
+        .map(|j| {
+            let v = eigen.vectors.col(j);
+            matrices
+                .iter()
+                .map(|matrix| {
+                    (0..n)
+                        .flat_map(|a| (0..n).map(move |b| (a, b)))
+                        .map(|(a, b)| v[a] * element(matrix, a, b) * v[b])
+                        .sum::<f64>()
+                        .clamp(-1., 1.)
+                })
+                .collect()
+        })
+        .collect();
     let mut pairs: Vec<(f64, usize, usize)> = (0..n)
         .flat_map(|i| (0..n).map(move |j| (i, j)))
         .map(|(i, j)| {
-            let weight = eigen.vectors.col(j)[i].powi(2);
-            let agrees =
-                previous[i].is_some_and(|p| f64::from(p).signum() == eigen.values[j].signum());
-            (weight + if agrees { 1e-6 } else { 0. }, i, j)
+            let agrees = previous[i]
+                .iter()
+                .zip(&labels[j])
+                .filter(|(p, value)| p.is_some_and(|p| f64::from(p).signum() == value.signum()))
+                .count();
+            (eigen.vectors.col(j)[i].powi(2) + 1e-6 * agrees as f64, i, j)
         })
         .collect();
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -211,11 +241,14 @@ pub(super) fn block_values(
     let mut taken = vec![false; n];
     for (_, i, j) in pairs {
         if values[i].is_none() && !taken[j] {
-            values[i] = Some(eigen.values[j].clamp(-1., 1.));
+            values[i] = Some(labels[j].clone());
             taken[j] = true;
         }
     }
-    Ok(values.into_iter().map(|v| v.unwrap_or(0.)).collect())
+    Ok(values
+        .into_iter()
+        .map(|v| v.unwrap_or_else(|| vec![0.; matrices.len()]))
+        .collect())
 }
 
 impl WalshDiagram {
@@ -280,28 +313,40 @@ impl WalshDiagram {
                 .map(|t| self.coefficients(t, k))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(missing)?;
-            let blocks = self.degenerate_blocks(k);
-            for (m, mirror) in mirrors.iter().enumerate() {
-                let reflection =
-                    Reflection::new(b, &xyz, &mirror.refit(&xyz), &orbitals, &canceled)?;
+            let reflections = mirrors
+                .iter()
+                .map(|mirror| Reflection::new(b, &xyz, &mirror.refit(&xyz), &orbitals, &canceled))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (m, reflection) in reflections.iter().enumerate() {
                 for t in 0..self.tracks.len() {
                     expectations[index(t, k, m)] = reflection.value(&orbitals, t, t) as f32;
                 }
-                for block in &blocks {
-                    let matrix: Vec<Vec<f64>> = block
-                        .iter()
-                        .map(|&a| {
-                            block
-                                .iter()
-                                .map(|&c| reflection.value(&orbitals, a, c))
-                                .collect()
-                        })
-                        .collect();
-                    let previous: Vec<_> = block
-                        .iter()
-                        .map(|&t| k.checked_sub(1).map(|j| expectations[index(t, j, m)]))
-                        .collect();
-                    for (&t, value) in block.iter().zip(block_values(&matrix, &previous)?) {
+            }
+            for block in self.degenerate_blocks(k) {
+                let matrices: Vec<Vec<Vec<f64>>> = reflections
+                    .iter()
+                    .map(|reflection| {
+                        block
+                            .iter()
+                            .map(|&a| {
+                                block
+                                    .iter()
+                                    .map(|&c| reflection.value(&orbitals, a, c))
+                                    .collect()
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let previous: Vec<Vec<Option<f32>>> = block
+                    .iter()
+                    .map(|&t| {
+                        (0..mirrors.len())
+                            .map(|m| k.checked_sub(1).map(|j| expectations[index(t, j, m)]))
+                            .collect()
+                    })
+                    .collect();
+                for (&t, values) in block.iter().zip(block_values(&matrices, &previous)?) {
+                    for (m, value) in values.into_iter().enumerate() {
                         expectations[index(t, k, m)] = value as f32;
                     }
                 }

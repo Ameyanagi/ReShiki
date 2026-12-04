@@ -1358,3 +1358,41 @@ async fn the_offer_fits_the_inspector() {
         .save(dir.join("neb-only-2+2-path.png"))
         .unwrap();
 }
+
+#[test]
+fn thermal_tails_leave_the_frontier_in_place() {
+    // A closed shell at finite electronic temperature: 1.999 and 0.001 electrons on
+    // the frontier pair are filled and empty, not a shared pair.
+    let mut homo = 0;
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let level = frontier_pair(d).map(|t| d.tracks[t].levels[0] as usize)[0];
+        homo = level;
+        let s = &mut d.frames[0].channels[0];
+        s.occupations[level] = 1.999;
+        s.occupations[level + 1] = 0.001;
+    });
+    assert_eq!((plot.homo(0), plot.lumo(0)), (Some(homo), Some(homo + 1)));
+}
+
+#[test]
+fn each_path_keeps_its_own_view() {
+    // Symmetry on A, Symmetry on B, back to A: A opens on Energy, as its controls say.
+    let (mut app, a) = path_of(ScanExample::DielsAlder, |_, _| {});
+    let mut other = replay(&app.tab.doc, ScanExample::DielsAlder);
+    as_path(&mut other, |_, _| {});
+    let identity = app.xtb_path_identity(app.tab.doc.reactions[0].arrow);
+    app.xtb_scan_store(&other, identity);
+    let b = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(!Arc::ptr_eq(&a, &b));
+    open_path(&mut app, &a);
+    symmetry(&mut app, true);
+    assert!(shows(&app, &a), "A shown");
+    open_path(&mut app, &b);
+    assert!(shows(&app, &b), "B shown");
+    symmetry(&mut app, true);
+    assert!(chart(&app, &b).plot.path_labels.is_some());
+    open_path(&mut app, &a);
+    let (chart, view) = app.xtb_orbital_chart(&a, None, true, false).unwrap();
+    assert!(!view.symmetry, "A's controls show Energy");
+    assert!(chart.plot.path_labels.is_none(), "and so do its lines");
+}

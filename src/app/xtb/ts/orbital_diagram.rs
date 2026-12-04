@@ -130,6 +130,12 @@ impl View {
         }
     }
 
+    /// Whether this view shows `path` in its Symmetry view: a view of another path
+    /// says nothing about this one.
+    pub(super) fn symmetry_on(&self, path: &IrcPath) -> bool {
+        self.symmetry && self.cache.shares(&path.orbitals)
+    }
+
     /// The orbital on the 3D path animation.
     pub(super) fn shown(&self) -> Option<surfaces::Orbital> {
         if self.localized {
@@ -351,31 +357,33 @@ impl Plot {
         Some((held, most))
     }
 
-    /// The highest level holding any electrons. At a degenerate frame, where two levels
-    /// share electrons, it can sit above [`Self::lumo`].
+    /// The highest level holding at least half an electron, so a thermal tail on an
+    /// empty level does not count. Where two degenerate levels share electrons, one
+    /// each, it sits above [`Self::lumo`] and the band pinches.
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
         if let Some(h) = self.diagram.scan_homo() {
             return Some(h);
         }
         (0..self.levels())
             .rev()
-            .find(|&r| self.filling(sample, r).is_some_and(|(held, _)| held > 1e-6))
+            .find(|&r| self.filling(sample, r).is_some_and(|(held, _)| held >= 0.5))
     }
 
-    /// The lowest level with room for another electron.
+    /// The lowest level with room for at least half an electron.
     pub(crate) fn lumo(&self, sample: usize) -> Option<usize> {
         if let Some(h) = self.diagram.scan_homo() {
             return Some(h + 1).filter(|&l| l < self.levels());
         }
         (0..self.levels()).find(|&r| {
             self.filling(sample, r)
-                .is_some_and(|(held, most)| held < most - 1e-6)
+                .is_some_and(|(held, most)| held <= most - 0.5)
         })
     }
 
     /// The HOMO–LUMO band as (coordinate, HOMO, LUMO) at every sample, on the drawn
-    /// HOMO and LUMO lines: where two levels share electrons it pinches. The Symmetry view has none: once filled and empty lines
-    /// cross, a gap between energy ranks means nothing.
+    /// HOMO and LUMO lines: where two levels share electrons it pinches. The Symmetry
+    /// view has none: once filled and empty lines cross, a gap between energy ranks
+    /// means nothing.
     pub(crate) fn gap_band(&self) -> Option<Vec<(f64, f64, f64)>> {
         if self.path_labels.is_some() {
             return None;
@@ -1516,7 +1524,7 @@ impl App {
     /// carries its mirror labels once they are worked out.
     pub(super) fn xtb_plot(&self, result: &CalcResult, stale: bool) -> Option<Plot> {
         let mut plot = Plot::of(result)?;
-        if self.tab.xtb.orbital_diagram.symmetry
+        if irc::saved(result).is_some_and(|path| self.tab.xtb.orbital_diagram.symmetry_on(path))
             && !plot.is_scan()
             && let symmetry::Labels::Ready(labels) = self.xtb_path_labels(result, stale)
         {

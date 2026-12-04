@@ -575,11 +575,54 @@ fn a_mixed_degenerate_pair_is_labelled_after_diagonalizing_the_mirror() {
     let matrix: Vec<Vec<f64>> = (0..2)
         .map(|a| (0..2).map(|b| r.value(&orbitals, a, b)).collect())
         .collect();
-    let mut values = path::block_values(&matrix, &[Some(0.9), None]).unwrap();
+    let values = path::block_values(&[matrix], &[vec![Some(0.9)], vec![None]]).unwrap();
     assert!(
-        (values[0] - 1.).abs() < 1e-6,
+        (values[0][0] - 1.).abs() < 1e-6,
         "keeps the sign it had: {values:?}"
     );
-    values.sort_by(f64::total_cmp);
-    assert!((values[0] + 1.).abs() < 1e-6 && (values[1] - 1.).abs() < 1e-6);
+    assert!((values[1][0] + 1.).abs() < 1e-6, "{values:?}");
+}
+
+#[test]
+fn an_equal_mixture_of_sa_and_as_keeps_one_label_per_state() {
+    // Four s Gaussians at (±3, ±2): SA is symmetric in x and antisymmetric in y, AS
+    // the reverse. A degenerate pair returned as (SA ± AS)/√2 must come back as SA
+    // and AS, never as SS and AA, which no state of the pair carries.
+    let xyz = [[3., 2., 0.], [-3., 2., 0.], [3., -2., 0.], [-3., -2., 0.]];
+    let basis = BasisSet {
+        shells: (0..4).map(|a| s_shell(a, 1.)).collect(),
+    };
+    let planes = [
+        Mirror {
+            normal: [1., 0., 0.],
+            permutation: vec![1, 0, 3, 2],
+        },
+        Mirror {
+            normal: [0., 1., 0.],
+            permutation: vec![2, 3, 0, 1],
+        },
+    ];
+    let sa = [1_f32, 1., -1., -1.];
+    let r#as = [1_f32, -1., 1., -1.];
+    let mixed = |sign: f32| -> Vec<f32> {
+        sa.iter()
+            .zip(&r#as)
+            .map(|(a, b)| (a + sign * b) / 2.)
+            .collect()
+    };
+    let (plus, minus) = (mixed(1.), mixed(-1.));
+    let orbitals: [&[f32]; 2] = [&plus, &minus];
+    let matrices: Vec<Vec<Vec<f64>>> = planes
+        .iter()
+        .map(|plane| {
+            let r = path::Reflection::new(&basis, &xyz, plane, &orbitals, &|| false).unwrap();
+            (0..2)
+                .map(|a| (0..2).map(|b| r.value(&orbitals, a, b)).collect())
+                .collect()
+        })
+        .collect();
+    let values = path::block_values(&matrices, &[vec![None; 2], vec![None; 2]]).unwrap();
+    for state in &values {
+        assert!((state[0] * state[1] + 1.).abs() < 1e-6, "{values:?}");
+    }
 }
