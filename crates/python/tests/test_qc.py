@@ -316,7 +316,7 @@ def test_write_gaussian(tmp_path: Path, water: qc.Geometry, extension: str) -> N
     assert qc.write_input(path, water) == [path]
     text = path.read_text()
     assert "%nprocshared=8\n%mem=16GB\n%chk=water.chk" in text
-    assert "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq" in text
+    assert "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=Tight Freq SCF=Tight" in text
     assert "water\n\n0 1" in text
     file = qc.read(path)
     assert file.default_job is not None and file.default_job.geometry is not None
@@ -327,7 +327,7 @@ def test_write_orca(tmp_path: Path, water: qc.Geometry) -> None:
     path = tmp_path / "water.inp"
     assert qc.write_input(path, water, program="ORCA") == [path]
     text = path.read_text()
-    assert "! B3LYP D3BJ def2-SVP Opt Freq" in text
+    assert "! B3LYP D3BJ def2-SVP TightOpt Freq TightSCF" in text
     assert "%pal nprocs 8 end" in text
     assert "%maxcore 1536" in text
     assert "* xyz 0 1" in text
@@ -375,6 +375,22 @@ def test_orca_hessian_companion(tmp_path: Path, fixtures: Path) -> None:
     other = qc.Geometry(result.geometry.numbers, result.geometry.positions + 0.1)
     with pytest.raises(ReShikiError, match="another geometry"):
         qc.write_input(tmp_path / "wrong.inp", other, program="orca", job="ts", hessian=result)
+
+
+def test_orca_irc_uses_a_supplied_hessian(tmp_path: Path, fixtures: Path) -> None:
+    file = qc.read(fixtures / "qc/cclib/g09_dvb_ir.fchk")
+    assert file.default_job is not None and file.default_job.result is not None
+    result = file.default_job.result
+    path = tmp_path / "path.inp"
+    with pytest.warns(UserWarning, match="supplied IRC Hessian uses the selected level"):
+        written = qc.write_input(path, result.geometry, program="orca", job="irc", hessian=result)
+    assert written == [path, tmp_path / "path_irc.hess"]
+    assert "InitHess read" in path.read_text()
+    assert 'Hess_Filename "path_irc.hess"' in path.read_text()
+    companion = written[1].read_text()
+    assert "$hessian\n60\n" in companion
+    assert "$vibrational_frequencies\n60\n" in companion
+    assert "$normal_modes\n60 60\n" in companion
 
 
 def test_reader_warnings_are_retained(fixtures: Path) -> None:

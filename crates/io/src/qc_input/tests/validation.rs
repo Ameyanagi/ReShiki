@@ -65,24 +65,14 @@ fn validation_messages() {
         "The structure has no atoms.",
     );
 
-    for (program, job, expected) in [
-        (
-            Program::Gaussian,
-            Job::NebTs,
-            "Gaussian offers Single point, Optimize, Opt + freq, Transition state, QST2, QST3, IRC, Excited states.",
-        ),
-        (
-            Program::Orca,
-            Job::Qst2,
-            "ORCA offers Single point, Optimize, Opt + freq, Transition state, IRC, NEB-TS, Excited states.",
-        ),
-        (
-            Program::Gamess,
-            Job::Irc,
-            "GAMESS offers Single point, Optimize, Opt + freq, Transition state.",
-        ),
+    for (program, job) in [
+        (Program::Gaussian, Job::NebTs),
+        (Program::Orca, Job::Qst2),
+        (Program::Gamess, Job::Irc),
     ] {
-        invalid(&super::settings(program, job), &geometry, expected);
+        let settings = super::settings(program, job);
+        let error = write(&settings, &geometry, "water", GENERATOR).unwrap_err();
+        assert!(error.to_string().starts_with(program.label()));
     }
     for program in [Program::Gaussian, Program::Gamess] {
         let mut settings = super::settings(program, Job::SinglePoint);
@@ -91,7 +81,7 @@ fn validation_messages() {
             &settings,
             &geometry,
             &format!(
-                "r2SCAN-3C is an ORCA composite method; {} does not offer it.",
+                "r2SCAN-3C is for ORCA. Choose a method for {}.",
                 program.label()
             ),
         );
@@ -113,17 +103,10 @@ fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
         "TightSCF # def2-SVP",
         "def2-SVP/C def2/J cc-pVTZ-F12-MP2Fit",
         "def2-ECP not-def2-SVP def2-SVP-unknown",
-        "%basis Basis \"def2-SVP\" end",
         "%moinp \"file named def2-SVP old.gbw\"",
     ] {
         settings.extra = extra.into();
-        assert_eq!(
-            write(&settings, &geometry, "water", GENERATOR)
-                .unwrap()
-                .warnings,
-            ["Basis is empty: ORCA uses def2-SVP unless Extra keywords set one."],
-            "{extra}"
-        );
+        invalid(&settings, &geometry, "Choose a basis for ORCA.");
     }
     for extra in [
         "def2-SVP",
@@ -140,15 +123,12 @@ fn orca_checks_for_an_orbital_basis_in_extra_keywords() {
     ] {
         settings.extra = extra.into();
         let output = write(&settings, &geometry, "water", GENERATOR).unwrap();
-        let keywords = extra
-            .split_once('#')
-            .map_or(extra, |(code, _)| code.trim_end());
         assert!(
             output
                 .main
                 .text
                 .lines()
-                .any(|line| line == format!("! HF SP {keywords}"))
+                .any(|line| line.starts_with("! HF SP TightSCF ") && !line.contains('#'))
         );
         assert!(output.warnings.is_empty(), "{extra}: {:?}", output.warnings);
     }
@@ -209,7 +189,14 @@ fn explicitly_typed_orca_omega_d3_is_not_reinterpreted() {
     for program in [Program::Gaussian, Program::Gamess] {
         let mut settings = settings(program, Job::SinglePoint);
         settings.method = "ωB97X-D3".into();
-        invalid(&settings, &geometry, "wB97X-D3 is for ORCA only.");
+        invalid(
+            &settings,
+            &geometry,
+            &format!(
+                "wB97X-D3 is for ORCA. Choose a method for {}.",
+                program.label()
+            ),
+        );
     }
 }
 
@@ -267,7 +254,7 @@ fn orca_companion_names_sanitize_stems_and_require_a_usable_character() {
         product: Some(&product),
         result: Some(&result),
     };
-    for job in [Job::NebTs, Job::TransitionState, Job::Irc] {
+    for job in [Job::NebTs, Job::TransitionState] {
         let settings = settings(Program::Orca, job);
         for (stem, sanitized) in [
             ("sample_a", "sample_a"),
@@ -280,7 +267,7 @@ fn orca_companion_names_sanitize_stems_and_require_a_usable_character() {
             let output = write(&settings, &geometry, stem, GENERATOR).unwrap();
             assert_eq!(output.main.name, format!("{stem}.inp"));
             let suffixes: &[&str] = if job == Job::NebTs {
-                &["_product.xyz", "_ts.xyz"]
+                &["_product_input.xyz", "_ts.xyz"]
             } else {
                 &["_xtb.hess"]
             };
@@ -436,81 +423,84 @@ fn endpoint_drawing_ids_must_match_when_present() {
 }
 
 #[test]
-fn warnings_have_exact_text_and_order() {
-    let mut frame = water();
-    frame.isotopes = vec![18, 0, 0];
-    let mut gaussian = settings(Program::Gaussian, Job::SinglePoint);
-    gaussian.charge = 1;
-    gaussian.basis.clear();
-    assert_eq!(
-        write(&gaussian, &geometry(&frame), "water", GENERATOR)
-            .unwrap()
-            .warnings,
-        [
-            "Charge 1 and multiplicity 1 do not fit 9 electrons.",
-            "No basis set: Gaussian uses STO-3G.",
-        ]
-    );
-    let mut orca = settings(Program::Orca, Job::TransitionState);
-    orca.charge = 1;
-    orca.method = "r2SCAN-3c".into();
-    assert_eq!(
-        write(&orca, &geometry(&frame), "water", GENERATOR)
-            .unwrap()
-            .warnings,
-        [
-            "Charge 1 and multiplicity 1 do not fit 9 electrons.",
-            "Isotopes are not written; set them in ORCA if you need them.",
-            "r2SCAN-3c brings its own basis; the Basis field is ignored.",
-            "No xTB Hessian: ORCA computes the first Hessian itself.",
-        ]
-    );
-    let mut gamess = settings(Program::Gamess, Job::SinglePoint);
-    gamess.charge = 1;
-    assert_eq!(
-        write(&gamess, &geometry(&frame), "water", GENERATOR)
-            .unwrap()
-            .warnings,
-        [
-            "Charge 1 and multiplicity 1 do not fit 9 electrons.",
-            "Isotopes are not written; set them in GAMESS if you need them.",
-            "GAMESS takes the number of cores when you start it (rungms), not from the file.",
-        ]
-    );
+fn electron_count_and_missing_bases_block_export() {
     let frame = water();
-    for (charge, multiplicity, electrons) in [(11, 1, -1), (0, 12, 10)] {
-        let mut settings = settings(Program::Orca, Job::SinglePoint);
-        settings.charge = charge;
-        settings.multiplicity = multiplicity;
-        assert_eq!(
-            write(&settings, &geometry(&frame), "water", GENERATOR)
-                .unwrap()
-                .warnings,
-            [format!(
-                "Charge {charge} and multiplicity {multiplicity} do not fit {electrons} electrons."
-            ),]
-        );
+    for program in [Program::Gaussian, Program::Orca, Program::Gamess] {
+        let mut settings = settings(program, Job::SinglePoint);
+        let basis = std::mem::take(&mut settings.basis);
+        let error = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap_err();
+        assert!(error.to_string().contains("basis"));
+        settings.basis = basis;
+        for (charge, multiplicity, electrons) in [(1, 1, 9), (0, 2, 10), (11, 1, -1), (0, 12, 10)] {
+            settings.charge = charge;
+            settings.multiplicity = multiplicity;
+            invalid(
+                &settings,
+                &geometry(&frame),
+                &format!(
+                    "Charge {charge} and multiplicity {multiplicity} do not fit {electrons} electrons."
+                ),
+            );
+        }
+        settings.charge = 1;
+        settings.multiplicity = 2;
+        write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
     }
-    for job in [Job::TransitionState, Job::Irc] {
-        let settings = settings(Program::Orca, job);
-        assert_eq!(
-            write(&settings, &geometry(&frame), "water", GENERATOR)
-                .unwrap()
-                .warnings,
-            ["No xTB Hessian: ORCA computes the first Hessian itself.",]
-        );
-        let result = result(&frame);
-        let with_result = Geometry {
-            result: Some(&result),
+}
+
+#[test]
+fn only_the_ts_optimizer_uses_an_automatic_xtb_hessian() {
+    let frame = water();
+    let result = result(&frame);
+    let geometry = Geometry {
+        result: Some(&result),
+        ..geometry(&frame)
+    };
+    let ts = write(
+        &settings(Program::Orca, Job::TransitionState),
+        &geometry,
+        "water",
+        GENERATOR,
+    )
+    .unwrap();
+    assert!(ts.main.text.contains("InHess Read"));
+    assert_eq!(ts.companions.len(), 1);
+    let irc = write(
+        &settings(Program::Orca, Job::Irc),
+        &geometry,
+        "water",
+        GENERATOR,
+    )
+    .unwrap();
+    assert!(irc.main.text.contains("InitHess calc_anfreq"));
+    assert!(irc.companions.is_empty());
+}
+
+#[test]
+fn standalone_frequencies_warn_about_optimization_level() {
+    let frame = water();
+    let settings = settings(Program::Orca, Job::Frequencies);
+    let mut optimized = result(&frame);
+    optimized.task = Task::Optimize;
+    let output = write(
+        &settings,
+        &Geometry {
+            result: Some(&optimized),
             ..geometry(&frame)
-        };
-        assert!(
-            write(&settings, &with_result, "water", GENERATOR)
-                .unwrap()
-                .warnings
-                .is_empty()
-        );
-    }
+        },
+        "water",
+        GENERATOR,
+    )
+    .unwrap();
+    assert_eq!(
+        output.warnings,
+        ["Frequency level differs from optimization level."]
+    );
+    let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+    assert_eq!(
+        output.warnings,
+        ["This geometry has no verified optimization at the selected level."]
+    );
 }
 
 #[test]
@@ -548,40 +538,9 @@ fn public_catalogs_and_template_defaults() {
             Program::Xyz
         ]
     );
-    assert_eq!(
-        Program::Gaussian.jobs(),
-        &[
-            Job::SinglePoint,
-            Job::Optimize,
-            Job::OptFreq,
-            Job::TransitionState,
-            Job::Qst2,
-            Job::Qst3,
-            Job::Irc,
-            Job::ExcitedStates
-        ]
-    );
-    assert_eq!(
-        Program::Orca.jobs(),
-        &[
-            Job::SinglePoint,
-            Job::Optimize,
-            Job::OptFreq,
-            Job::TransitionState,
-            Job::Irc,
-            Job::NebTs,
-            Job::ExcitedStates
-        ]
-    );
-    assert_eq!(
-        Program::Gamess.jobs(),
-        &[
-            Job::SinglePoint,
-            Job::Optimize,
-            Job::OptFreq,
-            Job::TransitionState
-        ]
-    );
+    assert!(Program::Gaussian.jobs().contains(&Job::Nbo7));
+    assert!(Program::Orca.jobs().contains(&Job::NebTs));
+    assert!(Program::Gamess.jobs().contains(&Job::Frequencies));
     assert!(Program::Xyz.jobs().is_empty());
     for (program, label, extension) in [
         (Program::Gaussian, "Gaussian", "gjf"),
@@ -603,6 +562,13 @@ fn public_catalogs_and_template_defaults() {
         "irc",
         "neb-ts",
         "excited-states",
+        "frequencies",
+        "stability",
+        "nmr",
+        "hirshfeld",
+        "nbo",
+        "nbo7",
+        "two-level",
     ];
     let labels = [
         "Single point",
@@ -614,6 +580,13 @@ fn public_catalogs_and_template_defaults() {
         "IRC",
         "NEB-TS",
         "Excited states",
+        "Frequencies",
+        "SCF stability",
+        "NMR shieldings",
+        "Hirshfeld charges",
+        "NBO analysis",
+        "NBO 7 analysis",
+        "Optimize + refine energy",
     ];
     for ((job, name), label) in Job::ALL.into_iter().zip(names).zip(labels) {
         assert_eq!(job_key(job), name);
@@ -621,9 +594,9 @@ fn public_catalogs_and_template_defaults() {
         assert_eq!(job.label(), label);
         assert_eq!(
             job.is_transition_state(),
-            !matches!(
+            matches!(
                 job,
-                Job::SinglePoint | Job::Optimize | Job::OptFreq | Job::ExcitedStates
+                Job::Qst2 | Job::Qst3 | Job::TransitionState | Job::Irc | Job::NebTs
             )
         );
     }

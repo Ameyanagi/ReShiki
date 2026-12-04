@@ -336,6 +336,7 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
     summary: "Write a quantum-chemistry input from an XYZ structure",
     usage: "reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
                                   [--job JOB] [--template N|--method M --basis B]
+                                  [--refinement-method M] [--refinement-basis B]
                                   [--charge C] [--multiplicity M] [--cores N]
                                   [--memory-gb G] [--title T] [--extra TEXT]
                                   [--reactant R.xyz] [--product P.xyz] [--hessian H.hess]
@@ -351,15 +352,14 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--job",
             value: Some("JOB"),
-            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states.",
+            help: "single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level.",
             sets: Some("export_input.job"),
             ..QC_OPTION
         },
         OptionSpec {
             flag: "--template",
             value: Some("N"),
-            help: "Built-in template, 1 to 3.",
-            default: Some(|| json!(1)),
+            help: "Built-in template, 1 to 3. The default depends on the program.",
             sets: Some("export_input.method"),
             ..QC_OPTION
         },
@@ -375,6 +375,18 @@ const EXPORT_INPUT: CommandSpec = CommandSpec {
             value: Some("B"),
             help: "Basis; empty for an ORCA composite method.",
             sets: Some("export_input.basis"),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--refinement-method",
+            value: Some("M"),
+            help: "Method for the single-point step in --job two-level.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--refinement-basis",
+            value: Some("B"),
+            help: "Basis for the single-point step in --job two-level.",
             ..QC_OPTION
         },
         OptionSpec {

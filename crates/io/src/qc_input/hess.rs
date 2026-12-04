@@ -304,9 +304,16 @@ fn next_hessian_line<'a>(
 }
 
 pub fn write_orca_hess(frame: &Frame, hessian_hartree_per_bohr2: &[f64]) -> Result<String, Error> {
+    write_file(frame, hessian_hartree_per_bohr2, false)
+}
+
+pub(super) fn write_for_irc(frame: &Frame, hessian: &[f64]) -> Result<String, Error> {
+    write_file(frame, hessian, true)
+}
+
+fn write_file(frame: &Frame, hessian: &[f64], include_modes: bool) -> Result<String, Error> {
     check_atoms(frame)?;
     let dimension = frame.numbers.len() * 3;
-    let hessian = hessian_hartree_per_bohr2;
     if dimension.checked_pow(2) != Some(hessian.len()) || hessian.iter().any(|x| !x.is_finite()) {
         return Err(Error::Invalid(
             "The Hessian does not match the structure.".into(),
@@ -317,29 +324,57 @@ pub fn write_orca_hess(frame: &Frame, hessian_hartree_per_bohr2: &[f64]) -> Resu
         "\n$orca_hessian_file\n\n$act_atom\n  0\n\n$act_coord\n  0\n\n$act_energy\n        0.000000\n\n$hessian\n",
     );
     let _ = writeln!(text, "{dimension}");
-    for start in (0..dimension).step_by(5) {
-        let end = (start + 5).min(dimension);
-        for column in start..end {
-            let _ = write!(text, "{column:>19}");
+    write_columns(&mut text, dimension, |row, column| {
+        hessian
+            .get(row * dimension + column)
+            .copied()
+            .unwrap_or_default()
+    });
+
+    let masses: Vec<_> = atoms(frame)
+        .enumerate()
+        .map(|(index, (_, element, _))| {
+            frame
+                .masses_amu
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| element.average_mass_amu())
+        })
+        .collect();
+    if include_modes {
+        // ORCA's IRC reader uses the normal modes and their frequencies to
+        // choose and scale the initial displacement from the supplied Hessian.
+        let positions: Vec<_> = frame
+            .positions_angstrom
+            .iter()
+            .flatten()
+            .map(|coordinate| coordinate / ANGSTROM_PER_BOHR)
+            .collect();
+        let (wavenumbers, modes) = reshiki_optimize::ts::harmonic_modes(
+            &positions, hessian, &masses,
+        )
+        .map_err(|error| Error::Invalid(format!("Cannot prepare IRC Hessian modes: {error}")))?;
+        let rigid_count = dimension - wavenumbers.len();
+        let _ = writeln!(text, "\n$vibrational_frequencies\n{dimension}");
+        for (i, frequency) in std::iter::repeat_n(0.0, rigid_count)
+            .chain(wavenumbers)
+            .enumerate()
+        {
+            let _ = writeln!(text, "{i:>5} {frequency:>24.16}");
         }
-        text.push('\n');
-        for (row, values) in hessian.chunks_exact(dimension).enumerate() {
-            let _ = write!(text, "{row:>7}");
-            for &value in values.iter().skip(start).take(end - start) {
-                let _ = write!(text, "{:>19}", fortran_scientific(value));
-            }
-            text.push('\n');
-        }
+        let _ = writeln!(text, "\n$normal_modes\n{dimension} {dimension}");
+        write_columns(&mut text, dimension, |row, column| {
+            column
+                .checked_sub(rigid_count)
+                .and_then(|mode| modes.get(mode * dimension + row))
+                .copied()
+                .unwrap_or_default()
+        });
     }
 
     let _ = writeln!(text, "$atoms\n{}", frame.numbers.len());
-    for (index, (_, element, pos)) in atoms(frame).enumerate() {
+    for ((_, element, pos), mass) in atoms(frame).zip(masses) {
         let sym = element.symbol;
-        let mass = frame
-            .masses_amu
-            .get(index)
-            .copied()
-            .unwrap_or_else(|| element.average_mass_amu());
         let [x, y, z] = pos.map(|coordinate| coordinate / ANGSTROM_PER_BOHR);
         let _ = writeln!(
             text,
@@ -348,6 +383,23 @@ pub fn write_orca_hess(frame: &Frame, hessian_hartree_per_bohr2: &[f64]) -> Resu
     }
     text.push_str("\n$end\n");
     Ok(text)
+}
+
+fn write_columns(text: &mut String, dimension: usize, value_at: impl Fn(usize, usize) -> f64) {
+    for start in (0..dimension).step_by(5) {
+        let end = (start + 5).min(dimension);
+        for column in start..end {
+            let _ = write!(text, "{column:>19}");
+        }
+        text.push('\n');
+        for row in 0..dimension {
+            let _ = write!(text, "{row:>7}");
+            for column in start..end {
+                let _ = write!(text, "{:>19}", fortran_scientific(value_at(row, column)));
+            }
+            text.push('\n');
+        }
+    }
 }
 
 fn fortran_scientific(value: f64) -> String {

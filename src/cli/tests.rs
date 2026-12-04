@@ -3670,7 +3670,7 @@ fn export_input_rejects_invalid_options_before_reading() {
         ),
         (
             &["--job", "invalid"],
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts or excited-states",
+            "Unknown --job. See reshiki --cli help export-input.",
         ),
         (&["--template", "0"], "--template must be from 1 to 3"),
         (&["--template", "4"], "--template must be from 1 to 3"),
@@ -3814,7 +3814,10 @@ async fn export_input_writes_gaussian_qst_sections_in_order() {
         "3\nProperties=pos:R:3:species:S:1\n2 0 0 O\n2 1 0 H\n2 0 1 H\ninvalid second frame\n",
     )
     .unwrap();
-    for (job, keyword, count) in [("qst2", "Opt=QST2 Freq", 2), ("qst3", "Opt=QST3 Freq", 3)] {
+    for (job, keyword, count) in [
+        ("qst2", "Opt=(QST2,Tight) Freq", 2),
+        ("qst3", "Opt=(QST3,Tight) Freq", 3),
+    ] {
         let (code, out, err) = call(&[
             "export-input",
             "--program",
@@ -3900,8 +3903,8 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     assert_eq!((code, out.as_str(), err.as_str()), (SUCCESS, "", ""));
     let text = std::fs::read_to_string(&output).unwrap();
     for expected in [
-        " NEB-TS Freq\n",
-        "NEB_End_XYZFile \"Job.1-____path_product.xyz\"",
+        " NEB-TS Freq TightSCF\n",
+        "NEB_End_XYZFile \"Job.1-____path_product_input.xyz\"",
         "NEB_TS_XYZFile \"Job.1-____path_ts.xyz\"",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -3909,7 +3912,7 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     let (_, inline) = text.split_once("* xyz 0 1\n").unwrap();
     assert!(inline.lines().next().unwrap().contains("1.00000000"));
     let product =
-        std::fs::read_to_string(output.with_file_name("Job.1-____path_product.xyz")).unwrap();
+        std::fs::read_to_string(output.with_file_name("Job.1-____path_product_input.xyz")).unwrap();
     assert!(product.lines().nth(2).unwrap().contains("2.00000000"));
     let guess = std::fs::read_to_string(output.with_file_name("Job.1-____path_ts.xyz")).unwrap();
     assert!(guess.lines().nth(3).unwrap().contains("0.95720000"));
@@ -3957,7 +3960,7 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
         ),
         (
             "irc",
-            "%irc\n  MaxIter 30\n  InitHess read\n  Hess_Filename \"irc__xtb.hess\"\nend",
+            "%irc\n  MaxIter 30\n  InitHess read\n  Hess_Filename \"irc__irc.hess\"\nend",
         ),
     ] {
         let output = directory.path().join(format!("{job}+.inp"));
@@ -3978,7 +3981,9 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
             output.to_str().unwrap(),
         ])
         .await;
-        assert_eq!((code, out.as_str(), err.as_str()), (SUCCESS, "", ""));
+        assert_eq!((code, out.as_str()), (SUCCESS, ""), "{err}");
+        assert!(err.contains("Open shell:"));
+        assert_eq!(err.contains("supplied IRC Hessian"), job == "irc");
         let text = std::fs::read_to_string(&output).unwrap();
         assert!(
             text.contains("# TS guess from the Hessian file source.hess (ReShiki "),
@@ -3986,8 +3991,10 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
         );
         assert!(text.contains("* xyz 1 2\n"), "{text}");
         assert!(text.contains(keywords), "{text}");
+        let suffix = if job == "irc" { "irc" } else { "xtb" };
         let companion =
-            std::fs::read_to_string(output.with_file_name(format!("{job}__xtb.hess"))).unwrap();
+            std::fs::read_to_string(output.with_file_name(format!("{job}__{suffix}.hess")))
+                .unwrap();
         assert_eq!(
             qc_input::read_orca_hess(&companion, &frame).unwrap(),
             values
@@ -4113,7 +4120,9 @@ async fn export_input_writes_only_the_first_xyz_frame_to_stdout() {
     assert_eq!((code, err.as_str()), (SUCCESS, ""));
     assert!(out.contains("%chk=water.chk\n"), "{out}");
     assert!(
-        out.contains("#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq\n\nwater\n\n0 1\n"),
+        out.contains(
+            "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=Tight Freq SCF=Tight\n\nwater\n\n0 1\n"
+        ),
         "{out}"
     );
     assert_eq!(
@@ -4192,7 +4201,10 @@ async fn export_input_changes_only_the_generated_checkpoint_name() {
     assert_eq!((code, err.as_str()), (SUCCESS, ""));
     assert!(out.contains("\n%chk=water.chk\n"), "{out}");
     assert!(out.contains("\n\nmolecule.chk reference\n\n"), "{out}");
-    assert!(out.contains("Opt Freq molecule.chk\n"), "{out}");
+    assert!(
+        out.contains("Opt=Tight Freq SCF=Tight molecule.chk\n"),
+        "{out}"
+    );
 }
 
 #[tokio::test]
@@ -4361,7 +4373,7 @@ async fn export_input_applies_custom_settings() {
     assert_eq!(code, SUCCESS);
     assert_eq!(
         err,
-        "warning: ORCA gets only 768 MB per core; raise Memory or lower Cores.\n"
+        "warning: Open shell: check ⟨S²⟩ and consider an SCF stability check.\nwarning: ORCA gets only 768 MB per core; raise Memory or lower Cores.\n"
     );
     for expected in [
         "# ion\n",
@@ -4372,6 +4384,51 @@ async fn export_input_applies_custom_settings() {
     ] {
         assert!(out.contains(expected), "missing {expected:?}: {out}");
     }
+}
+
+#[tokio::test]
+async fn export_input_refinement_flags_change_only_the_second_level() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("water.xyz");
+    std::fs::write(&input, WATER_XYZ).unwrap();
+    for (program, method, basis) in [
+        ("gaussian", "#p B3LYP/Def2SVP", "#p HF/Def2TZVP"),
+        ("orca", "! r2SCAN-3c TightOpt Freq", "! HF def2-TZVP SP"),
+    ] {
+        let (code, out, err) = call(&[
+            "export-input",
+            input.to_str().unwrap(),
+            "--program",
+            program,
+            "--job",
+            "two-level",
+            "--refinement-method",
+            "HF",
+            "--refinement-basis",
+            "def2-TZVP",
+        ])
+        .await;
+        assert_eq!(code, SUCCESS, "{err}");
+        assert!(
+            out.find(method).unwrap() < out.find(basis).unwrap(),
+            "{out}"
+        );
+        assert!(!out.contains("RIJCOSX"));
+        assert!(err.contains("G = E(high) + (G − E)(low)."));
+    }
+    let (code, _, err) = call(&[
+        "export-input",
+        input.to_str().unwrap(),
+        "--program",
+        "orca",
+        "--job",
+        "single-point",
+        "--refinement-basis",
+        "def2-TZVP",
+    ])
+    .await;
+    assert_ne!(code, SUCCESS);
+    assert!(err.contains("require --job two-level"));
 }
 
 #[tokio::test]
@@ -4389,7 +4446,7 @@ async fn export_input_uses_a_gamess_basis_when_omitted() {
 
     let (code, out, err) = call(&args).await;
     assert_eq!(code, SUCCESS, "{err}");
-    assert!(out.contains(" $BASIS GBASIS=N31 NGAUSS=6 NDFUNC=1 $END\n"));
+    assert!(out.contains(" $BASIS GBASIS=CCT $END\n"));
 
     let explicit_path = [args.as_slice(), &["--out", output.to_str().unwrap()]].concat();
     let (code, stdout, err) = call(&explicit_path).await;
@@ -4415,7 +4472,7 @@ async fn export_input_supports_all_programs_and_warns_on_stderr() {
     let input = directory.path().join("water.xyz");
     std::fs::write(&input, WATER_XYZ).unwrap();
     for (program, template, expected, warning) in [
-        ("orca", "2", "! r2SCAN-3c Opt Freq\n", ""),
+        ("orca", "2", "! r2SCAN-3c TightOpt Freq TightSCF\n", ""),
         (
             "gamess",
             "3",
@@ -4480,10 +4537,10 @@ async fn export_input_supports_all_programs_and_warns_on_stderr() {
         "1",
     ])
     .await;
-    assert_eq!(code, SUCCESS, "{err}");
+    assert_eq!(code, FAILURE, "{err}");
     assert_eq!(
         err,
-        "warning: Charge 1 and multiplicity 1 do not fit 9 electrons.\n"
+        "reshiki: error: Charge 1 and multiplicity 1 do not fit 9 electrons.\n"
     );
 }
 

@@ -220,6 +220,7 @@ pub(super) fn is_all_electron_basis(program: Program, basis: &str) -> bool {
 pub(super) fn common_basis_coverage(program: Program, basis: &str) -> impl Fn(u8) -> bool + use<> {
     let upper = basis.to_ascii_uppercase();
     let upper = upper.as_str();
+    let def2 = is_def2_basis(upper);
     let cc_name = upper.strip_prefix("AUG-").unwrap_or(upper);
     let last = if upper.starts_with("3-21") {
         if program == Program::Orca { 55 } else { 54 }
@@ -240,7 +241,15 @@ pub(super) fn common_basis_coverage(program: Program, basis: &str) -> impl Fn(u8
         (Program::Orca, "AUG-CC-PVTZ") => &[47, 79],
         _ => &[],
     };
-    move |z| z <= last || exceptions.contains(&z)
+    move |z| {
+        if def2 && program == Program::Gaussian {
+            return matches!(z, 1..=57 | 72..=86);
+        }
+        if def2 && program == Program::Orca {
+            return z <= 86;
+        }
+        z <= last || exceptions.contains(&z)
+    }
 }
 
 pub(super) fn main_basis_warning(settings: &Settings, numbers: &[u8]) -> Option<String> {

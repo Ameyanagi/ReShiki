@@ -871,15 +871,15 @@ async fn export_input_checks_xyz_and_output_byte_limits() {
 }
 
 #[tokio::test]
-async fn export_input_uses_program_file_names_and_the_gamess_basis_default() {
+async fn export_input_uses_program_file_names_and_chemistry_defaults() {
     let host = HeadlessHost::new("contract-test", Budgets::default());
     for (program, basis, file_name, keyword) in [
-        ("orca", None, "molecule-orca.inp", "def2-SVP"),
+        ("orca", None, "molecule-orca.inp", "r2SCAN-3c TightOpt Freq"),
         (
             "gamess",
             None,
             "molecule-gamess.inp",
-            " $BASIS GBASIS=N31 NGAUSS=6 NDFUNC=1 $END\n",
+            " $BASIS GBASIS=CCT $END\n",
         ),
         (
             "gamess",

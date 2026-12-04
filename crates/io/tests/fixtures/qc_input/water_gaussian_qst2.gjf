@@ -2,7 +2,7 @@
 %nprocshared=8
 %mem=16GB
 %chk=water.chk
-#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=QST2 Freq
+#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(QST2,Tight) Freq SCF=Tight
 
 water reactant
 

@@ -408,6 +408,7 @@ fn input_data(options_json: &str) -> Result<String, String> {
         program: options.program,
         job,
         excited_states: options.excited_states,
+        refinement: None,
         method: options.method,
         basis: options.basis,
         metal_basis: String::new(),
@@ -420,6 +421,7 @@ fn input_data(options_json: &str) -> Result<String, String> {
         extra: options.extra,
         irc_points: 30,
         neb_images: 12,
+        neb_use_guess: true,
     };
     let output = qc_input::write(
         &settings,

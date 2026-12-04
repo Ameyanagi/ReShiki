@@ -1,7 +1,7 @@
 %nprocshared=8
 %mem=16GB
 %chk=water.chk
-#p wB97XD/Def2TZVP TD=(NStates=10)
+#p CAM-B3LYP/Def2TZVP TD=(NStates=10) SCF=Tight
 
 water
 
