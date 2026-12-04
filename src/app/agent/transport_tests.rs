@@ -338,6 +338,22 @@ async fn an_edit_sent_just_before_the_agent_ends_its_input_lands_with_its_receip
             "idempotency_key": "last",
         }}),
     );
+    // Hold the edit in the app until the window has read the end of the
+    // agent's input: a local socket delivers it at once.
+    let commit = loop {
+        match attached.receiver.try_recv() {
+            Ok(envelope) if is_commit(&envelope) => break envelope,
+            Ok(envelope) => {
+                let _ = attached
+                    .app
+                    .update(Message::Agent(Action::Request(envelope)));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!store.is_disconnected(), "access ends only after the reply");
+    let _ = attached.app.update(Message::Agent(Action::Request(commit)));
     let receipt = attached.reply(&client, |_| {}).await;
     let receipt = receipt.expect("the receipt was dropped");
     let value = &receipt["result"]["structuredContent"]["value"];

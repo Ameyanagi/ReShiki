@@ -10,12 +10,16 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// The folder's name inside the user's private base folder.
 const FOLDER: &str = "reshiki-attach";
 /// `sun_path` holds 104 bytes on macOS (108 on Linux), with its NUL.
 const MAX_SOCKET_PATH: usize = 103;
+/// How old a lock without its name must be before cleanup takes it for one a
+/// crash left; a window that is starting locks its own within moments.
+const PARTIAL_AGE: Duration = Duration::from_secs(10);
 /// Bytes in a key.
 pub(crate) const KEY_BYTES: usize = 32;
 
@@ -143,13 +147,20 @@ fn instances(folder: &Path, suffix: &str) -> io::Result<Vec<String>> {
 }
 
 /// Removes every set whose lock no process holds, under that lock, and every
-/// lock a crash left before it had its name.
+/// lock a crash left before it had its name: unlocked, and older than
+/// [`PARTIAL_AGE`], so one a window just created and has not locked yet stays.
 fn remove_stale(folder: &Path) -> io::Result<()> {
     let named = instances(folder, ".lock")?
         .into_iter()
         .map(|id| (id, "lock"));
+    let old = |id: &String| {
+        fs::symlink_metadata(path(folder, id, "lock.partial"))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > PARTIAL_AGE))
+    };
     let unnamed = instances(folder, ".lock.partial")?
         .into_iter()
+        .filter(old)
         .map(|id| (id, "lock.partial"));
     for (instance, extension) in named.chain(unnamed).collect::<Vec<_>>() {
         let lock_path = path(folder, &instance, extension);
