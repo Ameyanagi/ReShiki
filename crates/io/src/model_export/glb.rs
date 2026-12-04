@@ -776,6 +776,7 @@ mod tests {
         let color = [120, 80, 200];
         Geometry {
             balls: vec![Ball {
+                atom: 0,
                 center: [-3., 0., 0.],
                 radius: 0.33,
                 color,
@@ -787,6 +788,7 @@ mod tests {
                 anisotropic: true,
             }],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [0., -3., 0.],
                 end: [0., -2., 1.],
                 middle: [0., -2.5, 0.5],
@@ -1010,11 +1012,13 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [1., 2., 3.],
                 radius: 0.5,
                 color,
             }],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [-1., -2., -3.],
                 end: [1., 2., 3.],
                 middle: [0.; 3],
@@ -1087,6 +1091,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [1., 2., 3.],
                 radius: 0.5,
                 color: [0, 0, 0],
@@ -1282,6 +1287,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [-1., 0., 0.],
                 end: [1., 0., 0.],
                 middle: [0.4, 0., 0.],
@@ -1307,6 +1313,7 @@ mod tests {
             glossy: false,
             balls: vec![
                 Ball {
+                    atom: 0,
                     center: [0.; 3],
                     radius: 1.,
                     color: [1, 2, 3]
@@ -1336,6 +1343,7 @@ mod tests {
                 ellipsoids: vec![],
                 glossy: false,
                 balls: vec![Ball {
+                    atom: 0,
                     center: [f32::NAN, 0., 0.],
                     radius: 1.,
                     color: [0; 3]
@@ -1350,6 +1358,7 @@ mod tests {
                 glossy: false,
                 balls: vec![],
                 bonds: vec![Stick {
+                    atoms: [0, 1],
                     start: [0.; 3],
                     end: [0.; 3],
                     middle: [0.; 3],

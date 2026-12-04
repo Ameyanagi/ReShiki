@@ -434,17 +434,20 @@ mod tests {
             glossy: false,
             balls: vec![
                 Ball {
+                    atom: 0,
                     center: a,
                     radius: 0.35,
                     color: [0; 3],
                 },
                 Ball {
+                    atom: 1,
                     center: b,
                     radius: 0.5,
                     color: [0; 3],
                 },
             ],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: a,
                 end: b,
                 middle: [0.; 3],
@@ -463,6 +466,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [0.; 3],
                 radius: 1.,
                 color: [0; 3],
@@ -484,11 +488,13 @@ mod tests {
             glossy: false,
             balls: vec![
                 Ball {
+                    atom: 0,
                     center: [-0.3, 0., 0.],
                     radius: 1.,
                     color: [0; 3],
                 },
                 Ball {
+                    atom: 1,
                     center: [0.3, 0., 0.],
                     radius: 1.,
                     color: [0; 3],
@@ -576,6 +582,7 @@ mod tests {
                 },
             ],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: a,
                 end: b,
                 middle: [0.; 3],
@@ -650,11 +657,13 @@ mod tests {
             glossy: false,
             balls: vec![
                 Ball {
+                    atom: 0,
                     center: [-2., 0., 0.],
                     radius: 0.5,
                     color: [0; 3],
                 },
                 Ball {
+                    atom: 1,
                     center: [2., 0., 0.],
                     radius: 0.5,
                     color: [0; 3],
@@ -741,6 +750,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [0.; 3],
                 radius: 1.,
                 color: [0; 3],
@@ -766,11 +776,13 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [0.; 3],
                 radius: 1.,
                 color: [0; 3],
             }],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [0.; 3],
                 end: [10., 0., 0.],
                 middle: [5., 0., 0.],

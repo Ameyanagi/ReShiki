@@ -6,10 +6,20 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 type Color = [u8; 3];
+// A zero-scale joint can flip other skinned primitives in PowerPoint.
+const HIDDEN_SCALE: f32 = 1. / 1024.;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Shape {
-    Ball,
-    Bond,
+enum Joint {
+    Atom(usize),
+    // One directed half, from the first atom to the shared color seam.
+    Bond(usize, usize),
+}
+impl Joint {
+    fn atom(self) -> usize {
+        match self {
+            Self::Atom(atom) | Self::Bond(atom, _) => atom,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -19,16 +29,11 @@ struct Pose {
     scale: [f32; 3],
 }
 impl Pose {
-    const HIDDEN: Self = Self {
-        translation: [0.; 3],
-        rotation: [0., 0., 0., 1.],
-        scale: [0.; 3],
-    };
     fn ball(center: [f32; 3], radius: f32) -> Self {
         Self {
             translation: metres(center),
             scale: metres([radius; 3]),
-            ..Self::HIDDEN
+            rotation: [0., 0., 0., 1.],
         }
     }
     fn stick(start: [f32; 3], end: [f32; 3], radius: f32) -> Option<Self> {
@@ -56,7 +61,7 @@ fn metres(p: [f32; 3]) -> [f32; 3] {
 #[derive(Default)]
 pub struct AnimatedGlb {
     times: Vec<f32>,
-    tracks: BTreeMap<(Shape, Color, usize), Vec<(usize, Pose)>>,
+    tracks: BTreeMap<(Joint, Color), Vec<(usize, Pose)>>,
     glossy: bool,
 }
 
@@ -77,19 +82,16 @@ impl AnimatedGlb {
             self.times.push(last);
         }
         self.glossy = geometry.glossy;
-        let mut counts = BTreeMap::new();
-        let mut add = |shape, color, pose| {
-            let ordinal = counts.entry((shape, color)).or_insert(0);
-            let track = self.tracks.entry((shape, color, *ordinal)).or_default();
+        let mut add = |joint, color, pose| {
+            let track = self.tracks.entry((joint, color)).or_default();
             track.push((frame, pose));
             if last > time {
                 track.push((frame + 1, pose));
             }
-            *ordinal += 1;
         };
         for ball in geometry.balls {
             add(
-                Shape::Ball,
+                Joint::Atom(ball.atom),
                 ball.color,
                 Pose::ball(ball.center, ball.radius),
             );
@@ -99,12 +101,13 @@ impl AnimatedGlb {
             return Err("Thermal tensors are unavailable for path animations.".into());
         }
         for bond in geometry.bonds {
-            for (a, b, color) in [
-                (bond.start, bond.middle, bond.start_color),
-                (bond.middle, bond.end, bond.end_color),
+            let [a, b] = bond.atoms;
+            for (joint, anchor, color) in [
+                (Joint::Bond(a, b), bond.start, bond.start_color),
+                (Joint::Bond(b, a), bond.end, bond.end_color),
             ] {
-                if let Some(pose) = Pose::stick(a, b, bond.radius) {
-                    add(Shape::Bond, color, pose);
+                if let Some(pose) = Pose::stick(anchor, bond.middle, bond.radius) {
+                    add(joint, color, pose);
                 }
             }
         }
@@ -118,6 +121,29 @@ impl AnimatedGlb {
             return Err("The animation exceeds the GLB mesh limit.".into());
         }
         Ok(frame)
+    }
+
+    // When a bond forms or breaks, shrink its halves into their own moving
+    // atoms. A wireframe atom can be visible only as the end of another bond.
+    fn sparse_anchors(&self) -> BTreeMap<usize, Vec<Option<[f32; 3]>>> {
+        let mut anchors = BTreeMap::new();
+        for ((joint, _), keys) in &self.tracks {
+            if keys.len() < self.times.len() {
+                anchors
+                    .entry(joint.atom())
+                    .or_insert_with(|| vec![None; self.times.len()]);
+            }
+        }
+        for ((joint, _), keys) in &self.tracks {
+            if let Some(positions) = anchors.get_mut(&joint.atom()) {
+                for &(frame, pose) in keys {
+                    if let Some(position) = positions.get_mut(frame) {
+                        *position = Some(pose.translation);
+                    }
+                }
+            }
+        }
+        anchors
     }
 
     /// Finish the timed clip, with optional rotation around screen Y. The scene's
@@ -139,6 +165,7 @@ impl AnimatedGlb {
         }
         let mut data = Buffers::default();
         // A terminal key includes the final frame's full display interval.
+        let anchors = self.sparse_anchors();
         self.times.push(duration);
 
         let sphere = sphere();
@@ -151,36 +178,38 @@ impl AnimatedGlb {
             .saturating_mul(40);
         let mut nodes = vec![json!({})];
         let mut clip = Clip::default();
-        for ((shape, color, _), keys) in self.tracks {
+        for ((joint, color), keys) in self.tracks {
             if canceled() {
                 return Ok(None);
             }
             let first = keys.first().ok_or("Empty GLB joint track.")?.1;
-            let mut poses = vec![Pose::HIDDEN; self.times.len()];
-            for (frame, pose) in keys {
-                if let Some(slot) = poses.get_mut(frame) {
-                    *slot = pose;
+            let mut bind = first;
+            let hidden = Pose {
+                scale: first.scale.map(|v| v * HIDDEN_SCALE),
+                ..first
+            };
+            let mut poses = vec![hidden; self.times.len() - 1];
+            if let Some(positions) = anchors.get(&joint.atom()) {
+                for (pose, &position) in poses.iter_mut().zip(positions) {
+                    pose.translation = position.unwrap_or(first.translation);
                 }
             }
-            let last = poses.iter().rev().nth(1).copied().unwrap_or(Pose::HIDDEN);
-            if let Some(end) = poses.last_mut() {
-                *end = last;
+            for (frame, pose) in keys {
+                *poses.get_mut(frame).ok_or("Invalid joint key.")? = pose;
+                if frame == poster {
+                    bind = pose;
+                }
             }
-            let static_pose = poses.get(poster).ok_or("Missing poster frame")?;
+            poses.push(*poses.last().ok_or("Missing GLB animation frame.")?);
+            let static_pose = poses.get(poster).ok_or("Missing poster frame.")?;
             let node = nodes.len();
-            let (kind, template) = match shape {
-                Shape::Ball => ("Atom", &sphere),
-                Shape::Bond => ("Bond", &cylinder),
-            };
-            // A bond absent from the poster still needs an invertible bind matrix.
-            let bind = if static_pose.scale == [0.; 3] {
-                first
-            } else {
-                *static_pose
+            let (name, template) = match joint {
+                Joint::Atom(a) => (format!("Atom {}", a + 1), &sphere),
+                Joint::Bond(a, b) => (format!("Bond {} to {}", a + 1, b + 1), &cylinder),
             };
             skin.add(template, color, bind, tracks_bytes)?;
             nodes.push(json!({
-                "name": format!("{kind} {node}"), "translation":static_pose.translation,
+                "name": name, "translation":static_pose.translation,
                 "rotation":static_pose.rotation, "scale":static_pose.scale
             }));
             clip.changed(
@@ -358,6 +387,137 @@ mod tests {
     use super::*;
     use reshiki_model::models3d::export_geometry::{Ball, Stick};
 
+    // Read the exported keys, including properties omitted when their value is constant.
+    fn property<const N: usize>(
+        gltf: &Value,
+        bin: &[u8],
+        node: usize,
+        key: usize,
+        path: &str,
+    ) -> [f32; N] {
+        let clip = &gltf["animations"][0];
+        let channel = clip["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["target"]["node"] == node && c["target"]["path"] == path);
+        let Some(channel) = channel else {
+            return serde_json::from_value::<Vec<f32>>(gltf["nodes"][node][path].clone())
+                .unwrap()
+                .try_into()
+                .unwrap();
+        };
+        let sampler = &clip["samplers"][channel["sampler"].as_u64().unwrap() as usize];
+        let acc = &gltf["accessors"][sampler["output"].as_u64().unwrap() as usize];
+        assert!(key < acc["count"].as_u64().unwrap() as usize);
+        let view = &gltf["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+        let start = view["byteOffset"].as_u64().unwrap() as usize + key * 4 * N;
+        std::array::from_fn(|i| {
+            f32::from_le_bytes(bin[start + i * 4..start + i * 4 + 4].try_into().unwrap())
+        })
+    }
+
+    #[test]
+    fn surviving_bond_halves_keep_their_endpoints_when_an_earlier_bond_disappears() {
+        use reshiki_model::{
+            document::Document,
+            graphics::{EnergyProfileGeometry, path_animation::frame_solids},
+            models3d::Style,
+        };
+        let mut movie = AnimatedGlb::default();
+        for (i, pairs) in [
+            vec![[0, 1], [2, 3], [4, 5]],
+            vec![[2, 3], [4, 5]],
+            vec![[5, 4], [3, 2], [1, 0]],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = i as f64;
+            let frame = EnergyProfileGeometry {
+                frame: reshiki_qcdata::Frame {
+                    numbers: vec![6; 6],
+                    positions_angstrom: vec![
+                        [0., 0., 0.],
+                        [0., 0., 2.],
+                        [5., t, 0.],
+                        [5., t, 2.],
+                        [10., -t, 0.],
+                        [10., -t, 2.],
+                    ],
+                    isotopes: vec![],
+                    masses_amu: vec![],
+                    charge: 0,
+                    multiplicity: 1,
+                    drawing_atoms: vec![],
+                },
+                bonds: pairs,
+                forming: vec![],
+                breaking: vec![],
+            };
+            let geometry = frame_solids(
+                &frame,
+                &Document::default(),
+                Style::BallStick,
+                [1., 0., 0., 0.],
+            )
+            .unwrap();
+            movie.frame(i as f32, i as f32, geometry).unwrap();
+        }
+        let bytes = movie.finish(3., 0., 1, || false).unwrap().unwrap();
+        let (doc, bin) = super::super::tests::unpack(&bytes);
+        let mut halves = [0; 3];
+        for (node, joint) in doc["nodes"].as_array().unwrap().iter().enumerate().rev() {
+            if !joint["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Bond ")
+            {
+                continue;
+            }
+            let ends = |key| {
+                let p = property::<3>(&doc, bin, node, key, "translation");
+                let [x, y, z, w] = property::<4>(&doc, bin, node, key, "rotation");
+                let length = property::<3>(&doc, bin, node, key, "scale")[2];
+                let axis = [
+                    2. * (x * z + w * y),
+                    2. * (y * z - w * x),
+                    1. - 2. * (x * x + y * y),
+                ];
+                let q = std::array::from_fn(|i| p[i] + axis[i] * length);
+                if p[2] < q[2] { [p, q] } else { [q, p] }
+            };
+            let initial = ends(0);
+            let pair = ((initial[0][0] / 0.05).round() as i32 + 1) as usize;
+            halves[pair] += 1;
+            for (key, t) in [0., 1., 2., 2.].into_iter().enumerate() {
+                if pair == 0 && key == 1 {
+                    continue;
+                }
+                let dy = [0., t, -t][pair] * 0.01;
+                for (actual, start) in ends(key).into_iter().zip(initial) {
+                    let expected = [start[0], start[1] + dy, start[2]];
+                    assert!(
+                        actual
+                            .into_iter()
+                            .zip(expected)
+                            .all(|(a, b)| (a - b).abs() < 1e-6),
+                        "bond {pair}, joint {node}, key {key}: expected {expected:?}, got {actual:?}"
+                    );
+                }
+            }
+            if pair == 0 {
+                let scale = property::<3>(&doc, bin, node, 1, "scale");
+                assert!(
+                    scale.iter().all(|v| *v > 0. && *v < 0.00002),
+                    "absent bond at poster: {scale:?}"
+                );
+                assert_eq!(joint["scale"], json!(scale));
+            }
+        }
+        assert_eq!(halves, [2, 2, 2]);
+    }
+
     #[test]
     fn rigid_skin_animates_the_path_and_turn_and_keeps_the_ts_poster() {
         let mut movie = AnimatedGlb::default();
@@ -367,21 +527,22 @@ mod tests {
                     i as f32,
                     i as f32 + 0.75,
                     Geometry {
-                        balls: vec![
-                            Ball {
-                                center: [i as f32, 0., 0.],
+                        balls: (0..2)
+                            .map(|atom| Ball {
+                                atom,
+                                center: [i as f32, 0., -(atom as f32)],
                                 radius: 0.5,
-                                color: [170; 3]
-                            };
-                            2
-                        ],
+                                color: [170; 3],
+                            })
+                            .collect(),
                         bonds: if i == 1 {
                             vec![]
                         } else {
                             vec![Stick {
-                                start: [0.; 3],
-                                middle: [0., 0., -0.5],
-                                end: [0., 0., -1.],
+                                atoms: [0, 1],
+                                start: [i as f32, 0., 0.],
+                                middle: [i as f32, 0., -0.5],
+                                end: [i as f32, 0., -1.],
                                 radius: 0.1,
                                 start_color: [170; 3],
                                 end_color: [170; 3],
@@ -430,7 +591,14 @@ mod tests {
         assert_eq!(gltf["nodes"][5]["skin"], 0);
         assert_eq!(gltf["materials"].as_array().unwrap().len(), 1);
         assert_eq!(gltf["nodes"][1]["translation"], json!([0.01_f32, 0., 0.]));
-        assert_eq!(gltf["nodes"][3]["scale"], json!([0., 0., 0.]));
+        assert_eq!(
+            gltf["nodes"][3]["scale"],
+            json!(metres([0.1, 0.1, 0.5]).map(|r| r / 1024.))
+        );
+        assert_eq!(
+            gltf["nodes"][3]["translation"],
+            gltf["nodes"][1]["translation"]
+        );
         let animation = &gltf["animations"][0];
         assert_eq!(animation["name"], "Reaction path");
         for channel in animation["channels"].as_array().unwrap() {
