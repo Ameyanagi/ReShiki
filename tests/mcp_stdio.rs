@@ -150,7 +150,8 @@ fn framing_errors_omit_the_id_and_serving_continues() {
 #[test]
 fn usage_errors_exit_2_without_output() {
     for args in [
-        &["--mcp", "--attach"][..],
+        &["--mcp", "--attach", "--allow-read", "/in"][..],
+        &["--mcp", "--instance", "0a1b"],
         &["--mcp", "--bogus"],
         &["--mcp", "--cli"],
         &["--mcp", "--log-level"],
@@ -169,12 +170,25 @@ fn usage_errors_exit_2_without_output() {
         );
         assert!(!output.stderr.is_empty(), "{args:?}");
     }
-    let output = run(&["--mcp", "--attach"]);
-    assert_eq!(
-        text(&output.stderr),
-        "reshiki --mcp --attach connects to a running ReShiki app and is not available in this \
-         version\n"
+    let output = run(&["--mcp", "--attach", "--allow-read", "/in"]);
+    assert!(
+        text(&output.stderr).starts_with(
+            "reshiki --mcp --attach takes only --instance; agents attached to the app never \
+             read or write files, so remove --allow-read\n"
+        ),
+        "{}",
+        text(&output.stderr)
     );
+    // Without the attach transport, --attach alone is a usage error too.
+    #[cfg(windows)]
+    {
+        let output = run(&["--mcp", "--attach"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            text(&output.stderr),
+            "reshiki --mcp --attach is not available on this platform yet\n"
+        );
+    }
     let output = run(&["--mcp", "--bogus"]);
     let stderr = text(&output.stderr);
     assert!(
