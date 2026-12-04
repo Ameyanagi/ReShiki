@@ -2346,6 +2346,25 @@ fn view(app: &App) -> Vec<Command> {
             Message::ResetBondDrawing,
         ),
     ];
+    // The scan examples open at a review that needs the xTB build.
+    if super::super::xtb::available() {
+        list.extend([
+            send(
+                "[2+2] orbital symmetry example",
+                View,
+                "Open two ethylenes mapped to cyclobutane, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann cycloaddition ethylene dimerization correlation diagram orbitals along the path scan teaching",
+                Message::OpenScanExample(super::super::shortcut_examples::ScanExample::Cycloaddition),
+            ),
+            send(
+                "[4+2] orbital symmetry example",
+                View,
+                "Open butadiene and ethylene mapped to cyclohexene, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann Diels-Alder cycloaddition correlation diagram orbitals along the path scan teaching",
+                Message::OpenScanExample(super::super::shortcut_examples::ScanExample::DielsAlder),
+            ),
+        ]);
+    }
     for (tab, name) in [
         (InspectorTab::Properties, "Properties panel"),
         (InspectorTab::Predict, "Predict panel"),

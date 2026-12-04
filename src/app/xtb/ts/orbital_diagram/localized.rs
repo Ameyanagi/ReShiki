@@ -472,10 +472,10 @@ impl App {
                 let ends = chart.plot.ends;
                 section = section.push(reshiki::accessibility::image(
                     "xtb-ibo-thumbnails",
-                    "The selected localized orbital at the reactant, transition state and product",
+                    "The selected localized orbital at the start, reference geometry and end",
                     iced::widget::Canvas::new(surfaces::Strip {
                         thumbnails,
-                        labels: [ends[0], "TS‡", ends[1]],
+                        labels: [ends[0], chart.plot.reference_label(), ends[1]],
                     })
                     .width(Length::Fill)
                     .height(78),

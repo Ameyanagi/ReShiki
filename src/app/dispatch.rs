@@ -138,6 +138,8 @@ impl App {
             Message::Commands(action) => return Some(self.commands_action(action)),
             Message::OpenShortcutExamples if self.pending.is_some() => {}
             Message::OpenShortcutExamples => return Some(self.open_shortcut_examples()),
+            Message::OpenScanExample(_) if self.pending.is_some() => {}
+            Message::OpenScanExample(example) => return Some(self.open_scan_example(example)),
             Message::Viewport(size) => self.set_viewport(size),
             Message::Tool(tool) => self.select_tool(tool),
             Message::Element(e) => self.choose_element(e),

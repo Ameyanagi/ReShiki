@@ -995,17 +995,31 @@ pub(crate) fn placed_figures() -> Document {
     doc
 }
 
+const ORBITAL_DIAGRAM: &[u8] =
+    include_bytes!("../../tests/fixtures/canvas-performance/placed-orbital-diagram.rsk");
 const UV_AT: World = World { x: 1400., y: 800. };
 
 /// The placed figures plus a real GFN2 Claisen orbital correlation diagram below them.
 fn placed_orbital_diagram() -> Document {
-    let mut doc = placed_figures();
-    let figure = Document::from_json(include_bytes!(
-        "../../tests/fixtures/canvas-performance/placed-orbital-diagram.rsk"
+    placed_below(ORBITAL_DIAGRAM)
+}
+
+/// The placed figures plus the symmetry-colored [4+2] forming-bond scan diagram with
+/// its verdict, where the Claisen diagram sits in [`placed_orbital_diagram`].
+fn placed_scan_diagram() -> Document {
+    placed_below(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-wh-diagram.rsk"
     ))
-    .unwrap();
+}
+
+fn placed_below(fixture: &[u8]) -> Document {
+    let mut doc = placed_figures();
+    let figure = Document::from_json(fixture).unwrap();
     let first = doc.next_id();
-    let (dx, dy) = (-200., 930.);
+    // Align the figure's corner with the Claisen diagram's, 200 left and 930 down.
+    let (lo, _) = figure.bounds();
+    let (at, _) = Document::from_json(ORBITAL_DIAGRAM).unwrap().bounds();
+    let (dx, dy) = (at.x - lo.x - 200., at.y - lo.y + 930.);
     for mut g in figure.graphics {
         g.id += first;
         g.origin = g.origin.offset(dx, dy);
@@ -1123,6 +1137,8 @@ enum FigureTarget {
     Pan,
     /// Only in [`placed_orbital_diagram`].
     Orbital,
+    /// Only in [`placed_scan_diagram`].
+    ScanOrbital,
 }
 
 impl FigureTarget {
@@ -1184,7 +1200,7 @@ impl FigureTarget {
             Self::Model | Self::Cube => {
                 reshiki::models3d::frame_origin(doc, &doc.models[0]).unwrap()
             }
-            Self::Orbital => {
+            Self::Orbital | Self::ScanOrbital => {
                 let g = doc
                     .graphics
                     .iter()
@@ -1227,7 +1243,7 @@ impl FigureTarget {
                 assert_eq!(ids.len(), canvas.doc.groups[0].members.len());
                 assert!(ids.iter().all(|i| canvas.doc.groups[0].members.contains(i)));
             }
-            (Some(Gesture::Move { ids, .. }), Self::Uv | Self::Orbital) => {
+            (Some(Gesture::Move { ids, .. }), Self::Uv | Self::Orbital | Self::ScanOrbital) => {
                 let group = canvas.doc.groups.last().unwrap();
                 assert_eq!(ids.len(), group.members.len());
                 assert!(ids.iter().all(|i| group.members.contains(i)));
@@ -1261,7 +1277,7 @@ fn figure_canvas(doc: &Document, target: FigureTarget) -> (MoleculeCanvas<'_>, R
             World::new(-250., -310.)
         } else if target == FigureTarget::Uv {
             UV_AT.offset(300., 200.)
-        } else if target == FigureTarget::Orbital {
+        } else if matches!(target, FigureTarget::Orbital | FigureTarget::ScanOrbital) {
             World::new(190., 1000.)
         } else {
             World::new(490., 245.)
@@ -1420,6 +1436,7 @@ async fn manual_placed_figure_drag() {
     .expect("Headless renderer");
     let doc = placed_figures();
     let orbital = placed_orbital_diagram();
+    let scan = placed_scan_diagram();
     let cube = placed_cube_figure();
     println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
     println!(
@@ -1427,10 +1444,11 @@ async fn manual_placed_figure_drag() {
     );
     for target in FigureTarget::FIGURES
         .into_iter()
-        .chain([Repeat, Pan, Orbital, Cube])
+        .chain([Repeat, Pan, Orbital, ScanOrbital, Cube])
     {
         let drawing = match target {
             Orbital => &orbital,
+            ScanOrbital => &scan,
             Cube => &cube,
             _ => &doc,
         };
@@ -1506,7 +1524,14 @@ async fn manual_placed_figure_drag() {
             (target, edit),
             (Model | Cube, Some(Edit::MoveModelView(..)))
                 | (
-                    Mo | Ir | Uv | Profile | Repeat | LinkedMo | LinkedProfile | Orbital,
+                    Mo | Ir
+                        | Uv
+                        | Profile
+                        | Repeat
+                        | LinkedMo
+                        | LinkedProfile
+                        | Orbital
+                        | ScanOrbital,
                     Some(Edit::Move(..))
                 )
                 | (Pan, _)

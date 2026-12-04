@@ -21,6 +21,7 @@ mod evidence;
 pub(crate) mod figure;
 mod localized;
 pub(in crate::app::xtb) mod surfaces;
+pub(crate) mod symmetry;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
@@ -60,6 +61,8 @@ pub(crate) enum Action {
     PlaceArrows(Shown),
     /// The reactant, TS and product thumbnail scenes are ready.
     Pictures(Result<surfaces::Pictures, String>),
+    /// A forming-bond scan in its ground state, or after one HOMO→LUMO promotion.
+    Light(bool),
 }
 
 /// The result a button was drawn for. The weak link keeps its address from
@@ -91,6 +94,8 @@ pub(crate) struct View {
     /// The selected localized track, by rank.
     pub(super) ibo: Option<usize>,
     pub(super) more: bool,
+    /// A scan shows its photoexcited configuration.
+    pub(super) light: bool,
     /// Candidate arrows of a published diagram, by its address: counted once.
     pub(super) arrows: std::cell::Cell<Option<(usize, usize)>>,
     /// Path atom names for one result at one drawing revision.
@@ -149,6 +154,10 @@ pub(crate) struct Plot {
     pub span: (f64, f64),
     /// "R", "P" or "End" at each branch.
     pub ends: [&'static str; 2],
+    /// A scan's named mirrors, by index into its mirrors, in label order.
+    pub mirrors: Vec<(usize, &'static str)>,
+    /// "C–C" when every forming bond of a scan joins the same two elements.
+    pub bond: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,6 +213,55 @@ impl Plot {
 }
 
 impl Plot {
+    fn reference_label(&self) -> &'static str {
+        if self.diagram.symmetry.is_some() {
+            "Midpoint"
+        } else {
+            "TS‡"
+        }
+    }
+
+    pub(crate) fn axis_labels(&self) -> [String; 3] {
+        if self.diagram.symmetry.is_some() {
+            [
+                format!("{} · {:.2}\u{a0}Å", self.ends[0], self.coordinate(0)),
+                match &self.bond {
+                    Some(bond) => format!("Forming {bond} distance (Å)"),
+                    None => "Forming distance (Å)".into(),
+                },
+                format!(
+                    "{} · {:.2}\u{a0}Å",
+                    self.ends[1],
+                    self.coordinate(self.samples() - 1)
+                ),
+            ]
+        } else {
+            [self.ends[0].into(), "TS‡".into(), self.ends[1].into()]
+        }
+    }
+
+    /// The axis labels with the middle title shortened, or left out, where it would
+    /// touch an end label. `width` measures a label; the ends sit flush at `left` and
+    /// `right`, and the title centers on `center`.
+    pub(crate) fn fitted_axis_labels(
+        &self,
+        (left, center, right): (f32, f32, f32),
+        width: impl Fn(&str) -> f32,
+    ) -> [String; 3] {
+        let [start, title, end] = self.axis_labels();
+        if !self.is_scan() {
+            return [start, title, end];
+        }
+        let (from, to) = (left + width(&start) + 6., right - width(&end) - 6.);
+        let short = self.bond.as_ref().map(|bond| format!("{bond} (Å)"));
+        let title = [Some(title), short]
+            .into_iter()
+            .flatten()
+            .find(|t| center - width(t) / 2. >= from && center + width(t) / 2. <= to)
+            .unwrap_or_default();
+        [start, title, end]
+    }
+
     pub(crate) fn new(path: &IrcPath) -> Option<Self> {
         let diagram = path.orbitals.get()?;
         let ts = diagram
@@ -212,14 +270,20 @@ impl Plot {
             .position(|f| f.path_index == path.ts_index)?;
         let first = diagram.frames.first()?.coordinate;
         let last = diagram.frames.last()?.coordinate;
-        let arc = &path.arc_lengths_sqrt_amu_bohr;
-        let span = (
-            arc.first().copied().unwrap_or(first).min(first),
-            arc.last().copied().unwrap_or(last).max(last),
-        );
+        let arc = path.orbital_coordinates();
+        let range = arc
+            .iter()
+            .fold((first.min(last), first.max(last)), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            });
+        let span = if first > last {
+            (range.1, range.0)
+        } else {
+            range
+        };
         let ends = path.reached.map(|r| match r {
             reshiki::qcdata::IrcEndpoint::Reactant => "R",
-            reshiki::qcdata::IrcEndpoint::Product => "P",
+            reshiki::qcdata::IrcEndpoint::Product => path.product_label(),
             reshiki::qcdata::IrcEndpoint::Other => "End",
         });
         let levels = diagram
@@ -229,15 +293,48 @@ impl Plot {
             .first()?
             .energies_hartree
             .len();
-        (span.1 > span.0 && levels > 1).then_some(Self {
+        (span.1 != span.0 && levels > 1).then_some(Self {
+            mirrors: diagram
+                .symmetry
+                .as_ref()
+                .map(|s| symmetry::named_mirrors(s, &[]))
+                .unwrap_or_default(),
             diagram,
             ts,
             span,
             ends,
+            bond: None,
         })
     }
 
+    /// The plot of a result's path. A scan names its mirrors and bond from the forming pairs.
+    pub(crate) fn of(result: &CalcResult) -> Option<Self> {
+        let path = irc::saved(result)?;
+        let mut plot = Self::new(path)?;
+        if let (Some(sym), Some(search)) = (&plot.diagram.symmetry, super::saved_search(result)) {
+            let forming = &search.forming_bonds;
+            plot.mirrors = symmetry::named_mirrors(sym, forming);
+            let symbol = |i: usize| {
+                let z = usize::from(*path.trajectory.numbers.get(i)?);
+                Some(reshiki::chemistry::ELEMENTS.get(z)?.symbol)
+            };
+            let names: Vec<_> = forming
+                .iter()
+                .map(|&[a, b]| Some(format!("{}–{}", symbol(a)?, symbol(b)?)))
+                .collect();
+            plot.bond = names
+                .first()
+                .cloned()
+                .flatten()
+                .filter(|first| names.iter().all(|n| n.as_ref() == Some(first)));
+        }
+        Some(plot)
+    }
+
     pub(crate) fn homo(&self, sample: usize) -> Option<usize> {
+        if let Some(h) = self.diagram.scan_homo() {
+            return Some(h);
+        }
         (0..self.levels()).rev().find(|&r| self.occupied(sample, r))
     }
 
@@ -258,6 +355,15 @@ impl Plot {
 
     pub(crate) fn track_energy(&self, track: &CharacterTrack, sample: usize) -> f64 {
         self.energy(sample, self.level(track, sample))
+    }
+
+    /// A scan opens on its frontier orbitals, where the verdict is; a path on every level.
+    pub(crate) fn default_range(&self) -> (f64, f64) {
+        if self.is_scan() {
+            self.frontier_range()
+        } else {
+            self.all_range()
+        }
     }
 
     pub(crate) fn all_range(&self) -> (f64, f64) {
@@ -285,13 +391,15 @@ impl Plot {
         (lo - pad, hi + pad)
     }
 
-    /// Crossings worth circling: sampled degeneracies are not encounters.
+    /// Crossings worth circling: sampled degeneracies are not encounters. A scan
+    /// circles only its verdict's crossing.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
+        let scan = self.is_scan();
         self.diagram
             .crossings
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.channel == 0 && c.kind != CrossingKind::Degenerate)
+            .filter(move |(_, c)| !scan && c.channel == 0 && c.kind != CrossingKind::Degenerate)
             .map(|(i, _)| i)
     }
 
@@ -329,10 +437,10 @@ impl Plot {
         }
     }
 
-    /// The selected orbital's one-line summary.
-    pub(crate) fn describe(&self, id: usize) -> String {
+    /// The selected orbital's one-line summary, in the shown configuration.
+    pub(crate) fn describe(&self, id: usize, light: bool) -> String {
         let track = &self.track(id);
-        let mut parts = vec![self.track_name(id), self.occupancy_word(id).into()];
+        let mut parts = vec![self.track_name(id), self.occupancy_word(id, light).into()];
         let (lo, hi) = (0..self.samples())
             .map(|k| self.track_energy(track, k))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), e| {
@@ -348,8 +456,15 @@ impl Plot {
         parts.join(" · ")
     }
 
-    /// Occupancy at the saddle.
-    pub(crate) fn occupancy_word(&self, id: usize) -> &'static str {
+    /// Occupancy at the saddle, or at a scan's midpoint in its shown configuration.
+    pub(crate) fn occupancy_word(&self, id: usize, light: bool) -> &'static str {
+        if self.is_scan() {
+            return match symmetry::electrons_class(self.electrons(light, id, self.ts)) {
+                2 => "occupied",
+                1 => "one electron",
+                _ => "empty",
+            };
+        }
         let track = &self.track(id);
         if self.occupied(self.ts, self.level(track, self.ts)) {
             "occupied"
@@ -522,6 +637,8 @@ pub(crate) struct Chart {
     pub stale: bool,
     /// Whether the window is HOMO−4 … LUMO+4.
     pub frontier: bool,
+    /// A scan shows its photoexcited configuration.
+    pub light: bool,
 }
 
 #[derive(Default)]
@@ -550,6 +667,7 @@ struct Key {
     /// Every palette colour, so a theme of the same darkness still redraws.
     palette: u64,
     stale: bool,
+    light: bool,
 }
 
 impl Chart {
@@ -559,7 +677,8 @@ impl Chart {
 
     /// Crossing circles win over lines; otherwise the nearest visible line within
     /// reach wins. A solid energy-order segment belongs to the track at that rank
-    /// on its nearer sample; a dashed segment belongs to its own track.
+    /// on its nearer sample; a dashed segment belongs to its own track. A scan
+    /// draws only its tracks, so only they are hit.
     pub(crate) fn pick(&self, axes: &Axes, point: Point) -> Option<Hit> {
         if !axes.plot.contains(point) {
             return None;
@@ -591,7 +710,8 @@ impl Chart {
             } else {
                 k
             };
-            for rank in 0..plot.levels() {
+            // A scan draws only its tracks: its hidden energy-order lines are empty space.
+            for rank in (0..plot.levels()).filter(|_| !plot.is_scan()) {
                 let d = distance_to_segment(
                     point,
                     at(k - 1, plot.energy(k - 1, rank)),
@@ -602,7 +722,7 @@ impl Chart {
                 }
             }
             for (id, track) in plot.tracks() {
-                if plot.level(track, k - 1) != plot.level(track, k) {
+                if plot.is_scan() || plot.level(track, k - 1) != plot.level(track, k) {
                     let d = distance_to_segment(
                         point,
                         at(k - 1, plot.track_energy(track, k - 1)),
@@ -620,11 +740,16 @@ impl Chart {
             Hit::Crossing(i) => self.plot.crossing_text(i),
             Hit::Track(id) => {
                 let track = &self.plot.track(id);
-                format!(
+                let mut text = format!(
                     "{} · {}",
                     self.plot.frontier_name(0, self.plot.level(track, 0)),
                     self.plot.track_name(id)
-                )
+                );
+                if let Some(label) = self.plot.label(id, 0) {
+                    text.push_str(" · ");
+                    text.push_str(&label);
+                }
+                text
             }
         })
     }
@@ -652,6 +777,7 @@ impl Chart {
             size: [size.width.to_bits(), size.height.to_bits()],
             palette: palette_key(theme),
             stale: self.stale,
+            light: self.light,
         }
     }
 
@@ -722,16 +848,28 @@ impl Chart {
             }
         }
         let bottom = axes.plot.y + axes.plot.height + 9.;
+        let labels = self.plot.fitted_axis_labels(
+            (
+                axes.plot.x,
+                axes.x(self.plot.coordinate(self.plot.ts)),
+                axes.plot.x + axes.plot.width,
+            ),
+            |text| text.chars().count() as f32 * TIP_CHAR,
+        );
         for (x, text, align) in [
             (
                 axes.plot.x,
-                self.plot.ends[0],
+                labels[0].as_str(),
                 iced::alignment::Horizontal::Left,
             ),
-            (axes.x(0.), "TS‡", iced::alignment::Horizontal::Center),
+            (
+                axes.x(self.plot.coordinate(self.plot.ts)),
+                labels[1].as_str(),
+                iced::alignment::Horizontal::Center,
+            ),
             (
                 axes.plot.x + axes.plot.width,
-                self.plot.ends[1],
+                labels[2].as_str(),
                 iced::alignment::Horizontal::Right,
             ),
         ] {
@@ -760,24 +898,6 @@ impl Chart {
                 });
                 frame.fill(&band, Color { a: 0.10, ..accent });
             }
-            for rank in 0..plot.levels() {
-                for k in 1..plot.samples() {
-                    let occupied = plot.occupied(k - 1, rank);
-                    frame.stroke(
-                        &Path::line(
-                            point(k - 1, plot.energy(k - 1, rank)),
-                            point(k, plot.energy(k, rank)),
-                        ),
-                        Stroke::default()
-                            .with_color(if occupied {
-                                ink
-                            } else {
-                                Color { a: 0.55, ..muted }
-                            })
-                            .with_width(if occupied { 1.2 } else { 1. }),
-                    );
-                }
-            }
             let dashed = |color: Color, width: f32| Stroke {
                 line_dash: canvas::LineDash {
                     segments: &[3., 2.],
@@ -785,16 +905,38 @@ impl Chart {
                 },
                 ..Stroke::default().with_color(color).with_width(width)
             };
-            for (_, track) in plot.tracks() {
-                for k in 1..plot.samples() {
-                    if plot.level(track, k - 1) != plot.level(track, k) {
+            if plot.is_scan() {
+                self.draw_scan(frame, theme, &axes, ink, muted);
+            } else {
+                for rank in 0..plot.levels() {
+                    for k in 1..plot.samples() {
+                        let occupied = plot.occupied(k - 1, rank);
                         frame.stroke(
                             &Path::line(
-                                point(k - 1, plot.track_energy(track, k - 1)),
-                                point(k, plot.track_energy(track, k)),
+                                point(k - 1, plot.energy(k - 1, rank)),
+                                point(k, plot.energy(k, rank)),
                             ),
-                            dashed(Color { a: 0.8, ..accent }, 0.9),
+                            Stroke::default()
+                                .with_color(if occupied {
+                                    ink
+                                } else {
+                                    Color { a: 0.55, ..muted }
+                                })
+                                .with_width(if occupied { 1.2 } else { 1. }),
                         );
+                    }
+                }
+                for (_, track) in plot.tracks() {
+                    for k in 1..plot.samples() {
+                        if plot.level(track, k - 1) != plot.level(track, k) {
+                            frame.stroke(
+                                &Path::line(
+                                    point(k - 1, plot.track_energy(track, k - 1)),
+                                    point(k, plot.track_energy(track, k)),
+                                ),
+                                dashed(Color { a: 0.8, ..accent }, 0.9),
+                            );
+                        }
                     }
                 }
             }
@@ -802,6 +944,11 @@ impl Chart {
                 .into_iter()
                 .filter_map(|(id, color, width)| Some((id?, color, width)))
             {
+                // A scan's highlight keeps the track's occupation style.
+                if plot.is_scan() {
+                    self.draw_scan_track(frame, &axes, id, color, width);
+                    continue;
+                }
                 let track = &plot.track(id);
                 let line = Path::new(|p| {
                     p.move_to(point(0, plot.track_energy(track, 0)));
@@ -835,6 +982,9 @@ impl Chart {
                         }
                     },
                 );
+            }
+            if plot.is_scan() {
+                self.draw_mark(frame, &axes, amber);
             }
         });
     }
@@ -1044,21 +1194,32 @@ impl App {
         let Some((result, attachment, path)) = self.xtb_orbital_path() else {
             return iced::Task::none();
         };
-        let Some(plot) = Plot::new(path) else {
+        let Some(plot) = Plot::of(&result) else {
             return iced::Task::none();
         };
         let mut view = self.tab.xtb.orbital_diagram.of(path);
         // Only a click on a line or row opens the 3D path, not a view switch.
+        // Light changes the scan's verdict: the status line follows.
+        let light = matches!(action, Action::Light(_));
         let reveal = matches!(
             action,
             Action::Select(Some(_)) | Action::SelectLocalized(Some(_))
         );
         match action {
-            Action::Range(range) => view.range = range,
+            // None is the default window, which for a scan is the frontier: keep "all" explicit.
+            Action::Range(range) => {
+                view.range = range.or_else(|| plot.is_scan().then(|| plot.all_range()));
+            }
             // From any other window Frontier zooms in; from the frontier it shows all.
             Action::Frontier => {
                 let frontier = plot.frontier_range();
-                view.range = (view.range != Some(frontier)).then_some(frontier);
+                let shown = view.range.unwrap_or_else(|| plot.default_range());
+                let next = if shown == frontier {
+                    plot.all_range()
+                } else {
+                    frontier
+                };
+                view.range = (next != plot.default_range()).then_some(next);
             }
             Action::Select(id) => {
                 view.selected = id.filter(|&i| plot.diagram.tracks.get(i).is_some());
@@ -1074,6 +1235,7 @@ impl App {
             }
             Action::Unpin => view.pinned = None,
             Action::Localized(on) => view.localized = on,
+            Action::Light(on) => view.light = on,
             Action::SelectLocalized(rank) => {
                 view.ibo = rank.filter(|&r| r < plot.diagram.ibos.len());
             }
@@ -1106,6 +1268,9 @@ impl App {
             }
         }
         self.tab.xtb.orbital_diagram = view;
+        if light && plot.is_scan() {
+            self.xtb_path_headline(true);
+        }
         // A chosen orbital appears at once: open the 3D path at the scrubber's frame.
         // Without coefficients (a light save) there is no surface, and the
         // endpoint preview stays.
@@ -1123,6 +1288,13 @@ impl App {
         iced::Task::none()
     }
 
+    /// A scan's verdict in the configuration its diagram shows.
+    pub(in crate::app::xtb) fn xtb_scan_status(&self, result: &CalcResult) -> Option<String> {
+        let path = irc::saved(result)?;
+        let plot = Plot::of(result).filter(Plot::is_scan)?;
+        Some(plot.verdict_text(self.tab.xtb.orbital_diagram.of(path).light))
+    }
+
     /// The canvas program for a result's path, with the frame shown by the scrubber.
     pub(super) fn xtb_orbital_chart(
         &self,
@@ -1132,22 +1304,23 @@ impl App {
         stale: bool,
     ) -> Option<(Chart, View)> {
         let path = irc::saved(result)?;
-        let plot = Plot::new(path)?;
+        let plot = Plot::of(result)?;
         let view = self.tab.xtb.orbital_diagram.of(path);
         let full = plot.all_range();
         let chart = Chart {
-            cursor: cursor.and_then(|f| path.arc_lengths_sqrt_amu_bohr.get(f).copied()),
-            range: view.range.unwrap_or(full),
+            cursor: cursor.and_then(|f| path.orbital_coordinates().get(f).copied()),
+            range: view.range.unwrap_or_else(|| plot.default_range()),
             full,
             selected: view.selected,
             pinned: view.pinned,
             frames: if path.has_frames() && interactive {
-                path.arc_lengths_sqrt_amu_bohr.clone()
+                path.orbital_coordinates().to_vec()
             } else {
                 vec![]
             },
             stale,
-            frontier: view.range == Some(plot.frontier_range()),
+            frontier: view.range.unwrap_or_else(|| plot.default_range()) == plot.frontier_range(),
+            light: view.light && plot.is_scan(),
             plot,
         };
         Some((chart, view))
@@ -1210,8 +1383,11 @@ impl App {
                 .into(),
             );
         }
-        let header = column![
-            switch,
+        let mut header = column![switch].spacing(4);
+        if chart.plot.is_scan() {
+            header = header.push(symmetry::light_switch(chart.light));
+        }
+        let header = header.push(
             row![
                 accessible_command(
                     "xtb-orbitals-frontier",
@@ -1243,9 +1419,9 @@ impl App {
             ]
             .spacing(4)
             .wrap(),
-        ]
-        .spacing(4);
+        );
         let ends = chart.plot.ends;
+        let reference = chart.plot.reference_label();
         let mut thumbnails = view.selected.and_then(|track| {
             self.tab.xtb.path_surfaces.thumbnails(
                 &chart.plot.diagram,
@@ -1255,13 +1431,25 @@ impl App {
         });
         let infos: Vec<_> = [(view.selected, false), (view.pinned, true)]
             .into_iter()
-            .filter_map(|(id, pinned)| Some((chart.plot.describe(id?), pinned)))
+            .filter_map(|(id, pinned)| Some((chart.plot.describe(id?, chart.light), pinned)))
             .collect();
-        let name = format!(
-            "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
-            chart.plot.levels(),
-            chart.plot.crossings().count()
-        );
+        let scan = chart
+            .plot
+            .is_scan()
+            .then(|| symmetry::below(&chart.plot, chart.light, result));
+        let name = if chart.plot.is_scan() {
+            format!(
+                "Orbital correlation diagram · {} levels · colored by mirror symmetry · {}",
+                chart.plot.levels(),
+                chart.plot.verdict_text(chart.light)
+            )
+        } else {
+            format!(
+                "Orbital correlation diagram · {} levels · {} crossings circled · solid lines in energy order, dashed lines follow character",
+                chart.plot.levels(),
+                chart.plot.crossings().count()
+            )
+        };
         let mut section = column![
             header,
             reshiki::accessibility::image(
@@ -1273,6 +1461,9 @@ impl App {
             )
         ]
         .spacing(4);
+        if let Some(scan) = scan {
+            section = section.push(scan);
+        }
         let hint = infos.is_empty();
         for (info, pinned) in infos {
             let (button, label) = if pinned {
@@ -1305,10 +1496,10 @@ impl App {
             if let Some(thumbnails) = thumbnails.take().filter(|_| !pinned) {
                 section = section.push(reshiki::accessibility::image(
                     "xtb-orbitals-thumbnails",
-                    "The selected orbital at the reactant, transition state and product",
+                    "The selected orbital at the start, reference geometry and end",
                     iced::widget::Canvas::new(surfaces::Strip {
                         thumbnails,
-                        labels: [ends[0], "TS‡", ends[1]],
+                        labels: [ends[0], reference, ends[1]],
                     })
                     .width(Length::Fill)
                     .height(78),

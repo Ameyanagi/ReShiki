@@ -120,15 +120,17 @@ fn labels_come_from_structured_character() {
         ts: 1,
         span: (-1., 1.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     assert_eq!(path_plot.track_name(HOMO), "π C1=C2 → σ C1–C6");
     assert_eq!(
-        path_plot.describe(HOMO),
+        path_plot.describe(HOMO, false),
         "π C1=C2 → σ C1–C6 · occupied · moves 3.0 eV · 71% on reacting atoms"
     );
     assert_eq!(path_plot.track_name(HOMO + 1), "LUMO");
     assert_eq!(path_plot.track_name(HOMO - 2), "HOMO−2");
-    assert_eq!(path_plot.occupancy_word(HOMO + 1), "empty");
+    assert_eq!(path_plot.occupancy_word(HOMO + 1, false), "empty");
     assert_eq!(
         path_plot.crossing_text(0),
         "Possible avoided crossing · π C1=C2 → σ C1–C6 ↔ LUMO · ΔE 0.80 eV"
@@ -272,6 +274,8 @@ fn export_snapshot() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let view = View {
         selected: Some(HOMO),
@@ -406,6 +410,8 @@ async fn an_unresolved_crossing_ring_exports_to_cdxml_and_back() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let mut doc = reshiki::document::Document::default();
     figure::build(
@@ -568,6 +574,8 @@ fn placed_figure_names_the_spin_channel_and_clips_the_gap_band_at_the_window() {
         ts: 1,
         span: (-2., 2.),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     // The window's top edge passes between the LUMO energies of two samples.
     let lumo = |k| plot.energy(k, HOMO + 1);
@@ -707,6 +715,8 @@ async fn manual_orbital_scrub_timing() {
         ts: 15,
         span: (coordinates[0], coordinates[29]),
         ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
     };
     let full = plot.all_range();
     let renderer = <Renderer as Headless>::new(
@@ -730,6 +740,7 @@ async fn manual_orbital_scrub_timing() {
             frames: coordinates.clone(),
             stale: false,
             frontier: false,
+            light: false,
         };
         let started = std::time::Instant::now();
         std::hint::black_box(chart.draw(
@@ -1208,4 +1219,62 @@ async fn the_section_fits_the_default_inspector() {
             .save(std::path::Path::new(&dir).join("inspector-320.png"))
             .unwrap();
     }
+}
+
+#[test]
+fn scan_uses_decreasing_angstroms_for_the_axis_and_midpoint() {
+    let (_, result) = app_with_diagram();
+    let mut path = irc::saved(&result).unwrap().clone();
+    path.forming_distances_angstrom = vec![3.6, 2.4, 1.5];
+    let mut d = diagram(&path.forming_distances_angstrom);
+    d.symmetry = Some(
+        serde_json::from_value(serde_json::json!({
+            "mirrors":[],"expectations":"","samples":3,"unavailable":"No common mirror"
+        }))
+        .unwrap(),
+    );
+    path.orbitals.publish(Arc::new(d));
+    let plot = Plot::new(&path).unwrap();
+    assert_eq!(plot.span, (3.6, 1.5));
+    assert_eq!(
+        plot.axis_labels(),
+        ["R · 3.60\u{a0}Å", "Forming distance (Å)", "P · 1.50\u{a0}Å"]
+    );
+    assert_eq!(plot.reference_label(), "Midpoint");
+    let axes = Axes::new(Size::new(500., 200.), plot.span, (-10., 10.));
+    assert!(axes.x(3.6) < axes.x(2.4) && axes.x(2.4) < axes.x(1.5));
+}
+
+#[test]
+fn projected_product_axis_and_energy_use_the_same_endpoint_label() {
+    let (_, result) = app_with_diagram();
+    let mut result = (*result).clone();
+    result.task = reshiki::qcdata::Task::FormingBondScan;
+    let run = result
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    run.endpoint_energies_hartree = Some([-5., -5.01]);
+    let path = run.irc.as_mut().unwrap();
+    path.forming_distances_angstrom = vec![3.6, 2.4, 1.5];
+    path.product_projection_angstrom = Some(0.1234);
+    let mut d = diagram(&path.forming_distances_angstrom);
+    d.symmetry = Some(
+        serde_json::from_value(serde_json::json!({
+            "mirrors":[], "expectations":"", "samples":3, "unavailable":"No common mirror"
+        }))
+        .unwrap(),
+    );
+    path.orbitals.publish(Arc::new(d));
+    let plot = Plot::new(path).unwrap();
+    assert_eq!(plot.axis_labels()[2], "P (symmetrized) · 1.50\u{a0}Å");
+    let unit = crate::appearance::EnergyUnit::KcalPerMol;
+    let rows = super::super::view::path_rows(&result, None, unit, None);
+    assert!(rows.contains(&(
+        "P (symmetrized) ΔE".into(),
+        unit.format(-0.01 * reshiki::qcdata::KCAL_PER_HARTREE)
+    )));
 }

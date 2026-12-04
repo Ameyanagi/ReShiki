@@ -20,6 +20,8 @@ use std::{
 pub(crate) enum Action {
     /// Open the palette on the newest result of the card's molecule.
     Show,
+    /// Open this reaction path: the "Scan · TS path" switch.
+    Path(Arc<CalcResult>),
     Close,
     Collapse,
     Previous,
@@ -52,6 +54,28 @@ pub(crate) enum Action {
     /// Save as `name` after the large-results question.
     SaveNamed(String),
 }
+
+/// Which reaction paths a pick considers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app::xtb) enum PathKind {
+    Any,
+    Search,
+    Scan,
+}
+
+impl PathKind {
+    fn admits(self, result: &CalcResult) -> bool {
+        let (search, scan) = (ts::is_ts(result), ts::wh::is_scan(result));
+        match self {
+            Self::Any => search || scan,
+            Self::Search => search,
+            Self::Scan => scan,
+        }
+    }
+}
+
+/// File epoch, drawing revision, stored results, arrow and kind.
+type PickKey = (u64, u64, usize, u64, PathKind);
 
 /// The window's palette placement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +116,11 @@ pub(crate) struct Palette {
     size_asked: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
+    /// The path headline this palette last wrote to the status line: the tag that
+    /// lets it replace its own message and nothing else.
+    headline: Option<String>,
+    /// Arrow path choices for one drawing revision; freshness is too slow per frame.
+    picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
 }
 
@@ -134,7 +163,7 @@ struct Sizes {
 }
 
 impl Palette {
-    fn clear_result(&mut self) {
+    pub(in crate::app::xtb) fn clear_result(&mut self) {
         self.ts_views
             .retain(|view| view.result.iter().any(|weak| weak.strong_count() > 0));
         if self.is_showing_ts() {
@@ -157,11 +186,12 @@ impl Palette {
         self.hovered_bond = None;
     }
 
+    /// Whether the palette shows a reaction path: a search or a forming-bond scan.
     fn is_showing_ts(&self) -> bool {
         self.result
             .iter()
             .filter_map(Weak::upgrade)
-            .any(|result| ts::is_ts(&result))
+            .any(|result| ts::is_ts(&result) || ts::wh::is_scan(&result))
     }
 
     fn follows(&self, result: &Arc<CalcResult>) -> bool {
@@ -193,7 +223,7 @@ impl Palette {
             }
             self.result = vec![Arc::downgrade(result)];
         }
-        self.view = if ts::is_ts(result) {
+        self.view = if ts::is_ts(result) || ts::wh::is_scan(result) {
             View::Path
         } else if super::conformers::is_search(result) {
             View::Conformers
@@ -390,6 +420,18 @@ impl App {
             })
     }
 
+    /// The identity of the result an open dock shows, for noticing that it changed:
+    /// closing the dock counts as a change.
+    pub(in crate::app) fn xtb_dock_result(&self) -> Option<*const CalcResult> {
+        self.tab
+            .xtb
+            .palette
+            .open
+            .then(|| self.xtb_shown_entry())
+            .flatten()
+            .map(|(_, stored)| Arc::as_ptr(&stored.result))
+    }
+
     pub(super) fn xtb_shown(&self) -> Option<Shown<'_>> {
         self.xtb_result(self.xtb_shown_entry()?)
     }
@@ -446,7 +488,8 @@ impl App {
             .ts_sessions
             .get(&stored.result)
             .map(|ts| ts.as_ref());
-        let is_ts = ts::is_ts(&stored.result);
+        // A scan is judged like a path: its arrow, reactants, product and map.
+        let is_ts = ts::is_ts(&stored.result) || ts::wh::is_scan(&stored.result);
         let arrow = if is_ts {
             match ts::saved_search(&stored.result) {
                 Some(search) => search
@@ -492,7 +535,13 @@ impl App {
         }
     }
 
+    /// Every change of the dock's shown result passes here, and so does its headline.
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
+        self.xtb_follow_result_inner(result);
+        self.xtb_path_headline(false);
+    }
+
+    fn xtb_follow_result_inner(&mut self, result: &Arc<CalcResult>) {
         self.xtb_restore_single_path(result);
         self.xtb_clear_palette_status(Some(StatusKind::Mode));
         if self.tab.xtb.palette.show(result)
@@ -509,6 +558,10 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_sync_reaction_palette(&mut self, selection_changed: bool) -> bool {
+        // A shown result that left the drawing (Undo, delete) is no choice of the user's:
+        // its replacement opens through the normal path, as for a new selection.
+        let selection_changed = selection_changed
+            || !self.tab.xtb.palette.result.is_empty() && self.xtb_palette_result().is_none();
         let palette = &self.tab.xtb.palette;
         let Some(arrow) = self.xtb_selected_reaction().filter(|&arrow| {
             palette.open
@@ -540,17 +593,26 @@ impl App {
         {
             return false;
         }
-        if let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) {
-            if palette.follows(result) {
+        // Without a new selection, the scan or search of this arrow the user chose stays.
+        if !selection_changed
+            && self.xtb_shown().is_some_and(|shown| {
+                shown.arrow == Some(arrow)
+                    && (ts::is_ts(&shown.stored.result) || ts::wh::is_scan(&shown.stored.result))
+            })
+        {
+            return false;
+        }
+        if let Some(result) = self.xtb_arrow_result(arrow) {
+            if palette.follows(&result) {
                 return false;
             }
-            let result = Arc::clone(result);
             self.xtb_follow_result(&result);
         } else if showing_ts || failed {
             if palette.result.is_empty() {
                 return false;
             }
             self.tab.xtb.palette.clear_result();
+            self.xtb_path_headline(false);
         } else {
             return false;
         }
@@ -612,9 +674,7 @@ impl App {
     /// every frame (no freshness or frame hashing).
     fn xtb_newest(&self) -> Option<(usize, &Stored)> {
         if let Some(arrow) = self.xtb_selected_reaction() {
-            let ts::card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
-                return None;
-            };
+            let wanted = self.xtb_arrow_result(arrow)?;
             return self
                 .tab
                 .doc
@@ -622,9 +682,106 @@ impl App {
                 .results
                 .iter()
                 .enumerate()
-                .rfind(|(_, stored)| Arc::ptr_eq(&stored.result, result));
+                .rfind(|(_, stored)| Arc::ptr_eq(&stored.result, &wanted));
         }
         self.xtb_newest_for(&self.xtb_target()?.into_iter().collect())
+    }
+
+    /// The shown result's headline: a scan's verdict in its shown configuration, a
+    /// search's barrier line. None for any other result.
+    fn xtb_headline_of(&self, result: &Arc<CalcResult>) -> Option<String> {
+        if ts::wh::is_scan(result) {
+            self.xtb_scan_status(result)
+        } else if ts::is_ts(result) {
+            Some(
+                ts::view::presentation(result, self.xtb_ts_refinement_session(result))
+                    .status_line(self.appearance.energy_unit),
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The status line's path headline, tagged so only it is ever replaced: it follows
+    /// the result an open dock shows, or clears when the dock closes or shows none. Any other status (an
+    /// error, job progress, a save) stays, unless `claim`, an explicit action on the
+    /// shown path such as the switch, Light or a finished scan.
+    pub(in crate::app) fn xtb_path_headline(&mut self, claim: bool) {
+        let wanted = self
+            .tab
+            .xtb
+            .palette
+            .open
+            .then(|| self.xtb_shown())
+            .flatten()
+            .and_then(|shown| self.xtb_headline_of(&shown.stored.result));
+        let palette = &mut self.tab.xtb.palette;
+        let ours = !self.error && palette.headline.as_deref() == Some(self.status.as_str());
+        if !(claim || ours) {
+            return;
+        }
+        match wanted {
+            Some(text) => {
+                self.status.clone_from(&text);
+                self.error = false;
+                palette.headline = Some(text);
+            }
+            None if ours => {
+                self.status.clear();
+                palette.headline = None;
+            }
+            None => {}
+        }
+    }
+
+    /// What an arrow opens on: of its searches and scans, the newest current one;
+    /// an outdated result wins only when none is current. A search shows through
+    /// the card's preferred source within its refinement pair.
+    pub(in crate::app::xtb) fn xtb_arrow_result(&self, arrow: u64) -> Option<Arc<CalcResult>> {
+        let chosen = self.xtb_arrow_pick(arrow, PathKind::Any)?;
+        Some(if ts::is_ts(&chosen) {
+            self.xtb_ts_preferred(&chosen)
+        } else {
+            chosen
+        })
+    }
+
+    /// The newest current result of this kind on the arrow, else the newest outdated
+    /// one. Results belong to an arrow as the results palette judges them. Cached
+    /// for one drawing revision: freshness reads both endpoints.
+    pub(in crate::app::xtb) fn xtb_arrow_pick(
+        &self,
+        arrow: u64,
+        kind: PathKind,
+    ) -> Option<Arc<CalcResult>> {
+        let results = &self.tab.doc.science.results;
+        let key = (
+            self.tab.file_epoch,
+            self.tab.revision,
+            results.len(),
+            arrow,
+            kind,
+        );
+        let mut cache = self.tab.xtb.palette.picks.borrow_mut();
+        cache.retain(|(k, _)| k.0 == key.0 && k.1 == key.1 && k.2 == key.2);
+        let index = match cache.iter().find(|(k, _)| *k == key) {
+            Some(&(_, index)) => index,
+            None => {
+                let index = results
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, stored)| kind.admits(&stored.result))
+                    .filter_map(|entry| {
+                        let shown = self.xtb_result(entry)?;
+                        (shown.arrow == Some(arrow)).then_some((entry.0, !shown.stale))
+                    })
+                    .max_by_key(|&(index, current)| (current, index))
+                    .map(|(index, _)| index);
+                cache.push((key, index));
+                index
+            }
+        };
+        Some(Arc::clone(&results.get(index?)?.result))
     }
 
     fn xtb_newest_for(&self, target: &HashSet<u64>) -> Option<(usize, &Stored)> {
@@ -888,6 +1045,21 @@ impl App {
                 self.tab.xtb.palette.open = true;
                 self.tab.xtb.palette.collapsed = false;
                 self.tab.xtb.palette.view = View::Path;
+            }
+            Action::Path(result) => {
+                if self
+                    .tab
+                    .doc
+                    .science
+                    .results
+                    .iter()
+                    .any(|s| Arc::ptr_eq(&s.result, &result))
+                {
+                    self.xtb_show_result(&result);
+                    self.tab.xtb.palette.view = View::Path;
+                    self.tab.xtb.palette.collapsed = false;
+                    self.xtb_path_headline(true);
+                }
             }
             Action::Show => {
                 self.tab.xtb.palette.previous = false;

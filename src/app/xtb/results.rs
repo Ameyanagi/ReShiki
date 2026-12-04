@@ -53,7 +53,7 @@ impl View {
     /// The tabs `result` has, in display order.
     pub(crate) fn available(result: &CalcResult) -> Vec<Self> {
         let mut views = Vec::new();
-        if super::ts::is_ts(result) {
+        if super::ts::is_ts(result) || super::ts::wh::is_scan(result) {
             views.push(Self::Path);
         }
         views.push(Self::Summary);
@@ -204,6 +204,7 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
             let unit = if kept == 1 { "conformer" } else { "conformers" };
             format!("{kept} {unit} kept")
         }
+        Task::FormingBondScan => "Orbitals along the path".into(),
         Task::TransitionState => {
             let view = super::ts::view::presentation(result, None);
             if view.reliable() {
@@ -851,6 +852,7 @@ pub(super) fn log_with_ts(
         Task::Hessian => "frequencies",
         Task::Energy => "energy",
         Task::Conformers => "conformer search",
+        Task::FormingBondScan => "orbitals along the path",
         Task::TransitionState => "transition-state search",
         _ => "other",
     };

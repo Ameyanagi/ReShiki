@@ -266,6 +266,8 @@ mod tests {
         use IrcEndpoint::{Other, Product, Reactant};
 
         let mut path = IrcPath {
+            forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
             orbitals: Default::default(),
             orbital_geometries: vec![],
             trajectory: reshiki::qcdata::Trajectory {

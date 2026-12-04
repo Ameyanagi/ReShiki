@@ -35,6 +35,7 @@ pub(in crate::app) mod thumbnails;
 pub(super) mod view;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) mod walsh;
+pub(in crate::app) mod wh;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
@@ -43,6 +44,8 @@ pub(super) use job::Event;
 pub(crate) enum Action {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Walsh(walsh::Action),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    Scan(wh::Action),
     Card(card::Action),
     OrbitalDiagram(orbital_diagram::Action),
     Scheme(scheme::Action),
@@ -464,6 +467,32 @@ pub(super) fn placement_arrow(doc: &Document, result: &CalcResult) -> Option<u64
 }
 
 impl App {
+    /// What a saved path checks for freshness: both endpoints' chemistry and the
+    /// drawn bond changes of this arrow, as a search records them at its start.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn xtb_path_identity(
+        &self,
+        arrow: u64,
+    ) -> Option<(
+        TransitionStateContext,
+        reshiki::qcdata::TransitionStateMapping,
+    )> {
+        let doc = &self.tab.doc;
+        let plan = review::current_plan(doc, arrow).ok()?;
+        let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
+        let label = self.xtb_reaction_label(arrow);
+        Some((
+            TransitionStateContext {
+                reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
+                product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
+                title: label.title(),
+                reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
+                endpoint_complex: Some(plan.shape != (1, 1)),
+            },
+            card::BondChanges::from_plan(doc, &plan).0,
+        ))
+    }
+
     pub(super) fn xtb_ts_search_stale(&self, result: &Arc<CalcResult>) -> bool {
         self.xtb_ts_search_stale_in(&self.tab.doc, result)
     }
@@ -648,6 +677,8 @@ impl App {
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Walsh(action) => self.xtb_walsh_action(action),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::Scan(action) => self.xtb_scan_action(action),
             Action::Calculate(arrow) => self
                 .xtb_calculate_referenced_reaction(arrow)
                 .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
@@ -746,7 +777,7 @@ impl App {
         super::available() && !self.xtb_running() && shown.arrow.is_some()
     }
 
-    fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
+    pub(in crate::app::xtb) fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
         self.xtb_ts_result_stale_in(&self.tab.doc, result)
     }
 
@@ -770,7 +801,10 @@ impl App {
             })
     }
 
-    fn xtb_ts_refinement_session(&self, result: &Arc<CalcResult>) -> Option<&Session> {
+    pub(in crate::app::xtb) fn xtb_ts_refinement_session(
+        &self,
+        result: &Arc<CalcResult>,
+    ) -> Option<&Session> {
         let session = self
             .tab
             .xtb

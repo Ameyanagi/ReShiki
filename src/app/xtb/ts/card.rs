@@ -880,12 +880,29 @@ impl App {
         if self.xtb_show_live_path(arrow) {
             return true;
         }
-        let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+        // The arrow's search or scan, whichever the palette opens it on. Opening it
+        // is an explicit action on that path: its headline takes the status line.
+        let Some(result) = self.xtb_arrow_result(arrow) else {
             return false;
         };
-        let result = Arc::clone(result);
         self.xtb_open_saved_path(&result);
+        self.xtb_path_headline(true);
         true
+    }
+
+    /// A search shown through the card's choice within its refinement pair: the
+    /// g-xTB result unless it is unreliable.
+    pub(in crate::app::xtb) fn xtb_ts_preferred(
+        &self,
+        result: &Arc<CalcResult>,
+    ) -> Arc<CalcResult> {
+        match self.xtb_ts_linked_pair(result) {
+            Some([parent, refined]) if !view::presentation(refined, None).reliable() => {
+                Arc::clone(parent)
+            }
+            Some([_, refined]) => Arc::clone(refined),
+            None => Arc::clone(result),
+        }
     }
 
     pub(super) fn xtb_open_saved_path(&mut self, result: &Arc<CalcResult>) {
@@ -1211,6 +1228,13 @@ impl App {
                     .on_press_maybe((idle && !stale).then(|| send(Action::Refine))),
                 );
             }
+        } else if self.xtb_scan_for(arrow).is_some() {
+            // A scan-only arrow opens its Path tab from the card, as a search does.
+            content = content.push(
+                accessible_command("xtb-ts-card-path", "Show the reaction path", "Show path")
+                    .style(crate::appearance::secondary)
+                    .on_press(send(Action::ShowPath)),
+            );
         }
 
         if barrier.is_some()

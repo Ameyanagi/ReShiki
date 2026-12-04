@@ -2518,6 +2518,7 @@ fn cancel_drops_generation_and_a_late_finish_cannot_attach() {
 }
 
 pub(super) mod irc_profile;
+mod path_choice;
 mod placed_profile;
 mod refine;
 pub(in crate::app) use irc_profile::finished as finished_irc;

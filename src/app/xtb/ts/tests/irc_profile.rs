@@ -624,3 +624,72 @@ fn place_repairs_a_stale_linked_path_figure_and_repeated_place_only_selects_it()
         assert_eq!(app.tab.doc, stale);
     }
 }
+
+#[test]
+fn undoing_a_rerun_restores_the_earlier_multistep_path() {
+    use crate::app::xtb::ts::scheme::run::DrawnSpecies;
+    let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    let first = app.xtb_ts_card_result(arrow).found().unwrap().clone();
+    select(&mut app, arrow);
+    assert!(app.xtb_single_path_for(&first));
+    // Search the arrow again: a second multistep result through the drawn intermediate.
+    let reaction = &app.tab.doc.reactions[0];
+    let resting: Vec<_> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .map(|a| a.id)
+        .filter(|id| {
+            !reaction
+                .reactants
+                .iter()
+                .chain(&reaction.products)
+                .any(|p| p.atoms.contains(id))
+        })
+        .collect();
+    let source = DrawnSpecies {
+        baseline: reshiki::science::baseline(&app.tab.doc, &resting),
+        atoms: resting,
+        label: "Resting state".into(),
+    };
+    calculate(&mut app, arrow);
+    if app.tab.model_job.is_some() {
+        finish_model(&mut app);
+    }
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let mut report = partial_path_report(run.launch.as_ref().unwrap(), Some(source));
+    // A different product end, so the rerun is a different search.
+    report.frames[2].positions_angstrom[0][2] += 0.1;
+    report.result.endpoints.as_mut().unwrap().product = report.frames[2].hash();
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Discovery("Following the path · search 2".into()),
+        ),
+    );
+    send(&mut app, XtbAction::Cancel);
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
+    );
+    assert!(app.status.contains(CANCELED_PATH), "{}", app.status);
+    let second = app.xtb_ts_card_result(arrow).found().unwrap().clone();
+    assert_ne!(first.transition_state_id(), second.transition_state_id());
+    assert!(!app.xtb_single_path_for(&first));
+    app.xtb_show_result(&second);
+    assert!(app.xtb_single_path_for(&second));
+    let _ = app.update(Message::Undo);
+    assert!(
+        app.xtb_shown()
+            .is_some_and(|s| Arc::ptr_eq(&s.stored.result, &first)),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.xtb_single_path_for(&first),
+        "the earlier multistep chart and its verified steps come back"
+    );
+}

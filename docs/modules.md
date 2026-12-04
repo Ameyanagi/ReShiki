@@ -199,7 +199,7 @@ explains how the crates and modules fit together.
 - `src/app/ring_edits.rs`: Ring tool settings and the selected ring's aromaticity.
 - `src/app/selection_edits.rs`: Selection, grouping, framing and arrangement commands.
 - `src/app/settings_page.rs`: Settings
-- `src/app/shortcut_examples.rs`: An editable, unbound copy of the bundled reference in a document tab.
+- `src/app/shortcut_examples.rs`: Bundled drawings as editable, unbound copies in a document tab, including mapped scan examples.
 - `src/app/shortcuts.rs`
 - `src/app/star_prompt.rs`: The "Like ReShiki?" toast, which asks for a GitHub star after use or the first GitHub sign-in.
 - `src/app/startup.rs`
@@ -272,6 +272,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
+- `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a forming-bond scan diagram.
 - `src/app/xtb/ts/profile.rs`: Place a reaction result on the drawing and keep its linked figure current.
 - `src/app/xtb/ts/refine.rs`: Resolve a saved saddle and its endpoint frames on the originating reaction.
 - `src/app/xtb/ts/review.rs`: Review reaction participants, atom correspondence and electronic state before xTB.
@@ -291,6 +292,8 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
 - `src/app/xtb/ts/walsh.rs`: Independent, cancelable orbital jobs.
+- `src/app/xtb/ts/wh.rs`: Woodward–Hoffmann forming-bond scans from the reaction review, shown on the Path tab.
+- `src/app/xtb/ts/wh/job.rs`: The scan's background job, one per document, canceled when dropped.
 - `src/app/xtb/uv_vis.rs`: The UV-Vis tab
 - `src/app/xtb/uv_vis/figure.rs`: A UV-Vis spectrum built from editable drawing objects
 - `src/app/xtb/uv_vis/pictures.rs`: Small orbital pictures for the chosen excited state, and one of them shown large on the molecule's 3D model while the UV-Vis tab stays open.
@@ -1178,6 +1181,10 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/ibo/pairs.rs`: Resolve the σ and π components of a two-orbital bond before path tracking.
 - `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
+- `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
+- `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.
+- `crates/qcdata/src/walsh/symmetry/planes.rs`: Candidate normals are independent of lab axes.
+- `crates/qcdata/src/walsh/symmetry/verdict.rs`
 - `crates/qcdata/src/walsh/tracking.rs`: Follow spatial orbitals within each spin channel by maximum total absolute overlap.
 
 ## reshiki-web
@@ -1200,6 +1207,10 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: Bounds for the Calculate card's SCF overrides.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
+- `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
+- `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.
+- `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.
+- `crates/xtb-jobs/src/wh/seed.rs`: Preserve the drawn cis/trans arrangement of an unbranched, mirror-symmetric carbon skeleton when generating a fresh 3D structure.
 
 ## reshiki-xtb-worker
 

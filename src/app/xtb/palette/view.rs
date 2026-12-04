@@ -29,6 +29,56 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
     }
 }
 
+impl App {
+    /// "Orbitals along the path · TS path" when the shown arrow has both, so the other is one click away.
+    pub(in crate::app::xtb) fn xtb_path_switch(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Element<'static, Message>> {
+        use super::super::ts;
+        let result = &shown.stored.result;
+        let scan_shown = ts::wh::is_scan(result);
+        if !scan_shown && !ts::is_ts(result) {
+            return None;
+        }
+        // The arrow as the palette judges the shown result, like the card does.
+        let arrow = shown.arrow?;
+        let search = self.xtb_ts_preferred(&self.xtb_arrow_pick(arrow, super::PathKind::Search)?);
+        let scan = self.xtb_arrow_pick(arrow, super::PathKind::Scan)?;
+        let choice = |id: &'static str,
+                      name: &'static str,
+                      label: &'static str,
+                      target: std::sync::Arc<reshiki::qcdata::CalcResult>,
+                      active: bool| {
+            accessible_command(id, name, label)
+                .padding([2, 6])
+                .checked(active)
+                .style(control(active))
+                .on_press_maybe((!active).then(|| send(Action::Path(target))))
+        };
+        Some(
+            row![
+                choice(
+                    "xtb-path-switch-scan",
+                    "Show the orbitals along the path",
+                    "Orbitals along the path",
+                    scan,
+                    scan_shown
+                ),
+                choice(
+                    "xtb-path-switch-ts",
+                    "Show the transition-state path",
+                    "TS path",
+                    search,
+                    !scan_shown
+                ),
+            ]
+            .spacing(1)
+            .into(),
+        )
+    }
+}
+
 fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Palette(action))
 }
@@ -183,6 +233,20 @@ impl App {
                 column![header, body].spacing(8).into()
             });
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(progress) = self.xtb_scan_progress() {
+            let header = self.xtb_palette_header(
+                "Orbitals along the path".into(),
+                vec![View::Path],
+                View::Path,
+                inspector,
+            );
+            return Some(if collapsed {
+                header
+            } else {
+                column![header, progress].spacing(8).into()
+            });
+        }
         if let Some(live) = self.xtb_palette_live_ts() {
             let title = results::title(None, Some(&live.request.context.title));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
@@ -264,6 +328,9 @@ impl App {
 
         // A failed rerun stays above the scrolling body, before its previous result.
         let mut dock = column![header].spacing(4);
+        if let Some(switch) = self.xtb_path_switch(&shown) {
+            dock = dock.push(switch);
+        }
         if let Some(failed) = failed.filter(|failed| failed.ts().is_some()) {
             dock = dock.push(self.xtb_failure_card(failed, inspector));
             dock = dock.push(line(
@@ -310,6 +377,9 @@ impl App {
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
             View::Path if self.xtb_single_path_for(&shown.stored.result) => {
                 self.xtb_discovered_path(PathSource::Single, inspector)
+            }
+            View::Path if super::ts::wh::is_scan(&shown.stored.result) => {
+                self.xtb_scan_path(&shown, inspector)
             }
             View::Path => self.xtb_ts_path(&shown, inspector),
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
@@ -822,7 +892,9 @@ impl App {
                     text::Wrapping::default(),
                 ));
             }
-            View::Path if !inspector => actions = actions.push(self.xtb_profile_controls(shown)),
+            View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
+                actions = actions.push(self.xtb_profile_controls(shown))
+            }
             View::Path => {}
             View::Log => {
                 actions = actions.push(

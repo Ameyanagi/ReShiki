@@ -1315,6 +1315,21 @@ impl App {
                 .on_press(Message::OpenShortcutExamples)
                 .style(control(false)),
             ]
+            .extend(
+                super::shortcut_examples::ScanExample::ALL
+                    .into_iter()
+                    .filter(|_| super::xtb::available())
+                    .map(|example| {
+                        reshiki::accessibility::button(
+                            example.id(),
+                            format!("Open the {} orbital-symmetry example", example.name()),
+                            text(example.label()).size(12),
+                        )
+                        .on_press(Message::OpenScanExample(example))
+                        .style(control(false))
+                        .into()
+                    })
+            )
             .spacing(8)
             .align_y(Alignment::Center),
         ]

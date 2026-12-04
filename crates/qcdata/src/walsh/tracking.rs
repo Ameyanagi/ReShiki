@@ -58,6 +58,7 @@ impl WalshDiagram {
     pub fn new(frames: Vec<OrbitalFrame>) -> Self {
         Self {
             frames,
+            symmetry: None,
             tracks: vec![],
             crossings: vec![],
             ibos: vec![],

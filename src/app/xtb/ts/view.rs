@@ -626,7 +626,10 @@ pub(in crate::app::xtb) fn path_rows(
 ) -> Vec<(String, String)> {
     let search = super::saved_search(result);
     let refinement = search.is_some_and(|search| search.refined_from.is_some());
-    let deltas = if refinement {
+    let scan = search
+        .and_then(|s| s.irc.as_ref())
+        .filter(|p| !p.forming_distances_angstrom.is_empty());
+    let deltas = if refinement || scan.is_some() {
         search
             .and_then(|search| search.endpoint_energies_hartree)
             .map(|[reactant, product]| vec![0., (product - reactant) * KCAL_PER_HARTREE])
@@ -648,8 +651,11 @@ pub(in crate::app::xtb) fn path_rows(
                 let label = if index == 0 {
                     "R ΔE".into()
                 } else if index + 1 == deltas.len() {
-                    reference
-                        .map_or_else(|| "P ΔE".into(), |reference| format!("P ΔE ({reference})"))
+                    let product = scan.map_or("P", |p| p.product_label());
+                    reference.map_or_else(
+                        || format!("{product} ΔE"),
+                        |reference| format!("{product} ΔE ({reference})"),
+                    )
                 } else if refinement {
                     "TS candidate ΔE".into()
                 } else {
@@ -744,7 +750,7 @@ impl App {
                 .map(|ends| ends.each_ref().map(|end| delta(end.energy_hartree)));
             chart.endpoint_labels = path.reached.map(|reached| match reached {
                 Reactant => "R",
-                Product => "P",
+                Product => path.product_label(),
                 Other => "End",
             });
             if path.has_frames()

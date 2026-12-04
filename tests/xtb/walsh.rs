@@ -28,6 +28,7 @@ fn calculate(path: &IrcPath, changes: &[[usize; 2]]) -> WalshDiagram {
         path,
         &settings,
         changes,
+        &[],
         &Cancel::default(),
         |_, _| {},
     )

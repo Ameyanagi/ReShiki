@@ -31,6 +31,8 @@ pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
 pub(super) const NO_CHANGE_NOTE: &str = "No bond changes found. Pin a pair to set the map.";
+/// Why "Orbitals along the path" waits when the map forms no bond.
+pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
 /// Two different hydrogen transfers fit the drawing about equally well.
 pub(super) const HYDROGEN_CHOICE_NOTE: &str =
     "Two ways fit. Click the amber H, then the atom that gets it.";
@@ -67,6 +69,8 @@ pub(crate) enum Action {
     Advanced,
     PathPoints(String),
     Accept,
+    /// Run a Woodward–Hoffmann forming-bond scan with this map instead of a search.
+    Scan,
     EditMap,
     SkipBarrier,
     Cancel,
@@ -1109,6 +1113,55 @@ impl Dialog {
         Ok(())
     }
 
+    /// Whether "Orbitals along the path" can run with this map, or the one-line reason.
+    /// Scans offer only for a single reaction, not a scheme step or an energy run.
+    pub(super) fn scan_ready(&self) -> Option<Result<(), String>> {
+        if self.mode != Mode::TransitionState || self.scheme.is_some() || self.retry.is_some() {
+            return None;
+        }
+        Some((|| {
+            if matches!(self.mapping, Mapping::Finding) || self.pins.busy {
+                return Err("Finding atom correspondence…".into());
+            }
+            if self.pins.confirm.is_some() {
+                return Err("Replace the imported map or cancel the pin.".into());
+            }
+            if let Mapping::Failed(error) = &self.mapping {
+                return Err(error.clone());
+            }
+            let plan = self.plan.as_ref().map_err(|error| match error {
+                TsPlanError::NoChange => SCAN_NO_FORMING.into(),
+                TsPlanError::Unmapped { .. } | TsPlanError::UnmappedHydrogen => {
+                    "Map the reaction to follow its orbitals".into()
+                }
+                TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
+                _ => error.to_string(),
+            })?;
+            // The engine's refusals, checked before the click.
+            if plan.shape.0 != 2 {
+                return Err("Orbitals along the path needs two reactants for now".into());
+            }
+            if plan.shape.1 != 1 {
+                return Err("Orbitals along the path needs one product molecule".into());
+            }
+            let forming = if plan.start == Side::Product {
+                &plan.break_
+            } else {
+                &plan.form
+            };
+            if forming.is_empty() {
+                return Err(SCAN_NO_FORMING.into());
+            }
+            if species::validate(&self.inputs)?
+                .iter()
+                .any(|s| s.multiplicity != 1)
+            {
+                return Err("Orbitals along the path needs closed-shell molecules".into());
+            }
+            Ok(())
+        })())
+    }
+
     fn validate(&self) -> Result<Vec<Species>, String> {
         let species = species::validate(&self.inputs)?;
         self.can_run(&species)?;
@@ -1609,6 +1662,16 @@ pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanEr
     ts_plan::plan(&source, arrow)
 }
 
+/// Each reviewed species' atoms and net charge, as the scan's endpoints use them.
+pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
+    species::validate(&dialog.inputs)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.atoms.is_empty())
+        .map(|s| (s.atoms, s.charge))
+        .collect()
+}
+
 pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);
     if drawn.is_ok() {
@@ -1777,6 +1840,12 @@ impl App {
 
     pub(super) fn xtb_review_open(&mut self, mode: Mode, arrow: Option<u64>) -> Task<Message> {
         self.xtb_review_open_inner(mode, arrow, false, None, false)
+    }
+
+    /// The review of a mapped reaction, shown even when its map needs no review,
+    /// so Orbitals along the path is one click away.
+    pub(in crate::app) fn xtb_open_scan_review(&mut self, arrow: u64) -> Task<Message> {
+        self.xtb_review_show(Mode::TransitionState, Some(arrow))
     }
 
     pub(super) fn xtb_review_show(&mut self, mode: Mode, arrow: Option<u64>) -> Task<Message> {
@@ -2179,6 +2248,14 @@ impl App {
                 self.tab.xtb.ts_review = None;
                 return self.xtb_scheme_skip_barrier(index);
             }
+            Action::Scan => {
+                if dialog.scan_ready() != Some(Ok(())) || !self.xtb_can_start() {
+                    return Task::none();
+                }
+                if let Some(dialog) = self.tab.xtb.ts_review.take() {
+                    return crate::app::focus_drawing().chain(self.xtb_review_scan(dialog));
+                }
+            }
             Action::Accept => {
                 if dialog.validate().is_err() || (dialog.scheme.is_none() && !self.xtb_can_start())
                 {
@@ -2190,6 +2267,39 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Write the reviewed map to the drawing, as Run does, then scan its forming bonds
+    /// with the reviewed species charges.
+    fn xtb_review_scan(&mut self, dialog: Dialog) -> Task<Message> {
+        let arrow = dialog.arrow;
+        let charges = scan_charges(&dialog);
+        let candidate =
+            dialog
+                .detached(&self.tab.doc)
+                .and_then(|source| match dialog.mapping.proposal() {
+                    Some(proposal) => proposal.apply(&source, true).map(Some),
+                    None => Ok(match source {
+                        Cow::Owned(candidate) => Some(candidate),
+                        Cow::Borrowed(_) => None,
+                    }),
+                });
+        match candidate {
+            Ok(Some(candidate)) => {
+                if let Err(error) = self.try_replace_document(candidate, vec![arrow]) {
+                    return self.review_error(error);
+                }
+            }
+            Ok(None) => self.tab.selected = vec![arrow],
+            Err(error) => return self.review_error(error),
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        return self.xtb_scan_begin(arrow, charges);
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        {
+            let _ = charges;
+            Task::none()
+        }
     }
 
     /// `shown`: the user ran it from the sheet, rather than it starting directly.

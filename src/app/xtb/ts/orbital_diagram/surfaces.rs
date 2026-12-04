@@ -259,7 +259,7 @@ impl App {
             plot.diagram.has_coefficients().then_some(())?;
             let cursor = self
                 .xtb_irc_frame()
-                .and_then(|f| path.arc_lengths_sqrt_amu_bohr.get(f).copied())
+                .and_then(|f| path.orbital_coordinates().get(f).copied())
                 .unwrap_or(0.);
             Some((plot, orbital, cursor))
         });

@@ -10,6 +10,7 @@ pub use character::{
 mod ibo;
 pub use ibo::{IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack};
 mod overlap;
+pub mod symmetry;
 mod tracking;
 pub use tracking::{CharacterTrack, Crossing, CrossingKind};
 
@@ -107,6 +108,9 @@ impl OrbitalCache {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalshDiagram {
     pub frames: Vec<OrbitalFrame>,
+    /// Mirror expectations on canonical tracks, present for forming-distance scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<symmetry::ScanSymmetry>,
     #[serde(default)]
     pub tracks: Vec<CharacterTrack>,
     #[serde(default)]
@@ -126,7 +130,7 @@ pub struct WalshDiagram {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OrbitalFrame {
     pub path_index: usize,
-    /// Signed mass-weighted path length, in amu½·bohr.
+    /// Abscissa in the units of the owning path (Å for a forming-distance scan).
     pub coordinate: f64,
     /// Per-frame basis, since g-xTB contractions may depend on the geometry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +214,7 @@ impl WalshDiagram {
 
     pub fn light(&self) -> Self {
         Self {
+            symmetry: self.symmetry.clone(),
             ibos: self.ibos.iter().map(IboTrack::light).collect(),
             ibo_warning: self.ibo_warning.clone(),
             ibo_empty: self.ibo_empty,
@@ -245,20 +250,26 @@ impl WalshDiagram {
                 .frames
                 .last()
                 .is_none_or(|f| Some(f.path_index) != path.steps().checked_sub(1))
-            || !self
-                .frames
-                .iter()
-                .any(|f| f.path_index == path.ts_index && f.coordinate == 0.)
+            || !self.frames.iter().any(|f| {
+                f.path_index == path.ts_index
+                    && (!path.forming_distances_angstrom.is_empty() || f.coordinate == 0.)
+            })
+            || self.symmetry.is_some() == path.forming_distances_angstrom.is_empty()
             || (!path.orbital_geometries.is_empty()
                 && !self
                     .frames
                     .iter()
                     .map(|f| f.path_index)
                     .eq(path.orbital_geometries.iter().map(|g| g.path_index)))
+            || (path.forming_distances_angstrom.is_empty()
+                && self
+                    .frames
+                    .windows(2)
+                    .any(|w| w[0].coordinate > w[1].coordinate))
             || self
-                .frames
-                .windows(2)
-                .any(|w| w[0].coordinate > w[1].coordinate)
+                .symmetry
+                .as_ref()
+                .is_some_and(|s| !s.valid_for(self, path))
             || self
                 .frames
                 .windows(2)
@@ -268,6 +279,8 @@ impl WalshDiagram {
         }
         for sample in &self.frames {
             if sample.path_index >= path.steps()
+                || (!path.forming_distances_angstrom.is_empty()
+                    && sample.coordinate != path.forming_distances_angstrom[sample.path_index])
                 || !sample.coordinate.is_finite()
                 || sample.channels.len() != first.channels.len()
                 || !(1..=2).contains(&sample.channels.len())
@@ -393,7 +406,10 @@ impl WalshDiagram {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.ibos.iter().map(IboTrack::heap_bytes).sum::<usize>()
+        self.symmetry
+            .as_ref()
+            .map_or(0, symmetry::ScanSymmetry::heap_bytes)
+            + self.ibos.iter().map(IboTrack::heap_bytes).sum::<usize>()
             + self.ibo_warning.as_ref().map_or(0, String::len)
             + size_of_val(self.crossings.as_slice())
             + self

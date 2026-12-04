@@ -8,7 +8,7 @@ type Term = ([usize; 3], f64);
 
 /// Normalized real solid harmonics relative to the axial primitive norm:
 /// Cartesian x,y,z for p, then m = −l…l for pure d and f.
-fn harmonics(l: u8) -> Result<Vec<Vec<Term>>, Error> {
+pub(super) fn harmonics(l: u8) -> Result<Vec<Vec<Term>>, Error> {
     let term = |x, y, z, c| ([x, y, z], c);
     let d = 3_f64.sqrt();
     let a = (5. / 8_f64).sqrt();

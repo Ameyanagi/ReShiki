@@ -29,9 +29,11 @@ pub(super) fn linked_pair<'a>(
 }
 
 fn source(doc: &Document, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
+    // A forming-bond scan also records a path but is never a refinement source.
     doc.science.results.iter().rev().find(|stored| {
-        saved_search(&stored.result)
-            .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
+        super::is_ts(&stored.result)
+            && saved_search(&stored.result)
+                .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
             && stored.result.transition_state_id() == Some(id)
     })
 }
