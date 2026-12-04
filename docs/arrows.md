@@ -131,9 +131,9 @@ Magenta dimensions show the actual gap of selected labels, including the final
 position during a drag. They are editing guides and do not appear in SVG, PDF or
 PNG exports. See the [native examples and saved drawing](changes/arrow-label-spacing.md).
 
-Custom spacing is stored in native `.rsk` format version 31. Drawings using only
-**Auto** continue to save as version 30. Older builds that cannot read the file's
-version report that an update is required.
+Custom spacing requires native `.rsk` format version 31 or later. **Auto** adds
+no format requirement. Older builds that cannot read the saved format report
+that an update is required.
 
 ### Give an arrow a body
 

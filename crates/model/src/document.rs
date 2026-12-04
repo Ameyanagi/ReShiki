@@ -350,7 +350,7 @@ pub const MODELS_3D: u32 = 28;
 pub const CRYSTALS: u32 = 29;
 /// Persistent provenance preventing distance bonds from becoming chemical input.
 pub const DISTANCE_BONDS: u32 = 30;
-/// Custom arrow-label clearances. Auto-only drawings still use version 30.
+/// Custom arrow-label clearances.
 pub const ARROW_LABEL_GAPS: u32 = 31;
 /// Thermal ellipsoid style and molecule-only crystal display settings.
 pub const ORTEP: u32 = 32;
@@ -358,7 +358,7 @@ pub const ORTEP: u32 = 32;
 pub const MODEL_POLISH: u32 = 33;
 /// Collapsed residue groups with two attachment atoms.
 pub const RESIDUE_GROUPS: u32 = 34;
-/// Arrows with interior nodes, or a custom bond-crossing clearance (which
+/// Arrows with interior nodes, or a bond-crossing clearance other than 1.1 pt (which
 /// shipped in the same release, so older readers ask for an update).
 pub const MULTI_NODE_ARROWS: u32 = 35;
 /// Enhanced stereo groups (ABS / AND / OR) on atoms.
@@ -400,8 +400,8 @@ pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
 /// require version 32, model polish requires version 33 or two-sided groups
-/// require version 34, arrows with interior nodes or a custom crossing
-/// clearance require version 35, stereo groups require version 36, atoms
+/// require version 34, arrows with interior nodes or a crossing
+/// clearance other than 1.1 pt require version 35, stereo groups require version 36, atoms
 /// with three or four radical electrons require version 37, linked
 /// property captions require version 38, a property caption with a name
 /// requires version 39, or a property caption with chosen decimal places
@@ -448,7 +448,7 @@ pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// | 32 | Thermal ellipsoids and molecule-only crystal display (#417). |
 /// | 33 | Linked conformer snapshots, generation seeds and 3D atom labels (#386 phase 4). |
 /// | 34 | Collapsed groups with two attachment atoms (#870). |
-/// | 35 | Arrows with interior nodes (#761); also used for a custom crossing clearance (#1111). |
+/// | 35 | Arrows with interior nodes (#761) and crossing clearances other than 1.1 pt (#1111). |
 /// | 36 | Enhanced stereo groups (#766). |
 /// | 37 | Three or four radical electrons on an atom. |
 /// | 38 | Property captions linked to their molecules (#1175). |
@@ -516,8 +516,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_theme: Option<Box<crate::theme_files::ThemeFile>>,
     #[serde(
-        default,
-        skip_serializing_if = "crate::style::DrawingStyle::is_default"
+        default = "crate::style::DrawingStyle::legacy_default",
+        skip_serializing_if = "crate::style::DrawingStyle::is_legacy_default"
     )]
     pub drawing_style: crate::style::DrawingStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -957,7 +957,7 @@ impl Document {
         } else if self.atoms.iter().any(|a| a.stereo_group.is_some()) {
             STEREO_GROUPS
         } else if self.arrows.iter().any(|arrow| !arrow.nodes.is_empty())
-            || !crate::style::is_default_crossing_clearance(
+            || !crate::style::is_legacy_crossing_clearance(
                 &self.drawing_style.crossing_clearance_pt,
             )
         {

@@ -49,8 +49,8 @@ pub struct DrawingStyle {
     pub bond_spacing_ratio: f32,
     /// Extra gap around a front stroke where a rear bond or ring curve passes behind it.
     #[serde(
-        default = "default_crossing_clearance",
-        skip_serializing_if = "is_default_crossing_clearance"
+        default = "legacy_crossing_clearance",
+        skip_serializing_if = "is_legacy_crossing_clearance"
     )]
     pub crossing_clearance_pt: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -81,13 +81,15 @@ fn is_true(value: &bool) -> bool {
 fn is_false(value: &bool) -> bool {
     !value
 }
-/// Earlier documents drew every crossing with this fixed clearance.
-pub const CROSSING_CLEARANCE_PT: f32 = 1.1;
-fn default_crossing_clearance() -> f32 {
-    CROSSING_CLEARANCE_PT
+/// Crossing clearance for new drawings and built-in styles.
+pub const CROSSING_CLEARANCE_PT: f32 = 0.8;
+/// Crossing clearance when a file does not specify one.
+pub const LEGACY_CROSSING_CLEARANCE_PT: f32 = 1.1;
+fn legacy_crossing_clearance() -> f32 {
+    LEGACY_CROSSING_CLEARANCE_PT
 }
-pub(crate) fn is_default_crossing_clearance(value: &f32) -> bool {
-    value.to_bits() == CROSSING_CLEARANCE_PT.to_bits()
+pub(crate) fn is_legacy_crossing_clearance(value: &f32) -> bool {
+    value.to_bits() == LEGACY_CROSSING_CLEARANCE_PT.to_bits()
 }
 impl Default for DrawingStyle {
     fn default() -> Self {
@@ -118,7 +120,18 @@ pub static DEFAULT: LazyLock<DrawingStyle> = LazyLock::new(|| {
         }
     })
 });
+static LEGACY_DEFAULT: LazyLock<DrawingStyle> = LazyLock::new(|| DrawingStyle {
+    crossing_clearance_pt: LEGACY_CROSSING_CLEARANCE_PT,
+    ..DrawingStyle::default()
+});
 impl DrawingStyle {
+    pub(crate) fn legacy_default() -> Self {
+        (*LEGACY_DEFAULT).clone()
+    }
+    /// Matches the drawing style implied by an absent native style.
+    pub fn is_legacy_default(&self) -> bool {
+        self == &*LEGACY_DEFAULT
+    }
     pub fn is_default(&self) -> bool {
         self == &*DEFAULT
     }

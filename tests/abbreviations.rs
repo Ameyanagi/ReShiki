@@ -226,7 +226,10 @@ async fn named_residue_find_preserves_native_and_exchange_chemistry() {
     let saved = collapsed.file_json().unwrap();
     let reopened = Document::from_json(&saved).unwrap();
     assert_eq!(reopened.abbreviations, collapsed.abbreviations);
-    assert_eq!(reopened.file_version(), 34);
+    assert_eq!(
+        reopened.file_version(),
+        reshiki::document::MULTI_NODE_ARROWS
+    );
     let mut outputs = Vec::new();
     for document in [&expanded, &collapsed] {
         let mut request = Request::molecule("export", document.clone());

@@ -324,7 +324,7 @@ def to_cdx(xml):
             next_id += 1
         result = bytearray(packed("HI", tags[el.tag], identifier))
         for name, value in el.attrib.items():
-            if name == "id":
+            if name in ("id", "ReShikiCrossingClearance"):
                 continue
             if name not in BY_NAME:
                 raise ValueError("Unsupported binary drawing property: " + name)

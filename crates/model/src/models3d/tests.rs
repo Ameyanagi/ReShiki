@@ -515,7 +515,8 @@ fn commit(doc: &mut Document, before: Document) {
 
 #[test]
 fn native_files_round_trip_models_and_omit_the_key_without_one() {
-    let (doc, ..) = shown(Display::Both);
+    let (mut doc, ..) = shown(Display::Both);
+    doc.drawing_style = crate::style::DrawingStyle::legacy_default();
     let bytes = doc.file_json().unwrap();
     let read = Document::from_json(&bytes).unwrap();
     assert_eq!(read.version, crate::document::MODEL_POLISH);
@@ -3251,6 +3252,7 @@ fn a_fading_front_stick_half_shares_a_joint_without_a_disc() {
 #[test]
 fn styles_and_settings_round_trip() {
     let (mut doc, ..) = shown(Display::Both);
+    doc.drawing_style = crate::style::DrawingStyle::legacy_default();
     let model = &mut doc.models[0];
     model.style = Style::SpaceFilling;
     model.look = Look::Glossy;

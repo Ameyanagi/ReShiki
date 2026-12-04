@@ -171,8 +171,8 @@ styling, or when a property caption sets its own decimal places for Mol. Wt. or
 Exact Mass. It selects version 39 when a property caption has a name
 line or a custom name, version 38 when a property caption is linked
 to a molecule, version 37 when an atom has three or four radical electrons, version 36 when an atom has an enhanced stereo
-group, version 35 when an arrow has interior nodes or the drawing has a custom
-crossing clearance,
+group, version 35 when an arrow has interior nodes or the drawing's crossing
+clearance differs from the 1.1 pt fallback,
 version 34 when a collapsed group has two attachment atoms, version 33 when a model retains linked-conformer source state,
 a generation seed, explicit file-geometry provenance or atom labels, version 32 for thermal ellipsoids or nondefault ORTEP controls,
 version 31 for a custom arrow-label gap, otherwise version 30. Newly generated linked models carry source state;
@@ -187,6 +187,8 @@ distance-derived bond provenance: an older reader must not discard it and
 resume chemical valence analysis after a crystal’s cell has been removed.
 Legacy live-cell models supply provenance when opened; a legacy drawing
 whose model was already discarded cannot recover that missing source context.
+New drawings store their 0.8 pt clearance explicitly. If the clearance field
+or the whole style is absent, readers use 1.1 pt.
 
 | Version | Added                                                                                          |
 | ------- | ---------------------------------------------------------------------------------------------- |
@@ -217,7 +219,7 @@ whose model was already discarded cannot recover that missing source context.
 | 32      | Thermal ellipsoids and molecule-only crystal display (#417).                                   |
 | 33      | Linked conformer snapshots, generation seeds and 3D atom labels (#386 phase 4).                |
 | 34      | Collapsed groups with two attachment atoms (#870).                                             |
-| 35      | Arrows with interior nodes (#761); also used for a custom crossing clearance (#1111).          |
+| 35      | Arrows with interior nodes (#761) and crossing clearances other than 1.1 pt (#1111).           |
 | 36      | Enhanced stereo groups (#766).                                                                 |
 | 37      | Three or four radical electrons on an atom.                                                    |
 | 38      | Property captions linked to their molecules (#1175).                                           |

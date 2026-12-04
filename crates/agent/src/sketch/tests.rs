@@ -256,7 +256,7 @@ fn two_sided_abbreviations_preserve_both_sketch_attachment_indices() {
     let group = &document.abbreviations[0];
     assert_eq!(group.anchor, 2);
     assert_eq!(group.exit, Some(3));
-    assert_eq!(document.file_version(), crate::document::RESIDUE_GROUPS);
+    assert_eq!(document.file_version(), crate::document::MULTI_NODE_ARROWS);
     for exit in [1, 3, 4] {
         sketch.abbreviations[0].exit = Some(exit);
         assert!(sketch.validate().is_err(), "exit {exit}");

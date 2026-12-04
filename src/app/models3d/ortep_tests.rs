@@ -18,6 +18,8 @@ fn crystal() -> App {
 #[test]
 fn ortep_settings_use_the_document_transaction_and_round_trip_with_undo_and_redo() {
     let mut app = crystal();
+    app.tab.doc.drawing_style.crossing_clearance_pt = reshiki::style::LEGACY_CROSSING_CLEARANCE_PT;
+    app.tab.saved = app.tab.doc.clone();
     let original = app.tab.doc.clone();
     let model = &original.models[0];
     assert_eq!(model.probability, Probability::Fifty);

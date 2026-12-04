@@ -557,7 +557,10 @@ fn c60_rear_ink_is_occluded_by_front_ink_in_every_view() {
 fn a_nearly_parallel_rear_bond_is_hidden_behind_a_front_double_bond() {
     // A rear single bond runs 5° off a front double bond, just behind it,
     // never crossing its centerline, and reaches past its ends.
-    let mut doc = Document::default();
+    let mut doc = Document {
+        drawing_style: crate::style::DrawingStyle::legacy_default(),
+        ..Default::default()
+    };
     let (sin, cos) = 5_f32.to_radians().sin_cos();
     let atoms: Vec<_> = [
         (Point::new(-21., 0.), 20.),
@@ -585,9 +588,9 @@ fn a_nearly_parallel_rear_bond_is_hidden_behind_a_front_double_bond() {
         let label = format!("{position:?}");
         assert_eq!(assert_occluded(&tagged, &label), 2);
         assert_no_fragments(&tagged, &label);
-        let inks = inks(&crate::scene::primitives(&tagged));
-        let rear: Vec<_> = inks.iter().filter(|i| i.owner == Some(1)).collect();
-        let front: Vec<_> = inks.iter().filter(|i| i.owner == Some(0)).collect();
+        let strokes = inks(&crate::scene::primitives(&tagged));
+        let rear: Vec<_> = strokes.iter().filter(|i| i.owner == Some(1)).collect();
+        let front: Vec<_> = strokes.iter().filter(|i| i.owner == Some(0)).collect();
         // Fully hidden where it overlaps; visible beyond the front bond.
         for x in [-20., -10., 0., 8.] {
             let p = Point::new(x, 4. + x * sin / cos);
@@ -605,6 +608,19 @@ fn a_nearly_parallel_rear_bond_is_hidden_behind_a_front_double_bond() {
         }
         let (from, to) = (Point::new(-21., 0.), Point::new(21., 0.));
         assert!(front_continuous(&front, from, to, Point::new(0., 0.)));
+
+        tagged.drawing_style.crossing_clearance_pt = crate::style::CROSSING_CLEARANCE_PT;
+        assert_eq!(assert_occluded(&tagged, &label), 2);
+        assert_no_fragments(&tagged, &label);
+        if position == crate::bonds::DoublePosition::Left {
+            // The tighter clearance keeps a little more of the rear stroke.
+            let p = Point::new(8., 4. + 8. * sin / cos);
+            assert!(
+                inks(&crate::scene::primitives(&tagged))
+                    .iter()
+                    .any(|i| i.owner == Some(1) && i.shape.covers(p))
+            );
+        }
     }
 }
 
@@ -1556,13 +1572,14 @@ fn small_crossing_clearances_never_paint_rear_ink_over_front_ink() {
 }
 
 #[test]
-fn the_default_crossing_clearance_keeps_its_cuts_for_any_stroke_width() {
+fn legacy_crossing_clearance_keeps_its_cuts_for_any_stroke_width() {
     let mut style = crate::style::DEFAULT.clone();
     style.line_width_pt = 3.;
     style.bold_width_pt = 6.;
-    let default = style.world(crate::style::CROSSING_CLEARANCE_PT);
+    style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
+    let legacy = style.world(style.crossing_clearance_pt);
     for ink in [0., style.line_width(), style.world(6.), f32::INFINITY] {
-        assert_eq!(super::crossing_gap(&style, ink), default);
+        assert_eq!(super::crossing_gap(&style, ink), legacy);
     }
     style.crossing_clearance_pt = 2.;
     assert_eq!(super::crossing_gap(&style, f32::INFINITY), style.world(2.));

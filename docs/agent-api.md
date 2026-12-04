@@ -506,6 +506,10 @@ changes independently.
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.
 
+New drawings start with a 0.8 pt crossing clearance. Native exports store it
+explicitly and use file version 35 or later. Native imports use 1.1 pt if the
+clearance field or the drawing style is absent.
+
 ### Changes in operation API 2
 
 Operation API 2 breaks the result shapes of API 1 once, so that every tool

@@ -1367,6 +1367,7 @@ fn entering_alternative_and_link_labels_preserves_neighbor_stereochemistry() {
 #[test]
 fn native_current_version_preserves_generic_units_and_still_reads_version19() {
     let mut source = chain(&["O", "C", "C", "N"]);
+    source.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let mut repeat = unit(
         vec![2, 3],
         Crossing {

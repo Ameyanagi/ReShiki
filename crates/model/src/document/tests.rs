@@ -35,6 +35,7 @@ fn enhanced_stereo_native_files_use_version_36_and_legacy_atoms_stay_absolute() 
 #[test]
 fn stereo_group_support_keeps_version_34_residue_files_unchanged() {
     let mut source = Document::default();
+    source.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let ids = (0..5)
         .map(|i| source.add_atom("C", Point::new(i as f32 * 42., 0.)))
         .collect::<Vec<_>>();
@@ -125,7 +126,7 @@ fn manual_atom_label_scripts_round_trip_native_files_and_empty_runs_are_omitted(
         reopened.atom(id).ok_or("Reopened atom")?.display,
         doc.atom(id).ok_or("Atom")?.display
     );
-    assert_eq!(reopened.version, DISTANCE_BONDS);
+    assert_eq!(reopened.version, MULTI_NODE_ARROWS);
     doc.atom_mut(id)
         .ok_or("Atom")?
         .display
@@ -585,7 +586,7 @@ fn newer_drawings_are_reported_before_parsing_and_saves_use_the_current_version(
     doc.add_bond(a, b, 1, "plain");
     let saved = doc.file_json().unwrap();
     let reopened = Document::from_json(&saved).unwrap();
-    assert_eq!(reopened.version, DISTANCE_BONDS);
+    assert_eq!(reopened.version, MULTI_NODE_ARROWS);
     assert_eq!(
         doc.version, 15,
         "saving leaves the drawing in memory unchanged"
@@ -691,6 +692,7 @@ fn rejects_dangling_bond_and_duplicate_ids() {
 #[test]
 fn three_or_four_radical_electrons_raise_the_saved_version() {
     let mut doc = Document::default();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let id = doc.add_atom("C", Point::default());
     doc.atom_mut(id).unwrap().no_implicit = true;
     for (electrons, version) in [
@@ -715,14 +717,48 @@ fn three_or_four_radical_electrons_raise_the_saved_version() {
 }
 
 #[test]
-fn custom_crossing_clearance_raises_the_saved_version() {
-    let mut doc = Document::default();
+fn new_document_writes_its_crossing_clearance_explicitly() {
+    let doc = Document::default();
+    assert_eq!(doc.drawing_style.crossing_clearance_pt, 0.8);
+    let bytes = doc.file_json().unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(r#""crossing_clearance_pt": 0.8"#));
+    let reopened = Document::from_native_file(&bytes).unwrap();
+    assert_eq!(reopened.version, MULTI_NODE_ARROWS);
+    assert_eq!(reopened.drawing_style, doc.drawing_style);
+}
+
+#[test]
+fn native_crossing_clearance_keeps_legacy_omissions_and_explicit_values() {
+    let legacy = br#"{"version":30,"atoms":[],"bonds":[]}"#;
+    let doc = Document::from_native_file(legacy).unwrap();
+    assert_eq!(doc.drawing_style.crossing_clearance_pt, 1.1);
     assert_eq!(doc.file_version(), DISTANCE_BONDS);
-    doc.drawing_style.crossing_clearance_pt = 0.4;
-    assert_eq!(doc.file_version(), crate::document::MULTI_NODE_ARROWS);
-    let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
-    assert_eq!(reopened.version, crate::document::MULTI_NODE_ARROWS);
-    assert_eq!(reopened.drawing_style.crossing_clearance_pt, 0.4);
+    let saved = doc.file_json().unwrap();
+    assert!(!String::from_utf8_lossy(&saved).contains("drawing_style"));
+
+    for clearance in [None, Some(1.1), Some(0.4)] {
+        let mut style = serde_json::to_value(&doc.drawing_style).unwrap();
+        if let Some(clearance) = clearance {
+            style["crossing_clearance_pt"] = clearance.into();
+        }
+        let mut drawing: serde_json::Value = serde_json::from_slice(legacy).unwrap();
+        drawing["drawing_style"] = style;
+        let reopened = Document::from_native_file(&serde_json::to_vec(&drawing).unwrap()).unwrap();
+        assert_eq!(
+            reopened.drawing_style.crossing_clearance_pt,
+            clearance.unwrap_or(1.1) as f32
+        );
+        assert_eq!(
+            reopened.file_version(),
+            if clearance == Some(0.4) {
+                MULTI_NODE_ARROWS
+            } else {
+                DISTANCE_BONDS
+            }
+        );
+        let saved = Document::from_native_file(&reopened.file_json().unwrap()).unwrap();
+        assert_eq!(saved.drawing_style, reopened.drawing_style);
+    }
 }
 
 #[test]

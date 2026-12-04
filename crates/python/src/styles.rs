@@ -114,7 +114,7 @@ mod tests {
     fn crossing_clearance_alias_sets_and_resets_the_point_value() {
         let tight = merge(&DrawingStyle::default(), r#"{"crossing_clearance":0.4}"#).unwrap();
         assert_eq!(tight.crossing_clearance_pt, 0.4);
-        let reset = merge(&tight, r#"{"crossing_clearance_pt":1.1}"#).unwrap();
+        let reset = merge(&tight, r#"{"crossing_clearance_pt":0.8}"#).unwrap();
         assert!(reset.is_default());
         assert!(merge(&reset, r#"{"crossing_clearance":-1}"#).is_err());
     }

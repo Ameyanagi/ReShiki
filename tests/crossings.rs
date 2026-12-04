@@ -17,6 +17,31 @@ fn crossed() -> Document {
     doc.add_bond(3, 4, 1, "plain");
     doc
 }
+
+#[test]
+fn legacy_crossing_renders_the_same_with_missing_or_explicit_clearance() {
+    let mut doc = crossed();
+    let new_svg = scene::svg(&doc);
+    doc.drawing_style.crossing_clearance_pt = 1.1;
+    let legacy_svg = scene::svg(&doc);
+    assert_ne!(new_svg, legacy_svg);
+
+    let saved = doc.file_json().unwrap();
+    let mut file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(file.get("drawing_style").is_none());
+    let reopened = Document::from_native_file(&saved).unwrap();
+    assert_eq!(scene::svg(&reopened), legacy_svg);
+
+    let mut style = serde_json::to_value(&doc.drawing_style).unwrap();
+    for clearance in [0.8_f32, 1.1, 0.4] {
+        style["crossing_clearance_pt"] = clearance.into();
+        file["drawing_style"] = style.clone();
+        doc.drawing_style.crossing_clearance_pt = clearance;
+        let reopened = Document::from_native_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(scene::svg(&reopened), scene::svg(&doc));
+    }
+}
+
 #[test]
 fn crossing_trims_lower_geometry_and_front_back_reverse_it() {
     let mut doc = crossed();
