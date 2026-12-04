@@ -65,7 +65,7 @@ use rmcp::{
         ProgressNotificationParam, ProtocolVersion, ServerCapabilities, ServerConfig,
         ToolsCapability,
     },
-    service::{RequestContext, ServerInitializeError},
+    service::{NotificationContext, RequestContext, ServerInitializeError},
 };
 use serde_json::Value;
 use std::{
@@ -485,6 +485,14 @@ impl<H: ToolHost> ServerHandler for Server<H> {
 
     /// Null and omitted arguments are both `{}`; other non-object arguments
     /// fail to parse and reach `on_custom_request` as -32602.
+    /// The client's own name, for an attached host to show its user.
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        if let Some(info) = context.peer.peer_info() {
+            self.host
+                .client_named(&self.principal, &info.client_info.name);
+        }
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,

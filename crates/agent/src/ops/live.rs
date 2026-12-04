@@ -202,6 +202,9 @@ pub struct CompositeStore {
     revoked: Mutex<Vec<Revocation>>,
     /// Set on disconnect; the UI thread reads it without the state lock.
     disconnected: AtomicBool,
+    /// The name the client gave itself when it initialized: a hint for the
+    /// user, never a credential.
+    client: std::sync::OnceLock<String>,
 }
 
 /// What the UI thread revokes.
@@ -227,6 +230,7 @@ impl CompositeStore {
             budgets,
             revoked: Mutex::default(),
             disconnected: AtomicBool::new(false),
+            client: std::sync::OnceLock::new(),
         }
     }
 
@@ -284,6 +288,20 @@ impl CompositeStore {
     pub fn disconnect_soon(&self) {
         self.disconnected.store(true, Ordering::Release);
         self.revoke_soon(Revocation::Connection);
+    }
+
+    /// Records the client's own name, once: at most 48 printable characters.
+    pub fn set_client(&self, name: &str) {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
+        let _ = self.client.set(name.trim().to_owned());
+    }
+
+    /// The client's own name, unverified, when it gave one.
+    pub fn client(&self) -> Option<&str> {
+        self.client
+            .get()
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
     }
 
     /// Whether the connection was disconnected, without the state lock.

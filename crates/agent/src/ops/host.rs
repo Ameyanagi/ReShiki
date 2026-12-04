@@ -42,6 +42,10 @@ pub trait ToolHost: Send + Sync + 'static {
     /// [`ToolResult::is_error`] set for a tool execution error.
     fn call(&self, call: Call) -> impl Future<Output = Result<ToolResult, OpError>> + Send;
 
+    /// The principal's client named itself `name` when it initialized; a
+    /// hint to show the user, never a credential.
+    fn client_named(&self, _who: &Principal, _name: &str) {}
+
     /// Asked by the transport just before it writes the result of the
     /// principal's request `id`: the result to send in its place, when the
     /// caller may no longer see all of it. Asked once per answer.
