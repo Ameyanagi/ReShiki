@@ -147,7 +147,7 @@ pub enum Action {
     OpenProfile,
     OpenPath(u64),
     Background(Background),
-    #[cfg(any(windows, all(test, target_os = "macos")))]
+    #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
     Mp4Available(u64, bool),
     Turntable(bool),
     Orbital(bool),
@@ -447,7 +447,7 @@ impl App {
             return Task::none();
         }
         match action {
-            #[cfg(any(windows, all(test, target_os = "macos")))]
+            #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
             Action::Mp4Available(id, ready) if id == dialog.id => {
                 dialog.mp4_available = Some(ready);
                 if !ready && dialog.format == Format::Mp4 {

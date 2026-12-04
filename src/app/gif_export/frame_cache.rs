@@ -71,8 +71,7 @@ mod tests {
         let keys: Vec<_> = forward.clone().chain(forward.rev()).collect();
         let mut cache = FrameCache::new(&keys, false);
         for (i, &key) in keys.iter().enumerate() {
-            let frame = cache.frame(i, key, || Ok::<_, ()>(key)).unwrap();
-            assert_eq!(*frame, key);
+            assert_eq!(cache.frame(i, key, || Ok::<_, ()>(key)), Ok(&key));
             assert!(cache.frames.len() <= CAPACITY);
         }
     }

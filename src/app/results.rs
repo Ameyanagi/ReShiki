@@ -779,7 +779,7 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::GifExport(action) => {
             use super::gif_export::Action;
             match action {
-                #[cfg(any(windows, all(test, target_os = "macos")))]
+                #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
                 Action::Mp4Available(..) => Some(Completion::GifExport),
                 Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
                     Some(Completion::GifExport)
