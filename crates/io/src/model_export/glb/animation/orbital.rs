@@ -95,6 +95,7 @@ impl AnimatedOrbitalGlb {
         let held = last > time;
         // Validate before passing geometry to the ordinary molecule encoder.
         for (panel, frame) in self.panels.iter().zip(frames) {
+            let [mesh, _] = frame.meshes.as_ref();
             alignment(frame.center, frame.rotation)?;
             Look::new(frame.look.fill, frame.look.mesh, frame.look.opacity)?;
             if let Some(sample) = panel.samples.get(&frame.sample) {
@@ -105,10 +106,11 @@ impl AnimatedOrbitalGlb {
                     return Err("A saved orbital sample changed during export.".into());
                 }
             } else {
-                validate(&frame.meshes[0])?;
+                validate(mesh)?;
             }
         }
         for (panel, frame) in self.panels.iter_mut().zip(frames) {
+            let [mesh, _] = frame.meshes.as_ref();
             panel.molecule.frame(time, last, frame.geometry.clone())?;
             let pose = alignment(frame.center, frame.rotation)?;
             panel.alignment.push(pose);
@@ -128,7 +130,7 @@ impl AnimatedOrbitalGlb {
             // Rotation preserves radius. The source sample remains in its own
             // saved coordinates and uses the current frame's center, exactly
             // as the path renderer does when displaying its nearest sample.
-            for &position in &frame.meshes[0].positions {
+            for &position in &mesh.positions {
                 self.reach =
                     self.reach
                         .max(length(super::super::zip(position, frame.center, |p, c| {
@@ -138,7 +140,6 @@ impl AnimatedOrbitalGlb {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 panel.samples.entry(frame.sample)
             {
-                let mesh = &frame.meshes[0];
                 let bytes = mesh.positions.len().saturating_mul(24).saturating_add(
                     mesh.triangles.len().saturating_mul(
                         if frame.look.mesh || frame.look.fill == Fill::None {
@@ -246,7 +247,8 @@ impl AnimatedOrbitalGlb {
             scene
                 .nodes
                 .get_mut(molecule)
-                .and_then(|n| n["children"].as_array_mut())
+                .and_then(|n| n.get_mut("children"))
+                .and_then(Value::as_array_mut)
                 .ok_or("Missing GLB molecular children.")?
                 .push(json!(alignment_node));
             let terminal = *panel.alignment.last().ok_or("Missing orbital alignment.")?;
@@ -293,8 +295,8 @@ impl AnimatedOrbitalGlb {
                 scene
                     .nodes
                     .get_mut(alignment_node)
-                    .ok_or("Missing orbital camera node.")?["children"]
-                    .as_array_mut()
+                    .and_then(|n| n.get_mut("children"))
+                    .and_then(Value::as_array_mut)
                     .ok_or("Missing orbital scene children.")?
                     .push(json!(node));
                 if panel.active.iter().any(|&key| visible(key) != poster_scale) {
@@ -395,7 +397,7 @@ impl Scene {
     }
 
     /// Append an unchanged ordinary molecule scene and remap its references.
-    /// Both its skeleton and mesh remain under the fixed panel placement.
+    /// The joint tree receives panel placement; its skinned mesh stays a root.
     fn molecule(&mut self, mut doc: Value, binary: Vec<u8>) -> Result<Vec<usize>, String> {
         let node_base = self.nodes.len();
         let mesh_base = self.meshes.len();
@@ -404,13 +406,18 @@ impl Scene {
         let accessor_base = self.data.accessors.len();
         let view_base = self.data.views.len();
         let binary_base = self.data.binary.len();
-        let roots = doc["scenes"][0]["nodes"]
-            .as_array()
+        let roots = doc
+            .get("scenes")
+            .and_then(Value::as_array)
+            .and_then(|scenes| scenes.first())
+            .and_then(|scene| scene.get("nodes"))
+            .and_then(Value::as_array)
             .ok_or("Missing molecular GLB scene.")?
             .iter()
             .map(|n| {
                 n.as_u64()
-                    .map(|n| n as usize + node_base)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_add(node_base))
                     .ok_or("Invalid molecular GLB node.".to_string())
             })
             .collect::<Result<_, _>>()?;
@@ -429,12 +436,14 @@ impl Scene {
             self.nodes.push(node);
         }
         for mut mesh in take(&mut doc, "meshes")? {
-            for primitive in mesh["primitives"]
-                .as_array_mut()
+            for primitive in mesh
+                .get_mut("primitives")
+                .and_then(Value::as_array_mut)
                 .ok_or("Invalid molecular GLB mesh.")?
             {
-                for accessor in primitive["attributes"]
-                    .as_object_mut()
+                for accessor in primitive
+                    .get_mut("attributes")
+                    .and_then(Value::as_object_mut)
                     .ok_or("Invalid molecular GLB attributes.")?
                     .values_mut()
                 {
@@ -454,9 +463,10 @@ impl Scene {
             if let Some(skeleton) = skin.get_mut("skeleton") {
                 shift(skeleton, node_base)?;
             }
-            shift(&mut skin["inverseBindMatrices"], accessor_base)?;
-            for joint in skin["joints"]
-                .as_array_mut()
+            shift_field(&mut skin, "inverseBindMatrices", accessor_base)?;
+            for joint in skin
+                .get_mut("joints")
+                .and_then(Value::as_array_mut)
                 .ok_or("Invalid molecular GLB skin.")?
             {
                 shift(joint, node_base)?;
@@ -466,23 +476,39 @@ impl Scene {
         for mut animation in take(&mut doc, "animations")? {
             let sampler_base = self.clip.samplers.len();
             for mut sampler in take(&mut animation, "samplers")? {
-                shift(&mut sampler["input"], accessor_base)?;
-                shift(&mut sampler["output"], accessor_base)?;
+                shift_field(&mut sampler, "input", accessor_base)?;
+                shift_field(&mut sampler, "output", accessor_base)?;
                 self.clip.samplers.push(sampler);
             }
             for mut channel in take(&mut animation, "channels")? {
-                shift(&mut channel["sampler"], sampler_base)?;
-                shift(&mut channel["target"]["node"], node_base)?;
+                shift_field(&mut channel, "sampler", sampler_base)?;
+                let target = channel
+                    .get_mut("target")
+                    .ok_or("Missing molecular GLB animation target.")?;
+                shift_field(target, "node", node_base)?;
                 self.clip.channels.push(channel);
             }
         }
         for mut view in take(&mut doc, "bufferViews")? {
-            let offset = view["byteOffset"].as_u64().unwrap_or(0) as usize + binary_base;
-            view["byteOffset"] = json!(offset);
+            let offset = match view.get("byteOffset") {
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("Invalid molecular GLB buffer byte offset.")?,
+                None => 0,
+            }
+            .checked_add(binary_base)
+            .ok_or("Molecular GLB buffer byte offset overflow.")?;
+            insert_field(
+                &mut view,
+                "byteOffset",
+                json!(offset),
+                "molecular GLB buffer view",
+            )?;
             self.data.views.push(view);
         }
         for mut accessor in take(&mut doc, "accessors")? {
-            shift(&mut accessor["bufferView"], view_base)?;
+            shift_field(&mut accessor, "bufferView", view_base)?;
             self.data.accessors.push(accessor);
         }
         if binary_base.saturating_add(binary.len()) > MAX_BINARY_BYTES {
@@ -497,7 +523,7 @@ impl Scene {
         sample: &Sample,
         canceled: &impl Fn() -> bool,
     ) -> Result<Option<usize>, String> {
-        let mesh = &sample.meshes[0];
+        let [mesh, _] = sample.meshes.as_ref();
         if mesh.triangles.is_empty() {
             return Ok(None);
         }
@@ -527,22 +553,16 @@ impl Scene {
             .accessors
             .get_mut(positions)
             .ok_or("Missing orbital position accessor.")?;
-        accessor["min"] = json!(min);
-        accessor["max"] = json!(max);
-        self.data
-            .views
-            .last_mut()
-            .ok_or("Missing orbital position buffer.")?["target"] = json!(34962);
+        insert_field(accessor, "min", json!(min), "orbital position accessor")?;
+        insert_field(accessor, "max", json!(max), "orbital position accessor")?;
+        self.buffer_target(34962)?;
         let normals = self.data.floats(
             "VEC3",
             mesh.normals
                 .iter()
                 .map(|&normal| normal.map(|v| v / length(normal))),
         );
-        self.data
-            .views
-            .last_mut()
-            .ok_or("Missing orbital normal buffer.")?["target"] = json!(34962);
+        self.buffer_target(34962)?;
         let mut primitives = Vec::new();
         for positive in [true, false] {
             if canceled() {
@@ -565,7 +585,7 @@ impl Scene {
             };
             if sample.look.fill != Fill::None {
                 let material = self.material(surface_material(color, positive, sample.look, false));
-                let indices = self.indices(triangles.iter().flatten().copied());
+                let indices = self.indices(triangles.iter().flatten().copied())?;
                 primitives.push(json!({"attributes":{"POSITION":positions,"NORMAL":normals},"indices":indices,"material":material,"mode":4}));
             }
             if sample.look.mesh || sample.look.fill == Fill::None {
@@ -576,7 +596,7 @@ impl Scene {
                     }
                 }
                 let material = self.material(surface_material(color, positive, sample.look, true));
-                let indices = self.indices(edges.into_iter().flatten());
+                let indices = self.indices(edges.into_iter().flatten())?;
                 primitives.push(json!({"attributes":{"POSITION":positions},"indices":indices,"material":material,"mode":1}));
             }
         }
@@ -586,7 +606,7 @@ impl Scene {
         Ok(Some(index))
     }
 
-    fn indices(&mut self, indices: impl IntoIterator<Item = u32>) -> usize {
+    fn indices(&mut self, indices: impl IntoIterator<Item = u32>) -> Result<usize, String> {
         let start = self.data.binary.len();
         let mut count = 0;
         for index in indices {
@@ -594,10 +614,17 @@ impl Scene {
             count += 1;
         }
         let accessor = self.data.accessor(start, 5125, "SCALAR", count);
-        if let Some(view) = self.data.views.last_mut() {
-            view["target"] = json!(34963);
-        }
-        accessor
+        self.buffer_target(34963)?;
+        Ok(accessor)
+    }
+
+    fn buffer_target(&mut self, target: u32) -> Result<(), String> {
+        let view = self
+            .data
+            .views
+            .last_mut()
+            .ok_or("Missing orbital buffer view.")?;
+        insert_field(view, "target", json!(target), "orbital buffer view")
     }
 
     fn material(&mut self, material: Value) -> usize {
@@ -614,18 +641,53 @@ impl Scene {
 fn surface_material(color: [u8; 3], positive: bool, look: Look, lines: bool) -> Value {
     let rgb = color.map(super::super::linear);
     let rgb = if lines { rgb.map(|v| v * 0.55) } else { rgb };
-    let mut material = json!({
-        "name":format!("Orbital {}{}",if positive {"positive"} else {"negative"},if lines {" mesh"} else {""}),
-        "pbrMetallicRoughness":{"baseColorFactor":[rgb[0],rgb[1],rgb[2],look.alpha()],"metallicFactor":0.,"roughnessFactor":1.},
-        "doubleSided":true,"extras":{"phase":if positive {"positive"} else {"negative"},"sourceSrgb":color,"surfaceLook":look.to_string(),"opacityPercent":look.opacity}
-    });
+    let [red, green, blue] = rgb;
+    let mut material = serde_json::Map::from_iter([
+        (
+            "name".into(),
+            json!(format!(
+                "Orbital {}{}",
+                if positive { "positive" } else { "negative" },
+                if lines { " mesh" } else { "" }
+            )),
+        ),
+        (
+            "pbrMetallicRoughness".into(),
+            json!({"baseColorFactor":[red,green,blue,look.alpha()],"metallicFactor":0.,"roughnessFactor":1.}),
+        ),
+        ("doubleSided".into(), json!(true)),
+        (
+            "extras".into(),
+            json!({"phase":if positive {"positive"} else {"negative"},"sourceSrgb":color,"surfaceLook":look.to_string(),"opacityPercent":look.opacity}),
+        ),
+    ]);
     if look.fill == Fill::Solid || lines {
-        material["emissiveFactor"] = json!(rgb);
+        material.insert("emissiveFactor".into(), json!(rgb));
     }
     if look.alpha() < 1. {
-        material["alphaMode"] = json!("BLEND");
+        material.insert("alphaMode".into(), json!("BLEND"));
     }
-    material
+    Value::Object(material)
+}
+
+fn insert_field(
+    object: &mut Value,
+    field: &str,
+    value: Value,
+    context: &str,
+) -> Result<(), String> {
+    object
+        .as_object_mut()
+        .ok_or_else(|| format!("Invalid {context}: expected an object."))?
+        .insert(field.into(), value);
+    Ok(())
+}
+
+fn shift_field(object: &mut Value, field: &str, offset: usize) -> Result<(), String> {
+    let value = object
+        .get_mut(field)
+        .ok_or_else(|| format!("Missing molecular GLB {field} reference."))?;
+    shift(value, offset)
 }
 
 fn take(doc: &mut Value, field: &str) -> Result<Vec<Value>, String> {
@@ -637,7 +699,10 @@ fn take(doc: &mut Value, field: &str) -> Result<Vec<Value>, String> {
 
 fn shift(value: &mut Value, offset: usize) -> Result<(), String> {
     let index = value.as_u64().ok_or("Invalid molecular GLB reference.")?;
-    *value = json!(index + offset as u64);
+    let index = index
+        .checked_add(offset as u64)
+        .ok_or("Molecular GLB reference overflow.")?;
+    *value = json!(index);
     Ok(())
 }
 

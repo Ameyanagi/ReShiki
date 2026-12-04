@@ -61,6 +61,31 @@ fn claisen_app() -> (App, Arc<CalcResult>) {
     (app, result)
 }
 
+/// Complete the canonical stages after localization, as `walsh::calculate`
+/// does. The localized fixture alone intentionally has no canonical tracks.
+fn mixed_claisen_app() -> (App, Arc<CalcResult>) {
+    let (app, result) = claisen_app();
+    let path = irc::saved(&result).unwrap();
+    let mut diagram = (*path.orbitals.get().unwrap()).clone();
+    let geometry = |i| path.orbital_frame(i).map(|frame| frame.positions_angstrom);
+    diagram.follow(geometry, || false).unwrap();
+    let symbols: Vec<_> = path
+        .trajectory
+        .numbers
+        .iter()
+        .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+        .collect();
+    diagram
+        .characterize(path.ts_index, geometry, &symbols, &[[0, 5], [2, 3]], || {
+            false
+        })
+        .unwrap();
+    assert!(!diagram.tracks.is_empty());
+    assert!(!diagram.ibos.is_empty());
+    path.orbitals.publish(Arc::new(diagram));
+    (app, result)
+}
+
 fn view(app: &App, result: &CalcResult) -> View {
     app.tab.xtb.orbital_diagram.of(irc::saved(result).unwrap())
 }
@@ -119,10 +144,12 @@ fn canonical_and_localized_animation_checkboxes_share_selection_and_exact_names(
     use crate::app::gif_export::Motion;
     use reshiki::graphics::PathOrbital;
 
-    let (mut app, result) = claisen_app();
+    let (mut app, result) = mixed_claisen_app();
     let path = irc::saved(&result).unwrap();
     let plot = Plot::new(path).unwrap();
-    let canonical = plot.track_at(plot.ts, plot.homo(plot.ts).unwrap()).unwrap();
+    let canonical = plot
+        .track_at(plot.ts, plot.homo(plot.ts).unwrap())
+        .expect("The followed Claisen diagram has a canonical HOMO track");
     let before = app.tab.doc.clone();
     for orbital in [
         PathOrbital::Localized(2),
@@ -162,6 +189,10 @@ fn canonical_and_localized_animation_checkboxes_share_selection_and_exact_names(
         assert_eq!(panel.path.animation.orbital, Some(orbital));
         assert!(panel.path.has_orbital());
         assert_eq!(panel.path.animation.frames(), path.steps());
+        assert!((0..plot.samples()).all(|sample| {
+            surfaces::row(&plot.diagram, orbital, sample)
+                .is_some_and(|(coefficients, _)| coefficients.iter().any(|&value| value != 0.))
+        }));
     }
     assert_eq!(app.tab.doc, before);
 }
