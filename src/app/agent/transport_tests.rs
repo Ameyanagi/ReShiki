@@ -1,0 +1,254 @@
+//! Live attach end to end on macOS and Linux: a real socket, the key proof
+//! and MCP on the wire, answered by `App`.
+use super::*;
+use crate::{
+    attach::{ANOTHER_AGENT, endpoint::Window, serve},
+    launch::attach::connect,
+};
+use reshiki::document::Point;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    sync::mpsc as std_mpsc,
+    thread,
+};
+
+/// C1–C2–O3.
+fn chain() -> Document {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 0.));
+    let b = doc.add_atom("C", Point::new(42., 0.));
+    let c = doc.add_atom("O", Point::new(84., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    doc
+}
+
+/// An MCP client on its own thread: each request sent is answered by the
+/// reply with its ID; dropping it closes the connection.
+struct Client {
+    requests: std_mpsc::Sender<Value>,
+    replies: std_mpsc::Receiver<Option<Value>>,
+    next: i64,
+}
+
+impl Client {
+    fn new(stream: UnixStream) -> Self {
+        let (requests, inbox) = std_mpsc::channel::<Value>();
+        let (outbox, replies) = std_mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            for request in inbox {
+                // The window closed the connection: no reply comes.
+                if writeln!(writer, "{request}").is_err() {
+                    let _ = outbox.send(None);
+                    return;
+                }
+                let Some(id) = request.get("id").cloned() else {
+                    continue;
+                };
+                let reply = loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break None;
+                    }
+                    let message: Value = serde_json::from_str(&line).unwrap();
+                    if message["id"] == id {
+                        break Some(message);
+                    }
+                };
+                if outbox.send(reply).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            requests,
+            replies,
+            next: 1,
+        }
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> i64 {
+        self.next += 1;
+        let id = self.next;
+        self.requests
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .unwrap();
+        id
+    }
+
+    fn notify(&self, method: &str) {
+        self.requests
+            .send(json!({"jsonrpc": "2.0", "method": method}))
+            .unwrap();
+    }
+}
+
+struct Attached {
+    app: App,
+    receiver: mpsc::Receiver<Envelope>,
+    folder: tempfile::TempDir,
+}
+
+impl Attached {
+    fn new() -> Self {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = chain();
+        let folder = crate::attach::tests::private_folder();
+        let window = Window::open(folder.path(), "ReShiki").unwrap();
+        let (sender, receiver) = mpsc::channel(QUEUE);
+        thread::spawn(move || serve(window, sender));
+        Self {
+            app,
+            receiver,
+            folder,
+        }
+    }
+
+    /// Answers requests as the UI thread would; `answer` runs after each.
+    fn pump(&mut self, mut answer: impl FnMut(&mut App)) {
+        while let Ok(envelope) = self.receiver.try_recv() {
+            let _ = self.app.update(Message::Agent(Action::Request(envelope)));
+            answer(&mut self.app);
+        }
+    }
+
+    /// Pumps until the client has `id`'s reply.
+    async fn reply(&mut self, client: &Client, mut answer: impl FnMut(&mut App)) -> Option<Value> {
+        loop {
+            self.pump(&mut answer);
+            match client.replies.try_recv() {
+                Ok(reply) => return reply,
+                Err(std_mpsc::TryRecvError::Disconnected) => return None,
+                Err(std_mpsc::TryRecvError::Empty) => {}
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Pumps until `done` holds.
+    async fn until(&mut self, mut done: impl FnMut(&App) -> bool) {
+        while !done(&self.app) {
+            self.pump(|_| {});
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    async fn client(&mut self) -> Client {
+        let stream = connect(self.folder.path(), None).unwrap();
+        let mut client = Client::new(stream);
+        client.send(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1.0.0"},
+            }),
+        );
+        assert!(self.reply(&client, |_| {}).await.is_some());
+        client.notify("notifications/initialized");
+        client
+    }
+
+    /// The first document_list, answered in the app with Allow edits.
+    async fn share(&mut self, client: &mut Client) -> String {
+        client.send(
+            "tools/call",
+            json!({"name": "document_list", "arguments": {}}),
+        );
+        let listed = self
+            .reply(client, |app| {
+                let asking = app
+                    .agent
+                    .connections
+                    .iter()
+                    .find(|connection| connection.asking.is_some())
+                    .map(|connection| connection.store.principal().clone());
+                if let Some(connection) = asking {
+                    let _ = app.update(Message::Agent(Action::Answer {
+                        connection,
+                        access: Some(Access::Edit),
+                        all: false,
+                    }));
+                }
+            })
+            .await
+            .unwrap();
+        listed["result"]["structuredContent"]["value"]["documents"][0]["document"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{listed}"))
+            .to_owned()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_agent_edits_the_open_drawing_as_one_undo_step() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    let before = attached.app.tab.doc.clone();
+    client.send(
+        "tools/call",
+        json!({"name": "apply", "arguments": {
+            "document": shared, "edit": "delete", "ids": ["3"],
+            "base_revision": attached.app.tab.revision.to_string(),
+            "idempotency_key": "over the socket",
+        }}),
+    );
+    let applied = attached.reply(&client, |_| {}).await.unwrap();
+    let value = &applied["result"]["structuredContent"]["value"];
+    assert_eq!(value["recorded"], true, "{applied}");
+    assert!(attached.app.tab.doc.atom(3).is_none());
+    assert_eq!(attached.app.tab.history.undo_frames().len(), 1);
+    assert_eq!(attached.app.tab.history.operation(false), Some(OPERATION));
+    let _ = attached.app.update(Message::Undo);
+    assert_eq!(attached.app.tab.doc, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_either_end_ends_the_agents_access() {
+    // The agent goes away: the app forgets it and its grants.
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    attached.share(&mut client).await;
+    let store = Arc::clone(&attached.app.agent.connections[0].store);
+    drop(client);
+    attached.until(|app| app.agent.connections.is_empty()).await;
+    assert!(store.is_disconnected());
+
+    // The user disconnects it: the transport closes too.
+    let mut client = attached.client().await;
+    attached.share(&mut client).await;
+    let who = attached.app.agent.connections[0].store.principal().clone();
+    let _ = attached.app.update(Message::Agent(Action::Disconnect(who)));
+    // The connection notices within its watch interval.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    client.send("tools/call", json!({"name": "info", "arguments": {}}));
+    assert!(
+        attached.reply(&client, |_| {}).await.is_none(),
+        "the window closed the connection"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_agent_is_refused_until_the_first_leaves() {
+    let mut attached = Attached::new();
+    let client = attached.client().await;
+    let refused = connect(attached.folder.path(), None).unwrap_err();
+    assert_eq!(refused.message, ANOTHER_AGENT);
+    drop(client);
+    attached.until(|app| app.agent.connections.is_empty()).await;
+    // The listener frees the slot just after it tells the app.
+    let mut second = None;
+    for _ in 0..100 {
+        if let Ok(stream) = connect(attached.folder.path(), None) {
+            second = Some(stream);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(second.is_some(), "a new agent can attach");
+}

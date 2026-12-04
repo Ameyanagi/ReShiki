@@ -15,6 +15,8 @@
 
 mod app;
 mod appearance;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod attach;
 mod branding;
 mod canvas;
 #[cfg(any(windows, target_os = "linux"))]

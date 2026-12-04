@@ -6,6 +6,8 @@ license = "MIT OR Apache-2.0"
 description = "Native macOS document, clipboard and printing integration for ReShiki"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Live attach: the peer's user ID and the per-user temporary folder.
+libc = "0.2"
 accesskit = "=0.24.1"
 accesskit_macos = "=0.26.3"
 raw-window-handle = "0.6.2"
