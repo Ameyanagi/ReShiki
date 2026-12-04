@@ -11,6 +11,12 @@ use super::Settings;
 use super::process::bounded;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_SETTINGS: Settings = Settings {
+    size: 480,
+    fps: 20,
+    per_frame: false,
+    background: [0; 3],
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Codec {
@@ -62,18 +68,25 @@ pub(super) fn discover_at(executable: &Path, devices: &Path) -> Option<Ffmpeg> {
         return None;
     }
     let listing = String::from_utf8_lossy(&exit.stdout);
-    let codec = if has_encoder(&listing, "libx264") {
-        Codec::X264
-    } else if has_encoder(&listing, "libopenh264") {
-        Codec::OpenH264
-    } else if has_encoder(&listing, "h264_vaapi") {
-        Codec::Vaapi(vaapi_device(executable, devices)?)
-    } else {
+    // An advertised encoder can still be a distro stub or fail at runtime.
+    // Negotiate a real frame before choosing it, then try the next candidate.
+    for codec in [Codec::X264, Codec::OpenH264] {
+        if has_encoder(&listing, codec.name()) {
+            let ffmpeg = Ffmpeg {
+                executable: executable.to_owned(),
+                codec,
+            };
+            if ffmpeg.test_encode() {
+                return Some(ffmpeg);
+            }
+        }
+    }
+    if !has_encoder(&listing, "h264_vaapi") {
         return None;
-    };
+    }
     Some(Ffmpeg {
         executable: executable.to_owned(),
-        codec,
+        codec: Codec::Vaapi(vaapi_device(executable, devices)?),
     })
 }
 
@@ -106,46 +119,56 @@ fn vaapi_device(executable: &Path, directory: &Path) -> Option<PathBuf> {
         {
             return false;
         }
-        // Permissions alone do not establish H.264 encode support or a working
-        // VAAPI driver. Negotiate and encode a real frame before offering MP4.
-        bounded(
-            Command::new(executable)
-                .args(["-hide_banner", "-loglevel", "error", "-vaapi_device"])
-                .arg(device)
-                .args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=black:s=16x16:r=1",
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "format=nv12,hwupload",
-                    "-c:v",
-                    "h264_vaapi",
-                    "-f",
-                    "null",
-                    "-",
-                ]),
-            PROBE_TIMEOUT,
-        )
-        .is_ok_and(|exit| exit.status.success())
+        Ffmpeg {
+            executable: executable.to_owned(),
+            codec: Codec::Vaapi(device.to_owned()),
+        }
+        .test_encode()
     })
 }
 
 impl Ffmpeg {
     pub fn command(&self, path: &Path, settings: Settings) -> Command {
-        let mut command = Command::new(&self.executable);
-        command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]);
-        if let Codec::Vaapi(device) = &self.codec {
-            command.arg("-vaapi_device").arg(device);
-        }
+        let mut command = self.base_command();
         command
             .args(["-f", "rawvideo", "-pixel_format", "nv12", "-video_size"])
             .arg(format!("{0}x{0}", settings.size))
             .arg("-framerate")
             .arg(settings.fps.to_string())
             .args(["-i", "pipe:0", "-an"]);
+        self.codec_options(&mut command, settings);
+        command
+            .args(["-movflags", "+faststart", "-f", "mp4"])
+            .arg(path);
+        command
+    }
+
+    fn base_command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]);
+        if let Codec::Vaapi(device) = &self.codec {
+            command.arg("-vaapi_device").arg(device);
+        }
+        command
+    }
+
+    fn test_encode(&self) -> bool {
+        let mut command = self.base_command();
+        command
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!(
+                "color=c=black:s={0}x{0}:r={1},format=nv12",
+                PROBE_SETTINGS.size, PROBE_SETTINGS.fps
+            ))
+            .args(["-frames:v", "1", "-an"]);
+        // Test the offered minimum size with the actual upload/pixel path,
+        // encoder, profile, bitrate and colour metadata used by exports.
+        self.codec_options(&mut command, PROBE_SETTINGS);
+        command.args(["-f", "null", "-"]);
+        bounded(&mut command, PROBE_TIMEOUT).is_ok_and(|exit| exit.status.success())
+    }
+
+    fn codec_options(&self, command: &mut Command, settings: Settings) {
         if matches!(&self.codec, Codec::Vaapi(_)) {
             // VAAPI accepts the shared NV12 frames as 4:2:0 hardware surfaces.
             command.args(["-vf", "format=nv12,hwupload"]);
@@ -175,12 +198,6 @@ impl Ffmpeg {
                 "bt709",
                 "-color_trc",
                 "bt709",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
-            ])
-            .arg(path);
-        command
+            ]);
     }
 }

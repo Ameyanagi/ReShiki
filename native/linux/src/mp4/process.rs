@@ -1,5 +1,5 @@
 //! Bounded, nonblocking FFmpeg diagnostic and capability transport.
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -21,13 +21,38 @@ pub(super) struct Exit {
 
 impl Exit {
     pub fn error(&self, message: &str) -> String {
+        self.report(message, &mut io::stderr().lock())
+    }
+
+    fn report(&self, message: &str, log: &mut impl Write) -> String {
+        let prefix = format!("{message} (FFmpeg {})", self.status);
         let detail = String::from_utf8_lossy(&self.stderr);
-        let detail = detail.trim();
-        if detail.is_empty() {
-            format!("{message} (FFmpeg {}).", self.status)
+        let mut lines = detail
+            .lines()
+            .map(str::trim)
+            .rev()
+            .filter(|s| !s.is_empty());
+        let Some(last) = lines.next() else {
+            return format!("{prefix}.");
+        };
+        // Keep the captured tail for diagnostics. The window status is one line.
+        let _ = writeln!(log, "{prefix}:\n{}", detail.trim_end());
+        let last_two = match lines.next() {
+            Some(previous) => format!("{previous} · {last}"),
+            None => last.to_owned(),
+        };
+        let budget = 300usize.saturating_sub(prefix.chars().count() + 2);
+        let chars = last_two.chars().count();
+        let suffix = if chars > budget {
+            let end = last_two
+                .chars()
+                .skip(chars - budget + 1)
+                .collect::<String>();
+            format!("…{end}")
         } else {
-            format!("{message} (FFmpeg {}): {detail}", self.status)
-        }
+            last_two
+        };
+        format!("{prefix}: {suffix}")
     }
 }
 
@@ -213,5 +238,35 @@ pub(super) fn bounded(command: &mut Command, timeout: Duration) -> Result<Exit, 
             return Err("FFmpeg capability check timed out.".into());
         }
         thread::sleep(POLL_INTERVAL);
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn status_keeps_only_the_last_two_diagnostics_and_fits_one_status_line() {
+        let prefix = "first diagnostic only for the log";
+        let stderr = format!("{prefix}\n{}\nlast error 🧪\n", "δ".repeat(500));
+        let exit = Exit {
+            status: ExitStatus::from_raw(1 << 8),
+            stderr: stderr.into_bytes(),
+            stdout: vec![],
+        };
+        let mut log = Vec::new();
+        let status = exit.report("Could not finish the MP4 file", &mut log);
+        let log = String::from_utf8(log).unwrap();
+        assert!(log.contains(prefix) && log.contains(&"δ".repeat(500)));
+        assert!(
+            status.chars().count() <= 300,
+            "status has {} characters",
+            status.chars().count()
+        );
+        assert!(!status.contains(prefix));
+        assert!(!status.contains('\n'));
+        assert!(status.contains("exit status: 1"));
+        assert!(status.ends_with("last error 🧪"));
     }
 }

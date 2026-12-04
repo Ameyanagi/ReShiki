@@ -179,6 +179,9 @@ pub(super) struct Dialog {
     options: Options,
     format: Format,
     mp4_available: Option<bool>,
+    /// A successful retry may restore the default until a format is chosen.
+    #[cfg(target_os = "linux")]
+    mp4_default: bool,
     stage: Stage,
     waiting_for_close: bool,
 }
@@ -407,14 +410,20 @@ impl App {
                     _ => (Options::default(), Format::Gif),
                 };
                 let id = NEXT_DIALOG.fetch_add(1, Relaxed);
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(windows)]
                 let probe = matches!(source.motion, Motion::Path(_)) && mp4_available.is_none();
+                #[cfg(target_os = "linux")]
+                let probe = matches!(source.motion, Motion::Path(_)) && mp4_available != Some(true);
+                #[cfg(target_os = "linux")]
+                let mp4_default = matches!(source.motion, Motion::Path(_));
                 self.gif_export = Some(Dialog {
                     id,
                     source: Arc::new(source),
                     options,
                     format,
                     mp4_available,
+                    #[cfg(target_os = "linux")]
+                    mp4_default,
                     stage: Stage::Options,
                     waiting_for_close: false,
                 });
@@ -441,6 +450,23 @@ impl App {
         let Some(dialog) = &mut self.gif_export else {
             return Task::none();
         };
+        #[cfg(target_os = "linux")]
+        if matches!(dialog.stage, Stage::Options) && matches!(dialog.source.motion, Motion::Path(_))
+        {
+            match &action {
+                Action::Format(Format::Gif) => dialog.mp4_default = false,
+                Action::Format(Format::Glb)
+                    if dialog.options.background == Background::Transparent =>
+                {
+                    dialog.mp4_default = false;
+                }
+                // A background change chooses its preferred format again.
+                Action::Background(background) => {
+                    dialog.mp4_default = *background != Background::Transparent;
+                }
+                _ => {}
+            }
+        }
         if let (Stage::Options, Motion::Path(path)) = (&dialog.stage, &dialog.source.motion)
             && placed::edit(
                 &action,
@@ -460,6 +486,15 @@ impl App {
             ))]
             Action::Mp4Available(id, ready) if id == dialog.id => {
                 dialog.mp4_available = Some(ready);
+                #[cfg(target_os = "linux")]
+                if ready
+                    && dialog.mp4_default
+                    && matches!(dialog.stage, Stage::Options)
+                    && dialog.format == Format::Gif
+                    && dialog.options.background != Background::Transparent
+                {
+                    dialog.format = Format::Mp4;
+                }
                 if !ready && dialog.format == Format::Mp4 {
                     dialog.format = Format::Gif;
                 }

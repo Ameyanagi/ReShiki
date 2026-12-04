@@ -599,6 +599,43 @@ async fn missing_ffmpeg_keeps_the_mp4_choice_visible_and_disabled() {
     assert_eq!(Format::available(false), [Format::Gif]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_recovered_mp4_probe_restores_only_the_untouched_default() {
+    for action in [
+        None,
+        Some(Action::Format(Format::Gif)),
+        Some(Action::Background(Background::Transparent)),
+        Some(Action::Save),
+    ] {
+        let mut app = dialog(false);
+        let id = app.gif_export.as_ref().unwrap().id;
+        let _ = app.gif_export_action(Action::Mp4Available(id, false));
+        let d = app.gif_export.as_ref().unwrap();
+        assert_eq!(d.mp4_available, Some(false));
+        assert_eq!(d.format, Format::Gif);
+        assert!(d.can_save());
+        assert_eq!(
+            placed::mp4_availability_note(d.mp4_available),
+            Some("Install ffmpeg to export MP4")
+        );
+        if let Some(action) = action.clone() {
+            let _ = app.gif_export_action(action);
+        }
+        let expected = match action {
+            None => Format::Mp4,
+            Some(Action::Background(Background::Transparent)) => Format::Glb,
+            _ => Format::Gif,
+        };
+        let _ = app.gif_export_action(Action::Mp4Available(id, true));
+        let d = app.gif_export.as_ref().unwrap();
+        assert_eq!(d.mp4_available, Some(true));
+        assert_eq!(d.format, expected);
+        assert!(d.can_save());
+        assert!(placed::mp4_availability_note(d.mp4_available).is_none());
+    }
+}
+
 #[test]
 fn confirmed_close_discards_a_completed_movie_awaiting_publication() {
     let mut app = dialog(false);
@@ -928,33 +965,133 @@ fn a_legacy_animation_without_a_fingerprint_can_still_open_the_export_dialog() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn linux_dialog_uses_the_installed_encoder_and_reuses_the_probe() {
+async fn finish_linux_mp4_probe(app: &mut App, task: Task<Message>) -> Option<bool> {
     use iced::futures::StreamExt;
 
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut result = None;
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            while let Some(event) = stream.next().await {
+                if let iced_runtime::Action::Output(Message::GifExport(Action::Mp4Available(
+                    id,
+                    ready,
+                ))) = event
+                {
+                    result = Some(ready);
+                    let _ = app.gif_export_action(Action::Mp4Available(id, ready));
+                }
+            }
+        }
+        result
+    })
+    .await
+    .expect("The MP4 availability probe did not finish")
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_dialog_reprobes_misses_and_reuses_the_installed_encoder() {
     let mut app = dialog(false);
     let path = app.selected_path_animation().unwrap().0.id;
     let _ = app.gif_export_action(Action::Cancel);
-    let open = app.gif_export_action(Action::OpenPath(path));
-    if app.gif_export.as_ref().unwrap().mp4_available.is_none() {
-        let mut stream = iced_runtime::task::into_stream(open).unwrap();
-        while let Some(event) = stream.next().await {
-            if let iced_runtime::Action::Output(Message::GifExport(
-                probe @ Action::Mp4Available(..),
-            )) = event
-            {
-                let _ = app.gif_export_action(probe);
-                break;
-            }
+    for _ in 0..3 {
+        let open = app.gif_export_action(Action::OpenPath(path));
+        let initial = app.gif_export.as_ref().unwrap().mp4_available;
+        if initial == Some(false) {
+            let d = app.gif_export.as_ref().unwrap();
+            assert_eq!(d.format, Format::Gif);
+            assert!(d.can_save());
+            assert_eq!(
+                placed::mp4_availability_note(d.mp4_available),
+                Some("Install ffmpeg to export MP4")
+            );
+        }
+        let probed = finish_linux_mp4_probe(&mut app, open).await;
+        let d = app.gif_export.as_ref().unwrap();
+        let available = d.mp4_available.unwrap();
+        assert_eq!(probed, (initial != Some(true)).then_some(available));
+        assert_eq!(d.format, if available { Format::Mp4 } else { Format::Gif });
+        if available {
+            assert_eq!(reshiki_linux::mp4::cached_available(), Some(true));
+        }
+        let _ = app.gif_export_action(Action::Cancel);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "Run alone with a private PATH directory; set RESHIKI_FFMPEG_INSTALL_TEST_DIR and RESHIKI_FFMPEG_TEST_BINARY"]
+async fn manual_linux_dialog_recovers_after_installing_ffmpeg() {
+    let directory = PathBuf::from(std::env::var_os("RESHIKI_FFMPEG_INSTALL_TEST_DIR").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let binary = PathBuf::from(std::env::var_os("RESHIKI_FFMPEG_TEST_BINARY").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(binary.is_file());
+    assert!(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|entry| entry
+            .canonicalize()
+            .ok()
+            .as_ref()
+            == Some(&directory)),
+        "Start the test process with its private directory on PATH"
+    );
+    let executable = directory.join("ffmpeg");
+    assert!(!executable.exists() && !executable.is_symlink());
+    assert_eq!(
+        reshiki_linux::mp4::cached_available(),
+        None,
+        "Run this ignored test alone in a fresh process"
+    );
+    let mut app = dialog(false);
+    let path = app.selected_path_animation().unwrap().0.id;
+    let _ = app.gif_export_action(Action::Cancel);
+    for attempt in 0..2 {
+        let open = app.gif_export_action(Action::OpenPath(path));
+        assert_eq!(
+            app.gif_export.as_ref().unwrap().mp4_available,
+            if attempt == 0 { None } else { Some(false) }
+        );
+        assert_eq!(
+            finish_linux_mp4_probe(&mut app, open).await,
+            Some(false),
+            "The private PATH must initially contain no usable FFmpeg"
+        );
+        let d = app.gif_export.as_ref().unwrap();
+        assert_eq!(d.format, Format::Gif);
+        assert!(d.can_save());
+        assert_eq!(
+            placed::mp4_availability_note(d.mp4_available),
+            Some("Install ffmpeg to export MP4")
+        );
+        let _ = app.gif_export_action(Action::Cancel);
+    }
+
+    struct Installed(PathBuf);
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
         }
     }
-    let available = reshiki_linux::mp4::cached_available().unwrap();
-    for _ in 0..2 {
-        let d = app.gif_export.as_ref().unwrap();
-        assert_eq!(d.mp4_available, Some(available));
-        assert_eq!(d.format, if available { Format::Mp4 } else { Format::Gif });
-        let _ = app.gif_export_action(Action::Cancel);
-        let _ = app.gif_export_action(Action::OpenPath(path));
-    }
-    eprintln!("Installed FFmpeg H.264 available: {available}");
+    std::os::unix::fs::symlink(binary, &executable).unwrap();
+    let _installed = Installed(executable);
+    let open = app.gif_export_action(Action::OpenPath(path));
+    let d = app.gif_export.as_ref().unwrap();
+    assert_eq!(d.mp4_available, Some(false));
+    assert_eq!(d.format, Format::Gif);
+    assert!(d.can_save());
+    assert_eq!(
+        placed::mp4_availability_note(d.mp4_available),
+        Some("Install ffmpeg to export MP4")
+    );
+    assert_eq!(finish_linux_mp4_probe(&mut app, open).await, Some(true));
+    let d = app.gif_export.as_ref().unwrap();
+    assert_eq!(d.format, Format::Mp4);
+    assert!(d.can_save());
+    assert_eq!(reshiki_linux::mp4::cached_available(), Some(true));
+    let _ = app.gif_export_action(Action::Cancel);
+    let open = app.gif_export_action(Action::OpenPath(path));
+    assert_eq!(app.gif_export.as_ref().unwrap().format, Format::Mp4);
+    assert_eq!(finish_linux_mp4_probe(&mut app, open).await, None);
 }

@@ -101,14 +101,14 @@ fn parses_only_exact_video_encoder_rows() {
 fn discovers_present_missing_and_unsupported_ffmpeg() {
     let directory = Directory::new();
     let executable = directory.executable(
-        "test \"$1\" = -hide_banner\ntest \"$2\" = -encoders\nprintf ' V....D libx264 H.264\\n V..... libopenh264 H.264\\n'",
+        "if test \"$2\" = -encoders; then printf ' V....D libx264 H.264\\n V..... libopenh264 H.264\\n'; else case \" $* \" in *' -c:v libx264 '*) exit 0;; *) exit 1;; esac; fi",
     );
     let found = discover_at(&executable, &directory.path("no-devices")).unwrap();
     assert_eq!(found.codec, Codec::X264);
     assert!(discover_at(&directory.path("missing"), &directory.0).is_none());
     directory.executable("printf ' V..... mpeg4 MPEG-4\\n'");
     assert!(discover_at(&executable, &directory.0).is_none());
-    directory.executable("printf ' V..... libopenh264 H.264\\n'");
+    directory.executable("if test \"$2\" = -encoders; then printf ' V..... libopenh264 H.264\\n'; else case \" $* \" in *' -c:v libopenh264 '*) exit 0;; *) exit 1;; esac; fi");
     assert_eq!(
         discover_at(&executable, &directory.0).unwrap().codec,
         Codec::OpenH264
@@ -117,6 +117,99 @@ fn discovers_present_missing_and_unsupported_ffmpeg() {
     assert!(discover_at(&executable, &directory.path("no-devices")).is_none());
     directory.executable("printf ' V....D libx264 H.264\\n'; exit 1");
     assert!(discover_at(&executable, &directory.0).is_none());
+}
+
+#[test]
+fn advertised_but_broken_software_encoders_are_tested_and_fall_back_in_priority_order() {
+    let directory = Directory::new();
+    let probes = directory.path("probes");
+    let executable = directory.executable(&format!(
+        "if test \"$2\" = -encoders; then printf ' V....D libx264 H.264\\n V..... libopenh264 H.264\\n'; exit 0; fi\ncodec=\nprevious=\nfor argument do if test \"$previous\" = -c:v; then codec=$argument; fi; previous=$argument; done\nprintf '%s\\n' \"$codec\" >> {}\nif test \"$codec\" = libx264; then printf 'encoder cannot initialize\\n' >&2; exit 1; fi\ntest \"$codec\" = libopenh264",
+        quote(&probes)
+    ));
+    assert_eq!(
+        discover_at(&executable, &directory.path("no-devices"))
+            .unwrap()
+            .codec,
+        Codec::OpenH264
+    );
+    assert_eq!(
+        fs::read_to_string(&probes).unwrap(),
+        "libx264\nlibopenh264\n"
+    );
+    directory.executable("if test \"$2\" = -encoders; then printf ' V..... libopenh264 H.264\\n'; exit 0; fi\nprintf 'This is a stub, install openh264 from Cisco\\n' >&2\nexit 1");
+    assert!(discover_at(&executable, &directory.path("no-devices")).is_none());
+}
+
+#[test]
+fn broken_software_falls_back_to_vaapi_probed_with_the_actual_export_options() {
+    let directory = Directory::new();
+    let devices = directory.path("devices");
+    fs::create_dir(&devices).unwrap();
+    let device = devices.join("renderD128");
+    std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+    let probes = directory.path("probes");
+    let arguments = directory.path("vaapi-arguments");
+    let executable = directory.executable(&format!(
+        "if test \"$2\" = -encoders; then printf ' V....D libx264 H.264\\n V..... libopenh264 H.264\\n V....D h264_vaapi H.264\\n'; exit 0; fi\ncodec=\nprevious=\nfor argument do if test \"$previous\" = -c:v; then codec=$argument; fi; previous=$argument; done\nprintf '%s\\n' \"$codec\" >> {}\nif test \"$codec\" != h264_vaapi; then printf 'broken software encoder\\n' >&2; exit 1; fi\nprintf '%s\\n' \"$@\" > {}",
+        quote(&probes), quote(&arguments)
+    ));
+    let found = discover_at(&executable, &devices).unwrap();
+    assert_eq!(found.codec, Codec::Vaapi(device));
+    assert_eq!(
+        fs::read_to_string(probes).unwrap(),
+        "libx264\nlibopenh264\nh264_vaapi\n"
+    );
+    let arguments = fs::read_to_string(arguments).unwrap();
+    assert!(arguments.contains("480x480"), "{arguments}");
+    assert!(arguments.contains("-frames:v\n1\n"), "{arguments}");
+    let export = found.command(&directory.path("actual.mp4"), settings(480));
+    let export: Vec<_> = export
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    // Negotiation, pixel upload, rate, profile and colour settings must stay
+    // identical to a real export even when the command settings change later.
+    for flag in [
+        "-vaapi_device",
+        "-vf",
+        "-c:v",
+        "-profile:v",
+        "-b:v",
+        "-color_range",
+        "-colorspace",
+        "-color_primaries",
+        "-color_trc",
+    ] {
+        let pair = export.windows(2).find(|pair| pair[0] == flag).unwrap();
+        assert!(
+            arguments.contains(&format!("{}\n{}\n", pair[0], pair[1])),
+            "{flag}: {arguments}"
+        );
+    }
+    assert!(arguments.contains("-profile:v\nmain\n"));
+    assert!(arguments.contains("-b:v\n1843200\n"));
+    assert!(arguments.contains("-vf\nformat=nv12,hwupload\n"));
+}
+
+#[test]
+fn a_hung_encoder_listing_is_bounded_and_its_process_is_reaped() {
+    let directory = Directory::new();
+    let pid = directory.path("pid");
+    let executable =
+        directory.executable(&format!("printf '%s' $$ > {}\nexec sleep 30", quote(&pid)));
+    let started = Instant::now();
+    assert!(discover_at(&executable, &directory.path("no-devices")).is_none());
+    assert!(
+        started.elapsed() < Duration::from_millis(3500),
+        "hung listing took {:?}",
+        started.elapsed()
+    );
+    let pid = fs::read_to_string(pid).unwrap();
+    assert!(
+        !PathBuf::from(format!("/proc/{pid}")).exists(),
+        "probe process {pid} was not reaped"
+    );
 }
 
 #[test]
@@ -323,6 +416,29 @@ fn failed_ffmpeg_reports_bounded_stderr_tail_and_removes_partial_file() {
     assert!(error.contains("specific encoder failure"), "{error}");
     assert!(error.contains("7"), "{error}");
     assert!(error.len() < 9000, "stderr was not bounded");
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_encoder_that_exits_before_reading_a_large_frame_reports_its_status_and_stderr() {
+    let directory = Directory::new();
+    let ffmpeg = directory.fake("printf 'openh264 runtime is unavailable\\n' >&2\nexit 1");
+    let path = directory.path("early-exit.mp4");
+    let started = Instant::now();
+    let error = encode_with(
+        &ffmpeg,
+        &path,
+        settings(512),
+        &[0],
+        || false,
+        |_| {},
+        |_, _| Ok(vec![255; 512 * 512 * 4]),
+    )
+    .unwrap_err();
+    assert!(error.contains("Could not finish the MP4 file"), "{error}");
+    assert!(error.contains("exit status: 1"), "{error}");
+    assert!(error.contains("openh264 runtime is unavailable"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(2));
     assert!(!path.exists());
 }
 

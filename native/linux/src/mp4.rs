@@ -2,8 +2,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 
 #[path = "../../../src/app/gif_export/frame_cache.rs"]
@@ -17,16 +17,52 @@ mod process;
 use ffmpeg::Ffmpeg;
 use process::{POLL_INTERVAL, Process};
 
-static FFMPEG: OnceLock<Option<Ffmpeg>> = OnceLock::new();
+static FFMPEG: LazyLock<EncoderProbe> = LazyLock::new(EncoderProbe::default);
 
-/// Probe FFmpeg on a worker thread. The result is cached for this app session.
-pub fn available() -> bool {
-    FFMPEG.get_or_init(ffmpeg::discover).is_some()
+#[derive(Default)]
+struct EncoderProbe {
+    encoder: Mutex<Option<Ffmpeg>>,
+    // Lets the UI display the last result without taking the worker's lock.
+    last_result: AtomicU8,
 }
 
-/// Read the session cache without starting or waiting for a capability probe.
+impl EncoderProbe {
+    const MISSING: u8 = 1;
+    const AVAILABLE: u8 = 2;
+
+    fn find(&self, discover: impl FnOnce() -> Option<Ffmpeg>) -> Option<Ffmpeg> {
+        let mut encoder = self.encoder.lock().unwrap_or_else(|e| e.into_inner());
+        if encoder.is_none() {
+            *encoder = discover();
+            self.last_result.store(
+                if encoder.is_some() {
+                    Self::AVAILABLE
+                } else {
+                    Self::MISSING
+                },
+                Ordering::Relaxed,
+            );
+        }
+        encoder.clone()
+    }
+
+    fn last_available(&self) -> Option<bool> {
+        match self.last_result.load(Ordering::Relaxed) {
+            Self::MISSING => Some(false),
+            Self::AVAILABLE => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// Probe on a worker; only a working encoder is reused for the rest of the session.
+pub fn available() -> bool {
+    FFMPEG.find(ffmpeg::discover).is_some()
+}
+
+/// Read the last observation for display. A previous miss always needs a new probe.
 pub fn cached_available() -> Option<bool> {
-    FFMPEG.get().map(Option::is_some)
+    FFMPEG.last_available()
 }
 
 /// Encode square straight-alpha RGBA frames into a previously nonexistent MP4.
@@ -44,10 +80,12 @@ pub fn encode(
     if canceled() {
         return Ok(false);
     }
-    let ffmpeg = FFMPEG.get_or_init(ffmpeg::discover).as_ref().ok_or(
+    let ffmpeg = FFMPEG.find(ffmpeg::discover).ok_or(
         "MP4 export requires FFmpeg with an H.264 encoder (libx264, libopenh264, or a usable VAAPI device).",
     )?;
-    encode_with(ffmpeg, path, settings, sequence, canceled, progress, render)
+    encode_with(
+        &ffmpeg, path, settings, sequence, canceled, progress, render,
+    )
 }
 
 fn encode_with(
@@ -184,3 +222,30 @@ impl Drop for Output {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn a_later_install_is_found_and_a_working_encoder_is_probed_only_once() {
+        let probe = EncoderProbe::default();
+        assert_eq!(probe.last_available(), None);
+        assert!(probe.find(|| None).is_none());
+        assert_eq!(probe.last_available(), Some(false));
+        assert!(
+            probe
+                .find(|| Some(Ffmpeg {
+                    executable: PathBuf::from("/test/ffmpeg"),
+                    codec: ffmpeg::Codec::X264
+                }))
+                .is_some()
+        );
+        assert_eq!(probe.last_available(), Some(true));
+        assert!(
+            probe
+                .find(|| panic!("a working encoder was already found"))
+                .is_some()
+        );
+    }
+}
