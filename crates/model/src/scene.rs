@@ -11,6 +11,10 @@ use projected_bonds::FaceIndex;
 pub(crate) mod attachment_ink;
 mod bond_pass;
 mod bond_rails;
+mod cage_bonds;
+#[cfg(test)]
+pub(crate) use cage_bonds::tests::assert_seen_cage_double_rails;
+mod cage_crossings;
 mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
@@ -2642,34 +2646,45 @@ fn primitives_with_tables(
     }
     push_underlays(&mut out, doc, source, &graphics, shaded, opacity, options);
     out.extend(cells.behind);
-    let rings = push_ring_strokes(&mut out, doc, opacity);
+    let cage = cage_bonds::CageBonds::new(flat, opacity);
     let pass = BondPass::new(&inputs);
+    let cage_ink = cage.ink(&pass.faces, opacity);
+    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink);
     let doc = pass.doc;
-    let mut joined = Joined::default();
     let scene = BondScene {
         lines,
         ..pass.scene(style, &rings, opacity)
     };
-    let bond_paint_start = out.len();
-    for (bond_index, b) in doc
-        .bonds
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| pass.graph().bond_visible(b.a, b.b))
+    for cage_crossings::Layer {
+        bonds,
+        junctions,
+        rear,
+        front,
+    } in cage_crossings::layers(doc, &cage, cage_ink, &pass.joins, &rings.crossing_gaps)
     {
-        push_bond(scene, &mut out, &mut joined, bond_index, b, None);
-    }
-    push_junctions(
-        &mut out,
-        &mut joined,
-        &pass.joins,
-        &rings.crossing_gaps,
-        doc,
-        opacity,
-    );
-    push_joined_outlines(&mut out, joined);
-    if opacity.has_visibility() {
-        paint_rear_before_front(&mut out, bond_paint_start);
+        out.extend(rear);
+        let bond_paint_start = out.len();
+        let mut joined = Joined::default();
+        for (bond_index, b) in bonds
+            .into_iter()
+            .filter_map(|index| doc.bonds.get(index).map(|bond| (index, bond)))
+            .filter(|(_, bond)| !cage.contains(bond) && pass.graph().bond_visible(bond.a, bond.b))
+        {
+            push_bond(scene, &mut out, &mut joined, bond_index, b, None);
+        }
+        push_junctions(
+            &mut out,
+            &mut joined,
+            junctions,
+            &rings.crossing_gaps,
+            doc,
+            opacity,
+        );
+        push_joined_outlines(&mut out, joined);
+        if opacity.has_visibility() {
+            paint_rear_before_front(&mut out, bond_paint_start);
+        }
+        out.extend(front);
     }
     out.extend(cells.front);
     let runs = &pass.labels.runs;
@@ -3189,6 +3204,8 @@ fn push_ring_strokes(
     out: &mut Vec<Primitive>,
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
+    cage: &cage_bonds::CageBonds,
+    cage_ink: &cage_bonds::CageInk,
 ) -> RingStrokes {
     // Ring knockouts decide crossings with a Paint of the canonical document
     // they cut: its RGB colors can split one ring arc into several pieces, so
@@ -3201,7 +3218,7 @@ fn push_ring_strokes(
     // A partial curve replaces the ring's circle, not its aromatic membership.
     // Retain every ring here so its other edges do not gain fallback dashes.
     let circles = crate::aromatic::circles(doc);
-    let mut crossing_gaps = crate::crossings::gaps_with_opacity(doc, opacity);
+    let mut crossing_gaps = cage_crossings::gaps(doc, opacity, cage, cage_ink);
     let sides = crate::crossings::Sides::new(doc);
     for circle in circles.iter().filter(|c| !arcs.intersects(c)) {
         for part in circle.graphic().parts() {
@@ -3309,12 +3326,12 @@ fn collect_atom_labels(doc: &Document, opacity: &crate::rear_opacity::Paint) -> 
 fn push_junctions(
     out: &mut Vec<Primitive>,
     joined: &mut Joined,
-    joins: &crate::bond_joins::Joins<'_>,
+    junctions: Vec<crate::bond_joins::Junction>,
     crossing_gaps: &[Vec<crate::crossings::Gap>],
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
 ) {
-    for junction in joins.junctions() {
+    for junction in junctions {
         use crate::graphics::PathCommand;
         let mut batches: std::collections::BTreeMap<u32, Vec<PathCommand>> = Default::default();
         for (bond_index, points) in junction.parts {
@@ -4737,6 +4754,8 @@ pub fn svg_on(doc: &Document, paper: Option<[u8; 3]>) -> String {
     svg_of(doc, primitives(doc), paper)
 }
 
+#[cfg(test)]
+mod cage_crossing_tests;
 #[cfg(test)]
 mod charge_placement_tests;
 #[cfg(test)]

@@ -38,6 +38,18 @@ struct Rail {
     crossed: bool,
 }
 impl Rail {
+    fn from_points(a: Point, b: Point, (first, last): (Point, Point), width: f32) -> Option<Self> {
+        let length = a.distance(b).max(0.001);
+        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
+        let (first, last) = (delta(a, first), delta(a, last));
+        let along = |p: Point| p.x * axis.x + p.y * axis.y;
+        Some(Self {
+            span: (along(first), along(last)),
+            offset: (cross(axis, first), cross(axis, last)),
+            width,
+            crossed: false,
+        })
+    }
     /// The centerline offset at distance `s` from the bond's start.
     fn at(&self, s: f32) -> f32 {
         let length = self.span.1 - self.span.0;
@@ -61,8 +73,41 @@ pub(crate) struct Rails {
     /// Strokes a gap can cut one at a time. Hashes and hollow wedges draw
     /// their ink across the bond, so every gap cuts all of it.
     separate: bool,
+    /// Disconnected pieces do not occlude the empty space between them.
+    fragmented: bool,
+    /// The supplied rails are the scene strokes, rather than chemical axes.
+    drawn: bool,
 }
 impl Rails {
+    /// Exact straight strokes from the scene, including trimmed inner rails
+    /// and the surviving pieces of hidden cage edges.
+    pub(crate) fn from_segments(
+        doc: &Document,
+        bond: &crate::document::Bond,
+        segments: impl Iterator<Item = (Point, Point, f32)>,
+    ) -> Self {
+        let endpoints = doc.atom(bond.a).zip(doc.atom(bond.b));
+        let strokes: Vec<_> = segments
+            .filter_map(|(a, b, width)| {
+                let (from, to) = endpoints?;
+                Rail::from_points(from.position, to.position, (a, b), width)
+            })
+            .collect();
+        let start = strokes
+            .iter()
+            .map(|r| r.span.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let end = strokes
+            .iter()
+            .map(|r| r.span.1)
+            .fold(f32::INFINITY, f32::min);
+        Self {
+            strokes,
+            separate: true,
+            fragmented: start > end,
+            drawn: true,
+        }
+    }
     /// The band of offsets the strokes' ink covers, each by its own width.
     fn band(&self) -> (f32, f32) {
         self.strokes.iter().fold((0., 0.), |(lo, hi), r| {
@@ -79,10 +124,17 @@ impl Rails {
         for (i, a) in self.strokes.iter().enumerate() {
             for b in self.strokes.iter().skip(i + 1) {
                 let apart = (a.offset.0 - b.offset.0).abs() + (a.offset.1 - b.offset.1).abs();
-                nearest = nearest.min(apart * 0.5);
+                if !self.drawn || apart > 0.0001 {
+                    nearest = nearest.min(apart * 0.5);
+                }
             }
         }
-        let filter = self.separate && self.strokes.len() > 1;
+        let filter = self.separate
+            && if self.drawn {
+                nearest.is_finite()
+            } else {
+                self.strokes.len() > 1
+            };
         self.strokes
             .iter()
             .map(|r| (*r, filter.then_some((*r, nearest * 0.5))))
@@ -208,6 +260,8 @@ impl<'d> Sides<'d> {
         Rails {
             strokes,
             separate: !matches!(display, "hash" | "hashed" | "hollow_wedge"),
+            fragmented: false,
+            drawn: false,
         }
     }
     /// An automatic double bond's inner rail within its projected face:
@@ -235,16 +289,7 @@ impl<'d> Sides<'d> {
     ) -> Option<Rail> {
         let a = self.faces().atom(bond.a)?.position;
         let b = self.faces().atom(bond.b)?.position;
-        let length = a.distance(b).max(0.001);
-        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
-        let (first, last) = (delta(a, first), delta(a, last));
-        let along = |p: Point| p.x * axis.x + p.y * axis.y;
-        Some(Rail {
-            span: (along(first), along(last)),
-            offset: (cross(axis, first), cross(axis, last)),
-            width,
-            crossed: false,
-        })
+        Rail::from_points(a, b, (first, last), width)
     }
 }
 /// Ink of a straight stroke: the segment `from`→`to`, padded by `ends` along
@@ -416,6 +461,17 @@ pub(crate) fn gaps_with_opacity(
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
 ) -> Vec<Vec<Gap>> {
+    gaps_with_rails(doc, opacity, |_, _| false, &[])
+}
+
+/// Overrides use the scene's actual strokes. Only pairs handled by their
+/// own renderer are excluded; their crossings with unrelated bonds remain.
+pub(crate) fn gaps_with_rails(
+    doc: &Document,
+    opacity: &crate::rear_opacity::Paint,
+    excluded: impl Fn(&crate::document::Bond, &crate::document::Bond) -> bool,
+    custom: &[Option<Rails>],
+) -> Vec<Vec<Gap>> {
     let mut gaps = vec![vec![]; doc.bonds.len()];
     let sides = Sides::new(doc);
     let style = &doc.drawing_style;
@@ -456,7 +512,10 @@ pub(crate) fn gaps_with_opacity(
         (0..doc.bonds.len()).map(|_| Default::default()).collect();
     let rail = |index: usize| {
         let bond = doc.bonds.get(index)?;
-        Some(rails.get(index)?.get_or_init(|| sides.rails(bond, opacity)))
+        custom
+            .get(index)
+            .and_then(Option::as_ref)
+            .or_else(|| Some(rails.get(index)?.get_or_init(|| sides.rails(bond, opacity))))
     };
     // The depth of each bond that lies at one depth. Two such bonds at the
     // same depth knock ink out only where their centerlines cross.
@@ -501,16 +560,28 @@ pub(crate) fn gaps_with_opacity(
             let (Some(first), Some(second)) = (doc.bonds.get(i), doc.bonds.get(j)) else {
                 continue;
             };
-            if [first.a, first.b]
-                .iter()
-                .any(|id| *id == second.a || *id == second.b)
+            if excluded(first, second)
+                || [first.a, first.b]
+                    .iter()
+                    .any(|id| *id == second.a || *id == second.b)
             {
                 continue;
             }
             if level(i).is_some_and(|depth| level(j) == Some(depth))
                 && !centerlines_cross(a, b, c, d)
             {
-                continue;
+                if [i, j]
+                    .iter()
+                    .all(|index| custom.get(*index).is_none_or(Option::is_none))
+                {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (rail(i), rail(j)) else {
+                    continue;
+                };
+                if !rail_centerlines_cross(first, (a, b), second, (c, d)) {
+                    continue;
+                }
             }
             for (rear, front) in [((i, a, b), (j, c, d)), ((j, c, d), (i, a, b))] {
                 let (Some(under), Some(over)) = (rail(rear.0), rail(front.0)) else {
@@ -550,7 +621,12 @@ fn occlusion(
     // interval. A conventional knockout would erase its faint base or make
     // the transparent case wider than the physical occlusion.
     let (length, front_length) = (from.distance(to), over_from.distance(over_to));
-    if length < 0.001 || front_length < 0.001 || opacity.manages_bond(rear_bond) {
+    if length < 0.001
+        || front_length < 0.001
+        || under.strokes.is_empty()
+        || over.strokes.is_empty()
+        || opacity.manages_bond(rear_bond)
+    {
         return vec![];
     }
     let axis = Point::new((to.x - from.x) / length, (to.y - from.y) / length);
@@ -582,14 +658,18 @@ fn occlusion(
         .iter()
         .map(|r| r.width)
         .fold(f32::INFINITY, f32::min);
-    let mut envelopes = vec![(
-        Envelope::new(over.strokes.iter().flat_map(ends).collect()),
-        thinnest,
-    )];
+    let mut envelopes = if over.fragmented {
+        Vec::new()
+    } else {
+        vec![(
+            Envelope::new(over.strokes.iter().flat_map(ends).collect()),
+            thinnest,
+        )]
+    };
     envelopes.extend(
         over.strokes
             .iter()
-            .filter(|r| over.strokes.len() > 1 && r.width > thinnest)
+            .filter(|r| over.fragmented || (over.strokes.len() > 1 && r.width > thinnest))
             .map(|r| (Envelope::new(ends(r).to_vec()), r.width)),
     );
     let mut spans = vec![];
@@ -638,7 +718,7 @@ fn occlusion(
                 z.zip(front_z)
                     .is_none_or(|(z, front_z)| (z - front_z).abs() <= 0.001)
             });
-            if flat && !centerlines_cross(from, to, over_from, over_to) {
+            if flat && !rail_centerlines_cross(under, (from, to), over, (over_from, over_to)) {
                 continue;
             }
             let boundary = |hidden: f32, shown: f32| {
@@ -696,6 +776,30 @@ fn occlusion(
         })
         .collect()
 }
+fn rail_centerlines_cross(
+    first: &Rails,
+    (a, b): (Point, Point),
+    second: &Rails,
+    (c, d): (Point, Point),
+) -> bool {
+    if !first.drawn && !second.drawn {
+        return centerlines_cross(a, b, c, d);
+    }
+    let ends = |rail: &Rail, from: Point, to: Point| {
+        let length = from.distance(to).max(0.001);
+        let axis = Point::new((to.x - from.x) / length, (to.y - from.y) / length);
+        let (origin, direction) = rail.line(from, axis);
+        [rail.span.0, rail.span.1].map(|s| origin.offset(direction.x * s, direction.y * s))
+    };
+    first.strokes.iter().any(|first| {
+        let [a, b] = ends(first, a, b);
+        second.strokes.iter().any(|second| {
+            let [c, d] = ends(second, c, d);
+            centerlines_cross(a, b, c, d)
+        })
+    })
+}
+
 fn centerlines_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     let (ab, cd, ac) = (delta(a, b), delta(c, d), delta(a, c));
     let determinant = cross(ab, cd);
@@ -705,6 +809,55 @@ fn centerlines_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     let (t, u) = (cross(ac, cd) / determinant, cross(ac, ab) / determinant);
     (-0.0001..=1.0001).contains(&t) && (-0.0001..=1.0001).contains(&u)
 }
+/// Interval of the rear centerline covered by a segment and its round caps.
+pub(crate) fn capsule_clearance(
+    (a, b): (Point, Point),
+    (from, to): (Point, Point),
+    radius: f32,
+) -> Option<(f32, f32)> {
+    let separated = |a: f32, b: f32, c: f32, d: f32| {
+        a.max(b) + radius < c.min(d) || c.max(d) + radius < a.min(b)
+    };
+    if separated(a.x, b.x, from.x, to.x) || separated(a.y, b.y, from.y, to.y) {
+        return None;
+    }
+    let direction = delta(a, b);
+    let length_squared = direction.x * direction.x + direction.y * direction.y;
+    if length_squared <= 0. {
+        return None;
+    }
+    let cap = |center| {
+        let d = delta(a, center);
+        let discriminant = radius * radius * length_squared - cross(direction, d).powi(2);
+        if discriminant < 0. {
+            return None;
+        }
+        let center = direction.x * d.x + direction.y * d.y;
+        let reach = discriminant.sqrt();
+        Some((
+            (center - reach) / length_squared,
+            (center + reach) / length_squared,
+        ))
+    };
+    let body = clearance(
+        Stroke {
+            from,
+            to,
+            ends: 0.,
+            band: (-radius, radius),
+        },
+        (a, direction),
+    );
+    [body, cap(from), cap(to)]
+        .into_iter()
+        .flatten()
+        .filter_map(|(start, end)| {
+            let (start, end) = (start.max(0.), end.min(1.));
+            (start < end).then_some((start, end))
+        })
+        .reduce(|(lo, hi), (start, end)| (lo.min(start), hi.max(end)))
+}
+
 fn projection(p: Point, g: Gap) -> f32 {
     (p.x - g.origin.x) * g.axis.x + (p.y - g.origin.y) * g.axis.y
 }
@@ -957,5 +1110,7 @@ pub fn cut(mut primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
     }
     primitives
 }
+#[cfg(test)]
+mod cage_tests;
 #[cfg(test)]
 mod tests;

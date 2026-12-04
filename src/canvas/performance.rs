@@ -1943,3 +1943,135 @@ async fn manual_grouped_outline_review() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "Write the saved C60 view through the headless canvas and figure exporters"]
+async fn manual_c60_rim_evidence() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _};
+
+    let output = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_C60_EVIDENCE_DIR").expect("C60 evidence directory"),
+    );
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("wgpu"),
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let mut rotated = doc.clone();
+    let ids = rotated.all_ids();
+    reshiki::projection::tilt(&mut rotated, &ids, 29., true);
+    reshiki::projection::tilt(&mut rotated, &ids, -17., false);
+    let mut views = vec![("saved", doc), ("rotated", rotated)];
+    if let Some(input) = std::env::var_os("RESHIKI_C60_EVIDENCE_WINDOWS_VIEWS") {
+        let input = std::path::PathBuf::from(input);
+        for name in ["windows-saved", "windows-turn-1", "windows-turn-2"] {
+            let bytes = std::fs::read(input.join(format!("{name}.rsk"))).unwrap();
+            views.push((name, Document::from_json(&bytes).unwrap()));
+        }
+    }
+    for (name, view) in views {
+        let output = output.join(name);
+        std::fs::create_dir_all(&output).unwrap();
+        let mut canvas = tests::chain_canvas(&view, ChainMode::Straight);
+        let (lo, hi) = view.bounds();
+        let size = iced::Size::new(1166, 1251);
+        let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
+        canvas.camera = Camera {
+            center: lo.lerp(hi, 0.5),
+            zoom: ((bounds.width - 120.) / (hi.x - lo.x))
+                .min((bounds.height - 120.) / (hi.y - lo.y)),
+        };
+        renderer.reset(bounds);
+        for layer in canvas.draw(
+            &State::default(),
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ) {
+            renderer.draw_geometry(layer);
+        }
+        let pixels = Headless::screenshot(&mut renderer, size, 1., Color::WHITE);
+        image::save_buffer(
+            output.join("canvas.png"),
+            &pixels,
+            size.width,
+            size.height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        for format in ["png", "svg"] {
+            let figure = reshiki::export::figure(&view, format).unwrap();
+            std::fs::write(output.join(format!("export.{format}")), figure.bytes).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Projected C60 drag timing on a headless renderer"]
+async fn manual_c60_drag() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let ids = doc.all_ids();
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    let (lo, hi) = doc.bounds();
+    canvas.camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: 1.,
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(800., 600.));
+    let point = Point::new(400., 300.);
+    let start = canvas.camera.world(point, bounds);
+    println!("PERF,workload,iterations,median_ms,p95_ms,mean_ms");
+    for (name, selection, tilt) in [
+        ("c60_drag_all", &ids[..], false),
+        ("c60_drag_partial", &ids[..2], false),
+        ("c60_live_tilt", &ids[..], true),
+    ] {
+        canvas.tool = if tilt { Tool::Tilt } else { Tool::Select };
+        canvas.selected = selection;
+        let mut state = State {
+            cursor: Some(point),
+            gesture: Some(if tilt {
+                Gesture::Tilt(tilt::TiltDrag {
+                    ids: selection.to_vec(),
+                    start: point,
+                })
+            } else {
+                Gesture::Move {
+                    start,
+                    ids: selection.to_vec(),
+                    clicked: vec![selection[0]],
+                }
+            }),
+            ..Default::default()
+        };
+        measure(name, 100, |i| {
+            let at = point + Vector::new(16. + i as f32, 8.);
+            state.cursor = Some(at);
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+        });
+    }
+}

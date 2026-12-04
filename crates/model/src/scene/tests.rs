@@ -1454,3 +1454,134 @@ fn terminal_ring_shortcut_keeps_the_smallest_ring_and_exocyclic_rails() {
         DoublePosition::Center
     );
 }
+
+#[test]
+fn closed_c60_draws_seen_bonds_and_their_inner_lines_after_hidden_ink() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let width = doc.drawing_style.line_width();
+    for render in [super::primitives, super::vector_primitives] {
+        let painted = render(&doc);
+        let stroke = |color: crate::palette::Color, expected_width: f32| {
+            painted
+                .iter()
+                .enumerate()
+                .find_map(|(index, part)| match part {
+                    Primitive::Path {
+                        commands,
+                        style,
+                        filled: false,
+                    } if style.stroke == color
+                        && (style.width() - expected_width).abs() < 0.001 =>
+                    {
+                        Some((index, commands))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {color:?} cage stroke"))
+        };
+        let (hidden, rear) = stroke(crate::palette::Color::Custom([154; 3]), 0.65 * width);
+        let (seen, front) = stroke(crate::palette::Color::Ink, width);
+        assert!(hidden < seen && !rear.is_empty());
+        // The saved view exposes 55 bonds, including 19 double bonds.
+        assert_eq!(front.len(), 2 * (55 + 19));
+
+        // Each saved silhouette edge is a complete seen stroke.
+        let rim = [
+            35, 34, 33, 14, 13, 30, 29, 28, 27, 26, 25, 24, 23, 42, 41, 40, 39, 38, 37, 36,
+        ];
+        for (a, b) in crate::polygon::closed_edges(&rim) {
+            let a = doc.atom(a).unwrap().position;
+            let b = doc.atom(b).unwrap().position;
+            assert!(
+                front
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|commands| matches!(commands,
+                [crate::graphics::PathCommand::Move(p), crate::graphics::PathCommand::Line(q)]
+                    if (*p == a && *q == b) || (*p == b && *q == a)))
+            );
+        }
+    }
+    for (theme, grey, ink) in [
+        (
+            crate::canvas_theme::CanvasTheme::Light,
+            "154,154,154",
+            "0,0,0",
+        ),
+        (
+            crate::canvas_theme::CanvasTheme::Dark,
+            "101,101,101",
+            "255,255,255",
+        ),
+    ] {
+        let mut view = doc.clone();
+        view.canvas_theme = theme;
+        let svg = super::svg_of(&view, super::vector_primitives(&view), None);
+        let grey = svg.find(&format!("stroke=\"rgb({grey})\"")).unwrap();
+        let ink = svg.find(&format!("stroke=\"rgb({ink})\"")).unwrap();
+        assert!(grey < ink);
+    }
+}
+
+#[test]
+fn closed_c60_draws_seen_bonds_with_the_document_crossing_clearance() {
+    use crate::{graphics::PathCommand, palette::Color};
+
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/projected-double-bonds/c60-crossings.rsk"
+    ))
+    .unwrap();
+    let is_outer_stroke = |a: Point, b: Point| {
+        doc.bonds.iter().any(|bond| {
+            let first = doc.atom(bond.a).unwrap().position;
+            let last = doc.atom(bond.b).unwrap().position;
+            (a == first && b == last) || (a == last && b == first)
+        })
+    };
+    let draw = |clearance| {
+        let mut view = doc.clone();
+        view.drawing_style.crossing_clearance_pt = clearance;
+        let mut rear_length = 0.;
+        let mut front = Vec::new();
+        for primitive in super::vector_primitives(&view) {
+            if let Primitive::Path {
+                commands,
+                style,
+                filled: false,
+            } = primitive
+            {
+                match style.stroke {
+                    Color::Ink => {
+                        for part in commands.as_chunks::<2>().0 {
+                            if let [PathCommand::Move(a), PathCommand::Line(b)] = part
+                                && is_outer_stroke(*a, *b)
+                            {
+                                front.push((*a, *b));
+                            }
+                        }
+                    }
+                    Color::Custom([154, 154, 154]) => {
+                        for part in commands.as_chunks::<2>().0 {
+                            if let [PathCommand::Move(a), PathCommand::Line(b)] = part {
+                                rear_length += a.distance(*b);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (front, rear_length)
+    };
+    let (front, length) = draw(doc.drawing_style.crossing_clearance_pt);
+    let (narrow_front, narrow_length) = draw(0.3);
+    let (wide_front, wide_length) = draw(2.);
+    assert!(!front.is_empty());
+    assert_eq!(narrow_front, front);
+    assert_eq!(wide_front, front);
+    assert!(narrow_length > length && length > wide_length);
+}

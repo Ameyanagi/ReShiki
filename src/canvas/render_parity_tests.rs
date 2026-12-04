@@ -1411,9 +1411,12 @@ async fn rear_opacity_canvas_matches_reference_alpha_and_keeps_cage_rim_and_mark
                 darkness(World::new(-69.3732, 73.96892)),
                 darkness(mark_anchor.offset(-102.1, 0.)),
             );
+            // Full opacity returns the cage to its automatic drawing style.
+            // The rear stroke uses #9a9a9a on Light and #656565 on Dark.
+            let expected_rear = if alpha == 1. { 101 } else { expected };
             assert!(
-                (i16::from(darkness(World::new(-8.102754, -18.966398))) - expected).abs() <= 2,
-                "Rear ink alpha {alpha} {theme:?}"
+                (i16::from(darkness(World::new(-8.102754, -18.966398))) - expected_rear).abs() <= 2,
+                "Rear ink alpha {alpha} {theme:?} must have darkness {expected_rear}"
             );
             assert_eq!(
                 darkness(World::new(-69.3732, 73.96892)),
