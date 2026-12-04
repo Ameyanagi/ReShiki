@@ -431,6 +431,61 @@ fn diffuse_lobes_fit_before_clipping_and_keep_one_scale_through_camera_turns() {
     assert!(renderer(0, 1).unwrap().contains("<clipPath"));
 }
 
+#[test]
+fn dock_middle_frame_keeps_precomputed_panel_scale() {
+    let (mut app, _, _) = orbital_diagram::tests::surface_app();
+    let _ = app.update(orbital_diagram::select_for_export(
+        PathOrbital::Canonical(orbital_diagram::tests::HOMO),
+        true,
+    ));
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = &source.motion else {
+        panic!("expected orbital panels")
+    };
+    let path = &panels[0].path;
+    let work = Work::default();
+    let indices: Vec<_> = (0..path.animation.frames()).collect();
+    let prepared = placed::prepare_artwork(path, &indices, &work).unwrap();
+    let mut painter = placed::artwork_prepared(
+        path,
+        placed::drawing_document(&source, Background::White),
+        Options {
+            orbital: true,
+            ..Options::default()
+        },
+        Format::Gif,
+        0.,
+        &work,
+        reshiki::document::Point::new(360., 300.),
+        240.,
+        prepared,
+    );
+    let frame = painter(0, indices[indices.len() / 2]).unwrap();
+    let pixels = crate::app::models3d::thumbnail::raster_animation_frame(
+        placed::frame_svg(&frame, Background::Transparent, "").unwrap(),
+        720,
+        720.,
+        true,
+    )
+    .unwrap();
+    let mut left = 720;
+    let mut right = 0;
+    for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        if pixel[3] > 0 {
+            left = left.min(i % 720);
+            right = right.max(i % 720);
+        }
+    }
+    assert!(left <= right);
+    let width = right - left + 1;
+    // At this 240-unit panel size, the original trajectory-wide fit paints
+    // 203 px of ink in the middle frame. Allow two pixels for antialiasing.
+    assert!(
+        width.abs_diff(203) <= 2,
+        "expected 203 pixels of orbital ink, got {width}"
+    );
+}
+
 fn primitive_ink_bounds(
     artwork: &[reshiki::scene::Primitive],
 ) -> (reshiki::document::Point, reshiki::document::Point) {
