@@ -159,10 +159,42 @@ fn a_silent_or_oversized_handshake_ends_within_the_deadline() {
     assert!(start.elapsed() < proof::DEADLINE + Duration::from_secs(1));
     drop(silent);
 
+    // A complete, well-formed hello over 4 KiB is refused at the limit, not
+    // at the deadline.
     let served = handshake(&window, None);
     let mut flood = UnixStream::connect(&socket).unwrap();
-    let _ = flood.write_all(&vec![b'x'; 8192]);
+    let hello = format!(
+        "{}\n",
+        serde_json::json!({"protocol": [1, 1], "nc": "a".repeat(5000)})
+    );
+    let start = Instant::now();
+    let _ = flood.write_all(hello.as_bytes());
     assert!(!served.join().unwrap());
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn the_window_refuses_a_client_whose_proof_is_wrong() {
+    use std::io::{BufRead, BufReader};
+    let folder = private_folder();
+    let window = Window::open(folder.path(), "ReShiki").unwrap();
+    let served = handshake(&window, None);
+    let mut stream =
+        UnixStream::connect(endpoint::socket(folder.path(), &window.instance)).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        serde_json::json!({"protocol": [1, 1], "nc": "00".repeat(32)})
+    )
+    .unwrap();
+    let mut server = String::new();
+    BufReader::new(stream.try_clone().unwrap())
+        .read_line(&mut server)
+        .unwrap();
+    assert!(server.contains("\"mac\""), "{server}");
+    // Skip the client's own check of the window and answer with a bad proof.
+    writeln!(stream, "{}", serde_json::json!({"mac": "00".repeat(32)})).unwrap();
+    assert!(!served.join().unwrap(), "the window took a bad proof");
 }
 
 fn record(instance: &str, protocol: [u32; 2]) -> Record {

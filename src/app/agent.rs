@@ -131,6 +131,10 @@ pub enum Action {
     #[cfg_attr(not(test), expect(dead_code, reason = "The access list revokes"))]
     Revoke(Principal, TabId),
     /// Ends a connection's access to every tab and its scratch drawings.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "The Windows attach pipe closes connections")
+    )]
     Disconnect(Principal),
 }
 

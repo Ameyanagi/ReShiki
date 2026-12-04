@@ -224,8 +224,12 @@ impl Window {
                 "the attach folder's path is too long for a socket",
             ));
         }
-        let lock = create(&path(folder, &instance, "lock"))?;
+        // Locked before it has its name, so a window starting now never
+        // takes it for one a crash left.
+        let partial_lock = path(folder, &instance, "lock.partial");
+        let lock = create(&partial_lock)?;
         flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        fs::rename(&partial_lock, path(folder, &instance, "lock"))?;
         let key = random::<KEY_BYTES>()?;
         let mut key_file = create(&path(folder, &instance, "key"))?;
         key_file.write_all(&key)?;

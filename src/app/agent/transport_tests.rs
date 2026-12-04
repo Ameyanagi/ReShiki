@@ -31,20 +31,37 @@ struct Client {
     requests: std_mpsc::Sender<Value>,
     replies: std_mpsc::Receiver<Option<Value>>,
     next: i64,
+    stream: UnixStream,
 }
+
+impl Drop for Client {
+    /// Closes the connection even while the client waits for a reply.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Marks the request after which the client ends its input, as the bridge
+/// does when the agent's stdin ends.
+const LAST: &str = "last request before the input ends";
 
 impl Client {
     fn new(stream: UnixStream) -> Self {
         let (requests, inbox) = std_mpsc::channel::<Value>();
         let (outbox, replies) = std_mpsc::channel();
+        let kept = stream.try_clone().unwrap();
         thread::spawn(move || {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
-            for request in inbox {
+            for mut request in inbox {
+                let last = request.as_object_mut().unwrap().remove(LAST).is_some();
                 // The window closed the connection: no reply comes.
                 if writeln!(writer, "{request}").is_err() {
                     let _ = outbox.send(None);
                     return;
+                }
+                if last {
+                    writer.shutdown(std::net::Shutdown::Write).unwrap();
                 }
                 let Some(id) = request.get("id").cloned() else {
                     continue;
@@ -68,7 +85,17 @@ impl Client {
             requests,
             replies,
             next: 1,
+            stream: kept,
         }
+    }
+
+    /// Sends a last request, then ends the input.
+    fn send_last(&mut self, method: &str, params: Value) {
+        self.next += 1;
+        self.requests
+            .send(json!({"jsonrpc": "2.0", "id": self.next, "method": method,
+                         "params": params, LAST: true}))
+            .unwrap();
     }
 
     fn send(&mut self, method: &str, params: Value) -> i64 {
@@ -251,4 +278,58 @@ async fn a_second_agent_is_refused_until_the_first_leaves() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(second.is_some(), "a new agent can attach");
+}
+
+fn is_commit(envelope: &Envelope) -> bool {
+    matches!(
+        envelope.0.lock().unwrap().as_ref(),
+        Some((_, Request::Commit { .. }))
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_still_queued_when_the_agent_goes_never_lands() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    let store = Arc::clone(&attached.app.agent.connections[0].store);
+    client.send(
+        "tools/call",
+        json!({"name": "apply", "arguments": {
+            "document": shared, "edit": "delete", "ids": ["3"],
+            "base_revision": attached.app.tab.revision.to_string(),
+            "idempotency_key": "queued",
+        }}),
+    );
+    // The edit waits in the app's queue, not yet answered.
+    let commit = loop {
+        match attached.receiver.try_recv() {
+            Ok(envelope) if is_commit(&envelope) => break envelope,
+            Ok(envelope) => {
+                let _ = attached
+                    .app
+                    .update(Message::Agent(Action::Request(envelope)));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    };
+    drop(client);
+    // The window revokes the agent as soon as it reads the end of its input.
+    let start = std::time::Instant::now();
+    while !store.is_disconnected() && start.elapsed() < Duration::from_millis(500) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let _ = attached.app.update(Message::Agent(Action::Request(commit)));
+    assert!(attached.app.tab.doc.atom(3).is_some(), "the edit landed");
+    assert!(attached.app.tab.history.undo_frames().len() == 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reply_to_the_last_request_arrives_after_the_input_ends() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    client.send_last("tools/call", json!({"name": "info", "arguments": {}}));
+    let reply = attached.reply(&client, |_| {}).await;
+    let reply = reply.expect("the reply was dropped");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
 }
