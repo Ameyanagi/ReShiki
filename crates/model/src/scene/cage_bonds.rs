@@ -17,6 +17,7 @@ const HIDDEN_WIDTH: f32 = 0.65;
 const HIDDEN_INK: Color = Color::Custom([154; 3]);
 const INNER_OFFSET: f32 = 0.15;
 const INNER_TRIM: f32 = 0.17;
+const MIN_INSET_OVERLAP: f32 = 0.60;
 const MIN_INSET_SPACING: f32 = 1.25;
 const MIN_END_FRAGMENT: f32 = 0.15;
 const MIN_MIDDLE_FRAGMENT: f32 = 0.25;
@@ -103,6 +104,7 @@ impl CageBonds {
         let doc = faces.doc();
         let style = &doc.drawing_style;
         let width = style.line_width();
+        let spacing = style.bond_length_world * style.bond_spacing_ratio;
         let clearance = style.world(style.crossing_clearance_pt);
         let mut seen = Vec::new();
         let mut hidden = Vec::new();
@@ -113,7 +115,8 @@ impl CageBonds {
             let Some((a, b)) = bond_segment_with_faces(faces, bond, Some(opacity)) else {
                 continue;
             };
-            if a.distance(b) <= 0.001 {
+            let length = a.distance(b);
+            if length <= 0.001 {
                 continue;
             }
             let line = Line {
@@ -125,8 +128,7 @@ impl CageBonds {
             let incident = cage_edge.faces.iter().flatten();
             if incident.clone().any(|face| face.sees_bond(bond.a, bond.b)) {
                 if bond.order == 2 && bond.double_position == DoublePosition::Center {
-                    let half = style.bond_length_world * style.bond_spacing_ratio * 0.5;
-                    let scale = half / a.distance(b);
+                    let scale = spacing * 0.5 / length;
                     let (dx, dy) = ((a.y - b.y) * scale, (b.x - a.x) * scale);
                     seen.extend([-1., 1.].map(|side| Line {
                         a: a.offset(side * dx, side * dy),
@@ -161,26 +163,28 @@ impl CageBonds {
                                 )?;
                                 let across = (b.x - a.x) * (inner.a.y - a.y)
                                     - (b.y - a.y) * (inner.a.x - a.x);
-                                let preferred = (side * across > 0., seen);
-                                Some((preferred, room, inner))
+                                (side == 0. || side * across > 0.).then_some((seen, room, inner))
                             })
                             .max_by(|(a, room_a, _), (b, room_b, _)| {
                                 a.cmp(b).then(room_a.total_cmp(room_b))
                             })
                             .map(|(_, _, inner)| inner)
                     };
-                    let inset = if side == 0. {
-                        best_face(true).or_else(|| best_face(false))
+                    let inset = if side != 0. {
+                        best_face(false).or_else(|| line.sided_rail(faces, bond))
                     } else {
-                        best_face(false)
+                        best_face(true).or_else(|| best_face(false)).or_else(|| {
+                            let (center, outline) = self.outlines.get(cage_edge.cage)?;
+                            line.inner(*center, outline, style.bond_length_world, width, clearance)
+                                .map(|(inner, _)| inner)
+                                .or_else(|| {
+                                    line.offset_inner(*center, spacing).filter(|inner| {
+                                        length >= 1.5 * spacing
+                                            || inner.a.distance(inner.b) >= width
+                                    })
+                                })
+                        })
                     };
-                    let inset = inset.or_else(|| {
-                        // When the incident faces project too thin, keep the
-                        // double stroke inside the cage's projected outline.
-                        let (center, outline) = self.outlines.get(cage_edge.cage)?;
-                        line.inner(*center, outline, style.bond_length_world, width, clearance)
-                            .map(|(inner, _)| inner)
-                    });
                     if let Some(inner) = inset {
                         seen.push(inner);
                     }
@@ -262,6 +266,19 @@ struct Line {
 }
 
 impl Line {
+    fn sided_rail(self, faces: &FaceIndex<'_>, bond: &Bond) -> Option<Self> {
+        let mut rail = super::bond_rails(faces, bond).get(1).copied()?;
+        // Keep the ordinary neighbour setbacks from consuming a short rail.
+        let limit = self.a.distance(self.b) * (1. - MIN_INSET_OVERLAP);
+        let trim = rail.trim.0 + rail.trim.1;
+        if trim > limit {
+            let scale = limit / trim;
+            rail.trim = (rail.trim.0 * scale, rail.trim.1 * scale);
+        }
+        let (a, b) = rail.points(self.a, self.b);
+        Some(Self { a, b, ..self })
+    }
+
     fn inner(
         self,
         center: Point,
@@ -287,20 +304,25 @@ impl Line {
         let margin = width * 0.5;
         let comfortable = width + clearance;
         let preferred = (INNER_OFFSET * bond_length).max(comfortable);
+        let fits_bond = |a: Point, b: Point| {
+            let along = |p: Point| (p.x - self.a.x) * x + (p.y - self.a.y) * y;
+            let overlap = along(b).min(length) - along(a).max(0.);
+            overlap + 0.001 >= length * MIN_INSET_OVERLAP && a.distance(b) >= width
+        };
         let fit = |spacing| {
             let rail = self.offset_inner(center, spacing)?;
             if let Some((a, b)) = projected_bonds::clip(rail.a, rail.b, face, margin)
-                && a.distance(b) >= width
+                && fits_bond(a, b)
             {
                 return Some(Self { a, b, ..rail });
             }
 
-            // A foreshortened face can shear the usable inset along the bond.
-            // Slide the trimmed stroke as little as possible to fit that face.
+            // Allow a small shift in a sheared face, bounded by this bond.
             let mid = rail.a.lerp(rail.b, 0.5);
+            let half_window = length * (0.5 + INNER_TRIM);
             let (a, b) = projected_bonds::clip(
-                mid.offset(-x * bond_length, -y * bond_length),
-                mid.offset(x * bond_length, y * bond_length),
+                mid.offset(-x * half_window, -y * half_window),
+                mid.offset(x * half_window, y * half_window),
                 face,
                 margin,
             )?;
@@ -310,9 +332,11 @@ impl Line {
             }
             let half = rail.a.distance(rail.b).max(width).min(available) * 0.5;
             let at = ((mid.x - a.x) * x + (mid.y - a.y) * y).clamp(half, available - half);
-            Some(Self {
-                a: a.offset(x * (at - half), y * (at - half)),
-                b: a.offset(x * (at + half), y * (at + half)),
+            let start = a.offset(x * (at - half), y * (at - half));
+            let end = a.offset(x * (at + half), y * (at + half));
+            fits_bond(start, end).then_some(Self {
+                a: start,
+                b: end,
                 ..rail
             })
         };
@@ -425,8 +449,17 @@ pub(super) mod tests {
         let rim = find(26, 27);
         let opacity = Paint::new(&doc);
         let cage = CageBonds::new(&doc, &opacity);
-        let a = doc.atoms.iter().find(|atom| atom.id == 4).unwrap().position;
-        let b = doc.atoms.iter().find(|atom| atom.id == 5).unwrap().position;
+        for index in [interior, rim] {
+            assert_canvas_and_svg_double_positions(&mut doc, &cage, index);
+        }
+    }
+
+    fn assert_canvas_and_svg_double_positions(doc: &mut Document, cage: &CageBonds, index: usize) {
+        let bond = &doc.bonds[index];
+        let (a, b) = (
+            doc.atom(bond.a).unwrap().position,
+            doc.atom(bond.b).unwrap().position,
+        );
         let side = |a: Point, b: Point, point: Point| {
             ((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)) / a.distance(b)
         };
@@ -438,15 +471,15 @@ pub(super) mod tests {
             DoublePosition::Right,
             DoublePosition::Center,
         ] {
-            doc.bonds[interior].double_position = position;
-            let facing = Paint::new(&doc);
-            let ink = cage.ink(&FaceIndex::new(&doc), &facing);
-            let [first, second] = CageInk::lines_for(&ink.seen, interior)
+            doc.bonds[index].double_position = position;
+            let facing = Paint::new(doc);
+            let ink = cage.ink(&FaceIndex::new(doc), &facing);
+            let [first, second] = CageInk::lines_for(&ink.seen, index)
                 .collect::<Vec<_>>()
                 .try_into()
                 .unwrap_or_else(|_| panic!("{position:?} must draw two black strokes"));
-            let drawing = crate::scene::primitives(&doc);
-            let svg = export(&doc);
+            let drawing = crate::scene::primitives(doc);
+            let svg = export(doc);
             for line in [first, second] {
                 let commands = [PathCommand::Move(line.a), PathCommand::Line(line.b)];
                 assert!(drawing.iter().any(|part| matches!(part,
@@ -465,22 +498,20 @@ pub(super) mod tests {
             let first = side(a, b, first.a);
             let second = side(a, b, second.a);
             match position {
-                DoublePosition::Left => assert!(first.abs() < 0.001 && second < -1.),
-                DoublePosition::Right => assert!(first.abs() < 0.001 && second > 1.),
+                DoublePosition::Left => assert!(
+                    first.abs() < 0.001 && second < -1.,
+                    "bond {index}, Left offset {second}"
+                ),
+                DoublePosition::Right => assert!(
+                    first.abs() < 0.001 && second > 1.,
+                    "bond {index}, Right offset {second}"
+                ),
                 DoublePosition::Center => {
                     assert!(first * second < 0. && (first + second).abs() < 0.001);
                 }
                 DoublePosition::Auto => unreachable!(),
             }
         }
-
-        // Both incident faces of this rim bond project to its left.
-        doc.bonds[rim].double_position = DoublePosition::Right;
-        let opacity = Paint::new(&doc);
-        let ink = cage.ink(&FaceIndex::new(&doc), &opacity);
-        let rims: Vec<_> = CageInk::lines_for(&ink.seen, rim).collect();
-        assert_eq!(rims.len(), 2);
-        assert!(side(rims[0].a, rims[0].b, rims[1].a) < -1.);
     }
 
     pub(crate) fn assert_seen_cage_double_rails(doc: &Document, seen: &BTreeSet<Edge>, pose: u64) {
@@ -489,12 +520,41 @@ pub(super) mod tests {
         crate::depth_appearance::set_rear_opacity(&mut view, &ids, 1.).unwrap();
         let opacity = Paint::new(&view);
         let ink = CageBonds::new(&view, &opacity).ink(&FaceIndex::new(&view), &opacity);
+        let spacing = view.drawing_style.bond_length_world * view.drawing_style.bond_spacing_ratio;
         for (index, bond) in view.bonds.iter().enumerate() {
             if bond.order == 2 && seen.contains(&edge(bond.a, bond.b)) {
-                assert_eq!(
-                    CageInk::lines_for(&ink.seen, index).count(),
-                    2,
-                    "pose {pose}, double bond {}–{}",
+                let rails: Vec<_> = CageInk::lines_for(&ink.seen, index).collect();
+                if let [backbone] = rails.as_slice() {
+                    let length = backbone.a.distance(backbone.b);
+                    assert!(
+                        length < 1.5 * spacing && 0.66 * length < view.drawing_style.line_width(),
+                        "pose {pose}, double bond {}–{} lost its inset at length {length}",
+                        bond.a,
+                        bond.b,
+                    );
+                    continue;
+                }
+                let [backbone, inset] = rails.as_slice() else {
+                    panic!(
+                        "pose {pose}, double bond {}–{} has {} rails",
+                        bond.a,
+                        bond.b,
+                        rails.len()
+                    );
+                };
+                let length = backbone.a.distance(backbone.b);
+                let along = |p: Point| {
+                    ((p.x - backbone.a.x) * (backbone.b.x - backbone.a.x)
+                        + (p.y - backbone.a.y) * (backbone.b.y - backbone.a.y))
+                        / length
+                };
+                let (start, end) = (along(inset.a), along(inset.b));
+                let overlap = end.min(length) - start.max(0.);
+                assert!(
+                    overlap + 0.002 >= 0.60 * length
+                        && start + 0.002 >= -0.17 * length
+                        && end - 0.002 <= 1.17 * length,
+                    "pose {pose}, double bond {}–{} spans 0–{length}, inset spans {start}–{end}",
                     bond.a,
                     bond.b,
                 );
