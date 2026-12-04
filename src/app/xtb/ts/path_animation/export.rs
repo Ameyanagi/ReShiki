@@ -1,6 +1,6 @@
-//! Immutable input for exporting a placed reaction path on a worker thread.
+//! Immutable input for exporting placed paths and selected orbitals on a worker thread.
 use super::*;
-use crate::app::gif_export::{Motion, Source};
+use crate::app::gif_export::{Motion, OrbitalPanel, Source};
 use crate::appearance::EnergyUnit;
 use reshiki::{document::Document, qcdata::IrcEndpoint};
 
@@ -12,6 +12,124 @@ pub(in crate::app) struct PathSource {
 }
 
 impl App {
+    /// The checked Path dock tracks, frozen without placing an object or
+    /// changing the drawing. Every panel shares the same saved frame array.
+    pub(in crate::app) fn orbital_export_source(&self) -> Result<Source, &'static str> {
+        let shown = self
+            .xtb_shown()
+            .filter(|shown| !shown.stale)
+            .ok_or("Select a current reaction path to export.")?;
+        let result = shown.stored.result.clone();
+        let attachment = shown.stored.attachment;
+        let path = irc::saved(&result)
+            .filter(|path| path.has_frames() && path.steps() > 0)
+            .ok_or("This path has no saved frames to animate.")?;
+        let plot = super::super::orbital_diagram::Plot::new(path)
+            .ok_or("Compute path orbitals before exporting an animation.")?;
+        let selected = self.xtb_orbital_export_selection(&result, path, &plot);
+        if selected.is_empty() {
+            return Err("Select one or more orbitals to export.");
+        }
+        if !plot.diagram.has_coefficients()
+            || plot
+                .diagram
+                .frames
+                .iter()
+                .enumerate()
+                .any(|(sample, frame)| {
+                    path.orbital_frame(frame.path_index).is_none()
+                        || selected.iter().any(|&(orbital, _)| {
+                            super::super::orbital_diagram::surfaces::row(
+                                &plot.diagram,
+                                orbital,
+                                sample,
+                            )
+                            .is_none()
+                        })
+                })
+        {
+            return Err("Orbital animations need full results. Compute path orbitals again.");
+        }
+        if path.trajectory.positions_angstrom.len() > PathFrames::MAX_VALUES {
+            return Err(reshiki::graphics::path_animation::TOO_LARGE);
+        }
+        let frames = path_frames(path, super::super::optimized_reactant_energy(&result))
+            .ok_or("The path frames could not be read.")?;
+        let ts = path.ts_index.min(path.steps() - 1);
+        // Only the saddle needs perceived bonds before the worker starts.
+        let still = frames
+            .frame(ts)
+            .and_then(geometry)
+            .ok_or("The transition-state frame could not be read.")?;
+        let model = self.xtb_irc_model();
+        let rotation = model.map_or_else(|| opening_view(&still), |model| model.rotation);
+        let style = match model.map_or(Style::default(), |model| model.style) {
+            // These styles intentionally hide surfaces in the dock. An
+            // orbital export needs its selected surfaces to remain visible.
+            Style::Wireframe | Style::Ellipsoids => Style::BallStick,
+            style => style,
+        };
+        let reach = stored_reach(&frames, &still, &self.tab.doc)
+            .ok_or("The path frames could not be drawn.")?;
+        if reach <= 0. {
+            return Err("The path frames could not be drawn.");
+        }
+        let animation = PathAnimation {
+            link: OrbitalPathLink {
+                result: reshiki::science::result_key(&result),
+                attachment,
+            },
+            source: frames.fingerprint(),
+            path: frames,
+            ts,
+            ends: path.reached,
+            reach,
+            still: StillFrame::Ts,
+            still_geometry: still,
+            rotation,
+            style,
+            orbital: None,
+            surface: None,
+            card: false,
+            turn: false,
+            still_only: false,
+            repaired: false,
+        };
+        let panels = selected
+            .into_iter()
+            .map(|(orbital, label)| OrbitalPanel {
+                label,
+                path: PathSource {
+                    animation: PathAnimation {
+                        orbital: Some(orbital),
+                        ..animation.clone()
+                    },
+                    unit: self.appearance.energy_unit,
+                    orbital: Some((result.clone(), plot.clone())),
+                    appearance: self.tab.xtb.orbitals.appearance(),
+                },
+            })
+            .collect();
+        let doc = &self.tab.doc;
+        Ok(Source {
+            name: format!(
+                "{} orbitals",
+                self.xtb_saved_reaction_title(&result, shown.arrow)
+            ),
+            doc: Document {
+                canvas_theme: doc.canvas_theme,
+                color_theme: doc.color_theme,
+                custom_theme: doc.custom_theme.clone(),
+                drawing_style: doc.drawing_style.clone(),
+                ..Document::default()
+            },
+            model: 0,
+            motion: Motion::Orbitals(panels),
+            speed: self.appearance.playback_speed.factor(),
+            mode: self.appearance.playback_mode,
+        })
+    }
+
     pub(in crate::app) fn placed_export_source(&self, id: u64) -> Result<Source, &'static str> {
         let (_, animation) = self
             .path_animation_of(id)
@@ -35,6 +153,7 @@ impl App {
             name: "Reaction path".into(),
             // Frame drawing uses only these document preferences.
             doc: Document {
+                canvas_theme: doc.canvas_theme,
                 color_theme: doc.color_theme,
                 custom_theme: doc.custom_theme.clone(),
                 drawing_style: doc.drawing_style.clone(),
@@ -51,6 +170,66 @@ impl App {
             mode: self.appearance.playback_mode,
         })
     }
+}
+
+/// Fit the immutable xyz array without perceiving every frame's bonds or
+/// making a scratch drawing for each one. PathAnimation stores the widest
+/// ball-and-stick radius about the 3D renderer's heavy-atom centre.
+fn stored_reach(frames: &PathFrames, still: &EnergyProfileGeometry, doc: &Document) -> Option<f32> {
+    let atoms = frames.numbers.len();
+    let width = atoms.checked_mul(3).filter(|&width| width > 0)?;
+    if frames.is_empty() || !frames.positions.len().is_multiple_of(width) {
+        return None;
+    }
+    let solids = reshiki::graphics::path_animation::frame_solids(
+        still,
+        doc,
+        Style::BallStick,
+        [1., 0., 0., 0.],
+    )
+    .ok()?;
+    let radii: Vec<_> = solids.balls.iter().map(|ball| ball.radius).collect();
+    if radii.len() != atoms {
+        return None;
+    }
+    frames
+        .positions
+        .chunks_exact(width)
+        .try_fold(0_f32, |reach, positions| {
+            Some(reach.max(xyz_reach(&frames.numbers, positions, &radii)?))
+        })
+        .map(|reach| reach.max(0.1))
+}
+
+fn xyz_reach(numbers: &[u8], positions: &[f32], radii: &[f32]) -> Option<f32> {
+    let atoms = numbers.len();
+    let (points, remainder) = positions.as_chunks::<3>();
+    if atoms == 0 || !remainder.is_empty() || points.len() != atoms || radii.len() != atoms {
+        return None;
+    }
+    let heavy = numbers.iter().filter(|&&z| z != 1).count();
+    let count = if heavy == 0 { atoms } else { heavy } as f32;
+    let mut center = [0.; 3];
+    for (&z, point) in numbers.iter().zip(points) {
+        if z != 1 || heavy == 0 {
+            for (component, coordinate) in center.iter_mut().zip(point) {
+                *component += coordinate / count;
+            }
+        }
+    }
+    points
+        .iter()
+        .zip(radii)
+        .try_fold(0_f32, |maximum, (point, radius)| {
+            let distance = point
+                .iter()
+                .zip(center)
+                .map(|(coordinate, component)| (coordinate - component).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            let reach = distance + radius;
+            reach.is_finite().then_some(maximum.max(reach))
+        })
 }
 
 pub(in crate::app) type Meshes = Arc<[reshiki::models3d::surface::mesh::Mesh; 2]>;

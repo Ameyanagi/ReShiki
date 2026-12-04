@@ -2,7 +2,7 @@
 
 mod glb;
 mod stl;
-pub use glb::animation::AnimatedGlb;
+pub use glb::animation::{AnimatedGlb, AnimatedOrbitalGlb, OrbitalGlbFrame};
 
 use reshiki_model::{
     document::Document,

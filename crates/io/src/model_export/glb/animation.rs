@@ -1,6 +1,8 @@
 //! Animated reaction paths with rigidly skinned atoms and bonds in core glTF.
+mod orbital;
 mod skin;
 use super::{MAX_BINARY_BYTES, Mesh, cylinder, package, sphere};
+pub use orbital::{AnimatedOrbitalGlb, OrbitalGlbFrame};
 use reshiki_model::models3d::export_geometry::Geometry;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -149,12 +151,26 @@ impl AnimatedGlb {
     /// Finish the timed clip, with optional rotation around screen Y. The scene's
     /// default pose is the requested poster key even in viewers without playback.
     pub fn finish(
-        mut self,
+        self,
         duration: f32,
         degrees_per_second: f32,
         poster: usize,
         canceled: impl Fn() -> bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.finish_scene(duration, degrees_per_second, poster, 0, canceled)?
+            .map(|(document, binary)| package(document, binary))
+            .transpose()
+    }
+
+    /// Reserve identity inverse binds for orbital joints appended during panel composition.
+    fn finish_scene(
+        mut self,
+        duration: f32,
+        degrees_per_second: f32,
+        poster: usize,
+        extra_joints: usize,
+        canceled: impl Fn() -> bool,
+    ) -> Result<Option<(Value, Vec<u8>)>, String> {
         if self.tracks.is_empty()
             || !duration.is_finite()
             || !degrees_per_second.is_finite()
@@ -162,6 +178,9 @@ impl AnimatedGlb {
             || poster >= self.times.len()
         {
             return Err("Invalid GLB animation duration or poster.".into());
+        }
+        if self.tracks.len().saturating_add(extra_joints) > usize::from(u16::MAX) {
+            return Err("Too many joints in the GLB animation.".into());
         }
         let mut data = Buffers::default();
         // A terminal key includes the final frame's full display interval.
@@ -256,7 +275,8 @@ impl AnimatedGlb {
         if let Some(root) = nodes.first_mut() {
             *root = json!({"name":"Reaction path","children":children});
         }
-        let Some((mesh, materials, matrices)) = skin.write(&mut data, self.glossy, &canceled)
+        let Some((mesh, materials, matrices)) =
+            skin.write(&mut data, self.glossy, extra_joints, &canceled)
         else {
             return Ok(None);
         };
@@ -277,7 +297,7 @@ impl AnimatedGlb {
         if canceled() {
             return Ok(None);
         }
-        package(document, data.binary).map(Some)
+        Ok(Some((document, data.binary)))
     }
 }
 

@@ -120,6 +120,7 @@ impl Skin {
         self,
         data: &mut Buffers,
         glossy: bool,
+        extra_joints: usize,
         canceled: &impl Fn() -> bool,
     ) -> Option<(Value, Vec<Value>, usize)> {
         let mut materials = Vec::new();
@@ -148,7 +149,12 @@ impl Skin {
                 }));
             }
         }
-        let matrices = data.floats("MAT4", self.inverse_binds);
+        let matrices = data.floats(
+            "MAT4",
+            self.inverse_binds
+                .into_iter()
+                .chain(std::iter::repeat_n(IDENTITY, extra_joints)),
+        );
         Some((json!({"primitives": primitives}), materials, matrices))
     }
 }

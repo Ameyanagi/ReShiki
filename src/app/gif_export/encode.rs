@@ -22,22 +22,37 @@ pub(super) fn file_name(stem: &str, extension: &str) -> String {
     )
 }
 
+pub(super) fn orbital_file_name(label: &str, extension: &str) -> String {
+    file_name(&label.replace('π', "pi").replace('σ', "sigma"), extension)
+}
+
 pub(super) fn irc_frames(
     len: usize,
     ts_index: usize,
     mode: PlaybackMode,
     speed: f32,
 ) -> Vec<usize> {
+    irc_frames_at_rate(len, ts_index, mode, speed, FPS)
+}
+
+/// Sample this path at the requested rate; encoders still play it at the movie FPS.
+pub(super) fn irc_frames_at_rate(
+    len: usize,
+    ts_index: usize,
+    mode: PlaybackMode,
+    speed: f32,
+    rate: usize,
+) -> Vec<usize> {
     if len == 0 {
         return Vec::new();
     }
     if len == 1 {
-        return vec![0; 3 * FPS];
+        return vec![0; 3 * rate];
     }
     let reverse = mode == PlaybackMode::BackAndForth;
     let steps = len - 1;
     let seconds = steps as f32 * PATH_FRAME_SECONDS / speed;
-    let fps = FPS as f32;
+    let fps = rate as f32;
     let count = if reverse {
         1 + (seconds * fps).round().clamp(1.5 * fps, 3.0 * fps) as usize
     } else {
@@ -157,6 +172,7 @@ mod tests {
     use super::*;
 
     const SMALL: Options = Options {
+        multi: super::super::multi::Settings::DEFAULT,
         size: 2,
         background: super::super::Background::Transparent,
         turntable: false,

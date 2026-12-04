@@ -969,6 +969,203 @@ pub(in crate::app) fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>)
 }
 
 #[test]
+fn animation_selection_survives_view_switches_and_uses_display_order() {
+    let (mut app, result, _) = surface_app();
+    let before = app.tab.doc.clone();
+    for id in [HOMO + 1, HOMO, HOMO, usize::MAX] {
+        let _ = app.update(select_for_export(surfaces::Orbital::Canonical(id), true));
+    }
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::Localized(false));
+    for view in [
+        crate::app::xtb::results::View::Summary,
+        crate::app::xtb::results::View::Path,
+    ] {
+        let _ = app.update(Message::Xtb(XtbAction::Palette(
+            crate::app::xtb::palette::Action::View(view),
+        )));
+    }
+    let path = irc::saved(&result).unwrap();
+    let plot = Plot::new(path).unwrap();
+    assert_eq!(
+        app.xtb_orbital_export_selection(&result, path, &plot),
+        [
+            (
+                surfaces::Orbital::Canonical(HOMO),
+                "π C1=C2 → σ C1–C6".into()
+            ),
+            (surfaces::Orbital::Canonical(HOMO + 1), "LUMO".into()),
+        ]
+    );
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), false));
+    assert_eq!(
+        app.xtb_orbital_export_selection(&result, path, &plot),
+        [(surfaces::Orbital::Canonical(HOMO + 1), "LUMO".into())]
+    );
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn changing_results_clears_animation_selection_even_when_they_share_a_diagram() {
+    let (mut app, result, _) = surface_app();
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    let other = Arc::new((*result).clone());
+    let path = irc::saved(&result).unwrap();
+    assert!(path.orbitals.shares(&irc::saved(&other).unwrap().orbitals));
+    app.tab.doc.science.results[0].result = other.clone();
+    app.xtb_show_result(&other);
+    let _ = app.xtb_path_orbitals_sync();
+    assert!(app.tab.xtb.orbital_diagram.exports.is_empty());
+    app.tab.doc.science.results[0].result = result.clone();
+    app.xtb_show_result(&result);
+    let _ = app.xtb_path_orbitals_sync();
+    assert!(app.tab.xtb.orbital_diagram.exports.is_empty());
+    assert_eq!(
+        app.orbital_export_source().err(),
+        Some("Select one or more orbitals to export.")
+    );
+}
+
+#[test]
+fn orbital_animation_source_snapshots_frames_coefficients_and_the_dock_view() {
+    use crate::app::gif_export::Motion;
+    use reshiki::models3d::Style;
+
+    let (mut app, result, diagram) = surface_app();
+    for id in [HOMO + 1, HOMO] {
+        let _ = app.update(select_for_export(surfaces::Orbital::Canonical(id), true));
+    }
+    let camera = reshiki::models3d::turn([1., 0., 0., 0.], 27., -13., false);
+    let model = app.xtb_irc_model_mut().unwrap();
+    model.rotation = camera;
+    model.style = Style::Stick;
+    app.tab.doc.canvas_theme = reshiki::canvas_theme::CanvasTheme::Dark;
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let source = app.orbital_export_source().unwrap();
+    assert_eq!(source.doc.canvas_theme, app.tab.doc.canvas_theme);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.revision, revision);
+    let Motion::Orbitals(panels) = source.motion else {
+        panic!("Expected the selected orbital animations")
+    };
+    assert_eq!(panels.len(), 2);
+    assert_eq!(panels[0].label, "π C1=C2 → σ C1–C6");
+    assert_eq!(panels[1].label, "LUMO");
+    for (panel, id) in panels.iter().zip([HOMO, HOMO + 1]) {
+        assert_eq!(panel.path.animation.rotation, camera);
+        assert_eq!(panel.path.animation.style, Style::Stick);
+        assert_eq!(
+            panel.path.animation.orbital,
+            Some(surfaces::Orbital::Canonical(id))
+        );
+        assert!(panel.path.has_orbital());
+        assert_eq!(panel.path.orbital_samples(), diagram.frames.len());
+    }
+    assert!(Arc::ptr_eq(
+        &panels[0].path.animation.path.positions,
+        &panels[1].path.animation.path.positions,
+    ));
+    let geometry = panels[0].path.geometry(0).unwrap();
+    let path = irc::saved(&result).unwrap();
+    path.orbitals.publish(Arc::new(super::tests::diagram(
+        &path.arc_lengths_sqrt_amu_bohr,
+    )));
+    // Publishing a replacement diagram after opening cannot change the worker's coefficients.
+    let mut meshes = std::collections::HashMap::new();
+    assert!(panels[0].path.orbital(0, &mut meshes).is_ok());
+    let replacement = Arc::make_mut(&mut app.tab.doc.science.results[0].result);
+    let saved = replacement
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap()
+        .irc
+        .as_mut()
+        .unwrap();
+    saved.trajectory.positions_angstrom[0] += 50.;
+    assert_eq!(panels[0].path.geometry(0).unwrap(), geometry);
+}
+
+#[test]
+fn orbital_animation_without_a_dock_preview_uses_the_paths_initial_view() {
+    use crate::app::gif_export::Motion;
+
+    let (mut app, _, _) = surface_app();
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    app.xtb_irc_leave();
+    assert!(app.xtb_irc_model().is_none());
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = source.motion else {
+        panic!("Expected an orbital animation")
+    };
+    let path = &panels[0].path;
+    let points: Vec<_> = path
+        .geometry(path.animation.ts)
+        .unwrap()
+        .frame
+        .positions_angstrom
+        .iter()
+        .map(|point| point.map(|v| v as f32))
+        .collect();
+    assert_eq!(
+        path.animation.rotation,
+        reshiki::models3d::initial_rotation(&points)
+    );
+    assert_eq!(path.animation.style, reshiki::models3d::Style::default());
+}
+
+#[test]
+fn orbital_animation_source_requires_a_selection_and_full_orbital_data() {
+    let (mut app, _) = app_with_diagram();
+    assert_eq!(
+        app.orbital_export_source().err(),
+        Some("Select one or more orbitals to export.")
+    );
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    assert_eq!(
+        app.orbital_export_source().err(),
+        Some("Orbital animations need full results. Compute path orbitals again.")
+    );
+}
+
+#[test]
+fn stored_xyz_animation_reach_uses_ball_and_stick_units_in_every_style() {
+    use crate::app::gif_export::Motion;
+    use reshiki::models3d::Style;
+
+    let (mut app, _, _) = surface_app();
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    for style in Style::ALL {
+        app.xtb_irc_model_mut().unwrap().style = style;
+        let source = app.orbital_export_source().unwrap();
+        let Motion::Orbitals(panels) = source.motion else {
+            panic!("Expected an orbital animation")
+        };
+        let animation = &panels[0].path.animation;
+        let expected_style = match style {
+            Style::Wireframe | Style::Ellipsoids => Style::BallStick,
+            style => style,
+        };
+        assert_eq!(animation.style, expected_style);
+        let geometries = crate::app::xtb::ts::path_animation::geometries(&animation.path).unwrap();
+        let standard = geometries
+            .iter()
+            .map(|geometry| {
+                reshiki::graphics::path_animation::frame_reach(geometry, Style::BallStick).unwrap()
+            })
+            .fold(0., f32::max);
+        assert!(
+            (animation.reach - standard).abs() < 1e-5,
+            "{style:?}: {} vs {standard}",
+            animation.reach
+        );
+    }
+}
+
+#[test]
 fn mesh_keys_include_the_sample_geometry_and_basis() {
     let (_, result, diagram) = surface_app();
     let path = irc::saved(&result).unwrap();
@@ -1290,4 +1487,80 @@ fn projected_product_axis_and_energy_use_the_same_endpoint_label() {
         "P (symmetrized) ΔE".into(),
         unit.format(-0.01 * reshiki::qcdata::KCAL_PER_HARTREE)
     )));
+}
+
+#[tokio::test]
+async fn frontier_tracks_are_visible_before_the_full_list_and_light_rows_explain_why() {
+    let (mut app, result, diagram) = surface_app();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::View(crate::app::xtb::results::View::Path),
+    )));
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(iced::Size::new(1120., 760.), false).await;
+    let snap = ui.semantics(&app);
+    assert!(
+        snap.nodes
+            .iter()
+            .any(|n| n.id == format!("xtb-orbitals-export-canonical-{HOMO}"))
+    );
+    assert!(
+        !snap
+            .nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-canonical-0")
+    );
+    ui.activate(&mut app, "xtb-orbitals-more-tracks");
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-canonical-0")
+    );
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    let path = irc::saved(&result).unwrap();
+    path.orbitals.publish(Arc::new(diagram.light()));
+    let snap = ui.semantics(&app);
+    assert!(
+        snap.nodes
+            .iter()
+            .any(|n| n.id == "xtb-orbitals-export-animation" && !n.enabled)
+    );
+    assert!(snap.nodes.iter().any(|n| n.checked == Some(true)
+        && !n.enabled
+        && n.name.contains("Compute path orbitals with full results")));
+}
+
+#[test]
+fn exported_open_shell_tracks_carry_the_spin_channel_in_the_panel_label() {
+    let (mut app, result, diagram) = surface_app();
+    let mut diagram = (*diagram).clone();
+    for frame in &mut diagram.frames {
+        frame.channels.push(frame.channels[0].clone());
+    }
+    let path = irc::saved(&result).unwrap();
+    path.orbitals.publish(Arc::new(diagram));
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    let selected = app.xtb_orbital_export_selection(&result, path, &Plot::new(path).unwrap());
+    assert!(selected[0].1.starts_with("α "));
+}
+
+#[test]
+fn selecting_an_unrelated_canvas_molecule_keeps_the_original_result_ticks() {
+    let (mut app, result, _) = surface_app();
+    let chosen = surfaces::Orbital::Canonical(HOMO);
+    let _ = app.update(select_for_export(chosen, true));
+    let selected = app.tab.selected.clone();
+    let other = app
+        .tab
+        .doc
+        .add_atom("O", reshiki::document::Point::new(800., 0.));
+    app.tab.selected = vec![other];
+    assert!(app.xtb_shown_entry().is_none());
+    let _ = app.xtb_path_orbitals_sync();
+    app.tab.selected = selected;
+    let _ = app.xtb_path_orbitals_sync();
+    let path = irc::saved(&result).unwrap();
+    assert_eq!(
+        app.xtb_orbital_export_selection(&result, path, &Plot::new(path).unwrap())[0].0,
+        chosen
+    );
 }

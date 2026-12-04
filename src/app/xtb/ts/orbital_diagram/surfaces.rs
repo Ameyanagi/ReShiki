@@ -86,7 +86,7 @@ pub(crate) struct Identity {
 pub(crate) use reshiki::graphics::PathOrbital as Orbital;
 
 /// A sample's phase-aligned AO row and basis. Light saves have neither.
-pub(super) fn row(
+pub(in crate::app::xtb) fn row(
     diagram: &WalshDiagram,
     orbital: Orbital,
     sample: usize,
@@ -257,6 +257,7 @@ impl App {
     /// After every message: put the selected orbital on the playback model, start
     /// the next missing mesh and prepare the thumbnails once their meshes exist.
     pub(in crate::app) fn xtb_path_orbitals_sync(&mut self) -> Task<Message> {
+        self.xtb_orbital_export_sync();
         let appearance = self.tab.xtb.orbitals.appearance();
         let wanted = self.xtb_orbital_path().and_then(|(_, _, path)| {
             let plot = Plot::new(path)?;

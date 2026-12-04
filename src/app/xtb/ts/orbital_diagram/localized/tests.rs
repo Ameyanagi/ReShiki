@@ -61,6 +61,31 @@ fn claisen_app() -> (App, Arc<CalcResult>) {
     (app, result)
 }
 
+/// Complete the canonical stages after localization, as `walsh::calculate`
+/// does. The localized fixture alone intentionally has no canonical tracks.
+fn mixed_claisen_app() -> (App, Arc<CalcResult>) {
+    let (app, result) = claisen_app();
+    let path = irc::saved(&result).unwrap();
+    let mut diagram = (*path.orbitals.get().unwrap()).clone();
+    let geometry = |i| path.orbital_frame(i).map(|frame| frame.positions_angstrom);
+    diagram.follow(geometry, || false).unwrap();
+    let symbols: Vec<_> = path
+        .trajectory
+        .numbers
+        .iter()
+        .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+        .collect();
+    diagram
+        .characterize(path.ts_index, geometry, &symbols, &[[0, 5], [2, 3]], || {
+            false
+        })
+        .unwrap();
+    assert!(!diagram.tracks.is_empty());
+    assert!(!diagram.ibos.is_empty());
+    path.orbitals.publish(Arc::new(diagram));
+    (app, result)
+}
+
 fn view(app: &App, result: &CalcResult) -> View {
     app.tab.xtb.orbital_diagram.of(irc::saved(result).unwrap())
 }
@@ -112,6 +137,64 @@ fn the_claisen_list_names_the_three_changing_bonds_first_and_collapses_the_rest(
     assert_eq!(values.len(), 30);
     assert_eq!(values[0].1, 0.);
     assert!((values[29].1 - d.ibos[1].transferred_charge).abs() < 1e-4);
+}
+
+#[test]
+fn canonical_and_localized_animation_checkboxes_share_selection_and_exact_names() {
+    use crate::app::gif_export::Motion;
+    use reshiki::graphics::PathOrbital;
+
+    let (mut app, result) = mixed_claisen_app();
+    let path = irc::saved(&result).unwrap();
+    let plot = Plot::new(path).unwrap();
+    let canonical = plot
+        .track_at(plot.ts, plot.homo(plot.ts).unwrap())
+        .expect("The followed Claisen diagram has a canonical HOMO track");
+    let before = app.tab.doc.clone();
+    for orbital in [
+        PathOrbital::Localized(2),
+        PathOrbital::Canonical(canonical),
+        PathOrbital::Localized(0),
+    ] {
+        let _ = app.update(super::super::select_for_export(orbital, true));
+    }
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::MoreLocalized(true));
+    act(&mut app, Action::Localized(false));
+    let selected = app.xtb_orbital_export_selection(&result, path, &plot);
+    assert_eq!(
+        selected,
+        [
+            (
+                PathOrbital::Canonical(canonical),
+                plot.track_name(canonical)
+            ),
+            (
+                PathOrbital::Localized(0),
+                "π C5=C6 → π C4=C5 · 0.99 e".into()
+            ),
+            (
+                PathOrbital::Localized(2),
+                "σ O3–C4 → π C2=O3 · 0.81 e".into()
+            ),
+        ]
+    );
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = source.motion else {
+        panic!("Expected canonical and localized orbital panels")
+    };
+    assert_eq!(panels.len(), selected.len());
+    for (panel, (orbital, label)) in panels.iter().zip(selected) {
+        assert_eq!(panel.label, label);
+        assert_eq!(panel.path.animation.orbital, Some(orbital));
+        assert!(panel.path.has_orbital());
+        assert_eq!(panel.path.animation.frames(), path.steps());
+        assert!((0..plot.samples()).all(|sample| {
+            surfaces::row(&plot.diagram, orbital, sample)
+                .is_some_and(|(coefficients, _)| coefficients.iter().any(|&value| value != 0.))
+        }));
+    }
+    assert_eq!(app.tab.doc, before);
 }
 
 #[test]

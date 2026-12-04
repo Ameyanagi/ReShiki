@@ -333,10 +333,17 @@ impl App {
         view: &View,
         result: &Arc<CalcResult>,
         interactive: bool,
+        export_ready: bool,
     ) -> Element<'static, Message> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = export_ready;
         let d = &chart.plot.diagram;
         let small = |s: String| text(s).size(11).style(muted_text);
         let mut section = column![small(NOTE.into())].spacing(4);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            section = section.push(super::export_heading(export_ready));
+        }
         match d.ibo_status() {
             IboStatus::NotRun => {
                 section = section.push(text("Not computed for this path yet.").size(12));
@@ -434,26 +441,47 @@ impl App {
             })
             .width(Length::Fill)
             .height(SPARK_HEIGHT);
-            let name = label(track, &names);
-            section = section.push(
-                reshiki::accessibility::button(
-                    format!("xtb-ibo-{rank}"),
-                    name.clone(),
-                    // Only the text is inset: the sparkline keeps the shared path axis.
-                    column![
-                        iced::widget::container(text(name).size(12)).padding([0, 4]),
-                        spark
-                    ]
-                    .spacing(1),
-                )
-                .padding([3, 0])
-                .width(Length::Fill)
-                .checked(selected)
-                .style(control(selected))
-                .on_press_maybe(
-                    interactive.then(|| send(Action::SelectLocalized((!selected).then_some(rank)))),
-                ),
+            let name = chart.plot.spin_label(label(track, &names));
+            let preview = reshiki::accessibility::button(
+                format!("xtb-ibo-{rank}"),
+                name.clone(),
+                // The checkbox occupies the title's left inset; the
+                // sparkline retains the shared profile axis below it.
+                column![
+                    iced::widget::container(text(name.clone()).size(12)).padding(iced::Padding {
+                        left: if cfg!(target_arch = "wasm32") {
+                            4.
+                        } else {
+                            24.
+                        },
+                        right: 4.,
+                        ..iced::Padding::ZERO
+                    }),
+                    spark
+                ]
+                .spacing(1),
+            )
+            .padding([3, 0])
+            .width(Length::Fill)
+            .checked(selected)
+            .style(control(selected))
+            .on_press_maybe(
+                interactive.then(|| send(Action::SelectLocalized((!selected).then_some(rank)))),
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            let preview = {
+                let orbital = surfaces::Orbital::Localized(rank);
+                iced::widget::stack![
+                    preview,
+                    super::export_checkbox(
+                        orbital,
+                        &name,
+                        view.exports.contains(&orbital),
+                        export_ready
+                    )
+                ]
+            };
+            section = section.push(preview);
             if !selected {
                 continue;
             }
