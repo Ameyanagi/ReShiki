@@ -906,10 +906,10 @@ pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
     if kept {
         doc.science = science;
     }
-    // A placed orbital diagram names its result's attachment. Without the
+    // A placed orbital diagram or path animation names its result's attachment. Without the
     // calculation data it names none (0), so it reads as Outdated.
     for graphic in doc.graphics.iter_mut().skip(inserted_graphics) {
-        if let Some(link) = graphic.orbital_path.as_deref_mut() {
+        if let Some(link) = graphic.path_link_mut() {
             link.attachment = attachments
                 .get(&link.attachment)
                 .copied()

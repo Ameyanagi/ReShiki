@@ -1168,6 +1168,9 @@ impl App {
         if let Some(energy) = self.energy_profile_card() {
             body = body.push(card(container(energy).padding(12)));
         }
+        if let Some(path) = self.path_animation_card() {
+            body = body.push(card(container(path).padding(12)));
+        }
         let cycle = self.cycle_card();
         let show_cycle = cycle.is_some();
         // A selected panel's title and appearance precede what it holds.

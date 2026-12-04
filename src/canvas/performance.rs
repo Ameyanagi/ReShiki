@@ -2098,3 +2098,409 @@ async fn manual_c60_drag() {
         });
     }
 }
+
+/// A Claisen-sized path (C5H8O-like, 14 atoms) as 41 frames: a puckered
+/// six-ring pulled apart at C1–C6 on one side and O3–C4 on the other.
+pub(crate) fn path_animation_frames() -> Vec<reshiki::graphics::EnergyProfileGeometry> {
+    use reshiki::qcdata::Frame;
+    let ts: Vec<[f64; 3]> = (0..6)
+        .map(|i| {
+            let a = f64::from(i) * std::f64::consts::PI / 3.;
+            [
+                1.55 * a.cos(),
+                if i % 2 == 1 { 0.32 } else { -0.32 },
+                1.55 * a.sin(),
+            ]
+        })
+        .collect();
+    let pull = |g: &mut Vec<[f64; 3]>, i: usize, j: usize, d: f64| {
+        let u: Vec<f64> = (0..3).map(|k| g[i][k] - g[j][k]).collect();
+        let n = u.iter().map(|v| v * v).sum::<f64>().sqrt();
+        for k in 0..3 {
+            g[i][k] += u[k] / n * d;
+            g[j][k] -= u[k] / n * d;
+        }
+    };
+    let (mut reactant, mut product) = (ts.clone(), ts.clone());
+    pull(&mut reactant, 0, 5, 0.72);
+    pull(&mut product, 2, 3, 0.72);
+    let numbers: Vec<u8> = [6, 6, 8, 6, 6, 6].into_iter().chain([1; 8]).collect();
+    (0..41)
+        .map(|f| {
+            let s = f as f64 / 40.;
+            let (from, to, t) = if s < 0.5 {
+                (&reactant, &ts, s / 0.5)
+            } else {
+                (&ts, &product, (s - 0.5) / 0.5)
+            };
+            let t = t * t * (3. - 2. * t);
+            let mut heavy: Vec<[f64; 3]> = from
+                .iter()
+                .zip(to)
+                .map(|(a, b)| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t))
+                .collect();
+            // Two hydrogens on C1, C4 and C6, one on C5: 1.09 Å outward.
+            let mut hydrogens = vec![];
+            for (atom, count) in [(0usize, 2), (3, 2), (5, 2), (4, 1), (1, 1)] {
+                let p = heavy[atom];
+                let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+                for h in 0..count {
+                    let lift = if count == 2 {
+                        0.6 - 1.2 * f64::from(h)
+                    } else {
+                        0.
+                    };
+                    hydrogens.push([p[0] + p[0] / r * 0.95, p[1] + lift, p[2] + p[2] / r * 0.95]);
+                }
+            }
+            heavy.extend(hydrogens);
+            let mut bonds = vec![];
+            for a in 0..heavy.len() {
+                for b in a + 1..heavy.len() {
+                    let d: f64 = (0..3)
+                        .map(|k| (heavy[a][k] - heavy[b][k]).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                    let cutoff = if numbers[a] == 1 || numbers[b] == 1 {
+                        1.2
+                    } else {
+                        1.75
+                    };
+                    if d <= cutoff && !(numbers[a] == 1 && numbers[b] == 1) {
+                        bonds.push([a, b]);
+                    }
+                }
+            }
+            reshiki::graphics::EnergyProfileGeometry {
+                frame: Frame {
+                    numbers: numbers.clone(),
+                    positions_angstrom: heavy,
+                    isotopes: vec![],
+                    masses_amu: vec![],
+                    charge: 0,
+                    multiplicity: 1,
+                    drawing_atoms: vec![],
+                },
+                bonds,
+                forming: vec![],
+                breaking: vec![],
+            }
+        })
+        .collect()
+}
+
+/// `doc` with a path animation of [`path_animation_frames`] at `center`.
+pub(crate) fn with_path_animation(doc: &Document, center: World) -> (Document, u64) {
+    use reshiki::graphics::{Graphic, OrbitalPathLink, PathAnimation, StillFrame};
+    let frames = path_animation_frames();
+    let reach = frames
+        .iter()
+        .filter_map(|g| reshiki::graphics::path_animation::frame_reach(g, Default::default()))
+        .fold(0., f32::max);
+    let path = reshiki::graphics::path_animation::PathFrames {
+        numbers: frames[0].frame.numbers.clone(),
+        charge: 0,
+        multiplicity: 1,
+        positions: frames
+            .iter()
+            .flat_map(|g| g.frame.positions_angstrom.iter().flatten())
+            .map(|&v| v as f32)
+            .collect(),
+        samples: vec![],
+    };
+    let mut doc = doc.clone();
+    let id = doc.next_id();
+    let bond = doc.drawing_style.bond_length_world;
+    doc.graphics.push(Graphic::path_animation(
+        id,
+        center,
+        9. * bond,
+        7. * bond,
+        PathAnimation {
+            link: OrbitalPathLink {
+                result: "perf".into(),
+                attachment: 1,
+            },
+            source: path.fingerprint(),
+            still_geometry: reshiki::graphics::EnergyProfileGeometry {
+                frame: path.frame(20).unwrap(),
+                ..frames[20].clone()
+            },
+            path,
+            ts: 20,
+            ends: [
+                reshiki::qcdata::IrcEndpoint::Reactant,
+                reshiki::qcdata::IrcEndpoint::Product,
+            ],
+            reach,
+            still: StillFrame::Ts,
+            rotation: [0.96, 0.28, 0., 0.],
+            style: Default::default(),
+            orbital: None,
+            surface: None,
+            card: true,
+            turn: false,
+            still_only: false,
+            repaired: false,
+        },
+    ));
+    (doc, id)
+}
+
+/// Before/after for a placed path animation: idle redraws of the drawing
+/// without and with the object, playback ticks (the app's frame ink plus the
+/// canvas draw) and a turn drag. Ticks and drags must not rebuild the scene.
+#[tokio::test]
+#[ignore = "Path animation playback and turn timing on a headless renderer"]
+async fn manual_path_animation_playback() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    println!("Renderer: {}; zoom 1, 1480x980", renderer.name());
+    println!("PERF,workload,iterations,median_ms,p95_ms,mean_ms");
+    let before = placed_figures();
+    let center = World::new(700., 1500.);
+    let (after, id) = with_path_animation(&before, center);
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    let camera = Camera { center, zoom: 1. };
+    for (name, doc) in [("before", &before), ("after", &after)] {
+        let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.camera = camera;
+        let state = State::default();
+        measure(&format!("idle_redraw_{name}"), 60, |_| {
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Unavailable,
+            ));
+        });
+    }
+    let g = after.graphics.iter().find(|g| g.id == id).unwrap();
+    let animation = g.path_animation.as_deref().unwrap();
+    let frames = path_animation_frames();
+    // The app's share of one tick: the frame's ink.
+    measure("frame_ink", 82, |i| {
+        black_box(reshiki::graphics::path_animation::frame_primitives(
+            g,
+            animation,
+            &frames[i % frames.len()],
+            animation.rotation,
+            None,
+            true,
+            &after,
+        ));
+    });
+    let inks: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            reshiki::graphics::path_animation::frame_primitives(
+                g,
+                animation,
+                frame,
+                animation.rotation,
+                None,
+                true,
+                &after,
+            )
+        })
+        .collect();
+    let mut canvas = tests::chain_canvas(&after, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera = camera;
+    let state = State::default();
+    black_box(canvas.draw(
+        &state,
+        &renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    // One loop warms the tiles; the measured loop repeats it as playback does.
+    let mut tick = |i: usize| {
+        let frame = i % frames.len();
+        canvas.graphics.path_animation = Some(PathAnimationView {
+            id,
+            ink: &inks[frame],
+            geometry: &frames[frame],
+            surface: None,
+            frame,
+            playing: true,
+        });
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ));
+    };
+    for i in 0..frames.len() {
+        tick(i);
+    }
+    take_figure_work();
+    measure("playback_tick_draw", 82, &mut tick);
+    let work = take_figure_work();
+    println!(
+        "WORK,playback,scene_builds={},tile_renders={}",
+        work[0], work[2]
+    );
+    assert_eq!(work[0], 0, "playback rebuilt the scene");
+    // A turn drag on the object, as the pointer moves.
+    let mut canvas = tests::chain_canvas(&after, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera = camera;
+    let mut state = State::default();
+    black_box(canvas.draw(
+        &state,
+        &renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    let press = canvas.camera.screen(center, bounds);
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::CursorMoved { position: press },
+        press,
+    );
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        press,
+    );
+    assert!(matches!(state.gesture, Some(Gesture::TurnPath(_))));
+    // The first move builds the scene without the still frame, once per drawing.
+    let at = press + Vector::new(3., 1.);
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::CursorMoved { position: at },
+        at,
+    );
+    black_box(canvas.draw(
+        &state,
+        &renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Available(at),
+    ));
+    take_figure_work();
+    let mut at = press;
+    measure("turn_drag_move", 60, |i| {
+        at = press + Vector::new(4. + i as f32, 2.);
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+    });
+    let work = take_figure_work();
+    println!(
+        "WORK,turn,scene_builds={},tile_renders={}",
+        work[0], work[2]
+    );
+    assert_eq!(work[0], 0, "turning rebuilt the scene");
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        at,
+    );
+    assert!(matches!(edit, Some(Edit::PathAnimation(PathEdit::View(turned, _))) if turned == id));
+    // Moving the object by its edge, as any placed figure.
+    let mut state = State::default();
+    let (lo, hi) = g.frame_box();
+    let edge = canvas
+        .camera
+        .screen(World::new(lo.x + 1., (lo.y + hi.y) / 2.), bounds);
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::CursorMoved { position: edge },
+        edge,
+    );
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        edge,
+    );
+    assert!(
+        matches!(state.gesture, Some(Gesture::Move { .. })),
+        "{:?}",
+        state.gesture
+    );
+    let mut at = edge;
+    for step in [12., 13.] {
+        at = edge + Vector::new(step, 8.);
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+    }
+    take_figure_work();
+    measure("move_drag", 60, |i| {
+        at = edge + Vector::new(14. + i as f32, 8.);
+        figure_event(
+            &canvas,
+            &mut state,
+            bounds,
+            mouse::Event::CursorMoved { position: at },
+            at,
+        );
+        black_box(canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
+        ));
+    });
+    let work = take_figure_work();
+    println!(
+        "WORK,move,scene_builds={},tile_renders={}",
+        work[0], work[2]
+    );
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        at,
+    );
+    assert!(matches!(edit, Some(Edit::Move(..))), "{edit:?}");
+}

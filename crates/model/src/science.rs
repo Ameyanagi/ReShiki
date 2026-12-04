@@ -1381,11 +1381,11 @@ pub(crate) fn for_figures_from(
             }
         }
     }
-    // A placed orbital diagram names its path result and attachment exactly.
+    // A placed orbital diagram or path animation names its path result and attachment exactly.
     let paths: Vec<_> = doc
         .graphics
         .iter()
-        .filter_map(|g| g.orbital_path.as_deref())
+        .filter_map(|g| g.path_link())
         .map(|link| (link.result.as_str(), link.attachment))
         .collect();
     if molecules.is_empty() && paths.is_empty() {

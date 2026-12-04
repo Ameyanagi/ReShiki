@@ -593,6 +593,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
+    path_animation: Option<xtb::ts::path_animation::Session>,
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     frames_import: Option<frames_import::Dialog>,
@@ -762,6 +763,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
+            path_animation: None,
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             frames_import: None,
@@ -872,6 +874,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
             self.profile_animation_subscription(),
+            self.path_animation_subscription(),
             self.pulse_subscription(),
             #[cfg(target_arch = "wasm32")]
             self.naming_subscription(),
@@ -1330,6 +1333,7 @@ impl App {
         let dock_result = self.xtb_dock_result();
         let mut task = self.handle(message);
         self.sync_profile_animation();
+        self.sync_path_animation();
         self.xtb_sync_conformer_inversion();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_finish_pending_scheme();
@@ -1385,6 +1389,7 @@ impl App {
             self.xtb_orbitals_sync(),
             self.xtb_path_orbitals_sync(),
             self.xtb_uv_sync(),
+            self.path_animation_meshes(),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background

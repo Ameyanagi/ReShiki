@@ -34,6 +34,8 @@ mod objects;
 mod panel_tests;
 mod partial_charges;
 #[cfg(test)]
+mod path_animation_tests;
+#[cfg(test)]
 mod piece_tests;
 #[cfg(test)]
 mod purpose_tests;
@@ -309,6 +311,9 @@ fn write_impl(
     // Lab equipment travels as a group of plain curves per piece.
     let pieces = crate::equipment::placed::materialized(document);
     let document = pieces.as_ref();
+    // A path animation travels as a picture of its still frame.
+    let stills = path_animation_pictures(document)?;
+    let document = stills.as_ref();
     // Arrow looks without a ChemDraw form travel as grouped shapes.
     let lowered = crate::arrows::lowered(document);
     let document = lowered.as_ref();
@@ -935,4 +940,51 @@ impl<'a> Writer<'a> {
             .copied()
             .ok_or_else(|| invalid("Missing atom object"))
     }
+}
+
+/// Each placed path animation as a picture of its still frame: exactly the
+/// box the canvas draws it in, so the picture keeps its aspect and turn, and
+/// transparent without a card.
+fn path_animation_pictures(doc: &Document) -> Result<std::borrow::Cow<'_, Document>> {
+    /// Pixels on the picture's longer side.
+    const SIDE: f32 = 1600.;
+    if !doc.graphics.iter().any(|g| g.path_animation.is_some()) {
+        return Ok(std::borrow::Cow::Borrowed(doc));
+    }
+    let mut out = doc.clone();
+    for g in out.graphics.iter_mut() {
+        let Some(animation) = g.path_animation.take() else {
+            continue;
+        };
+        let (lo, hi) = g.frame_box();
+        let ink = crate::graphics::path_animation::frame_primitives(
+            g,
+            &animation,
+            &animation.still_geometry,
+            animation.rotation,
+            animation.surface.as_ref(),
+            false,
+            doc,
+        );
+        let svg = crate::scene::svg_part_on(&ink, lo, hi, doc.canvas_theme, None);
+        let tree = crate::export::parse_svg(svg).map_err(invalid)?;
+        let scale = SIDE / (hi.x - lo.x).max(hi.y - lo.y).max(1e-3);
+        let size = |v: f32| ((v * scale).round() as u32).max(1);
+        let mut pixels = resvg::tiny_skia::Pixmap::new(size(hi.x - lo.x), size(hi.y - lo.y))
+            .ok_or_else(|| invalid("Could not draw the path animation picture"))?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixels.as_mut(),
+        );
+        let png = pixels.encode_png().map_err(|e| invalid(e.to_string()))?;
+        g.picture = Some(crate::pictures::Picture::import(&png).map_err(invalid)?);
+        g.kind = crate::graphics::GraphicKind::Picture;
+        // The canvas draws the model upright in the frame's box, even for a
+        // turned frame: the picture takes that box, so no rotation applies twice.
+        g.origin = lo;
+        g.axis_x = Point::new(hi.x - lo.x, 0.);
+        g.axis_y = Point::new(0., hi.y - lo.y);
+    }
+    Ok(std::borrow::Cow::Owned(out))
 }

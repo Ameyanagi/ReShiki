@@ -67,6 +67,12 @@ pub(in crate::app::xtb) struct Surfaces {
     thumbnails: Option<(Identity, [String; 3], Rc<[Thumbnail; 3]>)>,
     /// The thumbnail scenes being drawn, by their end keys.
     picturing: Option<[String; 3]>,
+    /// Drawing revision, mesh generation and playing object when placed path
+    /// animations last had no mesh left to start.
+    pub(in crate::app::xtb) placed: Option<(u64, u64, Option<u64>)>,
+    /// Fingerprints of results' IRC frames, for placed path animations.
+    pub(in crate::app::xtb) fingerprints:
+        std::cell::RefCell<Vec<(std::sync::Weak<reshiki::qcdata::CalcResult>, String)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,11 +83,7 @@ pub(crate) struct Identity {
 }
 
 /// The orbital shown on the path: a canonical character track or a ranked localized one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Orbital {
-    Canonical(usize),
-    Localized(usize),
-}
+pub(crate) use reshiki::graphics::PathOrbital as Orbital;
 
 /// A sample's phase-aligned AO row and basis. Light saves have neither.
 pub(super) fn row(
@@ -118,14 +120,17 @@ pub(super) fn key(
     for c in row {
         c.to_bits().hash(&mut hash);
     }
+    // Saved paths keep coordinates as f32: hash what a reopened file has,
+    // so a full save and reopen asks for the same mesh.
+    let saved = |v: f64| (v as f32).to_bits();
     frame.numbers.hash(&mut hash);
     for xyz in &frame.positions_angstrom {
-        xyz.map(f64::to_bits).hash(&mut hash);
+        xyz.map(saved).hash(&mut hash);
     }
     for shell in &basis.shells {
         (shell.atom, shell.l, shell.pure).hash(&mut hash);
         for value in shell.exponents_per_bohr2.iter().chain(&shell.coefficients) {
-            value.to_bits().hash(&mut hash);
+            saved(*value).hash(&mut hash);
         }
     }
     Some(format!("{}{:016x}", draw::PATH_ORBITAL, hash.finish()))
@@ -179,7 +184,7 @@ impl Surfaces {
     }
 
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn path_surfaces_building(&self) -> Option<&String> {
+    pub(in crate::app::xtb) fn path_surfaces_building(&self) -> Option<&String> {
         self.building.as_ref()
     }
 
@@ -450,6 +455,104 @@ impl App {
             ));
         }
         Task::batch(tasks)
+    }
+
+    /// Samples of `path` from nearest to farthest from frame `frame`, with
+    /// their mesh keys for `orbital` at `iso`. Empty without coefficients.
+    fn xtb_path_keys(
+        path: &reshiki::qcdata::IrcPath,
+        plot: &Plot,
+        orbital: Orbital,
+        iso: f32,
+        frame: usize,
+    ) -> Vec<(usize, String)> {
+        let Some(cursor) = path.arc_lengths_sqrt_amu_bohr.get(frame).copied() else {
+            return vec![];
+        };
+        let mut samples: Vec<_> = (0..plot.samples()).collect();
+        samples.sort_by(|&a, &b| {
+            (plot.coordinate(a) - cursor)
+                .abs()
+                .total_cmp(&(plot.coordinate(b) - cursor).abs())
+        });
+        samples
+            .into_iter()
+            .filter_map(|k| {
+                let sample = path.orbital_frame(plot.diagram.frames.get(k)?.path_index)?;
+                Some((k, key(&plot.diagram, orbital, k, iso, &sample)?))
+            })
+            .collect()
+    }
+
+    /// `orbital` on frame `frame` of a placed path animation's `path`, drawn
+    /// with `look`. A still frame names its nearest sample's mesh whether or
+    /// not it is built yet; a playing frame takes the nearest built one.
+    pub(in crate::app::xtb) fn xtb_path_figure(
+        path: &reshiki::qcdata::IrcPath,
+        orbital: Orbital,
+        frame: usize,
+        look: (f32, Look),
+        built_only: bool,
+    ) -> Option<Figure> {
+        let plot = Plot::new(path)?;
+        let keys = Self::xtb_path_keys(path, &plot, orbital, look.0, frame);
+        if !built_only {
+            return keys.first().map(|(_, key)| figure(key, look));
+        }
+        keys.iter()
+            .take(4)
+            .find(|(_, key)| draw::path_registered(key).is_some())
+            .map(|(_, key)| figure(key, look))
+    }
+
+    /// Start building the next missing mesh a placed path animation needs:
+    /// the sample nearest each of `frames`, in order. One build runs at a time.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_build_path_mesh(
+        &mut self,
+        path: &reshiki::qcdata::IrcPath,
+        orbital: Orbital,
+        iso: f32,
+        frames: &[usize],
+    ) -> Option<Task<Message>> {
+        if !self.xtb_path_build_free() {
+            return None;
+        }
+        let plot = Plot::new(path)?;
+        let (sample, key) = frames.iter().find_map(|&frame| {
+            Self::xtb_path_keys(path, &plot, orbital, iso, frame)
+                .into_iter()
+                .next()
+                .filter(|(_, key)| {
+                    draw::path_registered(key).is_none()
+                        && !self.tab.xtb.path_surfaces.failed.contains(key)
+                })
+        })?;
+        let (row, basis) = row(&plot.diagram, orbital, sample)?;
+        let row: Vec<f64> = row.iter().copied().map(f64::from).collect();
+        let basis = basis.clone();
+        let points: Vec<_> = path
+            .orbital_frame(plot.diagram.frames.get(sample)?.path_index)?
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|x| x as f32))
+            .collect();
+        self.tab.xtb.path_surfaces.building = Some(key.clone());
+        self.xtb.path_build = Some(self.tab.id);
+        let tab = self.tab.id;
+        Some(Task::perform(
+            crate::app::xtb::orbitals::off_thread(move || {
+                crate::app::xtb::orbitals::compute::meshes_on(
+                    &basis,
+                    &row,
+                    &points,
+                    iso,
+                    BACKGROUND_THREADS,
+                )
+                .map(|m| Built(m.0))
+            }),
+            move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
+        ))
     }
 
     pub(super) fn xtb_path_pictures(&mut self, pictures: Result<Pictures, String>) {

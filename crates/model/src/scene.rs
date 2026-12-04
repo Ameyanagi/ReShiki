@@ -1712,7 +1712,9 @@ fn selections_bounds_with_indicators(
     for g in doc.graphics.iter().filter(|g| owners.contains_key(&g.id)) {
         if matches!(
             g.kind,
-            crate::graphics::GraphicKind::MoDiagram | crate::graphics::GraphicKind::EnergyProfile
+            crate::graphics::GraphicKind::MoDiagram
+                | crate::graphics::GraphicKind::EnergyProfile
+                | crate::graphics::GraphicKind::PathAnimation
         ) {
             for corner in g.frame_corners() {
                 grow(g.id, &mut std::iter::once(corner));
@@ -2834,6 +2836,13 @@ fn graphic_primitive(
     shaded: usize,
     hide_picture: Option<usize>,
 ) -> Vec<Primitive> {
+    if g.path_animation.is_some() {
+        return crate::graphics::path_animation::still_primitives(
+            g,
+            source,
+            hide_picture.is_some(),
+        );
+    }
     let diagram = if let Some(mo) = &g.mo {
         Some(mo.draw(g, &doc.drawing_style, source))
     } else if g.energy_profile.is_some() {

@@ -28,6 +28,7 @@ pub(in crate::app) mod irc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod job;
 pub(in crate::app) mod orbital_diagram;
+pub(in crate::app) mod path_animation;
 pub(in crate::app) mod profile;
 mod refine;
 pub(in crate::app) mod review;
@@ -74,6 +75,7 @@ pub(crate) enum Action {
     ExportIrc,
     Export,
     Tick,
+    Animation(path_animation::Action),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -798,6 +800,7 @@ impl App {
             Action::ExportIrc => self.xtb_export_irc(),
             Action::Export => self.xtb_ts_export(),
             Action::Tick => Task::none(),
+            Action::Animation(action) => self.path_animation_action(action),
         }
     }
 

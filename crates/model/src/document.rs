@@ -396,6 +396,8 @@ pub const CUBE_SURFACES: u32 = 47;
 pub const UV_FIGURES: u32 = 47;
 /// Mechanism-arrow ends between two atoms, where a bond forms (same release).
 pub const ARROW_ATOM_PAIRS: u32 = 47;
+/// Placed reaction-path animations linked to their path result (same release).
+pub const PATH_ANIMATIONS: u32 = 47;
 /// Rigid forming-distance paths with Woodward–Hoffmann symmetry labels.
 pub const FORMING_DISTANCE_SCAN: u32 = 48;
 /// The drawing's calculation level: method and solvent the next run uses.
@@ -464,7 +466,7 @@ pub const CALC_LEVEL: u32 = 49;
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
 /// | 46 | User-pinned chemical atom maps. |
-/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures. |
+/// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures; reaction-path animations. |
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
 /// | 49 | The drawing's calculation level (method and solvent). |
 pub const VERSION: u32 = CALC_LEVEL;
@@ -691,6 +693,8 @@ impl Document {
         }
         crate::pictures::check_stored(bytes)?;
         let mut doc: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        // One damaged animation never costs the drawing: it keeps its still.
+        crate::graphics::path_animation::repair(&mut doc);
         doc.validate()?;
         for profile in doc
             .graphics
@@ -877,6 +881,7 @@ impl Document {
             FORMING_DISTANCE_SCAN
         } else if self.models.iter().any(|m| m.volume.is_some())
             || self.atoms.iter().any(|atom| atom.resting_state)
+            || self.graphics.iter().any(|g| g.path_animation.is_some())
             || self
                 .graphics
                 .iter()
@@ -1805,7 +1810,7 @@ thread_local! {
 
 /// Rough heap bytes of one history frame, from object counts. Pictures are
 /// shared between frames, so their data is not counted.
-fn frame_bytes(doc: &Document) -> usize {
+pub(crate) fn frame_bytes(doc: &Document) -> usize {
     #[cfg(test)]
     FRAME_ESTIMATES.with(|count| count.set(count.get() + 1));
     use std::mem::{size_of, size_of_val as bytes};
@@ -1882,6 +1887,24 @@ fn frame_bytes(doc: &Document) -> usize {
         .iter()
         .filter_map(|g| g.energy_profile.as_deref())
         .map(|p| size_of::<crate::graphics::EnergyProfile>() + p.heap_bytes())
+        .sum();
+    // Undo snapshots share the kept frames; each still counts them, which
+    // keeps a long path from looking as small as a short one.
+    let path_animations: usize = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.path_animation.as_deref())
+        .map(|a| {
+            size_of::<crate::graphics::PathAnimation>()
+                + bytes(&a.path.numbers[..])
+                + bytes(&a.path.positions[..])
+                + bytes(&a.path.samples[..])
+                + a.source.len()
+                + a.link.result.len()
+                + bytes(&a.still_geometry.frame.positions_angstrom[..])
+                + bytes(&a.still_geometry.bonds[..])
+                + a.surface.as_ref().map_or(0, figure_bytes)
+        })
         .sum();
     let ir: usize = doc
         .graphics
@@ -1969,6 +1992,7 @@ fn frame_bytes(doc: &Document) -> usize {
         + uv
         + mos
         + energy_profiles
+        + path_animations
         + tables
         + tlc
         + nodes

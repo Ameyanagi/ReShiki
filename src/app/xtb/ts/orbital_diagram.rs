@@ -17,14 +17,14 @@ use reshiki::qcdata::{CalcResult, HARTREE_TO_EV, IrcPath};
 use std::sync::Arc;
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-mod evidence;
+pub(in crate::app::xtb) mod evidence;
 pub(crate) mod figure;
 mod localized;
 pub(in crate::app::xtb) mod surfaces;
 pub(crate) mod symmetry;
 // Uses the xTB path fixtures.
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-mod tests;
+pub(super) mod tests;
 
 /// Levels below the HOMO and above the LUMO in the frontier window.
 const FRONTIER: usize = 4;
@@ -143,6 +143,14 @@ impl View {
         } else {
             self.selected.map(surfaces::Orbital::Canonical)
         }
+    }
+
+    /// The orbital chosen for `path`, if this view belongs to it.
+    pub(in crate::app::xtb) fn shown_on(&self, path: &IrcPath) -> Option<surfaces::Orbital> {
+        self.cache
+            .shares(&path.orbitals)
+            .then(|| self.shown())
+            .flatten()
     }
 
     fn of(&self, path: &IrcPath) -> Self {
@@ -1432,6 +1440,15 @@ impl App {
         if light && plot.is_scan() {
             self.xtb_path_headline(true);
         }
+        // A clicked line also shows on the placed path animations of this path.
+        if reveal {
+            let link = reshiki::graphics::OrbitalPathLink {
+                result: reshiki::science::result_key(&result),
+                attachment,
+            };
+            let shown = self.tab.xtb.orbital_diagram.shown();
+            self.xtb_path_animations_follow(&link, shown);
+        }
         // A chosen orbital appears at once: open the 3D path at the scrubber's frame.
         // Without coefficients (a light save) there is no surface, and the
         // endpoint preview stays.
@@ -1868,6 +1885,17 @@ impl App {
                 )),
             },
         )
+    }
+
+    /// Placed orbital diagrams and path animations whose path result is gone
+    /// or no longer matches the drawing.
+    pub(in crate::app) fn outdated_figures(&self) -> Vec<u64> {
+        let mut ids = self.outdated_orbital_diagrams();
+        ids.extend(self.tab.doc.graphics.iter().filter_map(|g| {
+            let animation = g.path_animation.as_deref().filter(|a| !a.still_only)?;
+            (!self.path_animation_current(animation)).then_some(g.id)
+        }));
+        ids
     }
 
     /// Placed diagrams whose path result is gone or no longer matches the drawing.

@@ -8,6 +8,8 @@ use iced::{Element, Length};
 
 pub(crate) struct Actions {
     pub toggle: Message,
+    /// Places the path as its own animation object; `None` hides the button.
+    pub place: Option<Message>,
     pub seek: fn(usize) -> Message,
     pub step: fn(i32) -> Message,
     pub mode: fn(PlaybackMode) -> Message,
@@ -62,7 +64,21 @@ pub(crate) fn view(
             .text_size(12)
             .padding(6),
     );
-    let transport = row![play, mode, speed]
+    let place = actions.place.map(|message| {
+        accessible_command(
+            format!("{prefix}-place"),
+            "Place the path animation on the drawing",
+            "Place animation",
+        )
+        .on_press_maybe(state.enabled.then_some(message))
+    });
+    let mut transport = row![play];
+    if let Some(place) = place {
+        transport = transport.push(place);
+    }
+    let transport = transport
+        .push(mode)
+        .push(speed)
         .spacing(6)
         .align_y(iced::Alignment::Center)
         .wrap();

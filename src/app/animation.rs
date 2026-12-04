@@ -152,6 +152,25 @@ impl PathSample {
         })
     }
 
+    /// A sample saved with a placed path animation: frames before the saddle
+    /// lead to the first end, frames after it to the last.
+    pub(crate) fn saved(
+        [s, energy_kcal]: [f32; 2],
+        frame: usize,
+        ts: usize,
+        ends: [IrcEndpoint; 2],
+    ) -> Self {
+        Self {
+            s: f64::from(s),
+            energy_kcal: f64::from(energy_kcal),
+            endpoint: match frame.cmp(&ts) {
+                Ordering::Less => Some(ends[0]),
+                Ordering::Equal => None,
+                Ordering::Greater => Some(ends[1]),
+            },
+        }
+    }
+
     pub(crate) fn readout(self, unit: EnergyUnit, frame: usize, len: usize) -> String {
         let s = if self.s.abs() < 0.05 { 0.0 } else { self.s };
         let s = format!("{s:.1}").replace('-', "−");

@@ -16,7 +16,7 @@ mod tiles;
 pub(crate) use tiles::ModelImage;
 #[cfg(test)]
 pub(super) use tiles::TILE_RENDERS;
-pub(super) use tiles::{PreparedRun, begin, draw, end, is_model};
+pub(super) use tiles::{PreparedRun, begin, coarse, draw, end, is_model};
 
 /// Screen pixels on either side of the drawn selection outline that move it.
 pub(super) const EDGE_PX: f32 = 8.;
