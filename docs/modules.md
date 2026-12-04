@@ -319,6 +319,10 @@ explains how the crates and modules fit together.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.
 - `src/assistant/mod.rs`: Reviewed, editable drawing proposals.
 - `src/assistant/settings.rs`: Catalog-driven assistant choices with an application default and explicit overrides.
+- `src/attach.rs`: Live attach on macOS and Linux, through a private socket for each window.
+- `src/attach/endpoint.rs`: The attach folder and each window's lock, socket, key and record in it.
+- `src/attach/listener.rs`: The window's side of live attach, which serves MCP for one agent at a time.
+- `src/attach/proof.rs`: The handshake in which each side proves it holds the window's key.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
@@ -443,6 +447,7 @@ explains how the crates and modules fit together.
 - `src/kept_fonts.rs`: The fonts the browser editor kept from earlier visits, by SHA-256, in the order they are added as fallbacks once text needs them.
 - `src/keyboard_drawing.rs`: A keyboard drawing hotspot, independent of pointer hover and selection.
 - `src/launch.rs`: Headless entry points selected by the first command-line token.
+- `src/launch/attach.rs`: The `reshiki --mcp --attach` bridge to the open ReShiki window.
 - `src/launch/mcp.rs`: MCP request parsing, grants, stdio serving and bounded shutdown.
 - `src/lib.rs`
 - `src/libreoffice.rs`: Bounded subprocess protocol for the optional LibreOffice UNO extension.
@@ -1259,6 +1264,7 @@ explains how the crates and modules fit together.
 ## reshiki-macos
 
 - `native/macos/src/accessibility.rs`: Owner-thread AccessKit lifecycle.
+- `native/macos/src/attach.rs`: The two macOS calls live attach needs that no safe wrapper offers.
 - `native/macos/src/clipboard.rs`: Explicit, bounded access to one pasteboard item.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.

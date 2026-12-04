@@ -9,6 +9,7 @@
 )]
 
 pub mod accessibility;
+pub mod attach;
 pub mod clipboard;
 pub mod mp4;
 pub mod printing;

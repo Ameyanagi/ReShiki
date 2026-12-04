@@ -6,7 +6,7 @@ fn args(tokens: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn mcp_options_follow_the_grammar() {
-    use McpUsageError::{Attach, Duplicate, InvalidLevel, MissingLevel, Unknown};
+    use McpUsageError::{Duplicate, InvalidLevel, MissingLevel, Unknown};
     let serve = |level| {
         Ok(McpRequest::Serve {
             level,
@@ -38,9 +38,6 @@ fn mcp_options_follow_the_grammar() {
         ),
         (&["--help", "--help"], Err(Duplicate("--help"))),
         (&["-h", "--help"], Err(Duplicate("--help"))),
-        (&["--attach"], Err(Attach)),
-        (&["--log-level", "info", "--attach"], Err(Attach)),
-        (&["--help", "--attach"], Err(Attach)),
         (&["--bogus"], Err(Unknown("--bogus".into()))),
         (&["--help", "--bogus"], Err(Unknown("--bogus".into()))),
         (&["--cli"], Err(Unknown("--cli".into()))),
@@ -54,7 +51,7 @@ fn mcp_options_follow_the_grammar() {
 
 #[test]
 fn grant_folders_repeat_and_keep_their_order() {
-    use McpUsageError::{Attach, Duplicate, MissingFolder, MissingLevel, Unknown};
+    use McpUsageError::{Duplicate, MissingFolder, MissingLevel, Unknown};
     let folders = |tokens: &[&str]| tokens.iter().map(PathBuf::from).collect::<Vec<_>>();
     let serve = |level, read: &[&str], write: &[&str]| {
         Ok(McpRequest::Serve {
@@ -97,7 +94,6 @@ fn grant_folders_repeat_and_keep_their_order() {
             &["--allow-write", "/w", "--allow-write", ""],
             Err(MissingFolder("--allow-write")),
         ),
-        (&["--allow-read", "/in", "--attach"], Err(Attach)),
         (&["--allow-read", "/in", "--log-level"], Err(MissingLevel)),
         (
             &["--help", "--allow-write", "/w", "--help"],
@@ -108,6 +104,58 @@ fn grant_folders_repeat_and_keep_their_order() {
             Err(Unknown("--allow-read=/in".into())),
         ),
         (&["--allow-dir", "/in"], Err(Unknown("--allow-dir".into()))),
+    ] {
+        assert_eq!(mcp_request(&args(tokens)), expected, "{tokens:?}");
+    }
+}
+
+#[test]
+fn attach_takes_only_an_instance_and_no_folders() {
+    use McpUsageError::{
+        Attach, AttachOnly, Duplicate, InstanceWithoutAttach, InvalidInstance, MissingInstance,
+    };
+    let attach = |instance: Option<&str>| {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            Ok(McpRequest::Attach {
+                instance: instance.map(str::to_owned),
+            })
+        } else {
+            Err(Attach)
+        }
+    };
+    for (tokens, expected) in [
+        (&["--attach"][..], attach(None)),
+        (
+            &["--attach", "--instance", "0a1b2c3d4e5f6071"],
+            attach(Some("0a1b2c3d4e5f6071")),
+        ),
+        (
+            &["--instance", "0a1b2c3d4e5f6071", "--attach"],
+            attach(Some("0a1b2c3d4e5f6071")),
+        ),
+        (&["--help", "--attach"], Ok(McpRequest::Help)),
+        (&["--attach", "--attach"], Err(Duplicate("--attach"))),
+        (
+            &["--attach", "--instance", "a", "--instance", "b"],
+            Err(Duplicate("--instance")),
+        ),
+        (&["--attach", "--instance"], Err(MissingInstance)),
+        (&["--attach", "--instance", ""], Err(MissingInstance)),
+        (&["--attach", "--instance", "../key"], Err(InvalidInstance)),
+        (&["--attach", "--instance", "ABCD"], Err(InvalidInstance)),
+        (&["--instance", "ab"], Err(InstanceWithoutAttach)),
+        (
+            &["--allow-read", "/in", "--attach"],
+            Err(AttachOnly("--allow-read")),
+        ),
+        (
+            &["--attach", "--allow-write", "/out"],
+            Err(AttachOnly("--allow-write")),
+        ),
+        (
+            &["--log-level", "info", "--attach"],
+            Err(AttachOnly("--log-level")),
+        ),
     ] {
         assert_eq!(mcp_request(&args(tokens)), expected, "{tokens:?}");
     }
@@ -174,8 +222,12 @@ fn non_utf8_mcp_tokens_are_usage_errors() {
 fn mcp_usage_errors_name_the_problem() {
     assert_eq!(
         McpUsageError::Attach.to_string(),
-        "reshiki --mcp --attach connects to a running ReShiki app and is not available in this \
-         version"
+        "reshiki --mcp --attach is not available on this platform yet"
+    );
+    assert_eq!(
+        McpUsageError::AttachOnly("--allow-read").to_string(),
+        "reshiki --mcp --attach takes only --instance; agents attached to the app never \
+         read or write files, so remove --allow-read"
     );
     assert_eq!(
         McpUsageError::InvalidLevel("loud".into()).to_string(),
