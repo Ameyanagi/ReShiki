@@ -23,6 +23,7 @@ use std::sync::{Arc, Weak};
 
 mod conformers;
 mod history;
+pub(super) mod level;
 pub(super) mod orbitals;
 pub(super) use conformers::superposed;
 pub(super) mod palette;
@@ -64,6 +65,8 @@ pub(crate) enum Action {
     Charge(String),
     Unpaired(String),
     Solvent(Option<&'static str>),
+    /// The drawing's method and solvent, from any Calculate button's Level.
+    Level(level::Level),
     HoldFixed(bool),
     Tight(bool),
     Threads(u32),
@@ -552,6 +555,15 @@ impl App {
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::TsEvent(serial, event) => return self.xtb_ts_event(serial, event),
             Action::Orbitals(action) => return self.xtb_orbitals(action),
+            Action::Method(method) => self.xtb_set_level(level::Level {
+                method,
+                ..self.xtb_level()
+            }),
+            Action::Solvent(solvent) => self.xtb_set_level(level::Level {
+                solvent,
+                ..self.xtb_level()
+            }),
+            Action::Level(level) => self.xtb_set_level(level),
             setting => {
                 let target = self.xtb_key();
                 let settings = &mut self.xtb.settings;
@@ -565,12 +577,10 @@ impl App {
                         settings.retarget(target);
                         settings.unpaired = value;
                     }
-                    Action::Solvent(solvent) => settings.solvent = solvent,
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
                     Action::Advanced => settings.advanced = !settings.advanced,
-                    Action::Method(method) => settings.method = method,
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,
@@ -774,12 +784,18 @@ impl App {
             Entry::Task(task) => self.xtb.settings.task = task,
             Entry::OptimizeGfn2 => {
                 self.xtb.settings.task = CalcTask::Optimize;
-                self.xtb.settings.method = qcdata::XtbMethod::Gfn2Xtb;
+                self.xtb_set_level(level::Level {
+                    method: qcdata::XtbMethod::Gfn2Xtb,
+                    ..self.xtb_level()
+                });
             }
             Entry::Orbitals => {
                 self.xtb.settings.task = CalcTask::Energy;
-                if !self.xtb.settings.method.capabilities().orbitals {
-                    self.xtb.settings.method = qcdata::XtbMethod::Gfn2Xtb;
+                if !self.xtb_level().method.capabilities().orbitals {
+                    self.xtb_set_level(level::Level {
+                        method: qcdata::XtbMethod::Gfn2Xtb,
+                        ..self.xtb_level()
+                    });
                 }
             }
             Entry::Rerun => {}
@@ -801,7 +817,7 @@ impl App {
             self.xtb_show_selection_hint();
             return Task::none();
         };
-        let settings = &conformers::effective(&self.xtb.settings, &self.xtb.conformers);
+        let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
         let (charge, multiplicity) = science::drawn_state(&self.tab.doc, first);
         let drawn = (charge, multiplicity.saturating_sub(1));
         let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();

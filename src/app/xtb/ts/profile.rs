@@ -702,7 +702,7 @@ impl App {
             let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
             state.geometry = super::thumbnails::profile_side(&frames);
         }
-        self.make_energy_profile(doc, reaction, totals.method.label().into(), states, vec![])
+        self.make_energy_profile(doc, reaction, totals.level.label(), states, vec![])
     }
 
     fn make_energy_profile(

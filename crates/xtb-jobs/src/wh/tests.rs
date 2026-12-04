@@ -11,7 +11,7 @@ fn bundled_maps_build_rigid_symmetric_paths_from_the_stored_conformers() {
         let doc = Document::from_json(example).unwrap();
         let cancel = Cancel::default();
         let input = prepare(&doc, doc.reactions[0].arrow, &[], &cancel, |ids, maps| {
-            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)
+            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, None)
         })
         .unwrap();
         assert_eq!(input.forming.len(), 2);
@@ -227,7 +227,7 @@ fn projected_product_records_largest_displacement_in_angstroms() {
     let mut original = Vec::new();
     let input = prepare(&doc, doc.reactions[0].arrow, &[], &cancel, |ids, maps| {
         let mut species =
-            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, false)?;
+            endpoints::load(Path::new("unused"), &doc, ids, None, maps, &cancel, None)?;
         if original.is_empty() {
             let h = species.frame.numbers.iter().position(|&z| z == 1).unwrap();
             species.frame.positions_angstrom[h][0] += 0.1;
@@ -275,7 +275,7 @@ fn reviewed_charges_reach_the_species_they_name() {
             charge_of(&charges, ids),
             maps,
             &cancel,
-            false,
+            None,
         )
     })
     .unwrap();
@@ -299,7 +299,7 @@ fn prepare_charged(doc: &Document, charges: &[(Vec<u64>, i32)]) -> Result<Input,
                 charge_of(charges, ids),
                 maps,
                 &cancel,
-                false,
+                None,
             )
         },
     )
@@ -329,4 +329,16 @@ fn reviewed_charges_are_checked_after_they_apply() {
             .as_deref(),
         Some("Orbitals along the path needs closed-shell molecules")
     );
+}
+
+#[test]
+fn a_scan_in_solvent_runs_gfn2_xtb_in_alpb() {
+    let settings = super::settings_in(Some("DMSO"));
+    assert_eq!(settings.method, XtbMethod::Gfn2Xtb);
+    let solvent = settings.solvent.expect("ALPB solvent");
+    assert_eq!(solvent.model, reshiki_qcdata::SolventModel::Alpb);
+    // xtb's own spelling, and no correction for native GFN2-xTB solvation.
+    assert_eq!(solvent.name, "dmso");
+    assert_eq!(solvent.correction, None);
+    assert_eq!(super::settings().solvent, None);
 }

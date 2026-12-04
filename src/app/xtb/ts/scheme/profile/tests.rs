@@ -4,7 +4,7 @@ use crate::app::xtb::ts::scheme::{
     run::{SpeciesValue, StepOptions, StepValue},
 };
 use reshiki::graphics::{BracketSides, EnergyProfileModels, GraphicKind};
-use reshiki::qcdata::{Task, Thermo, Vibrations, XtbMethod};
+use reshiki::qcdata::{Task, Thermo, Vibrations};
 use std::cell::Cell;
 
 fn report(plan: &Plan) -> Report {
@@ -74,7 +74,7 @@ fn report(plan: &Plan) -> Report {
             });
             SpeciesValue {
                 species: index,
-                method: XtbMethod::Gfn2Xtb,
+                level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
                 frame,
                 result: Arc::new(result),
                 launch: None,
@@ -88,7 +88,7 @@ fn report(plan: &Plan) -> Report {
         .map(|(index, step)| {
             Some(StepValue {
                 arrow: step.arrow,
-                method: XtbMethod::Gfn2Xtb,
+                level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
                 transition_state_requested: true,
                 ts: None,
                 discovered: None,
@@ -125,7 +125,7 @@ fn app() -> App {
     app.tab.xtb.scheme = Some(State {
         options: vec![StepOptions::default(); plan.steps.len()],
         plan,
-        method: XtbMethod::Gfn2Xtb,
+        level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         sheet: false,
         original: None,
         reviews: None,

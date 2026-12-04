@@ -15,8 +15,10 @@ impl App {
         };
         if changed {
             self.xtb_mo_cancel_pending();
-            // The canvas brightness is view state, which history leaves alone.
+            // The canvas brightness is view state, which history leaves alone,
+            // as is the calculation level.
             self.tab.doc.canvas_theme = before.canvas_theme;
+            self.tab.doc.calc_level.clone_from(&before.calc_level);
             self.trim_histories(super::tabs::HISTORY_BYTES);
             self.tab
                 .nmr

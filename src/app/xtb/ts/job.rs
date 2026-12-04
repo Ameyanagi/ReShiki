@@ -3,6 +3,7 @@
 use super::view::THERMO_IMAGINARY_CM1;
 use super::{Extras, Retry, Stage};
 use crate::app::xtb::{
+    level::Level,
     results::{Evaluation, RunInfo},
     state::{Failure, symbol},
 };
@@ -207,7 +208,7 @@ fn run(
     let masses = engine_masses(&launch.frame)?;
     let limits = Limits::default();
     let executable = std::env::current_exe().map_err(|error| Failure::Other(error.to_string()))?;
-    let open = worker_open(&launch.frame, method, limits);
+    let open = worker_open(&launch.frame, request.level(), limits);
     let count = if refining {
         1
     } else {
@@ -345,6 +346,7 @@ fn run(
         checked,
         endpoint_thermo,
         method,
+        solvent: request.solvent,
         engine,
         changes: changes.in_reaction_direction(plan.start),
         evaluations,
@@ -538,17 +540,27 @@ fn endpoints(
     Ok((reactant, product))
 }
 
-/// Every potential in the pool retains this method for the lifetime of the search.
-pub(super) fn worker_open(frame: &Frame, method: qcdata::XtbMethod, limits: Limits) -> Open {
+/// The ALPB solvent a level's potentials and results use; g-xTB adds the
+/// GFN2-xTB solvation energy.
+fn alpb(level: Level) -> Option<qcdata::Solvent> {
+    level.solvent().map(|name| {
+        let mut solvent = reshiki_xtb_jobs::method::solvent(qcdata::SolventModel::Alpb, name);
+        solvent.correction = reshiki_xtb_jobs::method::solvent_correction(level.method);
+        solvent
+    })
+}
+
+/// Every potential in the pool retains this level for the lifetime of the search.
+pub(super) fn worker_open(frame: &Frame, level: Level, limits: Limits) -> Open {
     Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),
         units: Units::Angstrom,
         charge: frame.charge,
         uhf: frame.multiplicity.checked_sub(1),
-        method: reshiki_xtb_jobs::run::worker_method(method),
+        method: reshiki_xtb_jobs::run::worker_method(level.method),
         conventions: Conventions::Axtb,
-        solvent: None,
+        solvent: alpb(level),
         scf: Default::default(),
         gfnff: None,
         threads: 1,
@@ -766,6 +778,7 @@ struct Completion<C = Computed> {
     checked: Result<C, ts::TsError>,
     endpoint_thermo: Option<EndpointThermo>,
     method: qcdata::XtbMethod,
+    solvent: Option<&'static str>,
     engine: Engine,
     changes: Changes,
     evaluations: Vec<Evaluation>,
@@ -928,6 +941,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         checked,
         endpoint_thermo,
         method,
+        solvent,
         engine,
         changes,
         evaluations,
@@ -985,7 +999,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         }
         Err(ts::TsError::Cancelled) => return Err(failed(ts::TsError::Cancelled)),
         Err(error) => (
-            engine_candidate(&transition, &report, &engine, method),
+            engine_candidate(&transition, &report, &engine, Level { method, solvent }),
             Vec::new(),
             Some(format!("worker check failed: {error}")),
         ),
@@ -1354,12 +1368,8 @@ fn diagnostics(
     rows
 }
 
-fn engine_candidate(
-    frame: &Frame,
-    report: &TsReport,
-    engine: &Engine,
-    method: qcdata::XtbMethod,
-) -> CalcResult {
+fn engine_candidate(frame: &Frame, report: &TsReport, engine: &Engine, level: Level) -> CalcResult {
+    let method = level.method;
     CalcResult {
         frame: frame.hash(),
         input_frame: None,
@@ -1368,7 +1378,7 @@ fn engine_candidate(
         settings: qcdata::Settings::Xtb(qcdata::XtbSettings {
             method,
             conventions: Conventions::Axtb,
-            solvent: None,
+            solvent: alpb(level),
             electronic_temperature_k: None,
             accuracy: None,
             max_iterations: None,

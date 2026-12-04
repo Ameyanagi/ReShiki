@@ -48,20 +48,23 @@ pub fn calculate(
     cancel: &Cancel,
     progress: impl FnMut(usize, usize),
 ) -> Result<Scan, String> {
-    calculate_charged(executable, doc, arrow, &[], cancel, progress)
+    calculate_charged(executable, doc, arrow, &[], None, cancel, progress)
 }
 
-/// As [`calculate`], with reviewed net charges for species given by their drawing atoms.
+/// As [`calculate`], with reviewed net charges for species given by their drawing atoms
+/// and an ALPB solvent for every optimization and single point.
 /// A species not listed keeps the sum of its drawn atom charges.
 pub fn calculate_charged(
     executable: &Path,
     doc: &Document,
     arrow: u64,
     charges: &[(Vec<u64>, i32)],
+    solvent: Option<&str>,
     cancel: &Cancel,
     progress: impl FnMut(usize, usize),
 ) -> Result<Scan, String> {
     let started = std::time::Instant::now();
+    let settings = settings_in(solvent);
     let input = prepare(doc, arrow, charges, cancel, |ids, forming_maps| {
         endpoints::load(
             executable,
@@ -70,13 +73,13 @@ pub fn calculate_charged(
             charge_of(charges, ids),
             forming_maps,
             cancel,
-            true,
+            Some(&settings),
         )
     })?;
     let samples = walsh::sample(
         executable,
         input.samples(),
-        &settings(),
+        &settings,
         Some(MAX_SAMPLES / 2),
         cancel,
         progress,
@@ -160,12 +163,17 @@ pub fn calculate_charged(
     })
 }
 
-/// Settings for reproducing a scan diagram from its full or light path.
+/// Settings for reproducing a gas-phase scan diagram from its full or light path.
 pub fn settings() -> XtbSettings {
+    settings_in(None)
+}
+
+/// The scan's GFN2-xTB settings, in an ALPB solvent or the gas phase.
+pub fn settings_in(solvent: Option<&str>) -> XtbSettings {
     XtbSettings {
         method: XtbMethod::Gfn2Xtb,
         conventions: Default::default(),
-        solvent: None,
+        solvent: solvent.map(|name| crate::method::solvent(qc::SolventModel::Alpb, name)),
         electronic_temperature_k: Some(300.),
         accuracy: Some(0.1),
         max_iterations: Some(1000),

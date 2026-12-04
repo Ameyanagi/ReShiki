@@ -1119,7 +1119,9 @@ fn optimize_with_gfn2_shows_the_card_and_runs() {
         assert!(!app.xtb_running());
         return;
     }
-    assert_eq!(app.xtb.settings.method, qcdata::XtbMethod::Gfn2Xtb);
+    // The drawing's level changes; the default for new drawings does not.
+    assert_eq!(app.xtb_level().method, qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.method, qcdata::XtbMethod::GfnFf);
     assert_eq!(app.xtb.settings.task, CalcTask::Optimize);
     assert_eq!(app.xtb.page, Page::Xtb);
     assert!(app.inspector_open);
@@ -1150,7 +1152,7 @@ fn orbitals_entry_requires_an_orbital_method_but_plain_energy_keeps_the_method()
         app.xtb.settings.method = method;
         send(&mut app, Action::Entry(entry));
         assert_eq!(app.xtb.settings.task, CalcTask::Energy);
-        assert_eq!(app.xtb.settings.method, expected);
+        assert_eq!(app.xtb_level().method, expected);
         let run = app.tab.xtb.run.as_ref().expect("the entry starts a run");
         assert_eq!(
             (run.config.task, run.config.method),

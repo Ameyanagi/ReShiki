@@ -1,5 +1,6 @@
 //! Reaction drawings and regression coverage for Predict’s reaction card.
 use super::*;
+use crate::app::xtb::level::Level;
 #[cfg(not(target_arch = "wasm32"))]
 use iced::advanced::{
     Layout, layout,
@@ -84,6 +85,16 @@ impl ViewHarness {
         ViewSnapshot {
             texts: texts.0,
             semantics: semantics.snapshot().clone(),
+        }
+    }
+
+    /// Choose a select's option by name, as assistive technology does.
+    pub fn choose(&self, mut view: Element<'_, Message>, id: &str, name: &str) -> Option<Message> {
+        let mut set = reshiki::accessibility::SetValue::<Message>::new(id, name.into());
+        self.operate(&mut view, &mut operation::black_box(&mut set));
+        match Operation::finish(&set) {
+            operation::Outcome::Some(message) => Some(message),
+            _ => None,
         }
     }
 
@@ -193,31 +204,38 @@ fn pairs(bonds: &[[MappedAtom; 2]]) -> Vec<String> {
 }
 
 #[test]
-fn barrier_method_is_remembered_independently_of_the_molecule_method() {
+fn a_level_chosen_on_the_card_is_the_drawings_level_only() {
     let (doc, arrow) = claisen();
     let mut app = app(doc, arrow);
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::Gfn2Xtb);
-    let _ = app.xtb_ts_card_action(Action::Method(XtbMethod::GXtb));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level(), Level::gas(XtbMethod::Gfn2Xtb));
+    assert_eq!(app.tab.doc.calc_level, None);
+    let water = Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    };
+    let _ = app.update(Message::Xtb(XtbAction::Level(water)));
+    assert_eq!(app.xtb_level(), water);
+    assert_eq!(app.tab.doc.calc_level, Some(water.to_doc()));
+    // The Settings default for new drawings stays as it was.
     assert_eq!(app.xtb.settings.method, XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.solvent, None);
+    // The drawing's level wins over the default.
     app.xtb.settings.method = XtbMethod::GfnFf;
-    app.xtb.settings.retarget(Some([1, 0, 42]));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
-    // GFN-FF is never an admitted barrier-method choice.
-    let _ = app.xtb_ts_card_action(Action::Method(XtbMethod::GfnFf));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level(), water);
+    // Choosing a level is no Undo step, and Undo keeps it.
+    assert!(!app.tab.history.can_undo());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn barrier_method_controls_name_gxtb_and_its_size_note_at_narrow_width() {
+async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
     let (doc, arrow) = claisen();
     let mut app = app(doc, arrow);
     let ui = ViewHarness::new().await.at_width(330.);
     let initial = ui.inspect(app.xtb_reaction_card(arrow));
     assert!(initial.semantics.duplicate_ids.is_empty());
-    for id in ["xtb-ts-method-gfn2", "xtb-ts-method-gxtb"] {
+    for id in ["xtb-level-gfn2-xtb", "xtb-level-g-xtb", "xtb-level-gfn-ff"] {
         assert_eq!(
             initial.semantics.nodes.iter().any(|node| node.id == id),
             xtb::available()
@@ -229,16 +247,22 @@ async fn barrier_method_controls_name_gxtb_and_its_size_note_at_narrow_width() {
     let _ = app.xtb_ts_card_action(Action::Barrier);
     assert!(!app.tab.xtb.ts_card.barrier);
     let action = ui
-        .activate(app.xtb_reaction_card(arrow), "xtb-ts-method-gxtb")
+        .activate(app.xtb_reaction_card(arrow), "xtb-level-g-xtb")
         .unwrap();
     let _ = app.update(action);
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level().method, XtbMethod::GXtb);
     let selected = ui.inspect(app.xtb_reaction_card(arrow));
     assert!(
         selected
             .texts
             .iter()
-            .any(|text| text == "closer to DFT energies; slower for large molecules")
+            .any(|text| text == "More accurate, slower")
+    );
+    assert!(
+        selected
+            .texts
+            .iter()
+            .any(|text| text == "Calculate · g-xTB")
     );
     assert!(
         !selected
@@ -723,5 +747,146 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
             .iter()
             .all(|node| !node.id.starts_with("xtb-ts-")),
         "a resonance arrow must not produce reaction calculation controls"
+    );
+}
+
+/// The reaction card's Level and the single-molecule Level line fit the
+/// inspector's 320 pt, every control fully in view.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_fits_the_inspector_width() {
+    let width = crate::app::workspace::INSPECTOR_WIDTH;
+    let ui = ViewHarness::new().await.at_width(width);
+    let fits = |snapshot: &ViewSnapshot, ids: &[&str]| {
+        for id in ids {
+            let node = snapshot
+                .semantics
+                .nodes
+                .iter()
+                .find(|node| node.id == *id)
+                .unwrap_or_else(|| panic!("{id}"));
+            let shown = node.visible_bounds.expect(id);
+            assert!(
+                node.bounds.x >= 0.
+                    && node.bounds.x + node.bounds.width <= width + 0.01
+                    && shown.width + 0.01 >= node.bounds.width,
+                "{id}: {shown:?} of {:?}",
+                node.bounds
+            );
+        }
+    };
+    let (doc, arrow) = claisen();
+    let mut app = app(doc, arrow);
+    app.xtb_set_level(Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("acetonitrile"),
+    });
+    if !xtb::available() {
+        return;
+    }
+    let card = ui.inspect(app.xtb_reaction_card(arrow));
+    fits(
+        &card,
+        &[
+            "xtb-level-gfn2-xtb",
+            "xtb-level-g-xtb",
+            "xtb-level-gfn-ff",
+            "xtb-ts-calculate",
+        ],
+    );
+    assert!(
+        card.texts
+            .iter()
+            .any(|text| text == "Calculate · g-xTB · acetonitrile")
+    );
+    // One molecule: the Level line under Run.
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb_set_level(Level {
+        method: XtbMethod::Gfn2Xtb,
+        solvent: Some("acetonitrile"),
+    });
+    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    fits(&footer, &["xtb-run", "xtb-level-more"]);
+    // Pick lists draw their choice without a text operation.
+    for text in ["Level", "More settings…"] {
+        assert!(
+            footer.texts.iter().any(|t| t == text),
+            "{text}: {:?}",
+            footer.texts
+        );
+    }
+}
+
+/// An xTB conformer minimizer sets the method: the Level line under Run shows
+/// it fixed, with the reason, and leaves the solvent free.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_conformer_minimizer_fixes_the_level_lines_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::Gfn2Xtb));
+    if !xtb::available() {
+        return;
+    }
+    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    // A fixed method is plain text, not a menu.
+    for text in ["GFN2-xTB", "Set by the GFN2-xTB minimizer"] {
+        assert!(
+            footer.texts.iter().any(|t| t == text),
+            "{text}: {:?}",
+            footer.texts
+        );
+    }
+}
+
+/// With an xTB minimizer showing GFN2-xTB, the Level line's Solvent still
+/// keeps the drawing's saved method.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_lines_solvent_keeps_the_saved_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::GXtb));
+    if !xtb::available() {
+        return;
+    }
+    let message = ui
+        .choose(app.xtb_run_footer().unwrap(), "xtb-level-solvent", "Water")
+        .expect("the Level line's Solvent menu");
+    let _ = app.update(message);
+    assert_eq!(
+        app.xtb_level(),
+        Level {
+            method: XtbMethod::GXtb,
+            solvent: Some("water"),
+        }
     );
 }

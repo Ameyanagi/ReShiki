@@ -383,7 +383,7 @@ fn finish_two_arrow_scheme(app: &mut App, first: u64) {
     let scheme = app.tab.xtb.scheme.as_mut().unwrap();
     assert_eq!(scheme.plan.steps.len(), 2);
     for &arrow in &scheme.plan.arrows {
-        let mut step = run::StepValue::empty(arrow, scheme.method);
+        let mut step = run::StepValue::empty(arrow, scheme.level);
         step.energy = Some(-12.5);
         scheme.work.steps.push(run::StepStatus::Done);
         scheme.work.report.steps.push(Some(step));
@@ -422,7 +422,7 @@ fn restoring_a_single_path_preserves_setup_results_and_pending_save() {
         } else {
             single.clone()
         };
-        let mut completed = run::StepValue::empty(current.plan.arrows[0], current.method);
+        let mut completed = run::StepValue::empty(current.plan.arrows[0], current.level);
         completed.energy = Some(-12.5);
         current.work.report.steps = vec![Some(completed)];
         let arrows = current.plan.arrows.clone();

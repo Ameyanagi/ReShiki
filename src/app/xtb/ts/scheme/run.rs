@@ -1,10 +1,11 @@
 //! A scheme owns a queue, while every calculation keeps the ordinary isolated
 //! molecule/TS worker boundary. Partial results survive cancellation and retry.
 use super::plan::Plan;
+use crate::app::xtb::level::Level;
 use crate::app::xtb::ts::Stage;
 use reshiki::{
     document::Document,
-    qcdata::{CalcResult, Frame, XtbMethod},
+    qcdata::{CalcResult, Frame},
     reactions::ts_plan::TsPlan,
 };
 use std::collections::BTreeSet;
@@ -98,7 +99,7 @@ pub(in crate::app) struct TsInput {
 #[derive(Clone, Debug)]
 pub(in crate::app) struct SpeciesValue {
     pub species: usize,
-    pub method: XtbMethod,
+    pub level: Level,
     pub frame: Arc<Frame>,
     pub result: Arc<CalcResult>,
     pub launch: Option<reshiki::science::Launch>,
@@ -112,7 +113,7 @@ pub(in crate::app) struct DrawnSpecies {
     pub baseline: String,
 }
 
-/// All frames and energies use this arrow's atom map, charge, spin and method.
+/// All frames and energies use this arrow's atom map, charge, spin and level.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct DiscoveredMinimum {
     pub drawn: Option<DrawnSpecies>,
@@ -188,7 +189,7 @@ impl DiscoveredPath {
 #[derive(Clone, Debug)]
 pub(in crate::app) struct StepValue {
     pub arrow: u64,
-    pub method: XtbMethod,
+    pub level: Level,
     /// Captured request provenance: a missing TS may be a failed search,
     /// whereas ordinary energy-only steps never requested a connection check.
     pub transition_state_requested: bool,
@@ -205,10 +206,10 @@ pub(in crate::app) struct StepValue {
 }
 
 impl StepValue {
-    pub(super) fn empty(arrow: u64, method: XtbMethod) -> Self {
+    pub(super) fn empty(arrow: u64, level: Level) -> Self {
         Self {
             arrow,
-            method,
+            level,
             transition_state_requested: false,
             ts: None,
             discovered: None,
@@ -391,7 +392,7 @@ impl Event {
 #[derive(Clone, Debug)]
 struct Cached {
     key: String,
-    method: XtbMethod,
+    level: Level,
     frame: Arc<Frame>,
     result: Arc<CalcResult>,
     launch: Option<reshiki::science::Launch>,
@@ -433,13 +434,7 @@ impl State {
     /// Original document results must satisfy the single-arrow eligibility
     /// rules and reproduce the drawing's stereo. Detached copies carry no
     /// attachments, so check each result with its original drawing atom map.
-    pub fn seed(
-        &mut self,
-        doc: &Document,
-        plan: &Plan,
-        method: XtbMethod,
-        options: &[StepOptions],
-    ) {
+    pub fn seed(&mut self, doc: &Document, plan: &Plan, level: Level, options: &[StepOptions]) {
         let frequencies = frequency_species(plan, options, 0..plan.steps.len());
         for (index, species) in plan.species.iter().enumerate() {
             let lookup = |frequencies| {
@@ -449,7 +444,7 @@ impl State {
                         atoms,
                         species.charge,
                         species.multiplicity,
-                        method,
+                        level,
                         frequencies,
                     )
                     .filter(|(frame, _, launch)| {
@@ -463,7 +458,7 @@ impl State {
                 .flatten()
                 .or_else(|| lookup(false));
             if let Some((frame, result, launch)) = cached {
-                self.cache_value(species.key.clone(), method, frame, result, Some(launch));
+                self.cache_value(species.key.clone(), level, frame, result, Some(launch));
             }
         }
     }
@@ -471,23 +466,23 @@ impl State {
     fn cache_value(
         &mut self,
         key: String,
-        method: XtbMethod,
+        level: Level,
         frame: Arc<Frame>,
         result: Arc<CalcResult>,
         launch: Option<reshiki::science::Launch>,
     ) {
         if !transition_thermo(&result, &frame)
             && self.cache.iter().any(|old| {
-                old.key == key && old.method == method && transition_thermo(&old.result, &old.frame)
+                old.key == key && old.level == level && transition_thermo(&old.result, &old.frame)
             })
         {
             return;
         }
         self.cache
-            .retain(|old| old.key != key || old.method != method);
+            .retain(|old| old.key != key || old.level != level);
         self.cache.push(Cached {
             key,
-            method,
+            level,
             frame,
             result,
             launch,
@@ -550,7 +545,7 @@ impl State {
             EventKind::Species { key, value } => {
                 self.cache_value(
                     key,
-                    value.method,
+                    value.level,
                     Arc::clone(&value.frame),
                     Arc::clone(&value.result),
                     value.launch.clone(),
@@ -603,7 +598,7 @@ impl State {
         &mut self,
         (plan, drawing): (&Plan, &Document),
         options: &[StepOptions],
-        method: XtbMethod,
+        level: Level,
         inputs: Vec<Result<Option<TsInput>, String>>,
         threads: u32,
         retry: Option<usize>,
@@ -644,18 +639,18 @@ impl State {
                 plan: plan.clone(),
                 drawings: Drawings::new(drawing),
                 options: options.to_vec(),
-                method,
+                level,
                 inputs,
                 threads,
                 retry,
-                cache: self.request_cache(plan, method, retry.is_some()),
+                cache: self.request_cache(plan, level, retry.is_some()),
                 serial: self.serial,
             },
             cancel,
         )
     }
 
-    fn request_cache(&self, plan: &Plan, method: XtbMethod, retry: bool) -> Vec<Cached> {
+    fn request_cache(&self, plan: &Plan, level: Level, retry: bool) -> Vec<Cached> {
         let mut cache = self.cache.clone();
         if retry {
             // A retained step is defined by the exact minima it originally
@@ -665,13 +660,13 @@ impl State {
                 let Some(species) = plan.species.get(value.species) else {
                     continue;
                 };
-                if value.method != method {
+                if value.level != level {
                     continue;
                 }
-                cache.retain(|old| old.key != species.key || old.method != method);
+                cache.retain(|old| old.key != species.key || old.level != level);
                 cache.push(Cached {
                     key: species.key.clone(),
-                    method,
+                    level,
                     frame: Arc::clone(&value.frame),
                     result: Arc::clone(&value.result),
                     launch: value.launch.clone(),

@@ -251,7 +251,7 @@ mod tests {
                 &[oxygen],
                 0,
                 1,
-                qcdata::XtbMethod::Gfn2Xtb,
+                crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
                 false
             )
             .is_some()
@@ -299,7 +299,7 @@ mod tests {
         let mut work = super::super::run::State::default();
         work.report.species.push(super::super::run::SpeciesValue {
             species: 0,
-            method: qcdata::XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
             frame,
             result,
             launch: Some(launch),
@@ -312,7 +312,7 @@ mod tests {
             plan,
             name_requests: Vec::new(),
             refresh_names: false,
-            method: qcdata::XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
             sheet: false,
             original: None,
             reviews: None,

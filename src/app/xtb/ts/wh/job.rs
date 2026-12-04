@@ -69,6 +69,8 @@ impl App {
         self.status = "Following the path…".into();
         self.error = false;
         let doc = self.tab.doc.clone();
+        // The scan runs GFN2-xTB; the review refuses other methods first.
+        let solvent = self.xtb_level().solvent();
         // Start only when iced polls the task (headless updates can discard it).
         let events = iced::futures::StreamExt::flatten(iced::futures::stream::once(async move {
             let (tx, rx) = mpsc::unbounded();
@@ -84,6 +86,7 @@ impl App {
                                 &doc,
                                 arrow,
                                 &charges,
+                                solvent,
                                 &cancel,
                                 |done, total| {
                                     if tx

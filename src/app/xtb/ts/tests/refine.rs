@@ -60,7 +60,7 @@ fn saved_gfn2_coordinates_seed_gxtb_and_both_results_survive_a_failed_refinement
     assert_eq!(request.method, XtbMethod::GXtb);
     assert_eq!(run.config.method, request.method);
     let launch = run.launch.as_ref().unwrap();
-    let open = job::worker_open(&launch.frame, request.method, Default::default());
+    let open = job::worker_open(&launch.frame, request.level(), Default::default());
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
     let Some(job::SearchPath::Refine {
         parent,
@@ -142,7 +142,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
     let mut app = reaction_app(doc, arrow);
     send(
         &mut app,
-        XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
+        XtbAction::Level(crate::app::xtb::level::Level::gas(XtbMethod::GXtb)),
     );
     calculate(&mut app, arrow);
     finish_model(&mut app);
@@ -152,7 +152,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
     assert_eq!(request.method, run.config.method);
     let open = job::worker_open(
         &run.launch.as_ref().unwrap().frame,
-        request.method,
+        request.level(),
         Default::default(),
     );
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
@@ -161,6 +161,51 @@ fn direct_gxtb_search_keeps_the_selected_method() {
         Some(job::SearchPath::New(_))
     ));
     assert!(request.refined_from().is_none());
+}
+
+#[test]
+fn a_direct_search_runs_every_potential_in_the_drawings_solvent() {
+    use crate::app::xtb::level::Level;
+    use reshiki::qcdata::{SolventCorrection, SolventModel};
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    let water = Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    };
+    send(&mut app, XtbAction::Level(water));
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let request = &run.ts.as_ref().unwrap().request;
+    assert_eq!(request.level(), water);
+    assert_eq!(run.config.solvent, Some("water"));
+    let open = job::worker_open(
+        &run.launch.as_ref().unwrap().frame,
+        request.level(),
+        Default::default(),
+    );
+    let solvent = open.solvent.expect("ALPB water on every worker");
+    assert_eq!(
+        (solvent.model, solvent.name.as_str()),
+        (SolventModel::Alpb, "water")
+    );
+    // g-xTB adds the GFN2-xTB solvation energy.
+    assert_eq!(solvent.correction, Some(SolventCorrection::Gfn2));
+}
+
+#[test]
+fn gfn_ff_never_starts_a_transition_state_search() {
+    use crate::app::xtb::level::Level;
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    send(&mut app, XtbAction::Level(Level::gas(XtbMethod::GfnFf)));
+    calculate(&mut app, arrow);
+    if app.tab.model_job.is_some() {
+        finish_model(&mut app);
+    }
+    assert!(app.xtb_live_ts().is_none(), "{}", app.status);
+    assert!(app.tab.xtb.run.as_ref().is_none_or(|run| run.ts.is_none()));
 }
 
 #[tokio::test]
@@ -208,7 +253,7 @@ async fn running_gxtb_search_and_refine_keep_saved_gfn2_rows_labeled() {
         } else {
             send(
                 &mut app,
-                XtbAction::Ts(Action::Card(card::Action::Method(XtbMethod::GXtb))),
+                XtbAction::Level(crate::app::xtb::level::Level::gas(XtbMethod::GXtb)),
             );
             calculate(&mut app, arrow);
         }
