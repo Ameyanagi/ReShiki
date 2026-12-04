@@ -29,7 +29,7 @@ enum Completion {
     Export,
     /// FigureExported.
     FigureExport,
-    /// GifExport(Picked | Finished), handled by the export dialog.
+    /// Encoder availability, file picking and worker completion for the export dialog.
     #[cfg(not(target_arch = "wasm32"))]
     GifExport,
     /// Printing(Prepared | Finished).
@@ -779,10 +779,18 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::GifExport(action) => {
             use super::gif_export::Action;
             match action {
-                Action::Picked(..) | Action::Finished(..) => Some(Completion::GifExport),
+                #[cfg(any(windows, all(test, feature = "xtb", target_os = "macos")))]
+                Action::Mp4Available(..) => Some(Completion::GifExport),
+                Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
+                    Some(Completion::GifExport)
+                }
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenPath(_)
+                | Action::Background(_)
+                | Action::Turntable(_)
+                | Action::Orbital(_)
                 | Action::Format(_)
                 | Action::Size(_)
                 | Action::Transparent(_)

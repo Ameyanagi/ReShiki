@@ -4,7 +4,7 @@ use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer:
 use iced::widget::canvas::Program;
 use reshiki::qcdata::{IrcEndpoint, IrcRelaxedEnd, Trajectory};
 
-pub(in crate::app::xtb) fn claisen() -> IrcPath {
+pub(in crate::app) fn claisen() -> IrcPath {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/crates/qcdata/tests/fixtures/claisen-irc.json"

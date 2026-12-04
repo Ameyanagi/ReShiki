@@ -1,6 +1,10 @@
 //! Safe, cancellable MP4 export with atomic destination replacement.
 
 use super::{CANCELED, FPS, Options, RENDERING, SAVING, Work};
+#[cfg(target_os = "macos")]
+use reshiki_macos::mp4 as native;
+#[cfg(windows)]
+use reshiki_windows::mp4 as native;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -26,12 +30,13 @@ pub(super) fn save(
         .tempdir_in(parent)
         .map_err(|e| e.to_string())?;
     let movie = temporary.path().join("animation.mp4");
-    let encoded = reshiki_macos::mp4::encode(
+    let encoded = native::encode(
         &movie,
-        reshiki_macos::mp4::Settings {
+        native::Settings {
             size: options.size,
             fps: FPS as u16,
             per_frame: options.plot,
+            background: options.background.rgb().unwrap_or([255; 3]),
         },
         sequence,
         || work.state.load(Relaxed) == CANCELED,
@@ -42,7 +47,7 @@ pub(super) fn save(
     if !encoded {
         return Ok(false);
     }
-    // A cancel before this transition wins, including during native finishing.
+    // Native finishing can take time. Recheck before accepting the worker file.
     if work
         .state
         .compare_exchange(RENDERING, SAVING, Relaxed, Relaxed)
@@ -57,11 +62,13 @@ pub(super) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Exercise the smallest offered size, which the Windows H.264 probe negotiates.
+    const SIZE: u16 = 480;
+
     fn options() -> Options {
         Options {
-            size: 32,
-            transparent: true,
-            plot: false,
+            size: SIZE,
+            ..Options::default()
         }
     }
 
@@ -71,10 +78,21 @@ mod tests {
         let path = dir.path().join("animation.mp4");
         std::fs::write(&path, b"old destination").unwrap();
         let work = Work::default();
+        #[cfg(windows)]
+        if !native::available() {
+            assert!(
+                save(&path, options(), &[0], &work, |_, _| panic!(
+                    "render without an encoder"
+                ))
+                .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"old destination");
+            return;
+        }
         assert!(
             !save(&path, options(), &[0], &work, |_, _| {
                 work.cancel();
-                Ok(vec![255; 32 * 32 * 4])
+                Ok(vec![255; usize::from(SIZE).pow(2) * 4])
             })
             .unwrap()
         );

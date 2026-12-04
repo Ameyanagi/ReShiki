@@ -602,3 +602,56 @@ impl App {
         }
     }
 }
+
+/// Resolve the exact nearest sample on the export worker, including cold meshes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app::xtb) fn export_figure(
+    path: &reshiki::qcdata::IrcPath,
+    plot: &Plot,
+    orbital: Orbital,
+    frame: usize,
+    appearance: (f32, Look),
+    cache: &mut std::collections::HashMap<usize, Arc<[Mesh; 2]>>,
+) -> Result<(Figure, Arc<[Mesh; 2]>), String> {
+    let coordinate = *path
+        .arc_lengths_sqrt_amu_bohr
+        .get(frame)
+        .ok_or("Missing orbital frame.")?;
+    let i = nearest(plot, coordinate);
+    if let Some(meshes) = cache.get(&i) {
+        return Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes.clone()));
+    }
+    let sample = plot
+        .diagram
+        .frames
+        .get(i)
+        .and_then(|s| path.orbital_frame(s.path_index))
+        .ok_or("Missing orbital sample.")?;
+    let key = key(&plot.diagram, orbital, i, appearance.0, &sample)
+        .ok_or("Missing orbital coefficients.")?;
+    let meshes = if let Some(meshes) = draw::path_registered(&key) {
+        meshes
+    } else {
+        let (coefficients, basis) =
+            row(&plot.diagram, orbital, i).ok_or("Missing orbital coefficients.")?;
+        let coefficients = coefficients
+            .iter()
+            .copied()
+            .map(f64::from)
+            .collect::<Vec<_>>();
+        let points = sample
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|v| v as f32))
+            .collect::<Vec<_>>();
+        crate::app::xtb::orbitals::compute::export_mesh(
+            basis,
+            &coefficients,
+            &points,
+            appearance.0,
+            BACKGROUND_THREADS,
+        )?
+    };
+    cache.insert(i, meshes.clone());
+    Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes))
+}

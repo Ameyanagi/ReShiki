@@ -7,7 +7,7 @@ use reshiki::qcdata::walsh::{
 };
 
 const LEVELS: usize = 12;
-pub(in crate::app::xtb) const HOMO: usize = 5;
+pub(in crate::app) const HOMO: usize = 5;
 
 fn label(kind: OrbitalKind, name: &str, atoms: [usize; 2]) -> OrbitalLabel {
     OrbitalLabel {
@@ -958,7 +958,7 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
     assert_eq!(path_surface(&mut app), None);
 }
 
-pub(super) fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
+pub(in crate::app) fn surface_app() -> (App, Arc<CalcResult>, Arc<WalshDiagram>) {
     let (mut app, result) = app_with_diagram();
     let path = irc::saved(&result).unwrap();
     let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);

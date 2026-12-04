@@ -30,7 +30,7 @@ impl Clipboard for Paste {
     }
 }
 
-struct Ui {
+pub(super) struct Ui {
     renderer: iced::Renderer,
     tree: Tree,
     size: Size,
@@ -38,7 +38,7 @@ struct Ui {
     panel: bool,
 }
 impl Ui {
-    async fn new(size: Size, panel: bool) -> Self {
+    pub(super) async fn new(size: Size, panel: bool) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
@@ -102,7 +102,7 @@ impl Ui {
         view.as_widget_mut()
             .operate(&mut self.tree, Layout::new(&node), &self.renderer, op);
     }
-    fn semantics(&mut self, app: &App) -> reshiki::accessibility::Snapshot {
+    pub(super) fn semantics(&mut self, app: &App) -> reshiki::accessibility::Snapshot {
         let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(self.size));
         self.operate(app, &mut operation::black_box(&mut collect));
         collect.snapshot().clone()
@@ -125,7 +125,7 @@ impl Ui {
             }
         }
     }
-    fn activate(&mut self, app: &mut App, id: &str) {
+    pub(super) fn activate(&mut self, app: &mut App, id: &str) {
         let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
         self.operate(app, &mut operation::black_box(&mut activate));
         if let operation::Outcome::Some(m) = activate.finish() {
@@ -134,7 +134,7 @@ impl Ui {
             panic!("No action for {id}");
         }
     }
-    fn capture(&mut self, app: &App, path: Option<&Path>) -> bool {
+    pub(super) fn capture(&mut self, app: &App, path: Option<&Path>) -> bool {
         use iced::advanced::Renderer as _;
         let viewport = Rectangle::with_size(self.size);
         let theme = app.theme();
@@ -144,6 +144,20 @@ impl Ui {
             &mut self.tree,
             &self.renderer,
             &layout::Limits::new(self.size, self.size),
+        );
+        // Iced resolves button and checkbox appearance during the redraw event
+        // on this view, immediately before drawing it.
+        view.as_widget_mut().update(
+            &mut self.tree,
+            &Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            )),
+            Layout::new(&node),
+            self.cursor,
+            &self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Shell::new(&mut Vec::new()),
+            &viewport,
         );
         self.renderer.reset(viewport);
         view.as_widget().draw(

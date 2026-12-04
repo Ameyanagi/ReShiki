@@ -1,5 +1,7 @@
 //! Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
 
+pub mod animation;
+
 use std::collections::BTreeMap;
 
 use reshiki_model::models3d::{Style, export_geometry::Geometry};
@@ -207,46 +209,7 @@ pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, Strin
     let mut primitives = Vec::new();
     for (kind, batches) in materials {
         let material = gltf_materials.len();
-        gltf_materials.push(match kind {
-            Material::Fill(color) => {
-                let [red, green, blue] = color;
-                let rgb = color.map(linear);
-                let [r, g, b] = rgb;
-                let [dr, dg, db] = if matte { rgb.map(|c| c * 0.35) } else { rgb };
-                let mut material = serde_json::Map::new();
-                material.insert(
-                    "name".into(),
-                    json!(format!("#{red:02X}{green:02X}{blue:02X}")),
-                );
-                material.insert(
-                    "pbrMetallicRoughness".into(),
-                    json!({
-                        "baseColorFactor": [dr, dg, db, 1.0],
-                        "metallicFactor": 0.0,
-                        "roughnessFactor": if matte { 1.0 } else { 0.3 }
-                    }),
-                );
-                if matte {
-                    material.insert("emissiveFactor".into(), json!(rgb.map(|c| c * 0.45)));
-                    material.insert(
-                        "extras".into(),
-                        json!({ "sourceBaseColorFactor": [r, g, b, 1.0] }),
-                    );
-                }
-                Value::Object(material)
-            }
-            Material::Outline => json!({
-                "name": "ReShiki flat outline",
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 1.0
-                },
-                "emissiveFactor": ([64, 67, 71].map(linear)),
-                "doubleSided": false,
-                "extras": { "maximumThicknessAngstrom": OUTLINE_ANGSTROM }
-            }),
-        });
+        gltf_materials.push(material_value(kind, matte));
         for batch in batches {
             let vertex_view = views.len();
             let vertex_offset = binary.len();
@@ -335,6 +298,49 @@ pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, Strin
     package(document, binary)
 }
 
+fn material_value(kind: Material, matte: bool) -> Value {
+    match kind {
+        Material::Fill(color) => {
+            let [red, green, blue] = color;
+            let rgb = color.map(linear);
+            let [r, g, b] = rgb;
+            let [dr, dg, db] = if matte { rgb.map(|c| c * 0.35) } else { rgb };
+            let mut material = serde_json::Map::new();
+            material.insert(
+                "name".into(),
+                json!(format!("#{red:02X}{green:02X}{blue:02X}")),
+            );
+            material.insert(
+                "pbrMetallicRoughness".into(),
+                json!({
+                    "baseColorFactor": [dr, dg, db, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": if matte { 1.0 } else { 0.3 }
+                }),
+            );
+            if matte {
+                material.insert("emissiveFactor".into(), json!(rgb.map(|c| c * 0.45)));
+                material.insert(
+                    "extras".into(),
+                    json!({ "sourceBaseColorFactor": [r, g, b, 1.0] }),
+                );
+            }
+            Value::Object(material)
+        }
+        Material::Outline => json!({
+            "name": "ReShiki flat outline",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 1.0
+            },
+            "emissiveFactor": ([64, 67, 71].map(linear)),
+            "doubleSided": false,
+            "extras": { "maximumThicknessAngstrom": OUTLINE_ANGSTROM }
+        }),
+    }
+}
+
 fn append(
     materials: &mut Materials,
     material: Material,
@@ -359,27 +365,37 @@ fn append(
     let Some(batch) = batches.last_mut() else {
         return Err("Could not prepare the GLB mesh.".into());
     };
-    let base = u16::try_from(batch.vertices.len())
-        .map_err(|_| "The GLB mesh has too many vertices.".to_string())?;
-    for vertex in &template.vertices {
-        let vertex = transform(vertex);
-        if !vertex
-            .position
-            .into_iter()
-            .chain(vertex.normal)
-            .all(f32::is_finite)
-        {
-            return Err("The 3D model contains invalid mesh coordinates.".into());
+    batch.append_vertices(template, transform)
+}
+
+impl Mesh {
+    fn append_vertices(
+        &mut self,
+        template: &Mesh,
+        transform: impl Fn(&Vertex) -> Vertex,
+    ) -> Result<(), String> {
+        let base = u16::try_from(self.vertices.len())
+            .map_err(|_| "The GLB mesh has too many vertices.".to_string())?;
+        for vertex in &template.vertices {
+            let vertex = transform(vertex);
+            if !vertex
+                .position
+                .into_iter()
+                .chain(vertex.normal)
+                .all(f32::is_finite)
+            {
+                return Err("The 3D model contains invalid mesh coordinates.".into());
+            }
+            self.vertices.push(vertex);
         }
-        batch.vertices.push(vertex);
+        for index in &template.indices {
+            self.indices.push(
+                base.checked_add(*index)
+                    .ok_or_else(|| "The GLB mesh has too many vertices.".to_string())?,
+            );
+        }
+        Ok(())
     }
-    for index in &template.indices {
-        batch.indices.push(
-            base.checked_add(*index)
-                .ok_or_else(|| "The GLB mesh has too many vertices.".to_string())?,
-        );
-    }
-    Ok(())
 }
 
 fn outline_offset(radius: f64) -> f64 {
@@ -707,7 +723,7 @@ mod tests {
         encode(geometry, Style::Wireframe)
     }
 
-    fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
+    pub(super) fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
         let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         assert_eq!(word(0), 0x4654_6c67);
         assert_eq!(word(4), 2);
@@ -760,6 +776,7 @@ mod tests {
         let color = [120, 80, 200];
         Geometry {
             balls: vec![Ball {
+                atom: 0,
                 center: [-3., 0., 0.],
                 radius: 0.33,
                 color,
@@ -771,6 +788,7 @@ mod tests {
                 anisotropic: true,
             }],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [0., -3., 0.],
                 end: [0., -2., 1.],
                 middle: [0., -2.5, 0.5],
@@ -994,11 +1012,13 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [1., 2., 3.],
                 radius: 0.5,
                 color,
             }],
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [-1., -2., -3.],
                 end: [1., 2., 3.],
                 middle: [0.; 3],
@@ -1071,6 +1091,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             balls: vec![Ball {
+                atom: 0,
                 center: [1., 2., 3.],
                 radius: 0.5,
                 color: [0, 0, 0],
@@ -1266,6 +1287,7 @@ mod tests {
             ellipsoids: vec![],
             glossy: false,
             bonds: vec![Stick {
+                atoms: [0, 1],
                 start: [-1., 0., 0.],
                 end: [1., 0., 0.],
                 middle: [0.4, 0., 0.],
@@ -1291,6 +1313,7 @@ mod tests {
             glossy: false,
             balls: vec![
                 Ball {
+                    atom: 0,
                     center: [0.; 3],
                     radius: 1.,
                     color: [1, 2, 3]
@@ -1320,6 +1343,7 @@ mod tests {
                 ellipsoids: vec![],
                 glossy: false,
                 balls: vec![Ball {
+                    atom: 0,
                     center: [f32::NAN, 0., 0.],
                     radius: 1.,
                     color: [0; 3]
@@ -1334,6 +1358,7 @@ mod tests {
                 glossy: false,
                 balls: vec![],
                 bonds: vec![Stick {
+                    atoms: [0, 1],
                     start: [0.; 3],
                     end: [0.; 3],
                     middle: [0.; 3],

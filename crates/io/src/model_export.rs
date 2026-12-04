@@ -2,6 +2,7 @@
 
 mod glb;
 mod stl;
+pub use glb::animation::AnimatedGlb;
 
 use reshiki_model::{
     document::Document,

@@ -22,6 +22,8 @@ pub struct Geometry {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ball {
+    /// Source point index before visibility and style filtering.
+    pub atom: usize,
     pub center: [f32; 3],
     pub radius: f32,
     pub color: [u8; 3],
@@ -29,6 +31,8 @@ pub struct Ball {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stick {
+    /// Source point indices in start-to-end order.
+    pub atoms: [usize; 2],
     pub start: [f32; 3],
     pub end: [f32; 3],
     /// The element-color seam, midway between the endpoint surfaces in ORTEP.
@@ -210,6 +214,7 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
                 return None;
             }
             Some(Ball {
+                atom: i,
                 center,
                 radius: if model.style == Style::Wireframe {
                     2. * radius
@@ -251,6 +256,7 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
         .into_iter()
         .filter_map(|(a, b, middle)| {
             Some(Stick {
+                atoms: [a, b],
                 start: *rotated.get(a)?,
                 end: *rotated.get(b)?,
                 middle,

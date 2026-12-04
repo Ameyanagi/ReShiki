@@ -12,8 +12,8 @@ use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString, NSURL};
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::Duration;
 
@@ -22,33 +22,11 @@ const WRITING: isize = 1;
 const COMPLETED: isize = 2;
 const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 
-// The rasterizer supplies sRGB, while the output declares BT.709 transfer.
-// Decode sRGB to linear light, then apply the BT.709 OETF before the matrix.
-// Cache the byte conversion so encoding needs no per-pixel power functions.
-static SRGB_TO_BT709: LazyLock<[i32; 256]> = LazyLock::new(|| {
-    std::array::from_fn(|value| {
-        let srgb = value as f64 / 255.0;
-        let linear = if srgb <= 0.04045 {
-            srgb / 12.92
-        } else {
-            ((srgb + 0.055) / 1.055).powf(2.4)
-        };
-        let bt709 = if linear < 0.018 {
-            4.5 * linear
-        } else {
-            1.099 * linear.powf(0.45) - 0.099
-        };
-        (bt709 * 255.0).round() as i32
-    })
-});
-
-/// Square, fixed-rate video. Per-frame readouts disable held-frame reuse.
-#[derive(Clone, Copy)]
-pub struct Settings {
-    pub size: u16,
-    pub fps: u16,
-    pub per_frame: bool,
-}
+#[path = "../../../src/app/gif_export/frame_cache.rs"]
+mod frame_cache;
+#[path = "../../../src/app/gif_export/nv12.rs"]
+mod nv12;
+pub use nv12::Settings;
 
 /// A framework error, including the precise unavailable-codec classification.
 #[derive(Debug)]
@@ -85,7 +63,7 @@ impl From<&str> for Error {
 }
 
 /// Encode to a previously nonexistent file. Call on a worker thread. The
-/// renderer supplies straight-alpha RGBA, composited onto white for MP4.
+/// renderer supplies straight-alpha RGBA, composited onto the chosen background for MP4.
 /// Cancellation is polled during backpressure and asynchronous finalization.
 /// The caller owns this temporary path, discards it on cancellation/failure,
 /// and controls final destination replacement after success.
@@ -110,17 +88,17 @@ pub fn encode(
     }
     autoreleasepool(|_| {
         let mut encoder = None;
-        let mut previous: Option<(usize, PixelBuffer)> = None;
+        let mut frames = frame_cache::FrameCache::new(sequence, settings.per_frame);
         for (frame, &index) in sequence.iter().enumerate() {
             if canceled() {
                 return Ok(false);
             }
-            if settings.per_frame || previous.as_ref().is_none_or(|(last, _)| *last != index) {
+            let pixels = frames.frame(frame, index, || {
                 let rgba = render(frame, index)?;
-                if canceled() {
-                    return Ok(false);
-                }
-                previous = Some((index, PixelBuffer::new(settings.size, &rgba)?));
+                PixelBuffer::new(settings.size, &rgba, settings.background)
+            })?;
+            if canceled() {
+                return Ok(false);
             }
             // A render failure/cancel needs no encoder or native codec service.
             if encoder.is_none() {
@@ -130,9 +108,7 @@ pub fn encode(
             if !writer.wait_for_input(&mut canceled)? {
                 return Ok(false);
             }
-            if let Some((_, pixels)) = &previous {
-                writer.append(pixels, frame)?;
-            }
+            writer.append(pixels, frame)?;
             progress(frame + 1);
         }
         encoder
@@ -355,7 +331,7 @@ fn describe_error(error: Option<&NSError>, fallback: &str) -> Error {
 struct PixelBuffer(NonNull<CVBuffer>);
 
 impl PixelBuffer {
-    fn new(side: u16, rgba: &[u8]) -> Result<Self, Error> {
+    fn new(side: u16, rgba: &[u8], background: [u8; 3]) -> Result<Self, Error> {
         let side = usize::from(side);
         if rgba.len() != side.pow(2) * 4 {
             return Err("The renderer returned an incomplete frame.".into());
@@ -375,7 +351,7 @@ impl PixelBuffer {
         if result != 0 {
             return Err(format!("Could not lock an MP4 frame (CoreVideo {result}).").into());
         }
-        let filled = pixels.fill(side, rgba);
+        let filled = pixels.fill(side, rgba, background);
         // SAFETY: The successful lock above is paired once, including errors.
         let result = unsafe { CVPixelBufferUnlockBaseAddress(pixels.0, 0) };
         filled?;
@@ -385,7 +361,7 @@ impl PixelBuffer {
         Ok(pixels)
     }
 
-    fn fill(&self, side: usize, rgba: &[u8]) -> Result<(), Error> {
+    fn fill(&self, side: usize, rgba: &[u8], background: [u8; 3]) -> Result<(), Error> {
         // SAFETY: The caller holds a successful write lock on this newly
         // allocated, unshared 420v buffer. Each plane has its own row stride.
         unsafe {
@@ -398,7 +374,7 @@ impl PixelBuffer {
             }
             let y = std::slice::from_raw_parts_mut(y, y_stride * side);
             let uv = std::slice::from_raw_parts_mut(uv, uv_stride * (side / 2));
-            fill_yuv(rgba, side, y, y_stride, uv, uv_stride);
+            nv12::fill_yuv(rgba, background, side, y, y_stride, uv, uv_stride);
         }
         Ok(())
     }
@@ -408,46 +384,6 @@ impl Drop for PixelBuffer {
     fn drop(&mut self) {
         // SAFETY: This releases the +1 reference returned by Create.
         unsafe { CVPixelBufferRelease(self.0) }
-    }
-}
-
-/// BT.709 video-range NV12. Chroma averages each 2×2 block after compositing
-/// straight-alpha sRGB renderer output onto white and converting to BT.709
-/// transfer; MP4 does not preserve alpha.
-#[allow(clippy::indexing_slicing)] // Bounds follow the validated even-sized plane layout.
-fn fill_yuv(
-    rgba: &[u8],
-    side: usize,
-    y: &mut [u8],
-    y_stride: usize,
-    uv: &mut [u8],
-    uv_stride: usize,
-) {
-    let transfer = &*SRGB_TO_BT709;
-    for row in (0..side).step_by(2) {
-        for col in (0..side).step_by(2) {
-            let mut rgb = [0_i32; 3];
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let offset = ((row + dy) * side + col + dx) * 4;
-                    let pixel = &rgba[offset..offset + 4];
-                    let alpha = i32::from(pixel[3]);
-                    let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(|c| {
-                        let srgb = (i32::from(c) * alpha + 255 * (255 - alpha) + 127) / 255;
-                        transfer[srgb as usize]
-                    });
-                    rgb[0] += r;
-                    rgb[1] += g;
-                    rgb[2] += b;
-                    y[(row + dy) * y_stride + col + dx] =
-                        (16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8;
-                }
-            }
-            let [r, g, b] = rgb;
-            let offset = row / 2 * uv_stride + col;
-            uv[offset] = (128 + ((-6596 * r - 22189 * g + 28784 * b + 131072) >> 18)) as u8;
-            uv[offset + 1] = (128 + ((28784 * r - 26145 * g - 2639 * b + 131072) >> 18)) as u8;
-        }
     }
 }
 
@@ -547,8 +483,9 @@ mod tests {
                 size: 32,
                 fps: 20,
                 per_frame: false,
+                background: [255; 3],
             },
-            &[0, 0, 1, 1],
+            &[0, 1, 1, 0],
             || false,
             |n| done = n,
             |frame, index| {
@@ -568,7 +505,7 @@ mod tests {
             }
             result => assert!(result.unwrap()),
         }
-        assert_eq!(rendered, [(0, 0), (2, 1)]);
+        assert_eq!(rendered, [(0, 0), (1, 1)]);
         assert_eq!(done, 4);
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.len() > 100);
@@ -588,61 +525,5 @@ mod tests {
             let seconds = duration.value as f64 / f64::from(duration.timescale);
             assert!((seconds - 0.2).abs() < 0.001, "duration {seconds}");
         });
-    }
-
-    #[test]
-    fn yuv_has_video_range_white_black_and_averaged_chroma() {
-        let mut y = [0; 8];
-        let mut uv = [0; 4];
-        fill_yuv(&[255; 16], 2, &mut y, 4, &mut uv, 4);
-        assert_eq!(y, [235, 235, 0, 0, 235, 235, 0, 0]);
-        assert_eq!(uv, [128, 128, 0, 0]);
-        fill_yuv(&[[0, 0, 0, 255]; 4].concat(), 2, &mut y, 4, &mut uv, 4);
-        assert_eq!(y[0], 16);
-        fill_yuv(&[[255, 0, 0, 0]; 4].concat(), 2, &mut y, 4, &mut uv, 4);
-        assert_eq!(y[0], 235);
-        assert_eq!(uv[..2], [128, 128]);
-        fill_yuv(&[[255, 0, 0, 255]; 4].concat(), 2, &mut y, 4, &mut uv, 4);
-        assert_eq!(y[0], 63);
-        assert_eq!(uv[..2], [102, 240]);
-        fill_yuv(
-            &[
-                [255, 0, 0, 255],
-                [255, 0, 0, 255],
-                [0, 0, 255, 255],
-                [0, 0, 255, 255],
-            ]
-            .concat(),
-            2,
-            &mut y,
-            4,
-            &mut uv,
-            4,
-        );
-        assert_eq!(y, [63, 63, 0, 0, 32, 32, 0, 0]);
-        assert_eq!(uv[..2], [171, 179]);
-    }
-
-    #[test]
-    fn yuv_converts_srgb_midtones_to_the_declared_bt709_transfer() {
-        let mut y = [0; 4];
-        let mut uv = [0; 2];
-        for (srgb, luma) in [(32, 31), (128, 115), (192, 175)] {
-            fill_yuv(
-                &[[srgb, srgb, srgb, 255]; 4].concat(),
-                2,
-                &mut y,
-                2,
-                &mut uv,
-                2,
-            );
-            assert_eq!(y, [luma; 4]);
-            assert_eq!(uv, [128, 128]);
-        }
-        // Composite in the renderer's sRGB space before transfer conversion:
-        // black at this alpha over white has the same samples as sRGB 128.
-        fill_yuv(&[[0, 0, 0, 127]; 4].concat(), 2, &mut y, 2, &mut uv, 2);
-        assert_eq!(y, [115; 4]);
-        assert_eq!(uv, [128, 128]);
     }
 }

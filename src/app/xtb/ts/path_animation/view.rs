@@ -94,7 +94,8 @@ impl App {
         let method = result
             .as_deref()
             .map(|r| super::super::view::method_name(r).to_string());
-        let current = !animation.still_only && self.path_animation_current(animation);
+        let unavailable = self.path_animation_unavailable(animation);
+        let current = unavailable.is_none();
         let linked = if animation.still_only {
             super::NOT_LINKED
         } else if result.is_none() {
@@ -124,11 +125,16 @@ impl App {
             )
             .style(crate::appearance::primary)
             .on_press_maybe(playable.then(|| send(Action::Toggle(id)))),
-            // Exporting the animation is the next step; the place is kept.
             accessible_command(
                 "path-animation-export",
-                "Export the path animation (coming soon)",
+                unavailable.map_or_else(
+                    || "Export the path animation".to_owned(),
+                    |reason| format!("Export the path animation. {reason}")
+                ),
                 "Export animation…"
+            )
+            .on_press_maybe(
+                (playable && cfg!(not(target_arch = "wasm32"))).then(|| send(Action::Export(id)))
             ),
         ]
         .spacing(6)
@@ -314,7 +320,12 @@ impl App {
                 send(Action::Toggle(id)),
                 !animation.still_only,
             ),
-            ("Export animation…", send(Action::Toggle(id)), false),
+            (
+                "Export animation…",
+                send(Action::Export(id)),
+                cfg!(not(target_arch = "wasm32"))
+                    && self.path_animation_unavailable(animation).is_none(),
+            ),
             ("Reset view", send(Action::Edit(id, Edit::ResetView)), true),
         ])
     }

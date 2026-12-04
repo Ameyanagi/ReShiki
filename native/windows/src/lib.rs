@@ -19,6 +19,7 @@ mod clipboard;
 pub mod credentials;
 pub mod desktop;
 mod metafile_worker;
+pub mod mp4;
 mod ole;
 mod printing;
 mod recovery;
