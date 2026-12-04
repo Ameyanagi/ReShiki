@@ -536,6 +536,22 @@ pub fn frame_reach(geometry: &EnergyProfileGeometry, style: Style) -> Option<f32
     models3d::view_reach(&doc, &model)
 }
 
+/// How much wider the still frame draws in the object's style and with its
+/// orbital than as ball-and-stick, which [`PathAnimation::reach`] measures.
+/// Every frame has the same atoms, so this grows the shared reach for all.
+fn growth(animation: &PathAnimation, surface: Option<&Figure>) -> f32 {
+    let still = &animation.still_geometry;
+    let Some(plain) = frame_reach(still, Style::default()) else {
+        return 1.;
+    };
+    let Some((doc, mut model)) = scratch(still, &Document::default()) else {
+        return 1.;
+    };
+    model.style = animation.style;
+    model.surface = animation.surface.clone().or_else(|| surface.cloned());
+    models3d::view_reach(&doc, &model).map_or(1., |full| (full / plain).max(1.))
+}
+
 /// One path frame drawn in the object's frame: centred, at the scale every
 /// frame shares, on the soft card when the object has one. `moving` draws a
 /// coarse orbital surface, as a turning model does.
@@ -563,20 +579,20 @@ pub fn frame_primitives(
     } else {
         Background::None
     };
-    // One scale for every frame: the widest ball-and-stick frame fills 92%
-    // of the short side. The view's square side is 0.88 × size at its reach.
+    // One scale for every frame: the widest frame fills 92% of the short
+    // side. The view's square side is 0.88 × size at its reach.
     let fit = 0.92 * width.min(height) / 0.88;
     let Some(reach) = models3d::view_reach(&doc, &model) else {
         return vec![];
     };
-    model.size = fit * reach / animation.reach;
+    model.size = fit * reach / (animation.reach * growth(animation, surface));
     let Some(origin) = models3d::frame_origin(&doc, &model) else {
         return vec![];
     };
     model.offset = Point::new(center.x - origin.x, center.y - origin.y);
     doc.models.push(model);
     let corner = (width.min(height) * 0.04).min(10.);
-    models3d::primitives(&doc)
+    let primitives: Vec<_> = models3d::primitives(&doc)
         .into_iter()
         .map(|mut primitive| {
             // The card fills the object's frame, not the model's square.
@@ -595,7 +611,15 @@ pub fn frame_primitives(
             }
             primitive
         })
-        .collect()
+        .collect();
+    if primitives.is_empty() {
+        return primitives;
+    }
+    // Nothing paints beyond the object's frame, on the canvas or in export.
+    vec![Primitive::Clip {
+        corners: g.frame_corners(),
+        primitives,
+    }]
 }
 
 #[cfg(test)]

@@ -72,9 +72,20 @@ fn animation(frames: &[EnergyProfileGeometry]) -> PathAnimation {
     }
 }
 
-fn balls(primitives: &[Primitive]) -> Vec<(Point, f32)> {
+/// Every primitive, inside the object's frame clip too.
+fn leaves(primitives: &[Primitive]) -> Vec<&Primitive> {
     primitives
         .iter()
+        .flat_map(|p| match p {
+            Primitive::Clip { primitives, .. } => leaves(primitives),
+            p => vec![p],
+        })
+        .collect()
+}
+
+fn balls(primitives: &[Primitive]) -> Vec<(Point, f32)> {
+    leaves(primitives)
+        .into_iter()
         .filter_map(|p| match p {
             Primitive::Sphere { center, radius, .. } => Some((*center, *radius)),
             _ => None,
@@ -92,7 +103,11 @@ fn every_frame_shares_one_scale_inside_the_frame() {
     let mut radii = vec![];
     for frame in &frames {
         let ink = frame_primitives(&g, &a, frame, a.rotation, None, false, &doc);
-        let card = ink.iter().find_map(|p| match p {
+        assert!(
+            matches!(ink.as_slice(), [Primitive::Clip { corners, .. }] if *corners == g.frame_corners()),
+            "the object clips to its frame"
+        );
+        let card = leaves(&ink).into_iter().find_map(|p| match p {
             Primitive::Card { lo, hi, .. } => Some((*lo, *hi)),
             _ => None,
         });
@@ -128,7 +143,7 @@ fn the_scene_draws_the_still_frame_unless_playback_hides_it() {
     let hidden = still_primitives(&g, &doc, true);
     assert!(matches!(hidden.as_slice(), [slot] if is_live_slot(slot, &g)));
     assert!(
-        !crate::scene::primitives(&doc)
+        !leaves(&crate::scene::primitives(&doc))
             .iter()
             .any(|p| matches!(p, Primitive::Card { .. }))
     );
@@ -380,7 +395,103 @@ fn a_saved_still_picture_never_carries_an_orbital() {
     let ink = still_primitives(&drawn, &doc, false);
     assert!(!ink.is_empty());
     assert!(
-        !ink.iter().any(|p| matches!(p, Primitive::Surface { .. })),
+        !leaves(&ink)
+            .iter()
+            .any(|p| matches!(p, Primitive::Surface { .. })),
         "no orbital surface"
     );
+}
+
+/// A registered path orbital: an octahedron `half` Å out from `center`,
+/// wider than the molecule.
+fn big_orbital(center: [f32; 3], half: f32) -> Figure {
+    use crate::models3d::surface::{OrbitalRef, draw, mesh::Mesh};
+    let [x, y, z] = center;
+    let positions = vec![
+        [x + half, y, z],
+        [x - half, y, z],
+        [x, y + half, z],
+        [x, y - half, z],
+        [x, y, z + half],
+        [x, y, z - half],
+    ];
+    let normals = positions
+        .iter()
+        .map(|[a, b, c]| [(a - x) / half, (b - y) / half, (c - z) / half])
+        .collect();
+    let triangles = vec![
+        [0, 2, 4],
+        [2, 1, 4],
+        [1, 3, 4],
+        [3, 0, 4],
+        [2, 0, 5],
+        [1, 2, 5],
+        [3, 1, 5],
+        [0, 3, 5],
+    ];
+    let mesh = Mesh {
+        positions,
+        normals,
+        triangles,
+        positive: vec![true, false, true, false, true, false],
+        esp: None,
+        truncated: false,
+    };
+    let key = format!("path:big-test-orbital-{half}");
+    draw::register_path(key.clone(), std::sync::Arc::new([mesh.clone(), mesh]));
+    Figure {
+        orbital: OrbitalRef {
+            result: key,
+            spin: reshiki_qcdata::Spin::Alpha,
+            index: 0,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    }
+}
+
+#[test]
+fn space_filling_and_an_orbital_stay_inside_the_frame() {
+    let frames = [geometry(1.54), geometry(2.2), geometry(3.0)];
+    // The reach was fitted to the ball-and-stick frames at placement.
+    let mut a = animation(&frames);
+    a.style = Style::SpaceFilling;
+    a.surface = Some(big_orbital([0.77, 0., 0.], 4.5));
+    let g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
+    let (lo, hi) = g.frame_box();
+    let doc = Document {
+        graphics: vec![g.clone()],
+        ..Document::default()
+    };
+    let inside = |ink: &[Primitive]| {
+        let drawn: Vec<Primitive> = leaves(ink)
+            .into_iter()
+            .filter(|p| !matches!(p, Primitive::Card { .. }))
+            .cloned()
+            .collect();
+        assert!(
+            drawn.iter().any(|p| matches!(p, Primitive::Surface { .. })),
+            "the orbital is drawn"
+        );
+        let (a, b) = crate::scene::bounds(&drawn);
+        assert!(
+            a.x >= lo.x - 0.5 && a.y >= lo.y - 0.5 && b.x <= hi.x + 0.5 && b.y <= hi.y + 0.5,
+            "ink {a:?}–{b:?} leaves the frame {lo:?}–{hi:?}"
+        );
+    };
+    // Each playing frame on the canvas, with the still frame's orbital.
+    for frame in &frames {
+        inside(&frame_primitives(
+            &g,
+            &a,
+            frame,
+            a.rotation,
+            a.surface.as_ref(),
+            false,
+            &doc,
+        ));
+    }
+    // The still frame the scene, print and export draw.
+    inside(&still_primitives(&g, &doc, false));
 }
