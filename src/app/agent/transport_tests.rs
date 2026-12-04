@@ -412,3 +412,65 @@ async fn an_edit_the_app_holds_past_every_end_of_input_grace_still_lands_with_it
     );
     assert!(attached.app.tab.doc.atom(3).is_none());
 }
+
+/// An agent that sends a burst of requests with large replies and never
+/// reads them, so the window's writer stalls.
+fn stalled(folder: &std::path::Path) -> UnixStream {
+    let mut stream = connect(folder, None).unwrap();
+    let mut send = |message: Value| writeln!(stream, "{message}").unwrap();
+    send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "stalled", "version": "1.0.0"},
+        }}),
+    );
+    send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    for id in 2..9 {
+        send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}}));
+    }
+    stream
+}
+
+/// Pumps until a second agent can attach, or `limit` passes.
+async fn slot_freed_within(attached: &mut Attached, limit: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        attached.pump(|_| {});
+        if connect(attached.folder.path(), None).is_ok() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_stops_reading_frees_the_window_soon_after_its_last_call() {
+    let mut attached = Attached::new();
+    let stream = stalled(attached.folder.path());
+    // Its calls finish at once; it ends its input and never reads a reply.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(
+        slot_freed_within(&mut attached, Duration::from_secs(4)).await,
+        "the stalled agent still holds the window"
+    );
+    drop(stream);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_disconnect_frees_the_window_even_while_a_reply_is_stalled() {
+    let mut attached = Attached::new();
+    let stream = stalled(attached.folder.path());
+    attached
+        .until(|app| !app.agent.connections.is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let who = attached.app.agent.connections[0].store.principal().clone();
+    let _ = attached.app.update(Message::Agent(Action::Disconnect(who)));
+    assert!(
+        slot_freed_within(&mut attached, Duration::from_secs(3)).await,
+        "the disconnected agent still holds the window"
+    );
+    drop(stream);
+}

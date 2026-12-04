@@ -427,8 +427,8 @@ struct Reader {
     log: Log,
     max_line_bytes: usize,
     on_cancel: Option<OnCancel>,
-    /// How long the end of input waits for requests already read to be
-    /// answered before the server hears of it.
+    /// How long the end of input waits for the calls of requests already
+    /// read to finish before the server hears of it.
     eof_hold: Duration,
 }
 
@@ -443,11 +443,11 @@ impl Reader {
             }
         }
         // The server stops draining soon after it hears the input ended, so
-        // requests already read are answered first, within `eof_hold`.
+        // requests already read are answered first, within `eof_hold`. Only
+        // their calls are waited for: writing the replies to a client that
+        // stopped reading is the caller's shorter drain.
         let until = Instant::now() + self.eof_hold;
-        while self.tracker.outstanding() > 0
-            && !self.status.writer_failed()
-            && Instant::now() < until
+        while self.tracker.unreplied() > 0 && !self.status.writer_failed() && Instant::now() < until
         {
             thread::sleep(EOF_POLL);
         }
