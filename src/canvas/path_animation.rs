@@ -304,8 +304,8 @@ impl MoleculeCanvas<'_> {
             .then(|| Action::publish(Edit::PathAnimation(PathEdit::Seek(id, frame))).and_capture())
     }
 
-    /// A drag commits the turn as one undo step; a click selects the object
-    /// and a double-click resets its view.
+    /// A drag commits the turn as one undo step; a click selects the object,
+    /// or its group, and a double-click resets its view.
     pub(super) fn release_path_turn(
         &self,
         state: &mut State,
@@ -326,11 +326,19 @@ impl MoleculeCanvas<'_> {
             state.last_click = None;
             return ControlFlow::Continue(Edit::PathAnimation(PathEdit::ResetView(turn.id)));
         }
+        // A click picks as for any object: a grouped animation selects its
+        // group first, then itself.
+        let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+            vec![turn.id]
+        } else {
+            self.doc
+                .click_selection(self.drawing_selected(), &[turn.id])
+        };
         let result = self.release_move(
             state,
             turn.start,
-            vec![turn.id],
-            vec![turn.id],
+            clicked.clone(),
+            clicked,
             turn.start,
             bounds,
         );
@@ -583,5 +591,85 @@ mod tests {
         let canvas = super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
         let (hit, _) = canvas.path_object_at(World::new(0., 0.)).unwrap();
         assert_eq!(hit.id, top_id);
+    }
+
+    /// A click on a grouped animation selects its group, as for any grouped
+    /// object; a drag still turns only the animation's model.
+    #[test]
+    fn a_click_selects_the_group_and_a_drag_turns_only_the_model() {
+        use crate::canvas::{Camera, Edit, Tool};
+        use iced::mouse;
+        use iced::widget::canvas::Program;
+        let (mut doc, id) = drawing();
+        let other = doc.next_id();
+        doc.graphics.push(Graphic::dragged(
+            other,
+            GraphicKind::Rectangle,
+            World::new(600., 600.),
+            World::new(640., 640.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+        let group = doc.next_id();
+        doc.groups.push(reshiki::grouping::Group {
+            id: group,
+            members: vec![id, other],
+            integral: false,
+            layout: None,
+        });
+        let mut canvas =
+            super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+        canvas.camera = Camera {
+            center: World::new(0., 0.),
+            zoom: 1.,
+        };
+        let at = canvas.camera.screen(World::new(0., 0.), bounds);
+        let event = |state: &mut State, event: mouse::Event, at: Point| {
+            canvas
+                .update(
+                    state,
+                    &iced::Event::Mouse(event),
+                    bounds,
+                    mouse::Cursor::Available(at),
+                )
+                .and_then(|action| action.into_inner().0)
+        };
+        let press = |state: &mut State| {
+            event(state, mouse::Event::CursorMoved { position: at }, at);
+            event(state, mouse::Event::ButtonPressed(mouse::Button::Left), at);
+            assert!(matches!(state.gesture, Some(Gesture::TurnPath(_))));
+        };
+        // A click without a drag.
+        let mut state = State::default();
+        press(&mut state);
+        let edit = event(
+            &mut state,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            at,
+        );
+        let Some(Edit::Select(ids)) = edit else {
+            panic!("a click selects: {edit:?}");
+        };
+        assert!(
+            ids.contains(&id) && ids.contains(&other),
+            "the whole group: {ids:?}"
+        );
+        // A drag turns the model and selects nothing else.
+        let mut state = State::default();
+        press(&mut state);
+        let to = at + iced::Vector::new(40., 10.);
+        event(&mut state, mouse::Event::CursorMoved { position: to }, to);
+        let edit = event(
+            &mut state,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            to,
+        );
+        assert!(
+            matches!(edit, Some(Edit::PathAnimation(PathEdit::View(turned, _))) if turned == id),
+            "{edit:?}"
+        );
     }
 }
