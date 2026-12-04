@@ -30,9 +30,9 @@ impl Background {
         if self == Self::Transparent {
             return Format::Glb;
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         return Format::Mp4;
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         return Format::Gif;
     }
 }
@@ -54,7 +54,7 @@ pub(super) fn edit(
             };
         }
         Action::Format(f) => {
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             if f == Format::Mp4 && mp4_available != Some(true) {
                 return true;
             }
@@ -142,9 +142,9 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
     let preferred = o.background.preferred();
     let title = match preferred {
         Format::Glb => "GLB (3D) ★",
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 if dialog.mp4_available == Some(true) => "MP4 ★",
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 => "MP4",
         Format::Gif => "GIF",
     };
@@ -163,19 +163,16 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         ));
     }
     rows = rows.push(choice_if("Format", &formats, |_action| {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if matches!(_action, Action::Format(Format::Mp4)) {
             return dialog.mp4_available == Some(true);
         }
         true
     }));
-    #[cfg(windows)]
-    if o.background != Background::Transparent && dialog.mp4_available != Some(true) {
-        let note = if dialog.mp4_available.is_none() {
-            "Checking H.264 availability…"
-        } else {
-            "MP4 needs the Media Feature Pack · use GIF"
-        };
+    #[cfg(any(windows, target_os = "linux"))]
+    if o.background != Background::Transparent
+        && let Some(note) = mp4_availability_note(dialog.mp4_available)
+    {
         rows = rows.push(text(note).size(12).style(muted_text));
     }
     if raster {
@@ -199,7 +196,7 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         Format::Glb => {
             "Molecule only. PowerPoint: Insert → 3D Models, then 3D Model → Scenes → Scene 1."
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 => "H.264 video.",
         Format::Gif if o.background == Background::Transparent && o.orbital => {
             "The orbital is opaque on a transparent GIF background."
@@ -207,12 +204,24 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         Format::Gif if o.background == Background::Transparent => {
             "GIF uses a transparent background and up to 256 colors per frame."
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        Format::Gif => "GIF is available for video export on Linux.",
-        #[cfg(any(target_os = "macos", windows))]
         Format::Gif => "GIF uses up to 256 colors per frame.",
     };
     rows.push(text(note).size(12).style(muted_text)).into()
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn mp4_availability_note(available: Option<bool>) -> Option<&'static str> {
+    match available {
+        Some(true) => None,
+        #[cfg(windows)]
+        None => Some("Checking H.264 availability…"),
+        #[cfg(target_os = "linux")]
+        None => Some("Checking ffmpeg availability…"),
+        #[cfg(windows)]
+        Some(false) => Some("MP4 needs the Media Feature Pack · use GIF"),
+        #[cfg(target_os = "linux")]
+        Some(false) => Some("Install ffmpeg to export MP4"),
+    }
 }
 
 /// Approximate cold-mesh and painting costs from the release Claisen export at 480 px.
@@ -398,7 +407,7 @@ pub(super) fn render(
     };
     match format {
         Format::Gif => encode::save(destination, encoding, source.mode, &keys, work, render),
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 => mp4::save(destination, encoding, &keys, work, render),
         Format::Glb => Err("Invalid raster format.".into()),
     }
