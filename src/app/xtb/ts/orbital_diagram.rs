@@ -468,11 +468,14 @@ impl Plot {
         (lo - pad, hi + pad)
     }
 
-    /// Crossings worth circling: sampled degeneracies are not encounters. A scan
-    /// circles only its verdict's crossing, and the Symmetry view its
-    /// `symmetry_crossings`.
+    /// Crossings worth circling: sampled degeneracies are not encounters, and neither
+    /// is an exchange on a step either line does not carry over. A scan circles only
+    /// its verdict's crossing, and the Symmetry view its `symmetry_crossings`.
     pub(crate) fn crossings(&self) -> impl Iterator<Item = usize> + '_ {
         let scan = self.is_scan();
+        let carried = move |track: usize, sample: usize| {
+            (sample.max(1)..=(sample + 1).min(self.samples() - 1)).all(|k| self.joined(track, k))
+        };
         self.diagram
             .crossings
             .iter()
@@ -482,11 +485,12 @@ impl Plot {
                     && self.path_labels.is_none()
                     && c.channel == 0
                     && c.kind != CrossingKind::Degenerate
+                    && c.tracks.iter().all(|&t| carried(t, c.sample))
             })
             .map(|(i, _)| i)
     }
 
-    fn crossing_point(&self, index: usize) -> (f64, f64) {
+    pub(crate) fn crossing_point(&self, index: usize) -> (f64, f64) {
         let c = &self.crossing(index);
         let [a, b] = c.tracks.map(|t| self.track_energy(self.track(t), c.sample));
         (self.coordinate(c.sample), (a + b) / 2.)

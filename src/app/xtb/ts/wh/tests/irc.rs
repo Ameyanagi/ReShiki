@@ -1125,3 +1125,89 @@ fn the_screen_reader_counts_the_rings_drawn() {
         "{name}"
     );
 }
+
+#[test]
+fn no_circle_sits_on_the_broken_first_step() {
+    // The bundled IRC's relaxed reactant is not carried over to the next frame: no
+    // crossing is circled across that step, in either view, panel or figure. A pair
+    // whose lines both carry over keeps its circle, as anywhere else.
+    let plot = diels_alder_irc();
+    let first = {
+        let (a, b) = (plot.coordinate(0), plot.coordinate(1));
+        move |x: f64| (a.min(b)..=a.max(b)).contains(&x)
+    };
+    assert!(plot.symmetry_crossings().iter().all(|r| !first(r.x)));
+    let mut energy = plot.clone();
+    energy.path_labels = None;
+    let before = energy
+        .diagram
+        .crossings
+        .iter()
+        .filter(|c| c.channel == 0 && c.kind != reshiki::qcdata::walsh::CrossingKind::Degenerate)
+        .count();
+    let near_r: Vec<usize> = energy
+        .crossings()
+        .filter(|&i| first(energy.crossing_point(i).0))
+        .collect();
+    // Of the tracker's 51 circles, those across a broken step go: 19 at R.
+    assert_eq!((before, energy.crossings().count()), (51, 30));
+    for &i in &near_r {
+        let c = energy.crossing(i);
+        for &t in &c.tracks {
+            assert!(energy.joined(t, 1), "{c:?}");
+        }
+        // Never a filled line meeting an empty one at the start of the reaction.
+        let [a, b] = c
+            .tracks
+            .map(|t| symmetry::electrons_class(energy.electrons(false, t, 0)));
+        assert_eq!(a, b, "{c:?}");
+    }
+    // The placed figures of both views circle what their panels circle.
+    use reshiki::graphics::PathCommand;
+    use reshiki::palette::{Color, Hue, Row};
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |p, d| {
+        (*d, *p) = diels_alder_fixture();
+    });
+    for (on, expected) in [(false, near_r.len()), (true, 0)] {
+        symmetry(&mut app, on);
+        let span = chart(&app, &result).plot.span;
+        let before = app.tab.doc.graphics.len();
+        send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+        let placed = &app.tab.doc.graphics[before..];
+        let xs: Vec<f32> = placed[0]
+            .path
+            .iter()
+            .filter_map(|c| match c {
+                PathCommand::Move(p) | PathCommand::Line(p) => Some(p.x),
+                _ => None,
+            })
+            .collect();
+        let (left, right) = (
+            xs.iter().copied().fold(f32::INFINITY, f32::min),
+            xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        );
+        let coordinate =
+            |x: f32| span.0 + f64::from((x - left) / (right - left)) * (span.1 - span.0);
+        let rings = placed
+            .iter()
+            .filter(|g| g.style.stroke == Color::Palette(Hue::Amber, Row::Strong))
+            .flat_map(|g| g.path.chunks(6))
+            .filter(|ring| {
+                let xs: Vec<f32> = ring
+                    .iter()
+                    .flat_map(|c| match *c {
+                        PathCommand::Move(p) | PathCommand::Line(p) => vec![p.x],
+                        PathCommand::Cubic(a, b, c) => vec![a.x, b.x, c.x],
+                        PathCommand::Close => vec![],
+                    })
+                    .collect();
+                let (lo, hi) = (
+                    xs.iter().copied().fold(f32::INFINITY, f32::min),
+                    xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+                );
+                first(coordinate((lo + hi) / 2.))
+            })
+            .count();
+        assert_eq!(rings, expected, "symmetry {on}");
+    }
+}
