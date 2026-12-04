@@ -594,3 +594,43 @@ async fn manual_path_animation_evidence() {
     )
     .unwrap();
 }
+
+/// One live slot paints in the canvas scene: starting a path animation ends a
+/// playing energy-profile animation, and starting the profile ends the path's.
+#[test]
+fn a_path_and_a_profile_animation_never_play_at_once() {
+    use crate::app::profile_animation::Action as Profile;
+    let (mut app, _) = shown_app();
+    let path = place(&mut app);
+    let (doc, profile) = crate::app::profile_animation::tests::claisen();
+    let mut g = doc
+        .graphics
+        .iter()
+        .find(|g| g.id == profile)
+        .unwrap()
+        .clone();
+    g.id = app.tab.doc.next_id();
+    let profile = g.id;
+    let before = app.tab.doc.clone();
+    app.tab.doc.graphics.push(g);
+    app.changed(before);
+    let play_profile = |app: &mut App| {
+        app.set_selection(vec![profile]);
+        let _ = app.update(Message::ProfileAnimation(Profile::Toggle));
+        crate::app::profile_animation::tests::finish_hold(app);
+    };
+    play_profile(&mut app);
+    assert!(app.profile_animation_overlay().is_some());
+    let _ = app.update(send(Action::Toggle(path)));
+    assert!(app.path_animation_overlay().is_some());
+    assert!(
+        app.profile_animation_overlay().is_none(),
+        "the path ends the profile's playback"
+    );
+    play_profile(&mut app);
+    assert!(app.profile_animation_overlay().is_some());
+    assert!(
+        app.path_animation_overlay().is_none(),
+        "the profile ends the path's playback"
+    );
+}

@@ -458,6 +458,9 @@ impl App {
                 figure: None,
             });
         }
+        // The canvas has one live slot: a path that plays or scrubs ends a
+        // playing energy-profile animation.
+        self.profile_animation = None;
         self.path_animation.as_mut()
     }
 

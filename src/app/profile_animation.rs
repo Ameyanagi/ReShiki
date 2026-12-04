@@ -391,6 +391,9 @@ impl App {
             && session.position.playing
             && (!self.inspector_open || self.inspector_tab != super::InspectorTab::Properties);
         self.profile_animation = Some(session);
+        // The canvas has one live slot: the profile's playback ends a path
+        // animation's.
+        self.path_animation = None;
         if reveal {
             return self
                 .show_inspector_tab(super::InspectorTab::Properties)
