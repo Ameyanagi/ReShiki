@@ -103,10 +103,6 @@ fn every_frame_shares_one_scale_inside_the_frame() {
     let mut radii = vec![];
     for frame in &frames {
         let ink = frame_primitives(&g, &a, frame, a.rotation, None, false, &doc);
-        assert!(
-            matches!(ink.as_slice(), [Primitive::Clip { corners, .. }] if *corners == g.frame_corners()),
-            "the object clips to its frame"
-        );
         let card = leaves(&ink).into_iter().find_map(|p| match p {
             Primitive::Card { lo, hi, .. } => Some((*lo, *hi)),
             _ => None,
@@ -494,4 +490,57 @@ fn space_filling_and_an_orbital_stay_inside_the_frame() {
     }
     // The still frame the scene, print and export draw.
     inside(&still_primitives(&g, &doc, false));
+}
+
+#[test]
+fn a_rotated_animation_keeps_its_whole_picture() {
+    let frames = [geometry(1.54), geometry(2.2), geometry(3.0)];
+    let a = animation(&frames);
+    let mut g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
+    // Turned 45° about its centre.
+    let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+    let turn = |p: Point| Point::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+    let center = g.origin.offset(
+        (g.axis_x.x + g.axis_y.x) / 2.,
+        (g.axis_x.y + g.axis_y.y) / 2.,
+    );
+    g.axis_x = turn(g.axis_x);
+    g.axis_y = turn(g.axis_y);
+    g.origin = center.offset(
+        -(g.axis_x.x + g.axis_y.x) / 2.,
+        -(g.axis_x.y + g.axis_y.y) / 2.,
+    );
+    let doc = Document {
+        graphics: vec![g.clone()],
+        ..Document::default()
+    };
+    // The ink is drawn upright in the box the rotated frame covers, which
+    // is also the picture CDXML and CDX export: nothing of it is cut.
+    let (lo, hi) = g.frame_box();
+    for ink in [
+        frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc),
+        still_primitives(&g, &doc, false),
+    ] {
+        assert!(
+            !ink.iter().any(|p| matches!(p, Primitive::Clip { .. })),
+            "nothing clips the picture"
+        );
+        let card = ink
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Card { lo, hi, .. } => Some((*lo, *hi)),
+                _ => None,
+            })
+            .expect("soft card");
+        let mut points = vec![card.0, card.1];
+        for (c, r) in balls(&ink) {
+            points.extend([c.offset(-r, -r), c.offset(r, r)]);
+        }
+        for p in points {
+            assert!(
+                p.x >= lo.x - 0.5 && p.y >= lo.y - 0.5 && p.x <= hi.x + 0.5 && p.y <= hi.y + 0.5,
+                "{p:?} is outside the picture {lo:?}–{hi:?}"
+            );
+        }
+    }
 }

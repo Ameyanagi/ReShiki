@@ -390,11 +390,6 @@ fn still_frame_is_what_export_and_save_show() {
     let (lo, hi) = g.frame_box();
     let inside = reshiki::scene::primitives(&app.tab.doc)
         .into_iter()
-        .flat_map(|p| match p {
-            // The object clips its ink to its frame.
-            Primitive::Clip { primitives, .. } => primitives,
-            p => vec![p],
-        })
         .filter(|p| {
             matches!(p, Primitive::Sphere { center: c, .. }
                 if c.x > lo.x && c.x < hi.x && c.y > lo.y && c.y < hi.y)

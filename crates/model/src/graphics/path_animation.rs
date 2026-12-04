@@ -592,7 +592,7 @@ pub fn frame_primitives(
     model.offset = Point::new(center.x - origin.x, center.y - origin.y);
     doc.models.push(model);
     let corner = (width.min(height) * 0.04).min(10.);
-    let primitives: Vec<_> = models3d::primitives(&doc)
+    models3d::primitives(&doc)
         .into_iter()
         .map(|mut primitive| {
             // The card fills the object's frame, not the model's square.
@@ -611,15 +611,7 @@ pub fn frame_primitives(
             }
             primitive
         })
-        .collect();
-    if primitives.is_empty() {
-        return primitives;
-    }
-    // Nothing paints beyond the object's frame, on the canvas or in export.
-    vec![Primitive::Clip {
-        corners: g.frame_corners(),
-        primitives,
-    }]
+        .collect()
 }
 
 #[cfg(test)]
