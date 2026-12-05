@@ -337,6 +337,7 @@ impl App {
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
+            selection_scope: (self.tabs.front_generation, self.tab.file_epoch),
             selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())

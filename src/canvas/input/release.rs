@@ -717,6 +717,7 @@ impl MoleculeCanvas<'_> {
             at: iced::time::Instant::now() + DOUBLE_CLICK_INTERVAL,
             ids: ids.clone(),
             point,
+            scope: self.selection_scope,
         });
         Edit::SelectBeforeInspector { ids, bond, point }
     }

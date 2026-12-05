@@ -22,6 +22,10 @@ impl MoleculeCanvas<'_> {
         cursor: mouse::Cursor,
     ) -> Option<Action<Edit>> {
         if self.selection_inspector_inset == 0.
+            || state
+                .selection_reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.scope != self.selection_scope)
             || matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })

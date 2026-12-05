@@ -249,6 +249,66 @@ async fn compact_edge_double_click_edits_the_caption_in_place() {
 }
 
 #[tokio::test]
+async fn compact_properties_reveals_a_selected_atom_only_in_its_tab() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1024., 700.);
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    let mut tree = Tree::empty();
+    let bounds = frame(&mut app, &mut renderer, &mut tree, size, None, None);
+    let paper = app.guides.paper(bounds);
+    let point = Point::new(paper.x + paper.width - 40., paper.y + 160.);
+    let local = Point::new(point.x - paper.x, point.y - paper.y);
+    let anchor = app
+        .tab
+        .camera
+        .pointer(local - Rectangle::with_size(paper.size()).center());
+    let first = app.tab.doc.add_atom("N", anchor);
+    app.tab.fit_to_view = false;
+    app.add_tab();
+    let second = app.tab.doc.add_atom("O", Default::default());
+    app.tab.selected = vec![second];
+    app.tab.fit_to_view = false;
+    assert_eq!(first, second, "Object IDs are local to a drawing");
+    for destination in [1, 0] {
+        app.select_tab(0);
+        app.tab.selected.clear();
+        tree = Tree::empty();
+        click(&mut app, &mut renderer, &mut tree, size, point);
+        assert_eq!(app.tab.selected, [first]);
+        assert!(!app.inspector_open);
+        app.select_tab(1);
+        // Returning before the next frame must discard the reveal too.
+        app.select_tab(destination);
+        let camera = app.tab.camera;
+        let after_click = iced::time::Instant::now() + std::time::Duration::from_secs(1);
+        frame(
+            &mut app,
+            &mut renderer,
+            &mut tree,
+            size,
+            Some((
+                Event::Window(iced::window::Event::RedrawRequested(after_click)),
+                point,
+            )),
+            None,
+        );
+        assert_eq!(app.tab.selected, [second]);
+        assert!(
+            !app.inspector_open,
+            "Switching tabs cancels the pending reveal"
+        );
+        assert_eq!(app.tab.camera.center, camera.center);
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in GPU layout/input regression and matched snapshots"]
 async fn selection_layout_and_double_click_regression() {
     let mut renderer = <iced::Renderer as Headless>::new(

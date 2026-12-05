@@ -565,6 +565,7 @@ struct SelectionReveal {
     at: iced::time::Instant,
     ids: Vec<u64>,
     point: World,
+    scope: (u64, u64),
 }
 
 struct ShiftClick {
@@ -919,6 +920,8 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
+    /// Foreground generation and file epoch for a delayed selection reveal.
+    pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
@@ -999,6 +1002,7 @@ impl<'a> MoleculeCanvas<'a> {
     ) -> Self {
         Self {
             pointer: None,
+            selection_scope: (0, 0),
             selection_inspector_inset: 0.,
             nmr: None,
             locant_highlight: &[],
