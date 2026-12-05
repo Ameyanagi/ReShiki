@@ -158,7 +158,6 @@ fn setup_action<'a>(
     }
 }
 
-/// `detail` with each `command` in backticks set in a monospace font.
 fn reference() -> Result<Document, String> {
     Document::from_json(include_bytes!("../../../assets/assistant/ethanol.rsk"))
 }
@@ -191,6 +190,7 @@ impl App {
         }
         match Picture::import(include_bytes!("../../../assets/assistant/ethanol.png")) {
             Ok(image) => {
+                self.assistant.menu = None;
                 self.assistant.source_image = Some(image);
                 self.assistant.input =
                     iced::widget::text_editor::Content::with_text(EXAMPLE_PROMPT);

@@ -1,4 +1,4 @@
-//! The composer's popup menus: attachments, edit mode, models and reasoning/service tier.
+//! The composer's popup menus: attachments, models and reasoning/service tier.
 
 use super::{Action, Menu, action};
 use crate::app::{App, Message};
@@ -28,6 +28,20 @@ impl App {
                                     Message::Assistant(Action::Paste { image_only: true }),
                                 )),
                         );
+                }
+                if state.connection == super::setup::Connection::Ready
+                    && !state.guided_example
+                    && !state.busy
+                    && !state.reading_image
+                    && state.draft.is_none()
+                    && state.source_image.is_none()
+                    && state.input.text().trim().is_empty()
+                    && !self.tab.doc.all_ids().is_empty()
+                {
+                    options = options.push(
+                        action("Try example image · ethanol", Action::ImageExample)
+                            .width(Length::Fill),
+                    );
                 }
                 if let Some(source) = &state.source_image {
                     options = options
