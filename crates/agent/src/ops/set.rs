@@ -54,7 +54,13 @@ pub(super) fn target_schema() -> Value {
                     "kind": {"const": "bond"},
                     "a": id, "b": id,
                     "order": {"type": ["integer", "null"], "minimum": 1, "maximum": 3},
-                    "style": nullable(json!({"enum": STYLES})),
+                    "style": described(
+                        nullable(json!({"enum": STYLES})),
+                        "Style for the resulting bond order. \
+                         Single bonds support plain, wedge, hash, wavy, bold, hashed and hollow_wedge. \
+                         Double bonds support plain, wavy, bold and dashed. Triple bonds support plain. \
+                         Existing coordination and partial bonds also support dashed when order is null.",
+                    ),
                     "stereo": nullable(json!({
                         "type": "object", "additionalProperties": false,
                         "required": ["value", "atoms"],
