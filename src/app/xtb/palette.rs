@@ -529,7 +529,7 @@ impl App {
 
     pub(in crate::app) fn xtb_reveal_results_dock(&mut self) {
         if self.xtb.dock.inspector && self.tabs.temporary_depth == 0 {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             self.xtb.page = super::Page::Xtb;
             self.inspector_open = true;
             self.inspector_tab = crate::app::InspectorTab::Predict;
@@ -1095,6 +1095,11 @@ impl App {
                 if self.xtb.dock.inspector {
                     self.xtb_reveal_results_dock();
                 } else {
+                    if self.compact_inspector()
+                        && self.inspector_tab == crate::app::InspectorTab::Predict
+                    {
+                        self.inspector_open = false;
+                    }
                     self.xtb_palette_opened();
                 }
             }

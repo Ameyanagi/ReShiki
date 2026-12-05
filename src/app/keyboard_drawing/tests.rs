@@ -1024,7 +1024,13 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             if let Some(marked) = app.tab.keyboard_drawing.marked() {
                 assert!(indicator.name.contains(&format!("Marked atom {marked}")));
             }
-            for (index, control) in snapshot.nodes.iter().enumerate() {
+            // Text formatting scrolls within its own part of the context bar.
+            let keyboard_row: Vec<_> = snapshot
+                .nodes
+                .iter()
+                .filter(|node| node.id.starts_with("keyboard-") || node.id.starts_with("context-"))
+                .collect();
+            for (index, control) in keyboard_row.iter().enumerate() {
                 assert_visible(control, self.size);
                 assert!(
                     control.bounds.y >= 0. && control.bounds.y + control.bounds.height <= 46.01,
@@ -1036,7 +1042,7 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                     "{} wraps onto another line: {control:?}",
                     control.id
                 );
-                for other in snapshot.nodes.iter().skip(index + 1) {
+                for other in keyboard_row.iter().skip(index + 1) {
                     assert!(
                         control.bounds.intersection(&other.bounds).is_none(),
                         "{} overlaps {}",
@@ -1219,8 +1225,6 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
         (app, a, b, c)
     }
 
-    let mut saw_folded_mark = false;
-    let mut saw_folded_connect = false;
     for width in [400., 636., 884.] {
         let mut ui = BarUi::new(width).await;
         for state in [
@@ -1302,12 +1306,12 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 );
             }
             let commands = app.context_commands();
-            // Mark needs a target atom; Connect a mark, and a different target atom to run.
+            // Mark and Connect share the same spot. Connect needs a different atom to run.
             for (id, shown, enabled) in [
                 (
                     "keyboard-mark",
-                    matches!(target, Target::Atom(_)),
-                    matches!(target, Target::Atom(_)),
+                    marked.is_none() && matches!(target, Target::Atom(_)),
+                    marked.is_none() && matches!(target, Target::Atom(_)),
                 ),
                 (
                     "keyboard-connect",
@@ -1325,10 +1329,8 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 };
                 assert_eq!(command.enabled, enabled, "{state}: {id}");
                 let (folded, _) = ui.control(&mut app, id, enabled, Some(command.menu));
-                if id == "keyboard-mark" {
-                    saw_folded_mark |= folded;
-                } else {
-                    saw_folded_connect |= folded;
+                if width >= 636. {
+                    assert!(!folded, "{width}/{state}: {id} must be visible");
                 }
             }
             let _ = ui.control(&mut app, "keyboard-done", true, None);
@@ -1387,14 +1389,6 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             assert_eq!(app.tab.doc.bonds.len(), 3);
         }
     }
-    assert!(
-        saw_folded_mark,
-        "Exercise Mark through the actual responsive More popup"
-    );
-    assert!(
-        saw_folded_connect,
-        "Exercise Connect through the actual responsive More popup"
-    );
 }
 
 #[test]

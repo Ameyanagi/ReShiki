@@ -583,10 +583,13 @@ impl App {
         self.tab.selected = vec![id];
     }
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>) {
-        let inspector_width = self.inspector_width();
+        let inspector_width = self.inspector_docked_width();
         self.set_selection(ids);
+        if self.compact_inspector() && !self.inspector_open && !self.tab.selected.is_empty() {
+            let _ = self.show_inspector_tab(crate::app::InspectorTab::Properties);
+        }
         // Auto-revealing object properties must not move the clicked target.
-        let width_change = inspector_width - self.inspector_width();
+        let width_change = inspector_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;
     }

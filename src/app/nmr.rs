@@ -413,7 +413,7 @@ impl App {
     }
 
     fn place_nmr_inspector(&mut self, dock: bool) {
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         if dock {
             if self.inspector_tab != InspectorTab::Predict {
                 self.tab.nmr.dock.dock_return = Some((self.inspector_open, self.inspector_tab));

@@ -1500,8 +1500,12 @@ impl App {
         }
         let message = match message {
             Message::WindowSize(size) => {
+                let compact = self.compact_inspector();
                 self.xtb_palette_resized(size);
                 self.window_size = size;
+                if !compact && self.compact_inspector() {
+                    self.inspector_open = false;
+                }
                 return ControlFlow::Break(Task::none());
             }
             Message::Recovery(action) if recovery_manager::completion(&action) => {
@@ -1644,7 +1648,7 @@ impl App {
             self.tab.id,
             self.tab.file_epoch,
             self.inspector_open,
-            self.inspector_width(),
+            self.inspector_docked_width(),
             self.viewport,
         );
         let (message, release_point) = match message {

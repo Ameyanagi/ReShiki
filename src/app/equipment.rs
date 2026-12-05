@@ -903,7 +903,7 @@ impl App {
             return;
         }
         let was_open = self.inspector_open;
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         let old_viewport = self.viewport;
         self.select_tool(Tool::Select);
         self.inspector_open = true;

@@ -379,3 +379,75 @@ fn inspector_tab_labels_fit_their_segments() {
         }
     }
 }
+
+#[test]
+fn compact_inspector_opens_without_resizing_the_drawing() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    assert!(!app.inspector_open);
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let atom = app.tab.doc.add_atom("O", Default::default());
+    let _ = app.update(Message::Canvas(Edit::Select(vec![atom])));
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    assert!(viewport.width - app.inspector_width() >= size.width * 0.6);
+    assert_eq!(app.tab.camera.center, camera.center);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+    let _ = app.update(Message::ToggleInspector);
+    assert!(!app.inspector_open);
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    assert_eq!(app.viewport, viewport);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn compact_text_tools_share_the_context_row() {
+    use crate::app::drawing_polish_qa::Ui;
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("text-style-")),
+        "A fresh drawing must make the whole row available to the canvas"
+    );
+    for tool in [Tool::Text, Tool::Select] {
+        app.tool = tool;
+        if tool == Tool::Select {
+            let before = app.tab.doc.clone();
+            let id = app
+                .tab
+                .doc
+                .add_atom("O", reshiki::document::Point::default());
+            app.changed(before);
+            app.set_selection(vec![id]);
+        }
+        let snapshot = ui.semantics(&app);
+        let font = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "text-style-font")
+            .expect("Text tools for the Text tool or a selected atom label");
+        let new = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "header-new")
+            .unwrap();
+        let visible = font.visible_bounds.unwrap();
+        assert!((visible.width - font.bounds.width).abs() < 0.01);
+        assert!((visible.height - font.bounds.height).abs() < 0.01);
+        let context_center = 2. * new.bounds.center_y() + CONTEXT_HEIGHT / 2.;
+        assert!(
+            (font.bounds.center_y() - context_center).abs() < 0.5,
+            "{font:?}"
+        );
+    }
+}

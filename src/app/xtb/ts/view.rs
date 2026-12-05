@@ -979,7 +979,7 @@ impl App {
         // Below about 780 px window width the dock's 3:2 columns also need it.
         let narrow_models = has_models
             && chart.refined_delta.is_some()
-            && (inspector || self.window_size.width < 780.);
+            && (inspector || self.canvas_column_width() < 780.);
         let height = if inspector && has_models {
             320.
         } else if inspector {
@@ -1019,7 +1019,7 @@ impl App {
         // The path plays in its own 3D box: beside the plots in a wide dock,
         // under them in the inspector or a narrow window. The drawing stays.
         if is_irc && let Some(viewer) = self.xtb_irc_viewer() {
-            let wide = !inspector && self.window_size.width >= 780.;
+            let wide = !inspector && self.canvas_column_width() >= 780.;
             let size = if wide {
                 (240., height.min(260.))
             } else {

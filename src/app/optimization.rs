@@ -591,12 +591,12 @@ impl Drop for Session {
 
 impl App {
     fn show_optimization_properties(&mut self) -> Task<Message> {
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         self.inspector_open = true;
         self.inspector_tab = InspectorTab::Properties;
         // Keep the molecule at the same screen position when the right panel
         // appears; its resize notification must not trigger another Fit.
-        let width_change = old_width - self.inspector_width();
+        let width_change = old_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;
         iced::widget::operation::snap_to(

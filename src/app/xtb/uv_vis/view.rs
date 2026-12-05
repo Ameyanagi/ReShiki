@@ -17,7 +17,7 @@ const CHART_HEIGHT: f32 = 190.;
 const DOCK_CHART_HEIGHT: f32 = 140.;
 const CHART_WIDTH: f32 = 520.;
 const CONTROLS_WIDTH: f32 = 280.;
-/// From this window width the dock keeps the chart, the chosen state, the
+/// From this width the dock keeps the chart, the chosen state, the
 /// list and the controls in one row. Narrower, the chosen state stays beside
 /// the chart and the list and controls go below, so nothing is squeezed.
 const DOCK_ROW_MIN_WIDTH: f32 = 1400.;
@@ -48,16 +48,16 @@ impl App {
         })
         .width(Length::Fill);
         let controls = self.xtb_uv_controls(&chart);
-        let window = self.window_size.width;
-        let one_row = !inspector && window >= DOCK_ROW_MIN_WIDTH;
+        let dock = self.canvas_column_width();
+        let one_row = !inspector && dock >= DOCK_ROW_MIN_WIDTH;
         // The width the chosen state's panel gets, as the layout below gives it.
         let panel = if inspector {
             self.inspector_width() - INSPECTOR_MARGIN
         } else if one_row {
-            let free = window - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
+            let free = dock - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
             (free - (free * 5. / 11.).min(CHART_WIDTH)) / 2.
         } else {
-            (window - DOCK_MARGIN - GAP) / 2.
+            (dock - DOCK_MARGIN - GAP) / 2.
         };
         let (chosen, list) = self.xtb_uv_panel(
             result,

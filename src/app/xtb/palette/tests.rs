@@ -1263,3 +1263,45 @@ fn wave_zero_save_skips_the_question_when_results_would_not_get_smaller() {
     assert!(app.file_io.saving);
     assert!(app.tab.xtb.palette.size_checked);
 }
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn bottom_dock_uses_the_canvas_column_and_keeps_the_tools_visible() {
+    use crate::app::drawing_polish_qa::Ui;
+
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let _ = app.update(Message::WindowSize(size));
+    let before = ui.semantics(&app);
+    palette(&mut app, Action::Dock);
+    if app.tab.xtb.palette.collapsed {
+        palette(&mut app, Action::Collapse);
+    }
+    let after = ui.semantics(&app);
+    for id in [
+        "element-F",
+        "element-Cl",
+        "element-Br",
+        "element-*",
+        "element-R",
+        "help-open",
+    ] {
+        let before = before.nodes.iter().find(|node| node.id == id).unwrap();
+        let after = after.nodes.iter().find(|node| node.id == id).unwrap();
+        assert_eq!(after.visible_bounds, Some(after.bounds), "{id}");
+        assert_eq!(before.bounds, after.bounds, "{id}");
+    }
+    let dock = after
+        .nodes
+        .iter()
+        .find(|node| node.id == "xtb-results-summary")
+        .unwrap();
+    let help = after
+        .nodes
+        .iter()
+        .find(|node| node.id == "help-open")
+        .unwrap();
+    assert!(dock.bounds.x >= help.bounds.x + help.bounds.width);
+}
