@@ -1018,7 +1018,6 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                     |
 | `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                          |
 | `--alpb NAME`       | ts      | Run every step in ALPB solvent, as the app's Level block does. See [Solvent](#ts-solvent).                           |
-| `--gbsa NAME`       | ts      | Not accepted. Transition-state searches use ALPB, as in the app; use `--alpb`.                                       |
 | `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                     |
 | `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.          |
 | `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.          |

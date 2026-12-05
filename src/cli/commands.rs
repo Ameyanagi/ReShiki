@@ -811,11 +811,6 @@ const TS: CommandSpec = CommandSpec {
             Some("NAME"),
             "Run every step in this ALPB solvent, as the app's Level block does.",
         ),
-        ts_option(
-            "--gbsa",
-            Some("NAME"),
-            "Not accepted: searches use ALPB, as in the app.",
-        ),
         OptionSpec {
             default: Some(|| json!(reshiki_optimize::ts::TsOptions::default().images)),
             ..ts_option(

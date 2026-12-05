@@ -29,7 +29,6 @@ Options:
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
-  --gbsa NAME                  Not accepted: searches use ALPB, as in the app.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.

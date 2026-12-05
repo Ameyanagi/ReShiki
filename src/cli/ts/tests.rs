@@ -543,6 +543,13 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
         json["settings"]["solvent"],
         serde_json::json!({"model": "alpb", "name": "water", "state": "gsolv"})
     );
+    let mut retained = Vec::new();
+    super::output::write_retained(&json, &mut retained).unwrap();
+    let retained = String::from_utf8(retained).unwrap();
+    assert!(
+        retained.starts_with("Retained GFN2-xTB · water · forward"),
+        "{retained}"
+    );
     let mut refine = from_command(directory.path());
     super::source::load(&mut refine).unwrap();
     assert_eq!(refine.solvent, Some("water"));

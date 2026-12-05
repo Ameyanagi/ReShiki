@@ -618,12 +618,6 @@ fn ts(options: &Options) -> Result<Command, String> {
             "atom pair {i}-{j} cannot be both formed and broken"
         ));
     }
-    if options.gbsa.is_some() {
-        return Err(
-            "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
-                .into(),
-        );
-    }
     let solvent = options
         .alpb
         .as_deref()
@@ -898,6 +892,11 @@ fn unknown_command(name: &str) -> String {
 /// unknown option there, as it was before another command took it. `name`
 /// is excluded from FILE_COMMANDS to preserve these errors for --json.
 fn foreign_option(command: &str, token: &OsStr) -> String {
+    // The app's searches have no GBSA option, so ts offers ALPB only.
+    if command == "ts" && token == "--gbsa" {
+        return "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
+            .into();
+    }
     match commands::FILE_COMMANDS
         .iter()
         .flat_map(|command| command.options)
