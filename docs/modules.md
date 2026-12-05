@@ -276,7 +276,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc/viewer.rs`: The Path tab's own 3D box
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
-- `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
+- `src/app/xtb/ts/job/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 - `src/app/xtb/ts/orbital_diagram/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
@@ -1235,7 +1235,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
-- `crates/xtb-jobs/src/scf.rs`: Bounds for the Calculate card's SCF overrides.
+- `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 - `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
 - `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.

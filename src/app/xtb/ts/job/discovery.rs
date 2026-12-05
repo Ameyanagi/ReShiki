@@ -587,7 +587,9 @@ impl Native<'_> {
                 Event::Discovery("Intermediate remains unresolved after an SCF retry".into()),
             )
             .map_err(|_| ts::TsError::Cancelled)?;
-            return Ok(None);
+            return Err(ts::TsError::Scf(
+                "intermediate minimum used SCF retry settings".into(),
+            ));
         }
         if self.free
             && let Some(correction) =

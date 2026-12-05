@@ -10,6 +10,10 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
         .or_else(|| std::env::var_os("RESHIKI_INCHI_HELPER"))
         .map(PathBuf::from)
     else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "set RESHIKI_XTB_EXECUTABLE or RESHIKI_INCHI_HELPER to an xTB-enabled ReShiki executable"
+        );
         return;
     };
     let (launch, mut done) = super::super::tests::completion();
@@ -128,6 +132,14 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
     );
     assert!(found.error.is_none(), "{:?}", found.error);
     assert!(!found.gaps.is_empty());
+    assert!(
+        found.diagnostics.iter().any(|reason| {
+            reason
+                == "candidate relaxation: SCF failure: intermediate minimum used SCF retry settings"
+        }),
+        "{:?}",
+        found.diagnostics
+    );
     assert!(backend.minimum_thermo.is_empty());
     assert!(scf.summary().by_stage.is_empty());
     let (display_launch, display_done) = super::super::tests::completion();
@@ -147,10 +159,11 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
     backend.workers[0] = Worker::start(executable, open, limits, cancel.clone())
         .unwrap()
         .0;
-    assert!(
-        discovery::Backend::canonicalize(&mut backend, &seed)
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        discovery::Backend::canonicalize(&mut backend, &seed),
+        Err(ts::TsError::Scf(
+            "intermediate minimum used SCF retry settings".into()
+        ))
     );
     assert!(
         backend.workers[0]

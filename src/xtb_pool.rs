@@ -109,7 +109,6 @@ impl ScfSummary {
                     "saddle" => "saddle refinement",
                     "frequencies" => "frequency analysis",
                     "irc" => "IRC",
-                    "intermediate" => "intermediate minimum check",
                     _ => stage,
                 })
                 .collect::<Vec<_>>()
