@@ -42,6 +42,7 @@ struct Batch {
     level: Level,
     snapshot: String,
     barrier_refusal: Option<String>,
+    unverified_searches: Vec<Weak<CalcResult>>,
     next: usize,
     reused: usize,
     inputs: Vec<Input>,
@@ -112,6 +113,30 @@ pub(in crate::app::xtb) struct Totals {
 pub(super) struct EndpointResult {
     pub(super) totals: Totals,
     pub(super) frames: [Vec<Arc<Frame>>; 2],
+}
+
+impl EndpointResult {
+    pub(super) fn from_search(doc: &Document, result: &CalcResult) -> Option<Self> {
+        let endpoints = super::saved_search(result)?
+            .independent_endpoints
+            .as_ref()?;
+        let qcdata::Settings::Xtb(settings) = &result.settings else {
+            return None;
+        };
+        let frames = endpoints.frames.each_ref().map(|side| {
+            side.iter()
+                .filter_map(|hash| doc.science.frame(hash).cloned())
+                .collect()
+        });
+        Some(Self {
+            totals: Totals {
+                level: Level::of(settings),
+                energy: endpoints.energy_kcal,
+                gibbs: endpoints.gibbs_kcal,
+            },
+            frames,
+        })
+    }
 }
 
 impl Totals {
@@ -572,16 +597,22 @@ impl State {
         old: &science::Stored,
         new: &science::Stored,
     ) {
-        for summary in &mut self.summaries {
-            if summary
-                .preceding_ts
+        let searches = self
+            .batch
+            .iter_mut()
+            .map(|batch| &mut batch.unverified_searches)
+            .chain(
+                self.summaries
+                    .iter_mut()
+                    .map(|summary| &mut summary.preceding_ts),
+            );
+        for searches in searches {
+            if searches
                 .iter()
                 .any(|previous| xtb::is(previous, &old.result))
             {
-                summary
-                    .preceding_ts
-                    .retain(|previous| previous.strong_count() > 0);
-                summary.preceding_ts.push(Arc::downgrade(&new.result));
+                searches.retain(|previous| previous.strong_count() > 0);
+                searches.push(Arc::downgrade(&new.result));
             }
         }
         let inputs = self
@@ -650,7 +681,7 @@ impl App {
         barrier_refusal: Option<String>,
     ) -> Task<Message> {
         let level = self.xtb_level();
-        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level)
+        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level, None)
     }
 
     pub(super) fn xtb_reaction_energy_begin_at_level(
@@ -660,6 +691,7 @@ impl App {
         task: CalcTask,
         barrier_refusal: Option<String>,
         level: Level,
+        unverified_search: Option<Arc<CalcResult>>,
     ) -> Task<Message> {
         // GFN-FF in any solvent is the gas phase, one level.
         let level = level.effective();
@@ -684,6 +716,7 @@ impl App {
             level,
             snapshot,
             barrier_refusal,
+            unverified_searches: unverified_search.iter().map(Arc::downgrade).collect(),
             next: 0,
             reused: 0,
             inputs: Vec::new(),
@@ -746,7 +779,7 @@ impl App {
                     inputs: batch.inputs,
                     preceding_ts,
                 });
-                self.xtb_follow_energy_batch_profile(batch.arrow);
+                self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
                 self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return Task::none();
             };
