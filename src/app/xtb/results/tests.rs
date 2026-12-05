@@ -18,8 +18,32 @@ fn saved_reaction_title_formats_formula_counts_but_preserves_compound_names() {
     );
     assert_eq!(display_saved_reaction_title("S1 → P1", ends), "S1 → P1");
     assert_eq!(display_saved_reaction_title("I2", ends), "I2");
-    assert_eq!(display_saved_reaction_title("O2", ends), "O2");
+    assert_eq!(
+        display_saved_reaction_title("O2", [Some(&frame(&START)), None]),
+        "O2"
+    );
     assert_eq!(display_saved_reaction_title("H2O2 → H2O2", ends), "H₂O₂");
+
+    let ethene = [
+        [0., 0., 0.],
+        [1.34, 0., 0.],
+        [-0.53, 0.92, 0.],
+        [-0.53, -0.92, 0.],
+        [1.87, 0.92, 0.],
+        [1.87, -0.92, 0.],
+    ];
+    let separated = Frame {
+        numbers: [6, 6, 1, 1, 1, 1].repeat(2),
+        positions_angstrom: ethene
+            .into_iter()
+            .chain(ethene.map(|[x, y, z]| [x + 8., y, z]))
+            .collect(),
+        ..frame(&START)
+    };
+    assert_eq!(
+        display_saved_reaction_title("2 C2H4 → C4H8", [Some(&separated), Some(&separated)]),
+        "2 C₂H₄ → C₄H₈"
+    );
 }
 use reshiki::qcdata::{self, Provenance, Source, Trajectory, XtbSettings};
 

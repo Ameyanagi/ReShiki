@@ -347,6 +347,10 @@ fn species_caption_line(line: &str) -> String {
         if label.is_empty() || label == "+" || reaction_note(label) {
             continue;
         }
+        let label = label
+            .split_once(':')
+            .filter(|(_, note)| reaction_note(note))
+            .map_or(label, |(name, _)| name.trim_end());
         if let Some(separator) = separator {
             name.push(separator);
             if part.starts_with(char::is_whitespace) {
@@ -379,9 +383,24 @@ fn reaction_note(label: &str) -> bool {
             | "reflux"
             | "heat"
             | "overnight"
-    ) || ["yield:", "yield ", "dr:", "dr "]
-        .iter()
-        .any(|prefix| part.starts_with(prefix))
+            | "dr"
+            | "d.r"
+            | "er"
+            | "e.r"
+    ) || [
+        "yield:", "yield ", "dr:", "dr ", "d.r.:", "d.r. ", "er:", "er ", "e.r.:", "e.r. ",
+    ]
+    .iter()
+    .any(|prefix| part.starts_with(prefix))
+    {
+        return true;
+    }
+    if let Some(ratio) = part
+        .strip_suffix(" er")
+        .or_else(|| part.strip_suffix(" e.r"))
+        && let Some((left, right)) = ratio.split_once(':')
+        && left.trim().parse::<f64>().is_ok()
+        && right.trim().parse::<f64>().is_ok()
     {
         return true;
     }
@@ -398,11 +417,17 @@ fn reaction_note(label: &str) -> bool {
     if number.parse::<f64>().is_err() {
         return false;
     }
-    match unit.trim() {
+    let units = unit.trim();
+    if units.starts_with("mol% ") || units.starts_with("mol % ") {
+        return true;
+    }
+    match units {
         "%" | "% ee" | "%ee" | "% de" | "%de" | "mol%" | "mol %" | "eq" | "equiv"
         | "equivalent" | "equivalents" | "mol" | "mmol" | "µmol" | "μmol" | "umol" | "kg"
         | "mg" | "µg" | "μg" | "ug" | "ng" | "ml" | "µl" | "μl" | "ul" | "mm" | "°c" | "sec"
-        | "min" | "hr" => true,
+        | "min" | "hr" | "°c to rt" | "atm" | "bar" | "psi" | "day" | "days" | "step" | "steps" => {
+            true
+        }
         // A bare number followed by one letter, such as 3g, can be a compound ID.
         "g" | "l" | "m" | "c" | "k" | "s" | "h" | "d" => unit.starts_with(char::is_whitespace),
         _ => false,

@@ -188,11 +188,11 @@ pub(super) fn single_reaction_title(title: &str) -> &str {
 pub(super) fn display_saved_reaction_title(title: &str, ends: [Option<&Frame>; 2]) -> String {
     let [reactant, product] = ends;
     let display_side = |side: &str, frame: Option<&Frame>| {
-        let formulas = match frame {
-            Some(frame) if side.contains(" + ") => endpoint_species_formulas(frame),
-            Some(frame) => vec![super::state::formula(&frame.numbers)],
-            None => vec![],
-        };
+        let formulas = frame.map_or_else(Vec::new, |frame| {
+            let mut formulas = endpoint_species_formulas(frame);
+            formulas.push(super::state::formula(&frame.numbers));
+            formulas
+        });
         side.split(" + ")
             .map(|name| {
                 let (coefficient, formula) = name
