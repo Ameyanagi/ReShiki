@@ -856,15 +856,15 @@ async fn copied_identifiers_wrap_in_a_narrow_inspector() {
         widget::{Id, Operation, operation},
     };
     #[derive(Default)]
-    struct Value(Option<String>);
+    struct Value(Option<(String, iced::Rectangle)>);
     impl Operation for Value {
         fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
             visit(self);
         }
 
-        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, text: &str) {
             if text.starts_with("InChI=1S/") {
-                self.0 = Some(text.to_owned());
+                self.0 = Some((text.to_owned(), bounds));
             }
         }
     }
@@ -876,8 +876,17 @@ async fn copied_identifiers_wrap_in_a_narrow_inspector() {
     )
     .await
     .unwrap();
-    let app = ethanol().await;
-    let size = iced::Size::new(160., 90.);
+    let mut app = ethanol().await;
+    // This identifier needs more than three lines at the inspector's minimum width.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/projected-double-bonds/properties-comparison.json"
+    ))
+    .unwrap();
+    let inchi = fixture["c60-front"]["before"]["value"]["analysis"]["inchi"]
+        .as_str()
+        .unwrap();
+    app.tab.analysis.as_mut().unwrap().inchi = inchi.to_owned();
+    let size = iced::Size::new(260., 90.);
     let mut ui = iced_runtime::UserInterface::build(
         app.identity_copy_value(IdentityField::Inchi, true, 12.),
         size,
@@ -886,5 +895,10 @@ async fn copied_identifiers_wrap_in_a_narrow_inspector() {
     );
     let mut value = Value::default();
     ui.operate(&renderer, &mut operation::black_box(&mut value));
-    assert_eq!(value.0, app.identity_text(IdentityField::Inchi));
+    let (text, bounds) = value.0.expect("The inspector lays out the InChI text");
+    assert_eq!(text, inchi);
+    assert!(bounds.height > 14., "The InChI must wrap: {bounds:?}");
+    assert!(bounds.height <= 42., "At most three lines: {bounds:?}");
+    assert!(bounds.x >= 0. && bounds.y >= 0.);
+    assert!(bounds.x + bounds.width <= size.width && bounds.y + bounds.height <= size.height);
 }
