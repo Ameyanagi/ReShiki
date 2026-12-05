@@ -511,6 +511,62 @@ fn space_filling_turntable_keeps_the_wider_endpoint_fit() {
     );
 }
 
+/// A Path box zoomed 2× exports its orbital panel zoomed 2× about the panel's
+/// middle, the fitted path and orbital first, as the box frames them.
+#[test]
+fn a_zoomed_path_box_exports_its_orbital_panel_zoomed() {
+    let center = reshiki::document::Point::new(360., 300.);
+    let ink = |zoom: f32| {
+        let (mut app, _, _) = orbital_diagram::tests::surface_app();
+        let _ = app.update(orbital_diagram::select_for_export(
+            PathOrbital::Canonical(orbital_diagram::tests::HOMO),
+            true,
+        ));
+        app.xtb_set_box_view(|view| view.zoom = zoom);
+        let source = app.orbital_export_source().unwrap();
+        let Motion::Orbitals(panels) = &source.motion else {
+            panic!("expected orbital panels")
+        };
+        let path = &panels[0].path;
+        let work = Work::default();
+        let indices: Vec<_> = (0..path.animation.frames()).collect();
+        let prepared = placed::prepare_artwork(path, &indices, &work).unwrap();
+        let mut painter = placed::artwork_prepared(
+            path,
+            placed::drawing_document(&source, Background::White),
+            Options {
+                orbital: true,
+                ..Options::default()
+            },
+            Format::Gif,
+            0.,
+            &work,
+            center,
+            240.,
+            prepared,
+        );
+        primitive_ink_bounds(&painter(0, indices[indices.len() / 2]).unwrap())
+    };
+    let (lo1, hi1) = ink(1.);
+    let (lo2, hi2) = ink(2.);
+    // Bounds include strokes, which do not scale with the model: near 2×.
+    let ratio = [
+        (hi2.x - lo2.x) / (hi1.x - lo1.x),
+        (hi2.y - lo2.y) / (hi1.y - lo1.y),
+    ];
+    assert!(
+        ratio.iter().all(|r| (1.8..=2.25).contains(r)),
+        "2× doubles the ink: {lo1:?}..{hi1:?} → {lo2:?}..{hi2:?}"
+    );
+    let middle = |lo: f32, hi: f32| (lo + hi) / 2.;
+    for (one, two, c) in [
+        (middle(lo1.x, hi1.x), middle(lo2.x, hi2.x), center.x),
+        (middle(lo1.y, hi1.y), middle(lo2.y, hi2.y), center.y),
+    ] {
+        assert!(((two - c) - 2. * (one - c)).abs() < 12., "about the middle");
+    }
+}
+
 fn dock_panel_ink_width(style: reshiki::models3d::Style) -> usize {
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
     let _ = app.update(orbital_diagram::select_for_export(

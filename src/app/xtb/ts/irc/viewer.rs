@@ -265,8 +265,8 @@ impl CanvasPreview {
     }
 }
 
-/// Bytes of frame images one canvas box keeps.
-const CANVAS_BUDGET: f32 = 32. * 1024. * 1024.;
+/// Bytes of frame images one canvas box keeps, its spare included.
+const CANVAS_BUDGET: usize = 32 << 20;
 /// Bytes of one frame image: iced uploads an image under 2 MiB in the frame
 /// that first draws it, a larger one later, leaving the box empty meanwhile.
 const CANVAS_UPLOAD: f32 = 1.9 * 1024. * 1024.;
@@ -277,7 +277,7 @@ const CANVAS_UPLOAD: f32 = 1.9 * 1024. * 1024.;
 /// device pixels: on a high-DPI screen the box is a little soft.
 fn canvas_scale(width: f32, height: f32, zoom: f32, frames: usize) -> f32 {
     let bytes = 4. * width * height;
-    let fit = (CANVAS_BUDGET / (bytes * frames.max(1) as f32)).sqrt();
+    let fit = (CANVAS_BUDGET as f32 / (bytes * frames.max(1) as f32)).sqrt();
     let upload = (CANVAS_UPLOAD / bytes).sqrt();
     zoom.min(fit.max(zoom / 4.)).min(upload)
 }
@@ -680,9 +680,19 @@ impl App {
         let Some((image, bytes)) =
             crate::canvas::raster(&ink, lo, hi, preview.scale, self.tab.doc.canvas_theme)
         else {
+            // Zoomed out until the box rounds to no pixels: the dock plays
+            // and says why.
+            self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
             return;
         };
-        let room = (CANVAS_BUDGET / bytes.max(1) as f32) as usize;
+        // As many images as the budget holds at their real size; a loop
+        // longer than that keeps one fewer, for the spare.
+        let fit = CANVAS_BUDGET / bytes.max(1);
+        let room = if preview.images.len() > fit {
+            fit.saturating_sub(1)
+        } else {
+            fit
+        };
         match preview.images.get_mut(frame) {
             Some(slot) if slot.is_some() || preview.kept < room => {
                 preview.kept += usize::from(slot.is_none());
@@ -706,6 +716,25 @@ impl App {
             hi: preview.hi,
             image: preview.image(preview.frame)?.1,
         })
+    }
+
+    /// Bytes of the frame images the canvas box holds, its spare included.
+    #[cfg(test)]
+    pub(in crate::app) fn xtb_canvas_retained(&self) -> usize {
+        let Some(preview) = &self.tab.xtb.palette.irc_viewer.canvas else {
+            return 0;
+        };
+        let bytes = |image: &iced::widget::image::Handle| match image {
+            iced::widget::image::Handle::Rgba { pixels, .. } => pixels.len(),
+            _ => 0,
+        };
+        let kept = preview
+            .images
+            .iter()
+            .flatten()
+            .map(|(_, image)| bytes(image));
+        kept.chain(preview.spare.iter().map(|(.., image)| bytes(image)))
+            .sum()
     }
 
     /// Whether Play in: Canvas found no room on the canvas, so the dock plays.

@@ -151,3 +151,53 @@ fn offscreen_movie_frames_have_square_nonempty_pixels_and_a_moving_plot_marker()
     let mut renderer = AnimationRenderer::new(&doc, 0, 480, true).unwrap();
     assert!(renderer.render(&positions, Some(&plot)).is_ok());
 }
+
+/// The inked pixels' corners, `[left, top, right, bottom]`.
+fn ink(pixels: &[u8], side: usize) -> [usize; 4] {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[3] > 0)
+        .fold([side, side, 0, 0], |[l, t, r, b], (i, _)| {
+            let (x, y) = (i % side, i / side);
+            [l.min(x), t.min(y), r.max(x), b.max(y)]
+        })
+}
+
+/// A box zoomed 2× exports a movie zoomed 2× about the fitted middle, and
+/// the frame's edge clips what no longer fits.
+#[test]
+fn a_zoomed_movie_magnifies_the_fitted_view_about_its_middle() {
+    let (doc, positions) = molecule();
+    // A wide swing in the fit keeps the still pose small enough to zoom.
+    let wide: Vec<_> = positions.iter().map(|p| p.map(|v| v * 3.)).collect();
+    let frame = |zoom: f32, fit: &[Vec<[f32; 3]>]| {
+        let mut renderer = AnimationRenderer::new(&doc, 0, 480, true)
+            .unwrap()
+            .zoomed(zoom);
+        renderer.fit(fit).unwrap();
+        ink(&renderer.render(&positions, None).unwrap(), 480)
+    };
+    let swing = [positions.clone(), wide];
+    let one = frame(1., &swing);
+    let two = frame(2., &swing);
+    // The frame's middle, 360 of 720 units, is pixel 240 of 480.
+    for (one, two) in one.into_iter().zip(two) {
+        let expected = 240. + 2. * (one as f32 - 240.);
+        assert!(
+            (two as f32 - expected).abs() <= 3.,
+            "2× maps {one} to {expected}, drew {two}: {one:?} → {two:?}"
+        );
+    }
+    // Fitted to the pose alone, 2× runs past the frame: the artwork stops
+    // 24 of 720 units in from each side, 16 px at 480.
+    let [l1, _, r1, _] = frame(1., std::slice::from_ref(&positions));
+    let [l2, _, r2, _] = frame(2., std::slice::from_ref(&positions));
+    assert!(l1 > 16 && r1 < 464, "1× fits: {l1}..{r1}");
+    assert!(
+        (16..=17).contains(&l2) && (463..=464).contains(&r2),
+        "2× clipped: {l2}..{r2}"
+    );
+}

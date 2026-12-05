@@ -198,6 +198,9 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         format!("{} · {} · {FPS} fps", source.route(), dialog.source.mode)
     };
     rows = rows.push(text(summary).size(12).style(muted_text));
+    if multi {
+        rows = rows.push(text(super::BOX_VIEW).size(12).style(muted_text));
+    }
     let note = match dialog.format {
         Format::Glb if multi => "Each model includes its selected orbital.",
         Format::Glb => {
@@ -518,6 +521,7 @@ pub(super) fn artwork_prepared<'a>(
         // in the ball-and-stick units expected by the shared frame renderer.
         animation.reach = prepared.reach / style_growth(&animation);
     }
+    animation.reach /= path.zoom;
     let graphic = Graphic::path_animation(1, center, side, side, animation);
     let mut cached = None;
     let mut orbital_cache = prepared.orbitals;

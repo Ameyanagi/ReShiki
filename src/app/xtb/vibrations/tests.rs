@@ -2455,6 +2455,39 @@ fn the_mode_export_uses_the_box_view() {
     let source = app.xtb_vibration_gif_source().unwrap();
     assert_eq!(source.doc.models[source.model].rotation, view.rotation);
     assert_eq!(source.doc.models[source.model].style, view.style);
+    // Zoomed in the box, zoomed in the movie: the first frame's ink grows.
+    let height = |app: &App| {
+        let source = app.xtb_vibration_gif_source().unwrap();
+        let crate::app::gif_export::Motion::Mode(frames) = &source.motion else {
+            panic!("a mode movie")
+        };
+        let mut renderer = crate::app::models3d::thumbnail::AnimationRenderer::new(
+            &source.doc,
+            source.model,
+            480,
+            true,
+        )
+        .unwrap()
+        .zoomed(source.zoom);
+        renderer.fit(frames).unwrap();
+        let pixels = renderer.render(&frames[0], None).unwrap();
+        let rows: Vec<_> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[3] > 0)
+            .map(|(i, _)| i / 480)
+            .collect();
+        rows.iter().max().unwrap() - rows.iter().min().unwrap()
+    };
+    let before = height(&app);
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(1.5))));
+    assert_eq!(app.xtb_vibration_gif_source().unwrap().zoom, 1.5);
+    // The frame's edge may clip the widest atoms; the movie's own framing
+    // is checked pixel by pixel beside its renderer.
+    let after = height(&app);
+    assert!(after > before + before / 5, "{before} → {after}");
 }
 
 /// At the window width where the box first sits beside the chart (1280 px)
@@ -2581,9 +2614,43 @@ async fn manual_vibration_box_loop_allocations() {
     println!("VIB_LOOP_SUMMARY,second={second},turning={turning}");
 }
 
+/// A placed orbital diagram dragged, the whole drawing in view, while the
+/// mode plays on the canvas through the app's own ticks: the later loops
+/// draw each phase from the image its first loop made.
+#[tokio::test]
+#[ignore = "Release timing of a drag while a mode plays on the canvas"]
+async fn manual_play_preview_drag() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let ticks = (1. / (app.tab.xtb.vibrations.speed * TICK.as_secs_f32())).ceil() as usize;
+    let mut shown = vec![];
+    let (cold, warm) = crate::canvas::performance::play_preview_drag(ticks, |zoom| {
+        app.tab.camera.zoom = zoom;
+        vibrations(&mut app, Action::Tick);
+        let image = app.xtb_canvas_preview().expect("room on the canvas").image;
+        shown.push((app.xtb_vibration_phase(), image.id()));
+        image.clone()
+    })
+    .await;
+    let (first, later) = shown.split_at(ticks);
+    for (phase, id) in later {
+        let made = first.iter().find(|(p, _)| p == phase).map(|(_, id)| id);
+        assert!(
+            made.is_none_or(|made| made == id),
+            "phase {phase} made again"
+        );
+    }
+    assert!(warm < 8., "warm p95 {warm:.2} ms");
+    assert!(cold < 16., "cold p95 {cold:.2} ms");
+}
+
 /// Whole-window captures of the Vibrations tab in the bottom dock while
-/// water's mode 1 plays with its arrows, paused at one phase: light and
-/// dark, with the box beside the chart (1440 px) and under it (1040 px).
+/// water's mode 1 plays with its arrows, at one phase: light and dark,
+/// playing in the dock and on the canvas, with the box beside the chart
+/// (1440 px) and under it (1040 px).
 /// Set RESHIKI_DOCK_CAPTURE_DIR, and RESHIKI_UI_QA_SCALE=2 for 2× pixels.
 #[tokio::test]
 #[ignore = "Opt-in captures; set RESHIKI_DOCK_CAPTURE_DIR"]
@@ -2607,23 +2674,27 @@ async fn manual_vibration_dock_captures() {
         ("dark", crate::appearance::Mode::Dark),
     ] {
         for size in [Size::new(1440., 900.), Size::new(1040., 860.)] {
-            let mut app = opened();
-            app.appearance.mode = mode;
-            app.window_size = size;
-            app.xtb.dock.inspector = false;
-            app.tab.xtb.palette.collapsed = false;
-            vibrations(&mut app, Action::Arrows(true));
-            vibrations(&mut app, Action::Play(true));
-            for _ in 0..6 {
-                vibrations(&mut app, Action::Tick);
+            for play_in in crate::app::animation::PlayIn::ALL {
+                let mut app = opened();
+                app.appearance.mode = mode;
+                app.appearance.play_in = play_in;
+                app.window_size = size;
+                app.xtb.dock.inspector = false;
+                app.tab.xtb.palette.collapsed = false;
+                vibrations(&mut app, Action::Arrows(true));
+                vibrations(&mut app, Action::Play(true));
+                for _ in 0..6 {
+                    vibrations(&mut app, Action::Tick);
+                }
+                // Playing, so the canvas keeps its box; the same phase in both.
+                let play_in = format!("{play_in}").to_lowercase();
+                crate::app::workspace::layout_snapshots::snapshot(
+                    &mut app,
+                    &mut renderer,
+                    size,
+                    &output.join(format!("{name}-{play_in}-{}.png", size.width)),
+                );
             }
-            vibrations(&mut app, Action::Play(false));
-            crate::app::workspace::layout_snapshots::snapshot(
-                &mut app,
-                &mut renderer,
-                size,
-                &output.join(format!("{name}-{}.png", size.width)),
-            );
         }
     }
 }
@@ -2677,6 +2748,11 @@ fn the_canvas_box_finds_room_in_view_or_leaves_the_mode_in_the_dock() {
     assert!(app.xtb_canvas_blocked());
     assert!(!app.xtb_plays_on_canvas(), "the dock box shows the mode");
     assert!(app.xtb_vibration_box_viewer().is_some());
+    // Zoomed out until the box rounds to no pixels: the same, not silently.
+    app.tab.camera.zoom = 0.001;
+    vibrations(&mut app, Action::Tick);
+    assert!(app.xtb_canvas_preview().is_none());
+    assert!(app.xtb_canvas_blocked(), "the dock says why it plays");
 }
 
 /// The canvas box's image now, as RGBA pixels.
@@ -2795,29 +2871,48 @@ fn the_canvas_box_stays_on_the_paper_beside_the_rulers() {
     assert!(preview.hi.x < lo.x, "left of the molecule");
 }
 
-/// Zoomed in until the box fills most of the canvas, each frame's image is
-/// still small enough for iced to upload in the frame that draws it, so the
-/// box never shows empty.
+/// Zoomed in until the box's frames, drawn at the budget's softest, would
+/// be too large for iced to upload at once, each image is still small
+/// enough, so the box never shows empty; and the loop, too long for the
+/// budget, keeps its images and the spare within 32 MiB as it plays.
 #[test]
 fn a_zoomed_canvas_box_uploads_each_frame_at_once() {
     use crate::app::animation::PlayIn;
     use crate::app::xtb::ts::Action as Ts;
+    const MIB: usize = 1024 * 1024;
     let mut app = opened();
     send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
     vibrations(&mut app, Action::Play(true));
     let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
     let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
-    app.viewport = iced::Size::new(2000., 1400.);
-    app.tab.camera.zoom = 3.5;
-    // The molecule at the left: the box beside it, about 880 × 660 points.
+    let zoom = 14.;
+    app.viewport = iced::Size::new(8000., 6000.);
+    app.tab.camera.zoom = zoom;
+    // The molecule at the left: the box beside it, about 3500 × 2600 points.
     app.tab.camera.center = reshiki::document::Point::new(
-        lo.x - 20. + app.viewport.width / 2. / 3.5,
+        lo.x - 20. + app.viewport.width / 2. / zoom,
         (lo.y + hi.y) / 2.,
     );
     vibrations(&mut app, Action::Tick);
     let preview = app.xtb_canvas_preview().expect("room beside the molecule");
-    assert!((preview.hi.x - preview.lo.x) * 3.5 > 800.);
-    assert!(canvas_pixels(&app).len() < 2 * 1024 * 1024);
+    let (width, height) = (preview.hi.x - preview.lo.x, preview.hi.y - preview.lo.y);
+    // At a quarter of the zoom, the softest the budget draws, the image
+    // would be over the 2 MiB iced uploads at once.
+    let softest = 4. * (width * zoom / 4.).round() * (height * zoom / 4.).round();
+    assert!(softest > 2. * MIB as f32, "{softest} bytes");
+    assert!(canvas_pixels(&app).len() < 2 * MIB);
+    let mut phases = std::collections::HashSet::new();
+    for _ in 0..60 {
+        vibrations(&mut app, Action::Tick);
+        phases.insert(app.xtb_vibration_phase());
+        let held = app.xtb_canvas_retained();
+        assert!(held <= 32 * MIB, "{held} bytes held");
+    }
+    let image = canvas_pixels(&app).len();
+    assert!(
+        phases.len() * image > 32 * MIB,
+        "the loop is longer than the budget"
+    );
 }
 
 /// The canvas's box follows the shown result in the same message: selecting
