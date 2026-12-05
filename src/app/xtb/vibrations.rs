@@ -514,8 +514,14 @@ impl App {
     /// dock or the inspector, it holds its phase.
     pub(in crate::app) fn xtb_vibrations_ticking(&self) -> bool {
         self.tab.xtb.vibrations.playing
-            && self.tab.xtb.palette.irc_viewer.shown
+            && self.xtb_vibration_in_view()
             && self.xtb_vibration_preview().is_some()
+    }
+
+    /// Where the playing mode shows is in view: the canvas's box when it
+    /// plays there, else the dock's box.
+    fn xtb_vibration_in_view(&self) -> bool {
+        self.xtb_plays_on_canvas() || self.tab.xtb.palette.irc_viewer.shown
     }
 
     pub(in crate::app) fn xtb_vibrations_visible(&self) -> bool {
@@ -830,7 +836,7 @@ impl App {
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
                 // A tick queued before the box scrolled away leaves it be.
-                let shown = self.tab.xtb.palette.irc_viewer.shown;
+                let shown = self.xtb_vibration_in_view();
                 let settings = &mut self.tab.xtb.vibrations;
                 if settings.playing
                     && shown

@@ -1353,7 +1353,6 @@ impl App {
         self.sync_profile_animation();
         self.sync_path_animation();
         self.xtb_irc_viewer_sync();
-        self.xtb_canvas_preview_sync();
         self.xtb_sync_conformer_inversion();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_finish_pending_scheme();
@@ -1416,6 +1415,8 @@ impl App {
             self.path_animation_meshes(),
             self.cube_sync(),
         ]);
+        // Last, once the shown result, its mode and its orbitals settled.
+        self.xtb_canvas_preview_sync();
         // Any message may change the drawing, some (previews, background
         // labels) without a new revision, so the next view compares afresh.
         self.tab.forget_unsaved();

@@ -469,10 +469,11 @@ impl MoleculeCanvas<'_> {
         let Some(preview) = self.graphics.play_preview else {
             return;
         };
-        super::models3d::coarse(|| {
-            super::render::draw_primitives(frame, preview.ink, self.camera, bounds, 0.);
-        });
         let lo = self.camera.screen(preview.lo, bounds);
+        let theme = frame.canvas_theme();
+        frame.split();
+        preview.image.draw(frame, lo, self.camera.zoom, theme);
+        frame.split();
         let hi = self.camera.screen(preview.hi, bounds);
         let outline = Path::rounded_rectangle(lo, Size::new(hi.x - lo.x, hi.y - lo.y), 8.0.into());
         frame.stroke(

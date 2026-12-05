@@ -2357,7 +2357,7 @@ fn play_in_canvas_shows_a_temporary_box_beside_the_molecule() {
     assert_eq!(app.appearance.play_in, PlayIn::Canvas);
     vibrations(&mut app, Action::Tick);
     let preview = app.xtb_canvas_preview().expect("a box on the canvas");
-    assert!(!preview.ink.is_empty());
+    assert!(!preview.image.content().0.is_empty());
     let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
     let (_, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
     assert!(preview.lo.x > hi.x, "beside the molecule");
@@ -2550,4 +2550,110 @@ async fn manual_vibration_dock_captures() {
             );
         }
     }
+}
+
+/// Played on the canvas, a mode runs even when the dock's box had scrolled
+/// out of view before Canvas was chosen.
+#[test]
+fn a_mode_on_the_canvas_plays_whatever_the_dock_box_did() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    assert!(app.xtb_plays_on_canvas());
+    assert!(app.xtb_vibrations_ticking());
+    let phase = app.xtb_vibration_phase();
+    for _ in 0..4 {
+        vibrations(&mut app, Action::Tick);
+    }
+    assert_ne!(app.xtb_vibration_phase(), phase, "it plays");
+}
+
+/// The canvas's box goes where the canvas shows it: left of a molecule at
+/// the right edge; with no room in view, the dock plays and says so.
+#[test]
+fn the_canvas_box_finds_room_in_view_or_leaves_the_mode_in_the_dock() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
+    // The molecule at the canvas's right edge: the box goes to its left.
+    app.tab.camera.center =
+        reshiki::document::Point::new(hi.x - app.viewport.width / 2. + 5., (lo.y + hi.y) / 2.);
+    vibrations(&mut app, Action::Tick);
+    let preview = app.xtb_canvas_preview().expect("room on the left");
+    assert!(preview.hi.x < lo.x, "left of the molecule");
+    // The image holds only the box: a zoomed view never paints past it.
+    let (_, lo, hi) = preview.image.content();
+    assert_eq!((lo, hi), (preview.lo, preview.hi));
+    // Zoomed in so far that no side fits: the dock plays and says so.
+    app.tab.camera.zoom = 5.;
+    vibrations(&mut app, Action::Tick);
+    assert!(app.xtb_canvas_preview().is_none());
+    assert!(app.xtb_canvas_blocked());
+    assert!(!app.xtb_plays_on_canvas(), "the dock box shows the mode");
+    assert!(app.xtb_vibration_box_viewer().is_some());
+}
+
+/// Nothing new to show, nothing drawn again: a message that changes neither
+/// the frame, the view nor the spot keeps the canvas's image, and each
+/// phase's image is made once, so the next loop only picks them.
+#[test]
+fn the_canvas_box_draws_each_phase_once() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let image = |app: &App| app.xtb_canvas_preview().unwrap().image.clone();
+    let before = image(&app);
+    let speed = app.tab.xtb.vibrations.speed;
+    vibrations(&mut app, Action::Speed(speed));
+    assert!(image(&app).same(&before), "kept");
+    // Two loops: the second shows the first's images again.
+    let mut seen = vec![(app.xtb_vibration_phase(), before.clone())];
+    let (mut last, mut loops) = (seen[0].0, 0);
+    while loops < 2 {
+        vibrations(&mut app, Action::Tick);
+        let phase = app.xtb_vibration_phase();
+        loops += usize::from(phase < last);
+        last = phase;
+        let now = image(&app);
+        match seen.iter().find(|(p, _)| *p == phase) {
+            Some((_, first)) => assert!(now.same(first), "phase {phase} made again"),
+            None => seen.push((phase, now)),
+        }
+    }
+    assert!(seen.len() > 1, "a new phase is drawn");
+    // A turned view draws the phases again.
+    send(
+        &mut app,
+        XtbAction::Ts(Ts::IrcView(crate::app::xtb::ts::irc::viewer::Action::Turn(
+            30., 0.,
+        ))),
+    );
+    assert!(!image(&app).same(&before), "the turned view is drawn");
+}
+
+/// The canvas's box follows the shown result in the same message: selecting
+/// a copy of the molecule pauses its mode, and no stale box stays behind.
+#[test]
+fn the_canvas_box_follows_the_shown_molecule_at_once() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let copied = duplicate_molecule(&mut app);
+    app.tab.camera.zoom = 0.4;
+    vibrations(&mut app, Action::Tick);
+    assert!(app.xtb_canvas_preview().is_some());
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(copied)));
+    assert!(!app.tab.xtb.vibrations.playing, "the copy starts paused");
+    assert!(app.xtb_canvas_preview().is_none(), "no stale box");
 }

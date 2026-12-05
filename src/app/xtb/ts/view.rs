@@ -1026,20 +1026,23 @@ impl App {
             } else {
                 (0., 200.)
             };
-            let model = if self.xtb_plays_on_canvas() {
-                irc::viewer::on_canvas()
-            } else {
-                irc::viewer::element(
-                    viewer,
-                    if wide {
-                        Length::Fixed(size.0)
-                    } else {
-                        Length::Fill
-                    },
-                    size.1,
-                    self.xtb_box_owner(0),
-                )
-            };
+            let owner = self.xtb_box_owner(0);
+            let model = irc::viewer::in_dock(
+                self.xtb_plays_on_canvas(),
+                self.xtb_canvas_blocked(),
+                || {
+                    irc::viewer::element(
+                        viewer,
+                        if wide {
+                            Length::Fixed(size.0)
+                        } else {
+                            Length::Fill
+                        },
+                        size.1,
+                        owner,
+                    )
+                },
+            );
             chart = if wide {
                 row![chart, model].spacing(8).into()
             } else {

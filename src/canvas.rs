@@ -768,12 +768,13 @@ pub(crate) struct ProfileAnimation<'a> {
 }
 
 /// A path or a mode playing on the canvas (Play in: Canvas): its frame's
-/// ink in a temporary box from `lo` to `hi`, which is not part of the drawing.
+/// image in a temporary box from `lo` to `hi`, which is not part of the
+/// drawing. Each frame is rasterized once and cached.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlayPreview<'a> {
     pub lo: World,
     pub hi: World,
-    pub ink: &'a [reshiki::scene::Primitive],
+    pub image: &'a ModelImage,
 }
 
 /// A placed path animation's session: the frame drawn in place of its still.
