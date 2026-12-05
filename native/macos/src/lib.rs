@@ -13,6 +13,7 @@ pub mod attach;
 pub mod clipboard;
 pub mod mp4;
 pub mod printing;
+pub mod save_panel;
 pub mod workers;
 
 /// Read AppKit's accessibility preference without a subprocess or user defaults.

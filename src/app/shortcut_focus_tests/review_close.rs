@@ -577,7 +577,7 @@ async fn review_close_returns_focus_failed_structure_insert_keeps_editor() {
 #[ignore = "Opt-in renderer input check"]
 async fn settings_close_returns_focus_to_the_drawing() {
     let mut ui = Ui::new().await;
-    for closing in ["Esc", "Command+,", "Done"] {
+    for closing in ["Esc", "Command+,", "Close button"] {
         let mut app = drawing_app();
         let drawing = app.tab.doc.clone();
         let selected = app.tab.selected.clone();
@@ -635,7 +635,7 @@ async fn settings_close_returns_focus_to_the_drawing() {
                 )
                 .await
             }
-            _ => click_running_tasks(&mut ui, &mut app, "settings-done").await,
+            _ => click_running_tasks(&mut ui, &mut app, "settings-close").await,
         }
         assert!(!app.settings.open, "{closing}");
         assert_eq!(app.tab.selected, selected);

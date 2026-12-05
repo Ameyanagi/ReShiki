@@ -266,7 +266,7 @@ async fn every_busy_gate_refuses_before_the_claim_with_a_growing_wait() {
         |app, on| app.updates.open = on,
         |app, on| app.updates.restarting = on,
         |app, on| app.pending = on.then_some(Pending::CloseTab(app.tab.id)),
-        |app, on| app.prompt = on.then_some(Prompt::SaveAs),
+        |app, on| app.prompt = on.then_some(Prompt::KeepFormat("cdxml")),
         |app, on| {
             app.tabs.opening = if on {
                 vec![(app.tab.id, app.tab.file_epoch)]

@@ -179,6 +179,21 @@ pub async fn write_with(
         .map(|(bytes, _)| bytes)
 }
 
+/// The editable writer's loss notices for a drawing before saving it.
+/// Drawing features that the writer rejects return its error message.
+pub fn chemdraw_save_notices(doc: &Document, format: &str) -> Result<Vec<String>, String> {
+    use crate::engine::export_notices::{Route, notices};
+    crate::exchange::drawing::check_editable_appearance(doc).map_err(|error| error.to_string())?;
+    Ok(notices(
+        doc,
+        format,
+        Route::Prepared {
+            source: doc,
+            figure_only: false,
+        },
+    ))
+}
+
 /// Export bytes and the accompanying engine warnings or figure status details.
 pub async fn write_with_details(
     doc: Document,
