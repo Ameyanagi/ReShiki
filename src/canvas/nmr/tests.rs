@@ -681,7 +681,7 @@ async fn assignment_ink_is_legible_on_light_and_dark_pages_and_independent_of_ch
 
 #[test]
 fn overlay_labels_are_the_atom_numbers_scripts_write() {
-    use reshiki::nmr::LabelFormat;
+    use reshiki::nmr::{LabelFormat, default_decimals};
     let (doc, report) = fixture(Nucleus::C13);
     let rows: Vec<_> = report
         .rows
@@ -694,7 +694,13 @@ fn overlay_labels_are_the_atom_numbers_scripts_write() {
         (LabelMode::Both, LabelFormat::Both),
     ] {
         let mut written = doc.clone();
-        reshiki::nmr::write_labels(&mut written, &rows, format, 3).unwrap();
+        reshiki::nmr::write_labels(
+            &mut written,
+            &rows,
+            format,
+            default_decimals(Some(report.nucleus)),
+        )
+        .unwrap();
         let context = Context {
             report: &report,
             supported: None,

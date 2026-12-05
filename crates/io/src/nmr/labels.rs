@@ -39,10 +39,7 @@ pub const MAX_DECIMALS: u8 = 4;
 /// Journal-style decimal places: 2 for ¹H (`7.26`), 1 for ¹³C
 /// (`128.4`), and 2 when the rows do not say which nucleus.
 pub fn default_decimals(nucleus: Option<Nucleus>) -> u8 {
-    match nucleus {
-        Some(Nucleus::C13) => 1,
-        Some(Nucleus::H1) | None => 2,
-    }
+    nucleus.unwrap_or(Nucleus::H1).decimals()
 }
 
 /// The label of atom `atom` at `ppm`, with `decimals` decimal places.
