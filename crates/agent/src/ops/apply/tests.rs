@@ -161,7 +161,7 @@ async fn apply_schema_explains_which_bonds_accept_dashed_style() {
         .pointer("/$defs/set_target/anyOf/0/properties/style/description")
         .and_then(Value::as_str)
         .expect("the public bond style schema explains the order requirements");
-    assert!(style.contains("Double bonds support plain, wavy, bold and dashed."));
+    assert!(style.contains("Double bonds allow plain, wavy, bold, dashed."));
 
     let host = host();
     let doc = chain(&["C", "C"], 0.);
@@ -170,6 +170,10 @@ async fn apply_schema_explains_which_bonds_accept_dashed_style() {
     let result = host.call(call(set(&id, 0, target.clone()))).await.unwrap();
     assert_eq!(result.value["error"]["code"], "invalid_arguments");
     assert_eq!(result.value["error"]["param"], "set.style");
+    assert_eq!(
+        result.value["error"]["message"],
+        "Unsupported bond appearance for this order. Bond order 1 supports plain, wedge, hash, wavy, bold, hashed, hollow_wedge."
+    );
     assert_eq!(*stored(&host, &id), doc);
 
     target["order"] = json!(2);

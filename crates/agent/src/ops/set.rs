@@ -39,7 +39,7 @@ pub(super) fn schema() -> Value {
             target,
             {"type": "array", "minItems": 1, "maxItems": MAX_TARGETS, "items": target}
         ]}),
-        "One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation.",
+        "Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations.",
     )
 }
 
@@ -56,10 +56,9 @@ pub(super) fn target_schema() -> Value {
                     "order": {"type": ["integer", "null"], "minimum": 1, "maximum": 3},
                     "style": described(
                         nullable(json!({"enum": STYLES})),
-                        "Style for the resulting bond order. \
-                         Single bonds support plain, wedge, hash, wavy, bold, hashed and hollow_wedge. \
-                         Double bonds support plain, wavy, bold and dashed. Triple bonds support plain. \
-                         Existing coordination and partial bonds also support dashed when order is null.",
+                        "Single bonds allow plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
+                         Double bonds allow plain, wavy, bold, dashed. Triple bonds allow plain. \
+                         Existing dative and partial bonds allow dashed with null order.",
                     ),
                     "stereo": nullable(json!({
                         "type": "object", "additionalProperties": false,
@@ -418,8 +417,27 @@ impl Set {
                     if let Some(style) = style {
                         apply_style(bond, a, style);
                     }
-                    bond.validate_appearance()
-                        .map_err(|error| OpError::invalid(error).param("set.style"))?;
+                    bond.validate_appearance().map_err(|error| {
+                        let allowed = STYLES
+                            .iter()
+                            .copied()
+                            .filter(|&style| {
+                                let mut candidate = bond.clone();
+                                apply_style(&mut candidate, a, style.to_owned());
+                                candidate.validate_appearance().is_ok()
+                            })
+                            .collect::<Vec<_>>();
+                        let message = if allowed.is_empty() {
+                            error
+                        } else {
+                            format!(
+                                "{error}. Bond order {} supports {}.",
+                                bond.order,
+                                allowed.join(", ")
+                            )
+                        };
+                        OpError::invalid(message).param("set.style")
+                    })?;
                     if let Some(stereo) = stereo {
                         stereos.push((a, b, stereo));
                     }
