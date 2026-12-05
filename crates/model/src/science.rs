@@ -554,13 +554,13 @@ impl Science {
         energy_kcal: f64,
         gibbs_kcal: Option<f64>,
         frames: [Vec<Arc<Frame>>; 2],
-    ) {
+    ) -> Result<(), String> {
         let Some(index) = self
             .results
             .iter()
             .position(|stored| Arc::ptr_eq(&stored.result, source))
         else {
-            return;
+            return Ok(());
         };
         let mut result = (**source).clone();
         let Some(search) = result
@@ -568,7 +568,7 @@ impl Science {
             .as_mut()
             .and_then(|run| run.transition_state.as_mut())
         else {
-            return;
+            return Ok(());
         };
         let old_frame_count = self.frames.len();
         search.independent_endpoints = Some(reshiki_qcdata::IndependentEndpoints {
@@ -581,15 +581,17 @@ impl Science {
             }),
         });
         let Some(stored) = self.results.get_mut(index) else {
-            return;
+            return Ok(());
         };
         let old = std::mem::replace(&mut stored.result, Arc::new(result));
-        if self.check_budget().is_err() {
+        if let Err(reason) = self.check_budget() {
             if let Some(stored) = self.results.get_mut(index) {
                 stored.result = old;
             }
             self.frames.truncate(old_frame_count);
+            return Err(reason);
         }
+        Ok(())
     }
 
     fn insert_frame(&mut self, frame: Arc<Frame>) -> FrameHash {

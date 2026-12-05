@@ -1455,6 +1455,28 @@ fn saved_ts(doc: &Document) -> &reshiki_qcdata::TransitionStateRun {
 }
 
 #[test]
+fn independent_endpoints_over_budget_leave_the_saved_search_unchanged() {
+    let (mut doc, _) = transition_state_drawing();
+    let science = &mut doc.science;
+    let source = Arc::clone(&science.results[1].result);
+    let available = MAX_SCIENCE_RECORDS - science.frames.len() - science.attachments.len();
+    science
+        .results
+        .resize(available, science.results[0].clone());
+    science.check_budget().unwrap();
+    let mut endpoint = (*science.frames[0]).clone();
+    endpoint.positions_angstrom[0][0] += 0.5;
+    let before = science.clone();
+
+    let error = science
+        .record_independent_endpoints(&source, -5., None, [vec![Arc::new(endpoint)], vec![]])
+        .unwrap_err();
+
+    assert_eq!(error, ScienceError::TooLarge.to_string());
+    assert_eq!(*science, before);
+}
+
+#[test]
 fn native_insertion_remaps_saved_ts_arrow_and_unbinds_missing_arrow() {
     let (source, arrow) = transition_state_drawing();
     let source = Document::from_native_file(&source.file_json().unwrap()).unwrap();

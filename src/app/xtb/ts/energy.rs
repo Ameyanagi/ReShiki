@@ -42,7 +42,7 @@ struct Batch {
     level: Level,
     snapshot: String,
     barrier_refusal: Option<String>,
-    unverified_search: Option<Arc<CalcResult>>,
+    unverified_searches: Vec<Weak<CalcResult>>,
     next: usize,
     reused: usize,
     inputs: Vec<Input>,
@@ -597,16 +597,22 @@ impl State {
         old: &science::Stored,
         new: &science::Stored,
     ) {
-        for summary in &mut self.summaries {
-            if summary
-                .preceding_ts
+        let searches = self
+            .batch
+            .iter_mut()
+            .map(|batch| &mut batch.unverified_searches)
+            .chain(
+                self.summaries
+                    .iter_mut()
+                    .map(|summary| &mut summary.preceding_ts),
+            );
+        for searches in searches {
+            if searches
                 .iter()
                 .any(|previous| xtb::is(previous, &old.result))
             {
-                summary
-                    .preceding_ts
-                    .retain(|previous| previous.strong_count() > 0);
-                summary.preceding_ts.push(Arc::downgrade(&new.result));
+                searches.retain(|previous| previous.strong_count() > 0);
+                searches.push(Arc::downgrade(&new.result));
             }
         }
         let inputs = self
@@ -710,7 +716,7 @@ impl App {
             level,
             snapshot,
             barrier_refusal,
-            unverified_search,
+            unverified_searches: unverified_search.iter().map(Arc::downgrade).collect(),
             next: 0,
             reused: 0,
             inputs: Vec::new(),
@@ -773,7 +779,7 @@ impl App {
                     inputs: batch.inputs,
                     preceding_ts,
                 });
-                self.xtb_follow_energy_batch_profile(batch.arrow, batch.unverified_search.as_ref());
+                self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
                 self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return Task::none();
             };

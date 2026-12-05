@@ -186,6 +186,20 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let refusal = Some("The transition-state refinement did not converge.");
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
 
+    // Making results lighter replaces the saved search while the batch runs.
+    let mut lighter = app.tab.doc.clone();
+    let stored = lighter
+        .science
+        .results
+        .iter_mut()
+        .find(|stored| Arc::ptr_eq(&stored.result, answer.result.unwrap()))
+        .unwrap();
+    stored.keep_full = true;
+    assert_eq!(reshiki::science::make_lighter(&mut lighter), 1);
+    app.xtb_follow_results(&lighter);
+    let before = std::mem::replace(&mut app.tab.doc, lighter);
+    app.changed(before);
+
     for _ in 0..2 {
         if app.tab.model_job.is_some() {
             finish_octatriene_model(&mut app);
