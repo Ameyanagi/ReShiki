@@ -2086,9 +2086,18 @@ fn align_conformer(model: &mut models3d::Model3d, old: &models3d::Model3d, live:
 }
 
 fn fold_imported_model_hydrogens(doc: &mut Document, index: usize, model: &models3d::Model3d) {
+    // An assembly of several molecules keeps its explicit hydrogens.
+    let one_molecule = |atom| {
+        let molecule: std::collections::HashSet<u64> =
+            reshiki::molecule_names::component(doc, atom)
+                .into_iter()
+                .collect();
+        model.linked_atoms.iter().all(|id| molecule.contains(id))
+    };
     if model.is_file_derived()
         && model.cell.is_none()
         && let Some(&atom) = model.linked_atoms.first()
+        && one_molecule(atom)
         && let Ok(launch) = reshiki::science::launch(doc, atom, 0, 1)
     {
         super::frames_import::fold_model_hydrogens(doc, index, &launch.frame);

@@ -65,6 +65,42 @@ fn metal_cluster_drawing() -> App {
     app
 }
 
+/// An opened XYZ of an SN2 saddle, Cl···CH₃···Br with the chloride not
+/// bonded: its model holds two molecules, and Frequencies runs on all six
+/// atoms from the model exactly as opened.
+#[test]
+fn frequencies_on_an_opened_complex_run_on_its_whole_model() {
+    let xyz = include_str!("../../../tests/fixtures/xtb/sn2_saddle_gxtb.xyz");
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let chlorine = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .find(|a| a.element == "Cl")
+        .unwrap()
+        .id;
+    assert_eq!(
+        reshiki::molecule_names::component(&app.tab.doc, chlorine),
+        [chlorine],
+        "the chloride is a molecule of its own"
+    );
+    let opened = app.tab.doc.models[0].frame_positions();
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Frequencies;
+    send(&mut app, Action::Charge("-1".into()));
+    send(&mut app, Action::Run);
+    assert!(!app.error, "{}", app.status);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!(launch.frame.numbers, [6, 35, 1, 1, 1, 17]);
+    assert_eq!((launch.frame.charge, launch.frame.multiplicity), (-1, 1));
+    assert!(launch.atoms.contains(&Some(chlorine)));
+    assert_eq!(app.tab.doc.models[0].frame_positions(), opened);
+}
+
 #[test]
 fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start() {
     let mut app = metal_cluster_drawing();
