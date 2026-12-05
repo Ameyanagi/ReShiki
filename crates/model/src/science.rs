@@ -107,6 +107,24 @@ pub struct Stored {
     pub keep_full: bool,
     /// Always has `keep_full` false; the flag above decides.
     pub result: Arc<CalcResult>,
+    /// This session's name for the row. Edits that copy the row or its
+    /// result keep it; a new calculation, a paste or a file read gets a new
+    /// one. Never saved.
+    #[serde(skip)]
+    pub row: u64,
+}
+
+impl Stored {
+    /// A new row, named for this session.
+    pub fn new(attachment: u64, keep_full: bool, result: Arc<CalcResult>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            attachment,
+            keep_full,
+            result,
+            row: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -123,11 +141,7 @@ impl From<StoredWire> for Stored {
         let mut result = wire.result;
         let keep_full = wire.keep_full || result.keep_full;
         result.keep_full = false;
-        Self {
-            attachment: wire.attachment,
-            keep_full,
-            result: Arc::new(result),
-        }
+        Self::new(wire.attachment, keep_full, Arc::new(result))
     }
 }
 
@@ -592,10 +606,8 @@ impl Science {
         }
         for stored in other.results {
             if let Some(&attachment) = ids.get(&stored.attachment) {
-                self.results.push(Stored {
-                    attachment,
-                    ..stored
-                });
+                self.results
+                    .push(Stored::new(attachment, stored.keep_full, stored.result));
             }
         }
         ids
@@ -1136,11 +1148,9 @@ pub fn attach(
     {
         science.mark_orbitals_changed();
     }
-    science.results.push(Stored {
-        attachment,
-        keep_full,
-        result: Arc::new(result),
-    });
+    science
+        .results
+        .push(Stored::new(attachment, keep_full, Arc::new(result)));
     // Atoms deleted since launch leave the link, as on any edit.
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
     for link in &mut science.attachments {
@@ -1425,14 +1435,16 @@ pub(crate) fn for_figures_from(
                                 .all(|id| atoms.contains(id))
                     })
                 });
-            belongs.then(|| Stored {
-                attachment: stored.attachment,
-                keep_full: false,
-                result: Arc::new(
-                    stored
-                        .result
-                        .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
-                ),
+            belongs.then(|| {
+                Stored::new(
+                    stored.attachment,
+                    false,
+                    Arc::new(
+                        stored
+                            .result
+                            .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
+                    ),
+                )
             })
         })
         .collect();

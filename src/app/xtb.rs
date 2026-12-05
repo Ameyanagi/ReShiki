@@ -748,7 +748,6 @@ impl App {
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return self
                 .xtb_step_preview()
-                .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
                 .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());

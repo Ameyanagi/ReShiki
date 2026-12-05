@@ -23,6 +23,16 @@ const SPECTRUM_CONTROLS_WIDTH: f32 = 280.;
 /// Chart height in the inspector; the bottom dock's body is shorter.
 const CHART_HEIGHT: f32 = 156.;
 const DOCK_CHART_HEIGHT: f32 = 128.;
+/// The mode's 3D box: beside the chart in the dock, under it in the inspector.
+const BOX_WIDTH: f32 = 200.;
+const DOCK_BOX_HEIGHT: f32 = 150.;
+const BOX_HEIGHT: f32 = 200.;
+/// A slider's name and value columns, and its shortest usable track.
+const NAME_WIDTH: f32 = 76.;
+const VALUE_WIDTH: f32 = 52.;
+const MIN_TRACK: f32 = 120.;
+/// The window width from which the box fits beside the chart in the dock.
+const BOX_BESIDE_WIDTH: f32 = 1280.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -84,24 +94,44 @@ impl App {
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
         let controls = self.xtb_animation_controls(shown);
+        // The mode plays in its own 3D box; the drawing stays as drawn. A
+        // window too narrow to add it beside the chart puts it under the chart,
+        // so the animation sliders keep their width.
+        let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
+        let model = self.xtb_vibration_box_viewer().map(|viewer| {
+            let owner = self.xtb_box_owner(1);
+            let (width, height) = if inspector || !beside {
+                (Length::Fill, BOX_HEIGHT)
+            } else {
+                (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
+            };
+            crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
+        });
         if inspector {
             body = body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
+                .extend(model)
                 .push(spectrum_controls)
                 .push(controls);
         } else {
-            // Everything fits the dock's short body: list, chart, then the
-            // animation and spectrum controls side by side.
+            // Everything fits the dock's short body: list, chart, the mode's
+            // box, then the animation and spectrum controls side by side.
+            let (beside, under) = if beside { (model, None) } else { (None, model) };
             body = body.push(
                 row![
                     left,
-                    container(chart.height(DOCK_CHART_HEIGHT))
-                        .width(Length::FillPortion(5))
-                        .max_width(CHART_WIDTH),
-                    controls.width(Length::FillPortion(3)),
-                    container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH),
+                    container(
+                        column![chart.height(DOCK_CHART_HEIGHT)]
+                            .extend(under)
+                            .spacing(8)
+                    )
+                    .width(Length::FillPortion(5))
+                    .max_width(CHART_WIDTH),
                 ]
+                .extend(beside)
+                .push(controls.width(Length::FillPortion(3)))
+                .push(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH))
                 .spacing(18)
                 .align_y(Alignment::Start),
             );
@@ -225,18 +255,18 @@ impl App {
             .wrap()
             .vertical_spacing(4),
         );
+        let (amplitude, speed) = (settings.amplitude, settings.speed);
         controls = controls.push(labelled_slider(
+            "xtb-vibration-amplitude-track",
             "Amplitude",
-            format!("{:.2} Å", settings.amplitude),
-            slider(0.1..=0.6, settings.amplitude, |v| {
-                send(Action::Amplitude(v))
-            })
-            .step(0.05_f32),
+            format!("{amplitude:.2} Å"),
+            move || slider(0.1..=0.6, amplitude, |v| send(Action::Amplitude(v))).step(0.05_f32),
         ));
         controls = controls.push(labelled_slider(
+            "xtb-vibration-speed-track",
             "Speed",
-            format!("{:.2}×", settings.speed),
-            slider(0.25..=2., settings.speed, |v| send(Action::Speed(v))).step(0.25_f32),
+            format!("{speed:.2}×"),
+            move || slider(0.25..=2., speed, |v| send(Action::Speed(v))).step(0.25_f32),
         ));
         controls = controls.push(
             accessible_command(
@@ -258,18 +288,35 @@ impl App {
     }
 }
 
+/// A slider with its name and value beside it, or above it when that would
+/// leave the track shorter than [`MIN_TRACK`]: a narrow dock keeps a usable
+/// track. The track's container is `id`.
 fn labelled_slider<'a>(
+    id: &'static str,
     name: &'static str,
     value: String,
-    slider: iced::widget::Slider<'a, f32, Message>,
+    slider: impl Fn() -> iced::widget::Slider<'a, f32, Message> + 'a,
 ) -> Element<'a, Message> {
-    row![
-        text(name).size(12).width(76),
-        slider.width(Length::Fill),
-        text(value).size(12).style(muted_text).width(52),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
+    let track = move || {
+        container(slider().width(Length::Fill))
+            .id(id)
+            .width(Length::Fill)
+    };
+    iced::widget::responsive(move |size| {
+        let name = text(name).size(12);
+        let value = text(value.clone()).size(12).style(muted_text);
+        if size.width >= NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK {
+            row![name.width(NAME_WIDTH), track(), value.width(VALUE_WIDTH)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![row![name.width(Length::Fill), value].spacing(6), track()]
+                .spacing(2)
+                .into()
+        }
+    })
+    .height(Length::Shrink)
     .into()
 }
 
