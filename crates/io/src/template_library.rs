@@ -100,10 +100,13 @@ impl Library {
         let mut next = self.clone();
         let id = new_id();
         // Templates hold structures, not calculation data.
-        let document = Document {
+        let mut document = Document {
             science: Default::default(),
             ..document
         };
+        // The selection already uses current layout rules. Record its file
+        // version so reloading the library does not migrate that layout.
+        document.require_version(document.file_version());
         next.templates.push(Template {
             id,
             name: name.trim().into(),
