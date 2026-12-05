@@ -161,6 +161,8 @@ as a plain object, to keep the tool list small. Call `schema` with
 `{"name": "sketch"}` once, before the first sketch, for its fields and drawing
 rules; `compose` checks a sketch against that schema as before.
 
+For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
+
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.
 
