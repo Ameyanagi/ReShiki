@@ -116,7 +116,7 @@ async fn manual_profile_polyalanine_insert_stages() -> anyhow::Result<()> {
         elapsed(&mut stages, "analysis_properties", started);
         let (mut app, _) = App::new();
         app.tab.doc = Document::default();
-        app.viewport = iced::Size::new(1040., 680.);
+        app.viewport = crate::MIN_DESKTOP_SIZE;
         let before = app.tab.doc.clone();
         let started = Instant::now();
         app.tab.selected = app
