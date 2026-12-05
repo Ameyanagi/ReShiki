@@ -463,7 +463,10 @@ impl App {
                 });
             }
             Action::Close => self.recovery_manager.close(),
-            Action::DismissReceipt => self.clear_recovery_receipt(),
+            Action::DismissReceipt => {
+                self.clear_recovery_receipt();
+                return super::focus_drawing();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Action::OpenFolder => {
                 if let Some(folder) = &self.tabs.recovery_root

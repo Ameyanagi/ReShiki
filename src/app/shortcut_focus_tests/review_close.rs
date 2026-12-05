@@ -840,3 +840,58 @@ async fn review_close_returns_focus_icons() {
     assert_eq!(app.tab.selected, selected);
     assert_canvas_delete(&mut ui, &mut app).await;
 }
+
+#[tokio::test]
+async fn recovery_banner_dismissals_return_focus_to_the_drawing() {
+    use crate::app::recovery_manager::test_draft;
+    use reshiki::recovery::Snapshot;
+
+    let mut app = drawing_app();
+    let (_directory, draft) = test_draft(Snapshot {
+        document: app.tab.doc.clone(),
+        source: Some("Recovery focus.rsk".into()),
+        saved_at: 100,
+    });
+    app.recovered = vec![draft];
+    app.recovery_manager.newer = 1;
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let restore = app.update(Message::Restore);
+    ui.run_task(&mut app, restore).await;
+
+    let receipt = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.name == "Dismiss recovery confirmation")
+        .expect("restore receipt close button");
+    ui.focus_control(&mut app, &receipt.id).await;
+    assert_eq!(ui.focused(&app), [receipt.id.as_str()]);
+    click_running_tasks(&mut ui, &mut app, &receipt.id).await;
+    assert!(ui.focused(&app).is_empty());
+
+    ui.key(
+        &mut app,
+        Key::Named(Named::Enter),
+        Code::Enter,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+    assert_eq!(app.recovery_manager.newer, 1);
+    ui.key(
+        &mut app,
+        Key::Named(Named::Escape),
+        Code::Escape,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+
+    ui.focus_control(&mut app, "recovery-dismiss").await;
+    assert_eq!(ui.focused(&app), ["recovery-dismiss"]);
+    click_running_tasks(&mut ui, &mut app, "recovery-dismiss").await;
+    assert_eq!(app.recovery_manager.newer, 0);
+
+    app.tab.selected = app.tab.doc.all_ids();
+    assert_canvas_delete(&mut ui, &mut app).await;
+}

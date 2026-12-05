@@ -223,7 +223,10 @@ impl App {
             Message::Restore => {
                 return Some(self.recovery_action(super::recovery_manager::Action::RestoreAll));
             }
-            Message::DismissRecovery => self.dismiss_recovery(),
+            Message::DismissRecovery => {
+                self.dismiss_recovery();
+                return Some(super::focus_drawing());
+            }
             Message::Recovery(action) => return Some(self.recovery_action(action)),
             Message::Canvas(Edit::BeginTransform(field)) => {
                 return Some(self.begin_numeric_transform(field));

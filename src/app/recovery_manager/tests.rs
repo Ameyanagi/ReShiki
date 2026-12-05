@@ -218,7 +218,7 @@ async fn closing_the_recovery_receipt_keeps_newer_drafts_and_pending_discovery()
     app.recovery_manager.newer = 1;
     app.recovery_manager.discovery = Some(discovery);
     let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
-    ui.activate(&mut app, "recovery-dismiss");
+    ui.activate(&mut app, "recovery-receipt-dismiss");
     assert!(app.recovery_manager.restored.is_none());
     assert_eq!(
         app.recovery_manager.newer, 1,
