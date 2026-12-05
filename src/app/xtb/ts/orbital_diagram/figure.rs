@@ -536,25 +536,32 @@ pub(crate) fn build(
     if let Some(c) = &correlation {
         let at = |fraction: f32| left + (right - left) * fraction;
         for level in &c.levels {
-            let color = match level.label.as_deref().map(symmetry::hue) {
+            let color_of = |label: &Option<String>| match label.as_deref().map(symmetry::hue) {
                 Some(Some(hue)) => Color::Palette(hue, Row::Strong),
                 _ if level.electrons > 0 => Color::Ink,
                 _ => Color::Custom([150, 150, 150]),
             };
+            let color = color_of(&level.label);
             let (y0, y1) = (level.reactant, level.product);
-            let bars = polylines(
-                &mut [
+            // Each end's bar in its own label's color.
+            for (bar, label) in [
+                (
                     vec![(at(wh::LEFT_BARS.0), y0), (at(wh::LEFT_BARS.1), y0)],
+                    &level.label,
+                ),
+                (
                     vec![(at(wh::RIGHT_BARS.0), y1), (at(wh::RIGHT_BARS.1), y1)],
-                ]
-                .into_iter(),
-            );
-            if !bars.is_empty() {
-                graphics.push(pen(
-                    id(),
-                    bars,
-                    style(color, line_width * 2., LinePattern::Solid),
-                ));
+                    &level.product_label,
+                ),
+            ] {
+                let bar = polylines(&mut std::iter::once(bar));
+                if !bar.is_empty() {
+                    graphics.push(pen(
+                        id(),
+                        bar,
+                        style(color_of(label), line_width * 2., LinePattern::Solid),
+                    ));
+                }
             }
             let link = polylines(&mut std::iter::once(vec![
                 (at(wh::LEFT_BARS.1), y0),
@@ -685,14 +692,16 @@ pub(crate) fn build(
         p(pad + title_height / 2., (top + bottom) / 2.),
         VERTICAL,
     ));
-    let (ends, positions) = if correlation.is_some() {
+    let (ends, positions) = if let Some(c) = &correlation {
         let middle = |(a, b): (f32, f32)| left + (right - left) * (a + b) / 2.;
+        // An undecided diagram has no bars, so no columns to name.
+        let [start, end] = if c.levels.is_empty() {
+            Default::default()
+        } else {
+            c.columns(plot)
+        };
         (
-            [
-                plot.ends[0].to_owned(),
-                String::new(),
-                plot.ends[1].to_owned(),
-            ],
+            [start, String::new(), end],
             [
                 middle(wh::LEFT_BARS),
                 (left + right) / 2.,

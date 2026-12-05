@@ -9,6 +9,15 @@ pub enum Configuration {
     Photoexcited,
 }
 
+/// A path's verdict, the samples it read, and whether the rigid path would settle
+/// what this one could not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathVerdict {
+    pub verdict: Verdict,
+    pub range: std::ops::RangeInclusive<usize>,
+    pub rigid: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Forbidden {
@@ -174,38 +183,60 @@ impl WalshDiagram {
         self.correlate(config, h, &active, 0..=self.frames.len() - 1, &labels)
     }
 
+    /// Orbitals that take part in the reaction at a sample: forming-bond participation
+    /// at least [`ACTIVE_WEIGHT`]. A degenerate block takes part as a whole, by its
+    /// total, so how the solver rotated its orbitals cannot change the answer.
+    pub fn reacting(&self, symmetry: &PathSymmetry, sample: usize) -> Vec<usize> {
+        let blocks = self.degenerate_blocks(sample);
+        (0..self.tracks.len())
+            .filter(|&t| {
+                let members = blocks
+                    .iter()
+                    .find(|b| b.contains(&t))
+                    .map_or_else(|| vec![t], Clone::clone);
+                members
+                    .iter()
+                    .filter_map(|&m| symmetry.forming(m, sample))
+                    .sum::<f32>()
+                    >= ACTIVE_WEIGHT
+            })
+            .collect()
+    }
+
     /// The Woodward–Hoffmann verdict on a relaxed path: the scan's rule, read on the
-    /// stretch around the saddle where every reacting orbital keeps its labels over
-    /// `mirrors`. Reacting orbitals point along the forming bonds at the saddle.
+    /// stretch around the saddle where every reacting orbital keeps one resolved label
+    /// over `mirrors` and carries over from frame to frame. Whatever that stretch
+    /// cannot settle is [`PathVerdict::rigid`]: reacting orbitals that change order
+    /// beyond it, or a filled and an empty one tied at one of its ends.
     pub fn path_verdict(
         &self,
         symmetry: &PathSymmetry,
         mirrors: &[usize],
         saddle: usize,
         config: Configuration,
-    ) -> (Verdict, std::ops::RangeInclusive<usize>) {
-        let unknown = |reason: &str| Verdict::Unknown {
-            reason: reason.into(),
-        };
+    ) -> PathVerdict {
         let samples = self.frames.len();
+        let undecided = |reason: &str, range: std::ops::RangeInclusive<usize>, rigid| PathVerdict {
+            verdict: Verdict::Unknown {
+                reason: reason.into(),
+            },
+            range,
+            rigid,
+        };
         let none = saddle..=saddle;
         let Some(h) = self.filled_levels_at(saddle) else {
-            return (
-                unknown("A closed-shell path with occupied and empty levels is required"),
+            return undecided(
+                "A closed-shell path with occupied and empty levels is required",
                 none,
+                false,
             );
         };
-        let active: Vec<usize> = (0..self.tracks.len())
-            .filter(|&t| {
-                symmetry
-                    .forming(t, saddle)
-                    .is_some_and(|w| w >= ACTIVE_WEIGHT)
-            })
-            .collect();
+        let active = self.reacting(symmetry, saddle);
         if active.is_empty() {
-            return (
-                unknown("No orbital takes part in the forming bonds at the saddle"),
+            return undecided(
+                "No orbital takes part in the forming bonds at the saddle",
                 none,
+                true,
             );
         }
         let labels = |track: usize, sample: usize| -> String {
@@ -216,10 +247,8 @@ impl WalshDiagram {
         };
         let kept = |k: usize| active.iter().all(|&t| !labels(t, k).contains('?'));
         if !kept(saddle) {
-            return (unknown("Symmetry is lost at the saddle"), none);
+            return undecided("Symmetry is lost at the saddle", none, true);
         }
-        // Every reacting line must carry over each step of the stretch, or which orbital
-        // becomes which is not known there.
         let step = |t: usize, k: usize| {
             self.tracks
                 .get(t)
@@ -231,6 +260,7 @@ impl WalshDiagram {
             let (s, level) = self.spectrum(track, k)?;
             s.energies_hartree.get(level).copied()
         };
+        // Every reacting line carries over the step into sample k.
         let carried = |k: usize| {
             active.iter().all(|&t| {
                 step(t, k)
@@ -241,40 +271,78 @@ impl WalshDiagram {
                     })
             })
         };
-        // Reacting lines that swap order across a step.
-        let swapped = |k: usize| {
-            active.iter().any(|&a| {
-                active.iter().any(|&b| {
-                    let (ta, tb) = (&self.tracks[a], &self.tracks[b]);
-                    ta.levels[k - 1] < tb.levels[k - 1] && ta.levels[k] > tb.levels[k]
-                })
-            })
-        };
+        // The step into sample k keeps every reacting label resolved and unchanged.
+        let same = |k: usize| kept(k) && active.iter().all(|&t| labels(t, k) == labels(t, k - 1));
         let mut first = saddle;
-        while first > 0 && kept(first - 1) && carried(first) {
+        while first > 0 && carried(first) && same(first) {
             first -= 1;
         }
         let mut last = saddle;
-        while last + 1 < samples && kept(last + 1) && carried(last + 1) {
+        while last + 1 < samples && carried(last + 1) && same(last + 1) {
             last += 1;
         }
         let range = first..=last;
         if first == saddle || last == saddle {
-            return (unknown("Symmetry holds only at the saddle"), range);
+            return undecided("Symmetry holds only at the saddle", range, true);
         }
-        // A break that hides an exchange of reacting lines leaves no verdict.
-        let hidden = (first > 0 && kept(first - 1) && !carried(first) && swapped(first))
-            || (last + 1 < samples && kept(last + 1) && !carried(last + 1) && swapped(last + 1));
-        if hidden {
-            return (
-                unknown("The path is too coarse to follow the reacting orbitals"),
+        // The carried path around the stretch, labels or not.
+        let mut start = first;
+        while start > 0 && carried(start) {
+            start -= 1;
+        }
+        let mut end = last;
+        while end + 1 < samples && carried(end + 1) {
+            end += 1;
+        }
+        // Reacting orbitals that differ in filling at the stretch's start.
+        let filled = |t: usize| self.tracks[t].levels[first] < h as u32;
+        let pairs: Vec<(usize, usize)> = active
+            .iter()
+            .flat_map(|&a| active.iter().map(move |&b| (a, b)))
+            .filter(|&(a, b)| filled(a) && !filled(b))
+            .collect();
+        let below =
+            |a: usize, b: usize, k: usize| self.tracks[a].levels[k] < self.tracks[b].levels[k];
+        let tied = |a: usize, b: usize, k: usize| {
+            energy(a, k)
+                .zip(energy(b, k))
+                .is_some_and(|(x, y)| (x - y).abs() < super::path::DEGENERATE_HARTREE)
+        };
+        if pairs
+            .iter()
+            .any(|&(a, b)| tied(a, b, first) || tied(a, b, last))
+        {
+            return undecided(
+                "A filled and an empty reacting orbital are degenerate at the ends",
                 range,
+                true,
             );
         }
-        (
-            self.correlate(config, h, &active, range.clone(), &labels),
+        // An exchange beyond the stretch, where the labels cannot be read, is hidden.
+        let hidden = pairs.iter().any(|&(a, b)| {
+            below(a, b, first) != below(a, b, start) || below(a, b, last) != below(a, b, end)
+        }) || (start > 0
+            && kept(start - 1)
+            && pairs
+                .iter()
+                .any(|&(a, b)| below(a, b, start) != below(a, b, start - 1)))
+            || (end + 1 < samples
+                && kept(end + 1)
+                && pairs
+                    .iter()
+                    .any(|&(a, b)| below(a, b, end) != below(a, b, end + 1)));
+        if hidden {
+            return undecided(
+                "The reacting orbitals exchange where their symmetry cannot be read",
+                range,
+                true,
+            );
+        }
+        PathVerdict {
+            verdict: self.correlate(config, h, &active, range.clone(), &labels),
             range,
-        )
+            rigid: false,
+        }
     }
 
     /// The shared rule: follow the reacting tracks with different occupations from

@@ -651,7 +651,7 @@ fn path_verdicts(bytes: &[u8], forming: &[[usize; 2]]) -> [Verdict; 2] {
     let all: Vec<usize> = (0..mirrors.len()).collect();
     let saddle = d.frames.len() / 2;
     [Configuration::Thermal, Configuration::Photoexcited]
-        .map(|config| d.path_verdict(&labels, &all, saddle, config).0)
+        .map(|config| d.path_verdict(&labels, &all, saddle, config).verdict)
 }
 
 #[test]
@@ -700,7 +700,11 @@ fn the_real_diels_alder_irc_is_allowed() {
         .position(|f| f.path_index == path.ts_index)
         .unwrap();
     let all: Vec<usize> = (0..mirrors.len()).collect();
-    let (thermal, range) = d.path_verdict(&labels, &all, saddle, Configuration::Thermal);
+    let PathVerdict {
+        verdict: thermal,
+        range,
+        ..
+    } = d.path_verdict(&labels, &all, saddle, Configuration::Thermal);
     assert!(matches!(thermal, Verdict::Allowed { .. }), "{thermal:?}");
     assert!(
         range.contains(&saddle) && range.end() > range.start(),
@@ -720,7 +724,9 @@ fn a_saddle_that_loses_its_mirror_gives_no_verdict() {
     let mirrors = d.path_mirrors(&path, &forming, 0.25);
     let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
     let all: Vec<usize> = (0..mirrors.len()).collect();
-    let (verdict, _) = d.path_verdict(&labels, &all, saddle, Configuration::Thermal);
+    let verdict = d
+        .path_verdict(&labels, &all, saddle, Configuration::Thermal)
+        .verdict;
     assert_eq!(
         verdict,
         Verdict::Unknown {
@@ -741,7 +747,7 @@ fn edited_path_verdict(edit: impl FnOnce(&mut WalshDiagram)) -> Verdict {
     let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
     let all: Vec<usize> = (0..mirrors.len()).collect();
     d.path_verdict(&labels, &all, d.frames.len() / 2, Configuration::Thermal)
-        .0
+        .verdict
 }
 
 #[test]
@@ -782,7 +788,7 @@ fn a_reacting_line_that_breaks_gives_no_verdict() {
     assert_eq!(
         verdict,
         Verdict::Unknown {
-            reason: "The path is too coarse to follow the reacting orbitals".into()
+            reason: "The reacting orbitals exchange where their symmetry cannot be read".into()
         }
     );
 }
@@ -821,4 +827,127 @@ fn a_degenerate_block_takes_part_as_a_whole() {
     for (m, e) in measured.iter().zip(expected) {
         assert!((m - e).abs() < 1e-3, "{measured:?} vs {expected:?}");
     }
+}
+
+/// The [2+2] path's frontier pair (tracks 11 and 12) and the first sample after
+/// they exchange energy order.
+fn frontier_exchange(d: &WalshDiagram) -> usize {
+    let (a, b) = (&d.tracks[11], &d.tracks[12]);
+    (1..d.frames.len())
+        .find(|&k| (a.levels[k - 1] < b.levels[k - 1]) != (a.levels[k] < b.levels[k]))
+        .unwrap()
+}
+
+/// Make the frontier pair degenerate at `k` and rotate its rows by `angle`.
+fn rotate_frontier(d: &mut WalshDiagram, k: usize, angle: f32) {
+    let [a, b] = [11, 12].map(|t| d.tracks[t].levels[k] as usize);
+    let s = &mut d.frames[k].channels[0];
+    let n = s.energies_hartree.len();
+    let mean = (s.energies_hartree[a] + s.energies_hartree[b]) / 2.;
+    s.energies_hartree[a] = mean;
+    s.energies_hartree[b] = mean;
+    let (sin, cos) = angle.to_radians().sin_cos();
+    for i in 0..n {
+        let (x, y) = (s.coefficients[a * n + i], s.coefficients[b * n + i]);
+        s.coefficients[a * n + i] = cos * x + sin * y;
+        s.coefficients[b * n + i] = -sin * x + cos * y;
+    }
+}
+
+#[test]
+fn the_stretch_ends_where_a_label_changes() {
+    // A degenerate pair rotating from 44° to 46° keeps raw-row overlaps near 1, yet
+    // its labels swap: the stretch must stop before the swap.
+    let (path, mut d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    d.symmetry = None;
+    let saddle = d.frames.len() / 2;
+    rotate_frontier(&mut d, saddle + 1, 44.);
+    rotate_frontier(&mut d, saddle + 2, 46.);
+    let forming = [[0, 1], [2, 3]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let all: Vec<usize> = (0..mirrors.len()).collect();
+    let range = d
+        .path_verdict(&labels, &all, saddle, Configuration::Thermal)
+        .range;
+    assert!(*range.end() <= saddle + 1, "{range:?}");
+}
+
+#[test]
+fn a_mixed_sample_cannot_hide_an_exchange() {
+    let verdict = edited_path_verdict(|d| {
+        let k = frontier_exchange(d);
+        mix_frontier(d, k..k + 1);
+    });
+    assert!(matches!(verdict, Verdict::Unknown { .. }), "{verdict:?}");
+}
+
+#[test]
+fn tied_ends_give_no_verdict_whatever_the_row_order() {
+    // The frontier pair tied at the product end: which is filled there is a coin toss.
+    for swap in [false, true] {
+        let verdict = edited_path_verdict(|d| {
+            let last = d.frames.len() - 1;
+            let [a, b] = [11, 12].map(|t| d.tracks[t].levels[last] as usize);
+            let s = &mut d.frames[last].channels[0];
+            let mean = (s.energies_hartree[a] + s.energies_hartree[b]) / 2.;
+            s.energies_hartree[a] = mean;
+            s.energies_hartree[b] = mean;
+            if swap {
+                d.tracks[11].levels[last] = b as u32;
+                d.tracks[12].levels[last] = a as u32;
+            }
+        });
+        assert!(
+            matches!(verdict, Verdict::Unknown { .. }),
+            "swap {swap}: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn which_orbitals_react_does_not_depend_on_a_degenerate_rotation() {
+    // Two same-label orbitals made degenerate at the saddle, one reacting and one not:
+    // rotated half and half, the block still takes part as a whole.
+    let (path, d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    let forming = [[0, 1], [2, 3]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let k = d.frames.len() / 2;
+    let pure = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let symbol = |t: usize| pure.symbol(t, k, 0);
+    let (a, b) = (0..d.tracks.len())
+        .flat_map(|a| (0..d.tracks.len()).map(move |b| (a, b)))
+        .find(|&(a, b)| {
+            a != b
+                && symbol(a) == symbol(b)
+                && symbol(a) != Some('?')
+                && pure.symbol(a, k, 1) == pure.symbol(b, k, 1)
+                && pure.forming(a, k).unwrap() >= 0.1
+                && pure.forming(b, k).unwrap() < 0.05
+        })
+        .expect("a reacting orbital and a spectator of the same symmetry");
+    let degenerate = |angle: f32| {
+        let mut e = d.clone();
+        let [la, lb] = [a, b].map(|t| e.tracks[t].levels[k] as usize);
+        let s = &mut e.frames[k].channels[0];
+        let n = s.energies_hartree.len();
+        let mean = (s.energies_hartree[la] + s.energies_hartree[lb]) / 2.;
+        s.energies_hartree[la] = mean;
+        s.energies_hartree[lb] = mean;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for i in 0..n {
+            let (x, y) = (s.coefficients[la * n + i], s.coefficients[lb * n + i]);
+            s.coefficients[la * n + i] = cos * x + sin * y;
+            s.coefficients[lb * n + i] = -sin * x + cos * y;
+        }
+        let labels = e.label_path(&path, &mirrors, &forming, || false).unwrap();
+        let mut reacting = e.reacting(&labels, k);
+        reacting.retain(|t| [a, b].contains(t));
+        reacting
+    };
+    assert_eq!(degenerate(0.), degenerate(45.));
 }

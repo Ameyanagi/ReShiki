@@ -7,7 +7,7 @@ use crate::app::Message;
 use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
 use iced::widget::{column, text};
 use iced::{Color, Element, Point};
-use reshiki::qcdata::walsh::symmetry::{Configuration, Verdict};
+use reshiki::qcdata::walsh::symmetry::{Configuration, PathVerdict, Verdict};
 use std::ops::RangeInclusive;
 
 /// Horizontal extent of the level bars, as fractions of the plot width.
@@ -27,13 +27,6 @@ pub(crate) struct Level {
     pub electrons: u8,
 }
 
-/// Verdicts whose cause is the path's symmetry, where the rigid path still gives one.
-pub(crate) const SYMMETRY_REASONS: [&str; 3] = [
-    "Symmetry is lost at the saddle",
-    "Symmetry holds only at the saddle",
-    "The path is too coarse to follow the reacting orbitals",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Correlation {
     pub verdict: Verdict,
@@ -41,6 +34,27 @@ pub(crate) struct Correlation {
     /// reacting orbital keeps its labels.
     pub range: RangeInclusive<usize>,
     pub levels: Vec<Level>,
+    /// No verdict for a cause in the path's symmetry: the rigid path may give one.
+    pub rigid: bool,
+}
+
+impl Correlation {
+    /// The names of the two columns: the path's ends where the stretch reaches them,
+    /// otherwise the frames it starts and ends on.
+    pub(crate) fn columns(&self, plot: &Plot) -> [String; 2] {
+        let last = plot.samples().saturating_sub(1);
+        let name = |sample: usize, end: usize, at_end: &str| {
+            if sample == end {
+                at_end.to_owned()
+            } else {
+                format!("Frame {}", sample + 1)
+            }
+        };
+        [
+            name(*self.range.start(), 0, plot.ends[0]),
+            name(*self.range.end(), last, plot.ends[1]),
+        ]
+    }
 }
 
 fn configuration(light: bool) -> Configuration {
@@ -57,24 +71,41 @@ impl Plot {
     /// verdict names.
     pub(crate) fn correlation(&self, light: bool) -> Option<Correlation> {
         let labels = self.path_labels.as_ref()?;
-        // Without both drawn ends, or with open shells, there is no correlation to draw.
+        // Without the drawn reactants and product at its ends, or with open shells,
+        // there is no correlation to draw.
         let refuse = |reason: &str| Correlation {
             verdict: Verdict::Unknown {
                 reason: reason.into(),
             },
             range: self.ts..=self.ts,
             levels: vec![],
+            rigid: false,
         };
-        if self.ends.contains(&"End") {
-            return Some(refuse("The path does not reach the drawn product"));
+        if self.ends[0] != "R" || matches!(self.ends[1], "R" | "End") {
+            return Some(refuse(
+                "The path does not join the drawn reactants and product",
+            ));
         }
         if self.alpha_only() {
             return Some(refuse("The WH diagram needs a closed-shell path"));
         }
         let mirrors: Vec<usize> = self.mirrors.iter().map(|&(m, _)| m).collect();
-        let (verdict, range) =
-            self.diagram
-                .path_verdict(labels, &mirrors, self.ts, configuration(light));
+        let PathVerdict {
+            verdict,
+            range,
+            rigid,
+        } = self
+            .diagram
+            .path_verdict(labels, &mirrors, self.ts, configuration(light));
+        // Without a verdict there is no stretch to read: no bars.
+        if matches!(verdict, Verdict::Unknown { .. }) {
+            return Some(Correlation {
+                verdict,
+                range,
+                levels: vec![],
+                rigid,
+            });
+        }
         let (start, end) = (*range.start(), *range.end());
         let s = self.diagram.frames.get(start)?.channels.first()?;
         let filled = (s.occupations.iter().sum::<f64>() / 2.).round() as usize;
@@ -114,7 +145,14 @@ impl Plot {
             verdict,
             range,
             levels,
+            rigid,
         })
+    }
+
+    /// How much of an orbital sits on the forming bonds at the saddle, in percent: what
+    /// decides whether it takes part in the verdict.
+    pub(crate) fn forming_share(&self, track: usize) -> Option<f32> {
+        Some(self.path_labels.as_ref()?.forming(track, self.ts)? * 100.)
     }
 
     /// The energy window of the correlation diagram: its levels at both ends, padded.
@@ -339,8 +377,8 @@ impl Chart {
 pub(super) fn below(plot: &Plot, c: &Correlation, light: bool) -> Element<'static, Message> {
     let muted = crate::app::workspace::muted_text;
     let mut rows = column![text(plot.correlation_text(c, light)).size(12)].spacing(3);
-    if let Verdict::Unknown { reason } = &c.verdict {
-        if SYMMETRY_REASONS.contains(&reason.as_str()) {
+    if matches!(c.verdict, Verdict::Unknown { .. }) {
+        if c.rigid {
             rows = rows.push(
                 text("Follow the orbitals on a rigid path instead.")
                     .size(11)
@@ -397,6 +435,9 @@ pub(crate) fn describe(plot: &Plot, c: &Correlation, light: bool) -> String {
             level.product_label.as_deref().unwrap_or("?"),
             level.product
         ));
+        if let Some(share) = plot.forming_share(level.track) {
+            text.push_str(&format!(", {share:.0}% on the forming bonds"));
+        }
     }
     text
 }

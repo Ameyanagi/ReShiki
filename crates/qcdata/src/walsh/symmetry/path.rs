@@ -13,7 +13,7 @@ use glam::DVec3;
 /// |⟨ψ|σ|ψ⟩| at or above this keeps an S or A label on a relaxed path.
 pub const KEPT: f32 = 0.8;
 /// Orbitals of one channel within this many hartree form a degenerate block.
-const DEGENERATE_HARTREE: f64 = 1e-4;
+pub(super) const DEGENERATE_HARTREE: f64 = 1e-4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathSymmetry {
@@ -425,7 +425,7 @@ impl WalshDiagram {
 
     /// Tracks of one channel whose energies at a sample lie within
     /// [`DEGENERATE_HARTREE`] of their neighbours, in blocks of two or more.
-    fn degenerate_blocks(&self, sample: usize) -> Vec<Vec<usize>> {
+    pub(super) fn degenerate_blocks(&self, sample: usize) -> Vec<Vec<usize>> {
         let mut tracks: Vec<(usize, f64, usize)> = self
             .tracks
             .iter()

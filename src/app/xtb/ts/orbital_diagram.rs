@@ -693,6 +693,9 @@ impl Plot {
                 c.reacting_weight * 100.
             ));
         }
+        if let Some(share) = self.forming_share(id) {
+            parts.push(format!("{share:.0}% on the forming bonds at TS‡"));
+        }
         parts.join(" · ")
     }
 
@@ -1095,7 +1098,13 @@ impl Chart {
         }
         let bottom = axes.plot.y + axes.plot.height + 9.;
         if self.correlation {
-            let [start, end] = self.plot.ends;
+            // An undecided diagram has no bars, so no columns to name.
+            let [start, end] = self
+                .plot
+                .correlation(self.light)
+                .filter(|c| !c.levels.is_empty())
+                .map(|c| c.columns(&self.plot))
+                .unwrap_or_default();
             for (text, fractions) in [
                 (start, correlation::LEFT_BARS),
                 (end, correlation::RIGHT_BARS),
@@ -1103,7 +1112,7 @@ impl Chart {
                 let x = axes.plot.x + axes.plot.width * (fractions.0 + fractions.1) / 2.;
                 label(
                     frame,
-                    text.into(),
+                    text,
                     Point::new(x, bottom),
                     muted,
                     iced::alignment::Horizontal::Center.into(),
@@ -1672,6 +1681,21 @@ impl App {
         Some(plot.verdict_text(self.tab.xtb.orbital_diagram.of(path).light))
     }
 
+    /// Start the shown path's labels again when its Symmetry or WH view is open and
+    /// its orbitals were recomputed: the new diagram has none yet.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(in crate::app::xtb) fn xtb_relabel_shown(&self) -> Task {
+        match self.xtb_orbital_path() {
+            Some((result, _, path))
+                if self.tab.xtb.orbital_diagram.symmetry_on(path)
+                    && !self.xtb_ts_result_stale(&result) =>
+            {
+                self.xtb_symmetry_begin(&result)
+            }
+            _ => iced::Task::none(),
+        }
+    }
+
     /// What a path's Symmetry view can show: its labels once worked out, or why not.
     /// An outdated path shows none.
     pub(in crate::app::xtb) fn xtb_path_labels(
@@ -1933,12 +1957,9 @@ impl App {
         let correlation_shown = chart.correlation;
         // The rigid path gives a verdict where the path's symmetry does not: a WH
         // verdict lost to symmetry, or a path with no reacting mirror at all.
-        let unresolved = wh.as_ref().is_some_and(|c| {
-            matches!(&c.verdict,
-                reshiki::qcdata::walsh::symmetry::Verdict::Unknown { reason }
-                    if correlation::SYMMETRY_REASONS.contains(&reason.as_str()))
-        }) || (!chart.plot.is_scan()
-            && matches!(self.xtb_path_labels(result, stale),
+        let unresolved = wh.as_ref().is_some_and(|c| c.rigid)
+            || (!chart.plot.is_scan()
+                && matches!(self.xtb_path_labels(result, stale),
                 symmetry::Labels::Off(reason) if reason == symmetry::NO_MIRROR));
         let name = if let Some(c) = &wh {
             correlation::describe(&chart.plot, c, chart.light)
