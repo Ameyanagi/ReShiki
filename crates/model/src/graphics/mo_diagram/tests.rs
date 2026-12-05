@@ -451,7 +451,7 @@ fn both_spin_connectors_clear_other_columns_and_shared_row_labels() {
             let p = g.world_to_local(p, g.frame_determinant());
             Point::new(p.x * layout.width, p.y * layout.height)
         };
-        let (_, annotations) = layout.ink(&g);
+        let (_, annotations) = layout.ink(&g, &mo);
         let bounds = |a: &Annotation| layout.annotation_x_bounds(&g, a);
         let side = layout.picture_world_side(&g);
         for slot in &layout.pictures {
@@ -468,7 +468,7 @@ fn both_spin_connectors_clear_other_columns_and_shared_row_labels() {
             let lane_right = own.picture_x + layout.picture_side / 2.;
             assert!(layout.labels.iter().zip(&annotations).all(|(label, a)| {
                 let belongs = label.orbital.is_some_and(|(c, _)| c == column)
-                    || label.text == own.column.label;
+                    || label.text == mo.columns[usize::from(column)].label;
                 let (lo, hi) = bounds(a);
                 !belongs || (lo >= own.left - 1e-3 && hi < lane_left)
             }));
@@ -536,10 +536,10 @@ fn both_spin_connectors_clear_other_columns_and_shared_row_labels() {
                     layout.labels.iter().zip(&annotations).filter(|(label, _)| {
                         let check_column = |c| c != column || row.labels.len() > 1;
                         label.orbital.is_some_and(|(c, _)| check_column(c))
-                            || layout
-                                .columns
-                                .iter()
-                                .any(|c| label.text == c.column.label && check_column(c.index))
+                            || layout.columns.iter().any(|c| {
+                                label.text == mo.columns[usize::from(c.index)].label
+                                    && check_column(c.index)
+                            })
                     })
                 {
                     let centre = annotation.centre();

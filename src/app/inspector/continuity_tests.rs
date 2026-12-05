@@ -504,8 +504,17 @@ async fn rendered_panel_keeps_only_the_displayed_scope_and_counts() {
             choose(&mut app, expanded);
         }
         let text = panel_text(&app, &mut renderer);
+        let identity_open = expanded.unwrap_or(app.opened_section() == Some(Section::Molecule));
         assert!(!text.contains("Whole drawing · C₈H₈ · 104.152\u{a0}g/\u{2060}mol"));
-        assert!(text.contains("Selection · C₂H₄ · 28.054\u{a0}g/\u{2060}mol"));
+        assert_eq!(
+            text.contains("Selection · C₂H₄ · 28.054\u{a0}g/\u{2060}mol"),
+            !identity_open,
+            "{text}"
+        );
+        if identity_open {
+            assert!(text.contains("C₂H₄"), "{text}");
+            assert!(text.contains("28.054 g/mol"), "{text}");
+        }
     }
     // A selection's counts are the panel's summary; the section does not
     // repeat them.

@@ -405,7 +405,7 @@ pub(super) fn choice_anchor(
         iced::widget::button::Style {
             background: Some(field.background),
             text_color: if status == iced::widget::button::Status::Disabled {
-                field.text_color.scale_alpha(0.4)
+                crate::appearance::panel_colors(theme).disabled
             } else {
                 field.text_color
             },

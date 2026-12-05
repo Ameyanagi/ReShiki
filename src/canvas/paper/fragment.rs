@@ -19,7 +19,10 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
+mod cell;
 mod edit;
+mod plots;
+pub(in crate::canvas) use cell::CellPlan;
 pub(in crate::canvas) use edit::{ContactPlan, EditPlan};
 
 #[cfg(test)]
@@ -108,6 +111,16 @@ impl ScenePart {
             markers: Rc::default(),
             scene,
         }
+    }
+
+    fn band(ink: &[Primitive]) -> Rc<Self> {
+        Rc::new(Self {
+            scene: ink.into(),
+            geometry: Default::default(),
+            markers: Rc::default(),
+            layout: Vec::new(),
+            index: None,
+        })
     }
 
     fn apart(&self, fragment: &[Bounds]) -> bool {
@@ -416,6 +429,7 @@ impl FigurePlan {
             scene: self.moving.clone(),
             shift: Some(delta),
             peers: None,
+            after: None,
             figure: Some(self.clone()),
         })
     }
@@ -491,6 +505,10 @@ fn pure_translation(
 }
 
 fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
+    independent_part(doc, ids, false)
+}
+
+fn independent_part(doc: &Document, ids: &[u64], source_atom: bool) -> Option<Document> {
     let part = reshiki::editing::drag_selection(doc, ids)?;
     let members: HashSet<_> = ids.iter().copied().collect();
     let selected = |id| members.contains(&id);
@@ -504,10 +522,17 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
             && reshiki::cycles::part_ids(doc)
                 .iter()
                 .any(|id| selected(*id)))
-        || doc
-            .models
-            .iter()
-            .any(|m| m.linked_ids(doc).iter().any(|id| selected(*id)))
+        || doc.models.iter().any(|model| {
+            let atoms = model.linked_ids(doc);
+            if !atoms.iter().copied().any(selected) {
+                return false;
+            }
+            // A visible surface, cube or panel can read calculation data
+            // beyond the extracted component. Paint it in the full scene.
+            let calculated_frame = model.display != reshiki::models3d::Display::TwoD
+                && (model.surface.is_some() || model.volume.is_some() || !model.panels.is_empty());
+            !source_atom || !atoms.iter().copied().all(selected) || calculated_frame
+        })
         || part.atoms.iter().any(|a| a.resting_state)
         || doc.graphics.iter().any(|g| {
             g.table.as_ref().is_some_and(|t| {
@@ -521,7 +546,7 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
                     .chain(&l.end)
                     .flat_map(|t| t.ids())
                     .any(|id| selected(id) != selected(g.id))
-            }) || (source_can_move && plot_source_moves(doc, g, selected))
+            }) || (!source_atom && source_can_move && plot_source_moves(doc, g, selected))
         })
     {
         return None;
@@ -532,6 +557,7 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
 pub(super) struct Fragment {
     pub remainder: Rc<ScenePart>,
     pub peers: Option<Rc<ScenePart>>,
+    pub after: Option<Rc<ScenePart>>,
     pub scene: Rc<[Primitive]>,
     pub shift: Option<World>,
     pub figure: Option<Rc<FigurePlan>>,
@@ -624,6 +650,7 @@ impl Fragment {
             scene,
             shift,
             peers: None,
+            after: None,
             figure: None,
         })
     }
@@ -807,9 +834,9 @@ fn layout(doc: &Document, scene: &[Primitive]) -> Vec<Bounds> {
     layout_with(doc, scene, push_ink)
 }
 
-fn layout_with(
+fn layout_with<'a>(
     doc: &Document,
-    scene: &[Primitive],
+    scene: impl IntoIterator<Item = &'a Primitive>,
     ink: fn(&Primitive, &mut Vec<Bounds>),
 ) -> Vec<Bounds> {
     #[cfg(test)]
