@@ -103,7 +103,7 @@ pub(crate) struct Palette {
     pub(super) view: View,
     pub(super) labels: bool,
     /// The live search explicitly chosen for the dock, independently of saved results.
-    live_ts: Option<u64>,
+    live_ts: Option<LiveDock>,
     step: Option<Step>,
     pub(super) profile: Option<ts::irc::Profile>,
     pub(super) irc_playback: Option<ts::irc::Playback>,
@@ -137,6 +137,12 @@ struct Step {
     /// The document with the model at this step, when the step's geometry
     /// is known.
     preview: Option<Box<Document>>,
+}
+
+struct LiveDock {
+    arrow: u64,
+    /// Keep the already-expanded dock's height when a new search takes over.
+    expanded_view: Option<View>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,7 +385,13 @@ impl App {
 
     pub(super) fn xtb_palette_follows_live_ts(&self, arrow: u64) -> bool {
         self.tab.xtb.palette.open
-            && self.tab.xtb.palette.live_ts == Some(arrow)
+            && self
+                .tab
+                .xtb
+                .palette
+                .live_ts
+                .as_ref()
+                .is_some_and(|dock| dock.arrow == arrow)
             && self.xtb_selected_reaction() == Some(arrow)
     }
 
@@ -392,7 +404,18 @@ impl App {
         }
         self.xtb_end_preview();
         let palette = &mut self.tab.xtb.palette;
-        palette.live_ts = Some(arrow);
+        if palette
+            .live_ts
+            .as_ref()
+            .is_none_or(|dock| dock.arrow != arrow)
+        {
+            let expanded_view = (!self.xtb.dock.inspector && palette.open && !palette.collapsed)
+                .then_some(palette.view);
+            palette.live_ts = Some(LiveDock {
+                arrow,
+                expanded_view,
+            });
+        }
         palette.open = true;
         palette.collapsed = false;
         palette.previous = false;
@@ -649,6 +672,11 @@ impl App {
         };
         match failed.ts() {
             Some(ts) => (arrow == Some(ts.arrow)).then_some(failed),
+            None if arrow.is_some()
+                && failed.request.as_ref().and_then(|request| request.reaction) == arrow =>
+            {
+                Some(failed)
+            }
             None => self.xtb_failed(),
         }
     }
@@ -671,6 +699,13 @@ impl App {
             .is_some()
     }
 
+    fn xtb_can_reopen_reaction_energy(&self, arrow: u64) -> bool {
+        let palette = &self.tab.xtb.palette;
+        (!palette.open || palette.view != View::Reaction || palette.reaction_energy != Some(arrow))
+            && (palette.reaction_energy == Some(arrow) || self.xtb_arrow_result(arrow).is_none())
+            && self.xtb_reaction_energy_for_dock(arrow).is_some()
+    }
+
     /// Whether Show results would show something new: the card's molecule
     /// has a newer result than the one on display, or the palette is closed
     /// on results.
@@ -685,6 +720,9 @@ impl App {
         let reaction = self.xtb_selected_reaction();
         if self.xtb_palette_failure(reaction).is_some() {
             return !open;
+        }
+        if reaction.is_some_and(|arrow| self.xtb_can_reopen_reaction_energy(arrow)) {
+            return true;
         }
         let shown = self.xtb_shown_entry().map(|(index, _)| index);
         match self.xtb_newest() {
@@ -1108,7 +1146,16 @@ impl App {
                 if self.xtb_palette_failure(reaction).is_some() {
                     self.tab.xtb.palette.open = true;
                     self.tab.xtb.palette.collapsed = false;
+                    if self.tab.xtb.palette.view == View::Reaction {
+                        self.tab.xtb.palette.view = View::Summary;
+                    }
                     self.xtb_reveal_results_dock();
+                    return Task::none();
+                } else if let Some(arrow) =
+                    reaction.filter(|&arrow| self.xtb_can_reopen_reaction_energy(arrow))
+                {
+                    self.xtb_show_reaction_energy(arrow);
+                    return Task::none();
                 }
                 let result = self
                     .xtb_newest()

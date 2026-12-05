@@ -1004,11 +1004,8 @@ impl App {
         arrow: u64,
         index: usize,
     ) -> Option<Arc<CalcResult>> {
-        let (summary, _) = self
-            .xtb_energy_candidates(&self.tab.doc, arrow, None)
-            .into_iter()
-            .next()?;
-        let input = summary.inputs.get(index)?;
+        let (_, inputs, _) = self.xtb_reaction_energy_for_dock(arrow)?;
+        let input = inputs.get(index)?;
         self.tab
             .doc
             .science
@@ -1024,10 +1021,11 @@ impl App {
         &self,
         arrow: u64,
     ) -> Option<(&[Species], &[Input], Totals)> {
+        let level = self.xtb_level().effective();
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)
             .into_iter()
-            .next()?;
+            .find(|(summary, _)| summary.level == level)?;
         Some((&summary.species, &summary.inputs, result.totals))
     }
 

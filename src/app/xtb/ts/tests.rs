@@ -1093,6 +1093,21 @@ fn a_search_opens_its_live_path_for_a_closed_empty_or_matching_dock() {
     assert_eq!(app.tab.xtb.palette.view, results::View::Path);
 }
 
+#[test]
+fn rerunning_a_path_keeps_the_existing_expanded_dock_height() {
+    let (mut app, arrow) = start();
+    finish_model(&mut app);
+    complete(&mut app);
+    app.xtb.dock.inspector = false;
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    app.tab.xtb.palette.collapsed = false;
+    let height = |app: &App| app.xtb_bottom_palette().unwrap().as_widget().size().height;
+    let before = height(&app);
+    calculate(&mut app, arrow);
+    assert!(app.xtb_palette_live_ts().is_some());
+    assert_eq!(height(&app), before);
+}
+
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
 async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen() {

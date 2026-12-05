@@ -1160,6 +1160,7 @@ impl App {
                     unit,
                     barrier: barrier.filter(|_| batch.is_none()),
                     product: reaction,
+                    previous,
                 })
                 .width(Length::Fill)
                 .height(82),
@@ -1539,6 +1540,7 @@ struct EnergyDiagram {
     unit: EnergyUnit,
     barrier: Option<f64>,
     product: Option<f64>,
+    previous: bool,
 }
 
 impl canvas::Program<Message> for EnergyDiagram {
@@ -1595,7 +1597,9 @@ impl canvas::Program<Message> for EnergyDiagram {
                     },
                 );
             }
-            let color = if label == "TS‡" {
+            let color = if self.previous {
+                crate::appearance::muted(theme)
+            } else if label == "TS‡" {
                 theme.palette().primary
             } else {
                 theme.palette().text

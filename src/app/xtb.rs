@@ -1365,6 +1365,13 @@ impl App {
         {
             self.tab.xtb.palette.open = true;
             self.tab.xtb.palette.previous = false;
+            if self.tab.xtb.palette.view == View::Reaction {
+                self.tab.xtb.palette.view = if failed.ts().is_some() {
+                    View::Path
+                } else {
+                    View::Summary
+                };
+            }
             // The card's actions must show, so a collapsed dock opens.
             self.tab.xtb.palette.collapsed = false;
             self.xtb_reveal_results_dock();

@@ -170,21 +170,24 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
-        let short_path = self
+        let previous_view = self
             .xtb_palette_live_ts()
-            .is_some_and(|live| live.energies.is_empty());
+            .and_then(|_| self.tab.xtb.palette.live_ts.as_ref()?.expanded_view);
+        let short_path = previous_view.is_none()
+            && self
+                .xtb_palette_live_ts()
+                .is_some_and(|live| live.energies.is_empty());
+        let view = previous_view.unwrap_or(self.tab.xtb.palette.view);
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
         let height = if self.tab.xtb.palette.collapsed || short_path {
             Length::Shrink
         } else {
-            Length::Fixed(
-                if self.tab.xtb.palette.view == View::Path || self.xtb_scheme_palette_visible() {
-                    super::sizing::path_dock_height(self.window_size.height)
-                } else {
-                    super::sizing::dock_height(self.window_size.height)
-                },
-            )
+            Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
+                super::sizing::path_dock_height(self.window_size.height)
+            } else {
+                super::sizing::dock_height(self.window_size.height)
+            })
         };
         Some(
             container(card(container(content).padding(10).height(
@@ -351,7 +354,13 @@ impl App {
             reaction.as_deref(),
         );
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
-            let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
+            let views = self
+                .tab
+                .xtb
+                .palette
+                .reaction_energy
+                .map_or_else(Vec::new, |_| vec![View::Reaction, View::Summary]);
+            let header = self.xtb_palette_header(title, views, View::Summary, inspector);
             return Some((
                 if collapsed {
                     header

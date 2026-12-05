@@ -83,14 +83,22 @@ impl App {
                         pinned = transport;
                         palette
                     });
+                let actionable_scf_failure = matches!(
+                    self.tab.xtb.outcome.as_ref(),
+                    Some(Outcome::Failed(failed))
+                        if matches!(failed.failure.reason(), super::state::Failure::Scf(_))
+                            && self.xtb_can_retry(failed)
+                );
                 content = match palette {
                     // Keep the failed calculation's diagnosis above an older result.
                     Some(palette)
                         if self.xtb_cycle_setup_error().is_some()
-                            || (matches!(
-                                self.tab.xtb.outcome,
-                                Some(super::Outcome::Failed(_))
-                            ) && self.xtb_palette_has_failure()) =>
+                            || (!actionable_scf_failure
+                                && matches!(
+                                    self.tab.xtb.outcome,
+                                    Some(super::Outcome::Failed(_))
+                                )
+                                && self.xtb_palette_has_failure()) =>
                     {
                         content.push(calculation).push(palette)
                     }
