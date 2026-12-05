@@ -1048,13 +1048,13 @@ fn dot<'a>() -> Element<'a, Message> {
         .into()
 }
 
-fn tab_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub(super) fn tab_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let colors = crate::appearance::panel_colors(theme);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: if active {
-                Some(colors.card.into())
+                Some(colors.selected_segment.into())
             } else if hovered {
                 Some(colors.hover.into())
             } else {
@@ -1062,6 +1062,8 @@ fn tab_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
             },
             text_color: if active {
                 theme.palette().text
+            } else if hovered {
+                colors.segment_muted_text
             } else {
                 crate::appearance::muted(theme)
             },

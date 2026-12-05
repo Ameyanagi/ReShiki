@@ -3982,6 +3982,14 @@ pub(super) fn muted_text(theme: &Theme) -> iced::widget::text::Style {
     }
 }
 
+/// Explicitly styled counts and details inside a segment keep their contrast on every state.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) fn segment_detail(theme: &Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(crate::appearance::panel_colors(theme).segment_muted_text),
+    }
+}
+
 pub(super) fn error_text(theme: &Theme) -> iced::widget::text::Style {
     iced::widget::text::Style {
         color: Some(crate::appearance::readable(
@@ -4128,14 +4136,16 @@ pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status)
                 })
             } else if selected {
                 theme.palette().text
+            } else if hovered {
+                colors.segment_muted_text
             } else {
                 crate::appearance::muted(theme)
             },
             border: Border {
-                color: if selected {
-                    colors.border
-                } else {
-                    Color::TRANSPARENT
+                color: match (selected, crate::appearance::is_dark(theme)) {
+                    (true, true) => colors.border,
+                    (true, false) => colors.control_border,
+                    (false, _) => Color::TRANSPARENT,
                 },
                 width: 1.,
                 radius: 6.0.into(),
@@ -4222,6 +4232,7 @@ mod side_panel_tests;
 #[cfg(test)]
 #[test]
 fn panel_styles_follow_surface_contrast_in_both_modes() {
+    use crate::app::tabs::tab_style;
     use crate::appearance::{Mode, rgb};
     use reshiki::color_contrast::{contrast, luminance};
     let (mut app, _) = App::new();
@@ -4259,11 +4270,48 @@ fn panel_styles_follow_surface_contrast_in_both_modes() {
                 "{mode}: selected segment must be lighter than {other:?}",
             );
         }
+        let active_document = tab_style(true)(&theme, button::Status::Active);
+        let Some(iced::Background::Color(active_tab)) = active_document.background else {
+            panic!("the active document tab must have an opaque surface");
+        };
+        let hovered_document = tab_style(false)(&theme, button::Status::Hovered);
+        let Some(iced::Background::Color(hovered_tab)) = hovered_document.background else {
+            panic!("the hovered document tab must have an opaque surface");
+        };
+        for other in [panel, hovered_tab] {
+            assert!(
+                luminance(rgb(active_tab)) > luminance(rgb(other)),
+                "{mode}: active document tab must be lighter than {other:?}",
+            );
+        }
+        let detail = segment_detail(&theme).color.unwrap();
+        assert_eq!(detail.a, 1.);
+        for surface in [selected_surface, hover_surface, panel, track] {
+            let ratio = contrast(rgb(detail), rgb(surface));
+            assert!(
+                ratio >= 4.5,
+                "{mode}: segment detail text on {surface:?} has {ratio:.2}:1 contrast",
+            );
+        }
+        assert!(contrast(rgb(hovered.text_color), rgb(hover_surface)) >= 4.5);
+        assert!(contrast(rgb(hovered_document.text_color), rgb(hovered_tab)) >= 4.5);
+        if mode == Mode::Dark {
+            for (surface, minimum) in [(track, 1.3), (hover_surface, 1.2)] {
+                assert!(contrast(rgb(selected_surface), rgb(surface)) >= minimum);
+            }
+            for (surface, minimum) in [(panel, 1.3), (hovered_tab, 1.2)] {
+                assert!(contrast(rgb(active_tab), rgb(surface)) >= minimum);
+            }
+        } else {
+            for surface in [selected_surface, track, hover_surface] {
+                assert!(contrast(rgb(selected.border.color), rgb(surface)) >= 3.);
+            }
+        }
         let disabled_selected = segment(true)(&theme, button::Status::Disabled);
         assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
         let secondary = crate::appearance::secondary(&theme, button::Status::Active);
         let primary = crate::appearance::primary(&theme, button::Status::Active);
-        for style in [selected, secondary, primary] {
+        for style in [selected, active_document, secondary, primary] {
             let Some(iced::Background::Color(background)) = style.background else {
                 panic!("the button must have an opaque surface");
             };
