@@ -19,12 +19,13 @@ use std::time::{Duration, Instant};
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
 
-/// Turns, zooms and resets from the box.
+/// Turns, zooms and resets from the box, and whether it is in view.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Turn(f32, f32),
     Zoom(f32),
     Reset,
+    Shown(bool),
 }
 
 /// How the box shows a path: the camera and the model's look.
@@ -43,6 +44,8 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_TURN: f32 = 16.;
 /// One scroll line, or one + or − key.
 const ZOOM_STEP: f32 = 1.1;
+/// The box's shortest displacement arrow, in its pixels.
+const ARROW_PX: f32 = 3.;
 
 /// Every frame of the shown path, ready to draw, and the view it opens with.
 pub(in crate::app::xtb) struct Frames {
@@ -72,25 +75,40 @@ pub(in crate::app::xtb) struct Vibration {
 }
 
 impl Vibration {
+    /// The key the box's view is kept under.
+    pub(in crate::app::xtb) fn camera(&self) -> &str {
+        &self.key
+    }
+
+    /// The view the box opened with, which Reset returns to.
+    pub(in crate::app::xtb) fn initial(&self) -> View {
+        self.initial
+    }
+
     /// The phases of `mode` (one displacement vector, frame order) at
-    /// `positions`, viewed first as `model` shows the molecule.
+    /// `positions`, under the result row's `camera` key. The box opens at
+    /// `opened`, else as `model` shows the molecule.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::xtb) fn new(
         result: &Arc<CalcResult>,
         made_for: (u64, usize, f32),
+        camera: String,
         geometries: Arc<[EnergyProfileGeometry]>,
         positions: Arc<[Vec<[f64; 3]>]>,
         vector: Arc<[f64]>,
+        opened: Option<View>,
         model: Option<&reshiki::models3d::Model3d>,
     ) -> Option<Self> {
         let reach = geometries
             .iter()
             .filter_map(|g| frame_reach(g, Style::default()))
             .fold(0., f32::max);
-        let initial = initial_view(model, geometries.first()?);
+        let first = geometries.first()?;
+        let initial = opened.unwrap_or_else(|| initial_view(model, first));
         (reach > 0.).then(|| Self {
             result: Arc::downgrade(result),
             made_for,
-            key: format!("{}@{}", reshiki::science::result_key(result), made_for.0),
+            key: camera,
             geometries,
             positions,
             vector,
@@ -101,11 +119,24 @@ impl Vibration {
 }
 
 /// The box's frames and the view chosen for each result this session, by result key.
-#[derive(Default)]
 pub(in crate::app::xtb) struct State {
     frames: Option<Frames>,
     pub(in crate::app::xtb) vibration: Option<Vibration>,
     views: Vec<(String, View)>,
+    /// Whether the box is in the dock's or inspector's view: a vibration
+    /// scrolled out of sight holds its phase.
+    pub(in crate::app::xtb) shown: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            frames: None,
+            vibration: None,
+            views: vec![],
+            shown: true,
+        }
+    }
 }
 
 /// The view the drawing shows: as `model` is turned and styled, else the
@@ -249,6 +280,16 @@ impl App {
         })
     }
 
+    /// Whose keyboard focus the box holds: this document tab and file, and
+    /// which box (`kind`). Iced keeps widget state in the same place across
+    /// tabs, so another drawing's box must start unfocused.
+    pub(in crate::app::xtb) fn xtb_box_owner(&self, kind: u8) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (self.tab.id, self.tab.file_epoch, kind).hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// The drawing's look for the box: themes and style, nothing drawn.
     fn xtb_box_document(&self) -> Document {
         let doc = &self.tab.doc;
@@ -270,6 +311,10 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_irc_viewer_action(&mut self, action: Action) {
+        if let Action::Shown(shown) = action {
+            self.tab.xtb.palette.irc_viewer.shown = shown;
+            return;
+        }
         let Some((key, initial)) = self.xtb_box_target() else {
             return;
         };
@@ -283,7 +328,7 @@ impl App {
                 zoom: (current.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end()),
                 ..current
             },
-            Action::Reset => initial,
+            Action::Reset | Action::Shown(_) => initial,
         };
         let views = &mut self.tab.xtb.palette.irc_viewer.views;
         views.retain(|(k, _)| *k != key);
@@ -425,6 +470,8 @@ impl Viewer {
                 &arrows.positions,
                 &arrows.vector,
                 arrows.amplitude,
+                // In the box's own pixels, so a small amplitude still shows.
+                ARROW_PX,
             )
         {
             // Only the arrows: the scratch drawing's atoms are its model's.
@@ -443,6 +490,7 @@ pub(crate) fn element(
     viewer: Viewer,
     width: iced::Length,
     height: f32,
+    owner: u64,
 ) -> iced::Element<'static, Message> {
     use iced::widget::{column, container, text};
     let name = viewer.name();
@@ -455,8 +503,11 @@ pub(crate) fn element(
     // Focused, the box takes its own keys; screen readers hear what it shows.
     let model = super::focus::keys(
         "xtb-irc-viewer",
+        name,
+        owner,
         key,
-        reshiki::accessibility::image("xtb-irc-viewer-frame", name, model),
+        |shown| send(Action::Shown(shown)),
+        model,
     );
     column![
         model,

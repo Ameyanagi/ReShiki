@@ -1033,6 +1033,7 @@ impl App {
                     Length::Fill
                 },
                 size.1,
+                self.xtb_box_owner(0),
             );
             chart = if wide {
                 row![chart, model].spacing(8).into()

@@ -92,28 +92,15 @@ impl App {
         // window too narrow to add it beside the chart puts it under the chart,
         // so the animation sliders keep their width.
         let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
-        let model = vibrations
-            .frequencies_cm1
-            .get(selected)
-            .and_then(|&frequency| {
-                self.xtb_vibration_viewer(
-                    self.xtb_vibration_phase(),
-                    format!("Mode {} · {}", selected + 1, wavenumber(frequency)),
-                    settings.arrows.then_some(settings.amplitude),
-                    settings.playing,
-                )
-            })
-            .map(|viewer| {
-                if inspector || !beside {
-                    crate::app::xtb::ts::irc::viewer::element(viewer, Length::Fill, BOX_HEIGHT)
-                } else {
-                    crate::app::xtb::ts::irc::viewer::element(
-                        viewer,
-                        Length::Fixed(BOX_WIDTH),
-                        DOCK_BOX_HEIGHT,
-                    )
-                }
-            });
+        let model = self.xtb_vibration_box_viewer().map(|viewer| {
+            let owner = self.xtb_box_owner(1);
+            let (width, height) = if inspector || !beside {
+                (Length::Fill, BOX_HEIGHT)
+            } else {
+                (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
+            };
+            crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
+        });
         if inspector {
             body = body
                 .push(left)

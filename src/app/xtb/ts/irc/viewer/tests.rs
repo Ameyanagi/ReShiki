@@ -415,10 +415,7 @@ async fn left_and_right_turn_the_clicked_box_and_step_the_clicked_plots() {
             .unwrap_or_else(|| panic!("{id} in view"))
             .center()
     };
-    let (boxed, plots) = (
-        center("xtb-irc-viewer-frame"),
-        center("xtb-ts-path-profile"),
-    );
+    let (boxed, plots) = (center("xtb-irc-viewer"), center("xtb-ts-path-profile"));
     let click = |at: iced::Point| {
         (
             [

@@ -475,8 +475,7 @@ impl App {
 
     /// Ticks while a mode animates or a reaction search displays elapsed time.
     pub(in crate::app) fn xtb_subscription(&self) -> iced::Subscription<Message> {
-        let vibrations = &self.tab.xtb.vibrations;
-        if vibrations.playing && self.xtb_vibration_preview().is_some() {
+        if self.xtb_vibrations_ticking() {
             iced::time::every(TICK).map(|_| Message::Xtb(super::Action::Vibrations(Action::Tick)))
         } else if self.xtb_irc_playing() {
             let seconds =
@@ -489,6 +488,14 @@ impl App {
         } else {
             iced::Subscription::none()
         }
+    }
+
+    /// A playing mode ticks while its box is in view; scrolled out of the
+    /// dock or the inspector, it holds its phase.
+    pub(in crate::app) fn xtb_vibrations_ticking(&self) -> bool {
+        self.tab.xtb.vibrations.playing
+            && self.tab.xtb.palette.irc_viewer.shown
+            && self.xtb_vibration_preview().is_some()
     }
 
     pub(in crate::app) fn xtb_vibrations_visible(&self) -> bool {
@@ -526,15 +533,14 @@ impl App {
         })
     }
 
-    /// The dock box's phases of the shown mode: made again only when the
-    /// result, the mode or the amplitude changes. Bonds stay the
-    /// equilibrium's, so none blink in and out as atoms move.
-    fn xtb_vibration_box_sync(&mut self) {
-        let Some(shown) = self.xtb_vibrations_live() else {
-            self.tab.xtb.palette.irc_viewer.vibration = None;
-            return;
-        };
-        let result = shown.stored.result.clone();
+    /// The dock box's phases of the shown mode, when they must be made
+    /// again: for another result row, mode or amplitude (`None` keeps them).
+    /// Bonds stay the equilibrium's, so none blink in and out as atoms move.
+    fn xtb_vibration_box_for(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Option<super::ts::irc::viewer::Vibration>> {
+        let result = &shown.stored.result;
         let count = result
             .vibrations
             .as_ref()
@@ -544,20 +550,36 @@ impl App {
             self.xtb_mode(count),
             self.tab.xtb.vibrations.amplitude,
         );
-        if self
-            .tab
-            .xtb
-            .palette
-            .irc_viewer
-            .vibration
-            .as_ref()
-            .is_some_and(|v| v.made_for == made_for && is(&v.result, &result))
-        {
-            return;
+        let previous = self.tab.xtb.palette.irc_viewer.vibration.as_ref();
+        if previous.is_some_and(|v| v.made_for == made_for && is(&v.result, result)) {
+            return None;
         }
-        let built = (|| {
+        // One camera per stored result row: repeated runs with the same
+        // inputs share a result key, so their order on the molecule tells
+        // them apart.
+        let key = reshiki::science::result_key(result);
+        let row = self.xtb_shown_entry().map_or(0, |(index, _)| {
+            self.tab
+                .doc
+                .science
+                .results
+                .iter()
+                .take(index)
+                .filter(|s| {
+                    s.attachment == shown.stored.attachment
+                        && reshiki::science::result_key(&s.result) == key
+                })
+                .count()
+        });
+        let camera = format!("{key}@{}#{row}", shown.stored.attachment);
+        // A box rebuilt for another amplitude or mode keeps the view it
+        // opened with, whatever the drawing's model did since.
+        let opened = previous
+            .filter(|v| v.camera() == camera)
+            .map(|v| v.initial());
+        Some((|| {
             let vector: Arc<[f64]> = self
-                .xtb_modes(&result)
+                .xtb_modes(result)
                 .and_then(|modes| vector(modes, shown.frame, made_for.1))?
                 .into();
             let equilibrium = super::ts::path_animation::geometry(Frame::clone(shown.frame))?;
@@ -584,21 +606,36 @@ impl App {
                     .find(|m| m.linked_atoms.contains(atom))
             });
             super::ts::irc::viewer::Vibration::new(
-                &result, made_for, geometries, positions, vector, model,
+                result, made_for, camera, geometries, positions, vector, opened, model,
             )
-        })();
-        self.tab.xtb.palette.irc_viewer.vibration = built;
+        })())
+    }
+
+    /// The dock's box as the Vibrations tab shows it: the playing phase of
+    /// the selected mode, with its arrows when they are on.
+    pub(super) fn xtb_vibration_box_viewer(&self) -> Option<super::ts::irc::viewer::Viewer> {
+        let settings = &self.tab.xtb.vibrations;
+        let vibrations = self.xtb_vibration_entry()?.result.vibrations.as_ref()?;
+        let mode = self.xtb_mode(vibrations.frequencies_cm1.len());
+        let frequency = *vibrations.frequencies_cm1.get(mode)?;
+        self.xtb_vibration_viewer(
+            self.xtb_vibration_phase(),
+            format!("Mode {} · {}", mode + 1, view::wavenumber(frequency)),
+            settings.arrows.then_some(settings.amplitude),
+            settings.playing,
+        )
     }
 
     /// Build the animation frames for what the tab now shows, or drop them.
     pub(super) fn xtb_vibrations_sync(&mut self) {
-        self.xtb_vibration_box_sync();
         let revision = (self.tab.file_epoch, self.tab.revision);
         let settings = &self.tab.xtb.vibrations;
         let Some(shown) = self.xtb_vibrations_live() else {
+            self.tab.xtb.palette.irc_viewer.vibration = None;
             self.xtb_vibrations_leave();
             return;
         };
+        let rebuilt = self.xtb_vibration_box_for(&shown);
         let result = &shown.stored.result;
         let count = result
             .vibrations
@@ -615,6 +652,9 @@ impl App {
             .as_ref()
             .filter(|a| a.is_for(shown.stored));
         if previous.is_some_and(|a| a.key == key) {
+            if let Some(rebuilt) = rebuilt {
+                self.tab.xtb.palette.irc_viewer.vibration = rebuilt;
+            }
             return;
         }
         let phase = previous.map_or(0., |a| a.phase);
@@ -624,6 +664,9 @@ impl App {
             .and_then(|mode| self.xtb_mode_frames(&shown, mode, key, phase));
         if let Some(animation) = &mut animation {
             animation.show();
+        }
+        if let Some(rebuilt) = rebuilt {
+            self.tab.xtb.palette.irc_viewer.vibration = rebuilt;
         }
         self.tab.xtb.vibrations.animation = animation;
     }
@@ -688,7 +731,7 @@ impl App {
             }
             *doc.models.get_mut(index)? = model;
             let arrows = if key.arrows {
-                arrows(&doc, index, positions, mode, key.amplitude)?
+                arrows(&doc, index, positions, mode, key.amplitude, short(&doc))?
             } else {
                 vec![]
             };
@@ -1139,7 +1182,7 @@ impl App {
         else {
             return;
         };
-        let Some(arrows) = arrows(&doc, index, positions, mode, amplitude) else {
+        let Some(arrows) = arrows(&doc, index, positions, mode, amplitude, short(&doc)) else {
             return;
         };
         let count = arrows.len();
@@ -1458,12 +1501,14 @@ impl App {
 
 /// Displacement arrows for each atom that moves visibly in `mode`, drawn
 /// from the atoms of model `index` in `doc` (at `positions`, frame order).
+/// Arrows shorter than `shortest` (drawing units) are left out.
 pub(in crate::app::xtb) fn arrows(
     doc: &Document,
     index: usize,
     positions: &[[f64; 3]],
     mode: &[f64],
     amplitude: f32,
+    shortest: f32,
 ) -> Option<Vec<Graphic>> {
     use reshiki::graphics::{PathCommand, PathHeads};
     let model = doc.models.get(index)?;
@@ -1488,8 +1533,6 @@ pub(in crate::app::xtb) fn arrows(
         })
         .collect();
     let points = reshiki::models3d::project(doc, model, &tips)?;
-    // Arrows shorter than a fifth of a bond would be all head.
-    let shortest = doc.drawing_style.bond_length_world * 0.2;
     let style = reshiki::graphics::GraphicStyle {
         stroke: reshiki::palette::Color::Palette(
             reshiki::palette::Hue::Teal,
@@ -1498,11 +1541,16 @@ pub(in crate::app::xtb) fn arrows(
         width_pt: 1.2,
         ..Default::default()
     };
-    let heads = PathHeads {
-        head: reshiki::arrows::Head::Full,
-        head_length_pt: 5.,
-        head_width_pt: 2.,
-        ..Default::default()
+    // A head at most 45% of its shaft, so a short arrow is still a line.
+    let point = doc.drawing_style.world(1.).max(f32::EPSILON);
+    let heads = |length: f32| {
+        let head = (0.45 * length / point).min(5.);
+        PathHeads {
+            head: reshiki::arrows::Head::Full,
+            head_length_pt: head,
+            head_width_pt: head * 0.4,
+            ..Default::default()
+        }
     };
     let mut id = doc.next_id();
     Some(
@@ -1517,13 +1565,18 @@ pub(in crate::app::xtb) fn arrows(
                 let mut arrow = Graphic::pen_curve(id, start, end, style.clone());
                 arrow.path = vec![PathCommand::Move(start), PathCommand::Line(end)];
                 arrow.node_types.clear();
-                arrow.heads = Some(heads);
+                arrow.heads = Some(heads(start.distance(end)));
                 arrow.layer = 1;
                 id += 1;
                 arrow
             })
             .collect(),
     )
+}
+
+/// On the drawing, arrows shorter than a fifth of a bond would be all head.
+fn short(doc: &Document) -> f32 {
+    doc.drawing_style.bond_length_world * 0.2
 }
 
 #[cfg(test)]
