@@ -1,6 +1,10 @@
 import { createFigureWorker } from "./figure-worker.js";
 import { createScenes, sceneOperations } from "./scenes.js";
 
+const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
+// The rule the renderer checks, so a bad prefix fails here, before it is sent.
+const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
+
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   const binary = new Set(["png", "pdf", "cdx"]);
@@ -13,10 +17,17 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   let local;
   let scenes = 0;
   // A fresh ID prefix per picture, so copies inlined in one page never share
-  // definitions; the session part keeps it apart from other copies of the package.
-  const session = Math.random().toString(36).slice(2, 8);
+  // definitions; 64 random bits keep it apart from other copies of the package
+  // (other frames or workers) without any coordination.
+  const session = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+    byte.toString(36).padStart(2, "0"),
+  ).join("");
   let pictures = 0;
-  const idPrefix = (prefix) => prefix ?? `r${session}${(++pictures).toString(36)}`;
+  const idPrefix = (prefix) => {
+    if (prefix == null) return `r${session}${(++pictures).toString(36)}`;
+    if (typeof prefix === "string" && PREFIX.test(prefix)) return prefix;
+    throw invalid("idPrefix must be a letter followed by up to 63 letters, digits, - or _");
+  };
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
   const figure = (operation, args, options) => {
     renderer ??= createFigureWorker({
@@ -74,9 +85,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       let closing;
       const call = (operation, ...args) =>
         closing
-          ? Promise.reject(
-              Object.assign(new Error("This scene is closed"), { code: "invalid_arguments" }),
-            )
+          ? Promise.reject(invalid("This scene is closed"))
           : figure(operation, [id, ...args], { pin });
       const spec = (shown) =>
         typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
@@ -85,8 +94,17 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         showOrbital: (shown) =>
           call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
         showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
-        render: (view = {}) =>
-          call("renderScene", JSON.stringify({ ...view, idPrefix: idPrefix(view.idPrefix) })),
+        render: async (view = {}) =>
+          call(
+            "renderScene",
+            JSON.stringify({
+              rotation: view.rotation,
+              theme: view.theme,
+              background: view.background,
+              quality: view.quality,
+              idPrefix: idPrefix(view.idPrefix),
+            }),
+          ),
         // One close at a time; a close the queue turned away can be retried.
         // A scene whose worker stopped is already gone.
         close: () =>

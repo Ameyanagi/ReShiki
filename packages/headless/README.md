@@ -93,9 +93,9 @@ drawing keeps the theme it was saved with (light for other formats).
 Each call's SVG gets a fresh prefix on its gradient, clip and mask IDs (and on
 the references to them), so pictures inlined in one page, identical copies
 included, never borrow each other's definitions. Pass `{ idPrefix: "fig1" }` (a
-letter, then letters, digits, `-` or `_`) for byte-identical output, and give
-each inlined copy its own. Selectors written for unprefixed IDs such as
-`#reshiki-3d-1` can match the end instead: `[id$="-reshiki-3d-1"]`.
+letter, then up to 63 letters, digits, `-` or `_`) for byte-identical output,
+and give each inlined copy its own. Selectors written for unprefixed IDs such
+as `#reshiki-3d-1` can match the end instead: `[id$="-reshiki-3d-1"]`.
 
 Failures reject with an `Error` that carries the app's message and a `code`,
 the [error code](https://reshiki.com/developer/agent-api/#error-codes) the MCP
@@ -166,11 +166,12 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   (for example under a restrictive CSP), and its calls always go there. If its
   worker stops (a request reached its time limit), the scene's calls reject with
   `invalid_arguments`; open it again. `close()` on such a scene resolves.
-- A scene draws geometries of up to 1000 atoms: twice the desktop's xTB limit,
-  so every xTB result fits. Imported geometries can be larger, but meshing them
-  in a single-threaded browser build would take minutes, so they are refused,
-  as are geometries whose atoms sit on top of one another (an atom with more
-  than 12 bonded neighbours).
+- A scene draws geometries of up to 1000 atoms: twice the desktop's xTB limit.
+  Imported geometries can be larger, but meshing them in a single-threaded
+  browser build would take minutes, so they are refused. A geometry with an
+  atom of more than 12 bonded neighbours is refused too, whatever its size:
+  atoms piled on one another, but also dense metal clusters (in a 15-atom
+  caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 
 ## Predict NMR

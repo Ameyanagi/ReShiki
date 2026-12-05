@@ -4801,6 +4801,10 @@ pub fn svg_on(doc: &Document, paper: Option<[u8; 3]>) -> String {
 /// or masks. Callers inlining copies pass a `prefix` per picture
 /// ([`valid_id_prefix`]); without one it is a hash of the content. Text stays
 /// as written.
+///
+/// Only for SVG produced by ReShiki: it rewrites ` id="…"`, `url(#…)` and
+/// `href="#…"` in tags, and does not read `<style>` rules, quoted `url('#…')`
+/// or CDATA, which ReShiki never writes.
 pub fn inline_ids(svg: &str, prefix: Option<&str>) -> String {
     if !svg.contains(" id=\"") {
         return svg.to_owned();

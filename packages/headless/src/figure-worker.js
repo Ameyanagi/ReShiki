@@ -24,6 +24,14 @@ export function createFigureWorker({
   let pumping = false;
   const queue = [];
 
+  // State kept by one backend (a scene) is reachable only there.
+  const stale = (pin) => pin !== undefined && pin !== DIRECT && (!worker || pin !== generation);
+  const lost = () =>
+    Object.assign(new Error("The rendering worker holding this restarted; open it again"), {
+      code: "invalid_arguments",
+      lost: true,
+    });
+
   const stop = () => {
     if (worker) {
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
@@ -31,6 +39,13 @@ export function createFigureWorker({
     }
     worker = ready = undefined;
     sentFonts = 0;
+    // Calls queued for the stopped worker's scenes hear so now, not when
+    // their queue wait ends.
+    for (const job of queue.filter((job) => stale(job.pin))) {
+      queue.splice(queue.indexOf(job), 1);
+      clearTimeout(job.wait);
+      job.reject(lost());
+    }
   };
 
   const start = () => {
@@ -92,14 +107,6 @@ export function createFigureWorker({
     return ready;
   };
 
-  // State kept by one backend (a scene) is reachable only there.
-  const stale = (pin) => pin !== undefined && pin !== DIRECT && (!worker || pin !== generation);
-  const lost = () =>
-    Object.assign(new Error("The rendering worker holding this restarted; open it again"), {
-      code: "invalid_arguments",
-      lost: true,
-    });
-
   const pump = async () => {
     if (pumping) return;
     pumping = true;
@@ -107,11 +114,6 @@ export function createFigureWorker({
       while (queue.length) {
         const job = queue.shift();
         clearTimeout(job.wait);
-        // Its worker may have restarted while the job waited.
-        if (stale(job.pin)) {
-          job.reject(lost());
-          continue;
-        }
         if (job.pin === DIRECT || !available()) {
           try {
             job.resolve(await direct(job.operation, job.args), DIRECT);
@@ -162,9 +164,19 @@ export function createFigureWorker({
                 fonts: fonts.slice(sentFonts, job.fonts),
               });
             } catch (error) {
-              active.reject(
-                failed(`Could not reach the rendering worker: ${error?.message ?? error}`),
-              );
+              // An argument that cannot be cloned was never sent: only this
+              // call is wrong, and the worker keeps its scenes.
+              if (error?.name === "DataCloneError")
+                active.reject(
+                  Object.assign(new Error(`An argument cannot be sent: ${error.message}`), {
+                    code: "invalid_arguments",
+                  }),
+                  false,
+                );
+              else
+                active.reject(
+                  failed(`Could not reach the rendering worker: ${error?.message ?? error}`),
+                );
             }
           });
           job.resolve(value, generation);

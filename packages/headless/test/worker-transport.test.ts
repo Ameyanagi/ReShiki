@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { createApi } from "../src/api.js";
 import { createFigureWorker } from "../src/figure-worker.js";
 import { createWorkerHandler } from "../src/worker-handler.js";
+import type { SceneView } from "../src/index.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -17,6 +18,7 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   const direct: unknown[] = [];
   const initialized: unknown[] = [];
   const freed: string[] = [];
+  const views: string[] = [];
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -44,7 +46,10 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
         return {
           info: () => JSON.stringify({ text }),
           show: () => {},
-          render: () => text,
+          render: (view: string) => {
+            views.push(view);
+            return text;
+          },
           free: () => freed.push(text),
         };
       },
@@ -99,6 +104,7 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     direct,
     initialized,
     freed,
+    views,
     setOperation: (value: typeof operation) => {
       operation = value;
     },
@@ -368,4 +374,68 @@ test("a stale scene hears that its worker restarted even when the queue is full"
   await scene.close();
   release!();
   await busy;
+});
+
+test("queued scene calls hear that their worker restarted before their queue wait ends", async () => {
+  const run = setup({ jobTimeout: 30, queueTimeout: 50 });
+  const scene = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  const stopping = run.api.renderPng("CC", "smiles");
+  await pause();
+  // This one takes the replacement worker and holds it past the scene calls' wait.
+  const holding = run.api.renderPng("CC", "smiles");
+  await pause();
+  const [render, close, first, second] = await Promise.allSettled([
+    scene.render(),
+    scene.close(),
+    stopping,
+    holding,
+  ]);
+  expect(render).toMatchObject({
+    status: "rejected",
+    reason: { code: "invalid_arguments", message: expect.stringContaining("restarted") },
+  });
+  expect(close.status).toBe("fulfilled");
+  expect(first).toMatchObject({ reason: { message: "Rendering reached its time limit" } });
+  expect(second).toMatchObject({ reason: { message: "Rendering reached its time limit" } });
+});
+
+test("a bad idPrefix rejects only its own call; the worker and its scenes stay", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  const bad: unknown[] = [Symbol("fig"), 7, "1fig", "a b", "x".repeat(65)];
+  for (const idPrefix of bad) {
+    await expect(
+      run.api.renderSvg("CC", "smiles", { idPrefix } as { idPrefix: string }),
+    ).rejects.toMatchObject({ code: "invalid_arguments" });
+    await expect(scene.render({ idPrefix } as SceneView)).rejects.toMatchObject({
+      code: "invalid_arguments",
+    });
+  }
+  // Nor does any other argument the worker cannot receive.
+  await expect(
+    run.api.renderSvg("CC", "smiles", { theme: Symbol("dark") } as unknown as { theme: "dark" }),
+  ).rejects.toMatchObject({ code: "invalid_arguments" });
+  expect(run.workers).toHaveLength(1);
+  expect(run.workers[0].terminated).toBeFalse();
+  expect(await scene.render()).toBe("A");
+});
+
+test("a scene's render sends its own idPrefix whatever the view serializes to", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  const view = { rotation: [1, 0, 0, 0], idPrefix: "fig", toJSON: () => ({}) };
+  await scene.render(view as SceneView);
+  expect(JSON.parse(run.views[0])).toEqual({ rotation: [1, 0, 0, 0], idPrefix: "fig" });
+});
+
+test("default ID prefixes carry at least 10 random characters", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  await scene.render();
+  await scene.render();
+  const [a, b] = run.views.map((view) => JSON.parse(view).idPrefix);
+  expect(a).toMatch(/^r[0-9a-z]{11,}$/);
+  expect(a.slice(0, -1)).toBe(b.slice(0, -1));
+  expect(a).not.toBe(b);
 });

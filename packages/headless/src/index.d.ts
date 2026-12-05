@@ -32,10 +32,10 @@ export interface SvgOptions {
    * ink and colours, for a dark page. Without it a drawing keeps its saved
    * theme (light for other formats). renderSvg only. */
   theme?: Theme;
-  /** Prefix of the SVG's IDs, such as gradient and clip IDs: letters,
-   * digits, `-` and `_`, starting with a letter. By default each call gets a
-   * fresh one, so pictures inlined in one page never share definitions; pass
-   * one for byte-identical output. renderSvg only. */
+  /** Prefix of the SVG's IDs, such as gradient and clip IDs: a letter, then
+   * up to 63 letters, digits, `-` or `_`. By default each call gets a fresh
+   * one, so pictures inlined in one page never share definitions; pass one
+   * for byte-identical output. renderSvg only. */
   idPrefix?: string;
 }
 
