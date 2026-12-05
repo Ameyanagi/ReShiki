@@ -8,3 +8,4 @@ issues: []
 - Bulk atom-label selections keep their font and size controls. When a click selects a group, the compact inspector reveals the part you clicked.
 - The compact inspector waits for a single click near the right edge so a double-click can select the molecule without moving the drawing.
 - Selecting an arrow, shape, or caption near the right edge reveals the selected point when Properties opens. Double-click a caption to edit it in place.
+- Starting a new touch gesture cancels a pending Properties reveal.

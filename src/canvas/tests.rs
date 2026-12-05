@@ -4770,3 +4770,95 @@ fn a_cancelled_drag_or_a_touch_press_reports_the_canvas_pressed_exactly_while_he
     );
     assert!(!state.pressed());
 }
+
+#[test]
+fn two_finger_navigation_cancels_the_inspector_reveal_from_a_tap() {
+    use iced::touch::{Event as Touch, Finger};
+
+    let bounds = Rectangle::with_size(iced::Size::new(1000., 600.));
+    let mut doc = Document::default();
+    let id = doc.add_atom("O", World::new(400., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selection_inspector_inset: 320.,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let mut state = State::default();
+    let touch = |canvas: &MoleculeCanvas<'_>, state: &mut State, event: Touch| {
+        canvas
+            .update(
+                state,
+                &Event::Touch(event),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0)
+    };
+    let atom = Point::new(900., 300.);
+    let _ = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerPressed {
+            id: Finger(0),
+            position: atom,
+        },
+    );
+    let tap = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerLifted {
+            id: Finger(0),
+            position: atom,
+        },
+    );
+    assert!(
+        matches!(tap, Some(Edit::Touch(edits)) if edits.iter().any(|edit| {
+            matches!(edit, Edit::SelectBeforeInspector { ids, .. } if ids.as_slice() == [id])
+        }))
+    );
+    let deadline = state
+        .selection_reveal
+        .as_ref()
+        .expect("Tap schedules Properties")
+        .at;
+    let canvas = MoleculeCanvas {
+        selected: &[id],
+        ..canvas
+    };
+    for (finger, x) in [(Finger(1), 400.), (Finger(2), 500.)] {
+        let _ = touch(
+            &canvas,
+            &mut state,
+            Touch::FingerPressed {
+                id: finger,
+                position: Point::new(x, 300.),
+            },
+        );
+    }
+    let pinch = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerMoved {
+            id: Finger(2),
+            position: Point::new(530., 308.),
+        },
+    );
+    assert!(matches!(
+        pinch,
+        Some(Edit::Navigate(Navigation::Pinch { .. }, _))
+    ));
+
+    let expired = canvas.update(
+        &mut state,
+        &Event::Window(iced::window::Event::RedrawRequested(deadline)),
+        bounds,
+        mouse::Cursor::Unavailable,
+    );
+    assert!(
+        !matches!(
+            expired.and_then(|action| action.into_inner().0),
+            Some(Edit::RevealSelection(_))
+        ),
+        "Properties must stay closed during a pinch"
+    );
+}
