@@ -2,6 +2,7 @@
 //! These are explicitly reviewed diagrams, not a claim of chemical perception.
 use super::DrawingSettings;
 use crate::{
+    bonds::BondPreset,
     document::{Document, Point},
     graphics::{Graphic, GraphicKind, GraphicStyle, LinePattern},
 };
@@ -314,10 +315,14 @@ impl Sketch {
             }
             atom.display.set_variable(a.variable.clone());
         }
+        let (partial_order, partial_display, partial_secondary) = BondPreset::DashedDouble.parts();
         for b in &self.bonds {
             doc.add_bond(b.a as u64 + 1, b.b as u64 + 1, b.order, &b.display);
             if let Some(bond) = doc.bonds.last_mut() {
                 bond.ring_arc = b.ring_arc;
+                if (b.order, b.display.as_str()) == (partial_order, partial_display) {
+                    bond.secondary_display = partial_secondary.map(str::to_owned);
+                }
             }
         }
         for b in &mut doc.bonds {
@@ -461,7 +466,7 @@ pub fn schema() -> Value {
             "tilts":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"properties":{"atoms":indices,"shapes":indices,"x_degrees":{"type":"number","minimum":-85,"maximum":85},"y_degrees":{"type":"number","minimum":-85,"maximum":85},"depth_bonds":{"type":"boolean","description":"Bold the foreground single bonds according to their retained depth; preserves stereo wedges."}},"required":["atoms","shapes","x_degrees","y_degrees","depth_bonds"]}},
             "centroids":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"properties":{"kind":{"anyOf":[{"type":"null"},{"type":"string","enum":["multi_center","variable"]}],"description":"multi_center means all atoms (eta bonding); variable means one of the listed positions; null is a nonchemical centroid."},"atoms":indices,"contact":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0}],"description":"Optional metal/substituent index outside the target set. Creates a bond from the attachment point to this atom."},"contact_style":{"anyOf":[{"type":"null"},{"type":"string","enum":["single","dashed","dative"]}],"description":"single is a solid line, dashed is a dashed coordination contact (no arrowhead), dative is a donor-to-metal arrow. Match the source. Null preserves the default: single for typed attachments, dashed for legacy centroids. Must be null without a contact."}},"required":["atoms","contact","kind","contact_style"]}},
             "atoms":{"type":"array","maxItems":300,"items":{"type":"object","additionalProperties":false,"properties":{"color":color,"variable":{"anyOf":[{"type":"null"},{"type":"string","maxLength":8}],"description":"Only for element *. Visible variable label such as E; null otherwise."},"element":{"type":"string"},"x":number,"y":number,"charge":{"type":"integer","minimum":-8,"maximum":8},"isotope":{"type":"integer","minimum":0,"maximum":300},"hydrogens":{"type":"integer","minimum":0,"maximum":8}},"required":["element","x","y","charge","isotope","hydrogens","color","variable"]}},
-            "bonds":{"type":"array","maxItems":600,"items":{"type":"object","additionalProperties":false,"properties":{"ring_arc":{"type":"boolean","description":"Replace the inner line along this ring edge by an inner curve; use on consecutive edges for the partial N-C-N delocalization convention. Does not change bond order."},"a":{"type":"integer","minimum":0,"description":"Zero-based index in atoms"},"b":{"type":"integer","minimum":0},"order":{"type":"integer","minimum":1,"maximum":7,"description":"1 single, 2 double, 3 triple, 4 aromatic, 5 dative (a donor to b acceptor), 6 quadruple, 7 partial"},"display":{"type":"string","enum":["plain","bold","wedge","hash","hashed","dashed","wavy"],"description":"Match the source: hash is a tapered hashed wedge; hashed has uniform width. Orders 1 supports plain/bold/wedge/hash/hashed/wavy; order 2 plain/bold/dashed/wavy; orders 5 and 7 plain/dashed; other orders plain."}},"required":["a","b","order","display","ring_arc"]}},
+            "bonds":{"type":"array","maxItems":600,"items":{"type":"object","additionalProperties":false,"properties":{"ring_arc":{"type":"boolean","description":"Replace the inner line along this ring edge by an inner curve; use on consecutive edges for the partial N-C-N delocalization convention. Does not change bond order."},"a":{"type":"integer","minimum":0,"description":"Zero-based index in atoms"},"b":{"type":"integer","minimum":0},"order":{"type":"integer","minimum":1,"maximum":7,"description":"1 single, 2 double, 3 triple, 4 aromatic, 5 dative (a donor to b acceptor), 6 quadruple, 7 partial"},"display":{"type":"string","enum":["plain","bold","wedge","hash","hashed","dashed","wavy"],"description":"Match the source: hash is a tapered hashed wedge; hashed has uniform width. Order 1 supports plain/bold/wedge/hash/hashed/wavy; order 2 plain/bold/dashed/wavy; orders 5 and 7 plain/dashed; other orders plain. For order 7, plain draws one solid and one dashed rail, and dashed draws two dashed rails."}},"required":["a","b","order","display","ring_arc"]}},
             "shapes":{"type":"array","maxItems":100,"items":{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["line","ellipse"]},"start":point,"end":point,"dashed":{"type":"boolean"}},"required":["kind","start","end","dashed"]}}
         },"required":["atoms","bonds","shapes","tilts","centroids","arrows","captions","abbreviations","ligands"]}]})
 }
