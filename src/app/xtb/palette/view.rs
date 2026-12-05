@@ -612,15 +612,9 @@ impl App {
         if let Some(finished) = results::finished_local(&shown.stored.result) {
             label.push_str(&format!(" · {}", finished.format("%-d %b %Y %H:%M")));
         }
-        let arrow = if expanded { '▾' } else { '▸' };
         let mut previous = column![
-            accessible_command(
-                "xtb-results-previous",
-                label.clone(),
-                format!("{label} {arrow}")
-            )
-            .expanded(expanded)
-            .on_press(send(Action::Previous))
+            crate::app::workspace::disclosure("xtb-results-previous", label, expanded)
+                .on_press(send(Action::Previous))
         ]
         .spacing(6);
         if expanded {

@@ -648,3 +648,41 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
     };
     assert_eq!(repeated.unwrap().bytes, ordinary.bytes);
 }
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer check for the Export panel"]
+async fn repeat_export_keeps_the_picture_row_in_place() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    let mut app = labelled_app();
+    let directory = tempfile::tempdir().unwrap();
+    app.tab.path = Some(directory.path().join("drawing.rsk"));
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    let _ = app.update(Message::Inspector(InspectorTab::Export));
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let before = ui.semantics(&app);
+    let export = prepared(&app, "png", false).await;
+    let _ = app.update(export.completed(Ok(Some(directory.path().join("drawing.png")))));
+    let after = ui.semantics(&app);
+    for id in [
+        "export-copy-office",
+        "export-figure-format",
+        "export-figure",
+    ] {
+        let before = before.nodes.iter().find(|node| node.id == id).unwrap();
+        let after = after.nodes.iter().find(|node| node.id == id).unwrap();
+        assert_eq!(before.bounds, after.bounds, "{id} moved after export");
+    }
+    let again = after
+        .nodes
+        .iter()
+        .find(|node| node.id == "export-again")
+        .unwrap();
+    let export = after
+        .nodes
+        .iter()
+        .find(|node| node.id == "export-figure")
+        .unwrap();
+    assert!(again.enabled && again.bounds.x >= export.bounds.x + export.bounds.width);
+    assert_eq!(again.bounds.center_y(), export.bounds.center_y());
+    assert!(again.name.contains("drawing.png"));
+}

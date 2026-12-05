@@ -1,6 +1,6 @@
 use super::workspace::horizontal_line;
 use super::{App, InspectorTab, Message};
-use iced::widget::{button, column, row, text};
+use iced::widget::{column, row, text};
 use iced::{Element, Length, Task};
 use reshiki::{
     document::Point,
@@ -19,7 +19,7 @@ fn print() -> Message {
 fn command(label: &'static str) -> iced::widget::Button<'static, Message> {
     iced::widget::button(text(label).size(12))
         .padding([8, 10])
-        .style(super::workspace::control(false))
+        .style(crate::appearance::secondary)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -521,11 +521,7 @@ impl App {
                     ]
                     .spacing(6),
                 )
-                .push(
-                    command("Page setup…")
-                        .on_press(Message::Pages(Action::Open))
-                        .style(button::text),
-                )
+                .push(command("Page setup…").on_press(Message::Pages(Action::Open)))
                 .push(horizontal_line())
                 .push(super::workspace::hover_hint(
                     command(if self.tab.selected.is_empty() {
@@ -535,8 +531,7 @@ impl App {
                     })
                     .on_press(Message::Pages(Action::Center(
                         !self.tab.selected.is_empty(),
-                    )))
-                    .style(button::text),
+                    ))),
                     "Keeps whole molecules together and the drawing scale",
                     iced::widget::tooltip::Position::Top,
                 ))
@@ -567,7 +562,7 @@ impl App {
                 .push(
                     command("Remove page layout")
                         .on_press(Message::Pages(Action::Remove))
-                        .style(button::text),
+                        .style(crate::appearance::destructive),
                 );
         } else {
             body = body.push(text("Choose a paper size and margins to prepare a publication or a multipage PDF.").size(12))
@@ -620,9 +615,7 @@ impl App {
         let mut body = column![
             row![
                 text("Publication pages").size(17),
-                command("×")
-                    .style(button::text)
-                    .on_press(Message::Pages(Action::Cancel))
+                command("×").on_press(Message::Pages(Action::Cancel))
             ]
             .spacing(5),
             text("Physical size · Document drawing scale")
@@ -731,8 +724,7 @@ impl App {
                     })
                     .on_press(Message::Pages(Action::Center(
                         !self.tab.selected.is_empty(),
-                    )))
-                    .style(button::text),
+                    ))),
                 )
                 .push(
                     command("Export pages as PDF…")
@@ -752,7 +744,7 @@ impl App {
             body = body.push(
                 command("Remove page layout")
                     .on_press(Message::Pages(Action::Remove))
-                    .style(button::text),
+                    .style(crate::appearance::destructive),
             );
         }
         if self.tab.doc.page_layout.is_none() && reshiki::printing::available() {

@@ -3,21 +3,22 @@ use crate::app::{
     help::{Placement, modal},
     workspace::{control, hover_hint, muted_text},
 };
-use iced::widget::{Space, column, container, row, scrollable, text, tooltip};
-use iced::{Alignment, Border, Element, Length};
+use crate::appearance::{destructive, primary, secondary};
+use iced::widget::{Space, button, column, container, row, scrollable, text, tooltip};
+use iced::{Alignment, Border, Element, Length, Theme};
 
 fn action(
     label: impl Into<String>,
     id: &'static str,
     action: Action,
-    primary: bool,
+    style: fn(&Theme, button::Status) -> button::Style,
     enabled: bool,
 ) -> Element<'static, Message> {
     let label = label.into();
     reshiki::accessibility::button(id, label.clone(), text(label).size(12))
         .on_press_maybe(enabled.then_some(Message::Recovery(action)))
         .padding([6, 10])
-        .style(control(primary))
+        .style(style)
         .into()
 }
 
@@ -42,7 +43,7 @@ impl App {
                             "Review…",
                             "recovery-canvas-review",
                             Action::Show,
-                            true,
+                            primary,
                             self.recovery_manager.pending.is_none()
                         ),
                     ]
@@ -89,7 +90,7 @@ impl App {
                     )
                     .on_press(Message::Recovery(Action::OpenFolder))
                     .padding([3, 5])
-                    .style(control(false)),
+                    .style(secondary),
                 );
             }
             if self.recovered.is_empty() {
@@ -101,7 +102,7 @@ impl App {
                     )
                     .on_press(Message::DismissRecovery)
                     .padding([3, 5])
-                    .style(control(false)),
+                    .style(secondary),
                 );
             }
         }
@@ -177,7 +178,7 @@ impl App {
                     .then_some(Message::Recovery(Action::Show))
             )
             .padding([3, 5])
-            .style(control(true)),
+            .style(primary),
             reshiki::accessibility::button(
                 "recovery-discard",
                 "Discard offered recovery drafts",
@@ -190,7 +191,7 @@ impl App {
                     .then_some(Message::Recovery(Action::Discard))
             )
             .padding([3, 5])
-            .style(control(false)),
+            .style(destructive),
             hover_hint(
                 reshiki::accessibility::button(
                     "recovery-dismiss",
@@ -199,7 +200,7 @@ impl App {
                 )
                 .on_press(Message::DismissRecovery)
                 .padding([3, 5])
-                .style(control(false)),
+                .style(secondary),
                 "Hide until the next launch; keep all draft files",
                 tooltip::Position::Top
             ),
@@ -266,12 +267,12 @@ impl App {
                         );
                 }
                 let mut buttons = row![
-                    action("Cancel", "recovery-cancel", Action::Close, false, !busy),
+                    action("Cancel", "recovery-cancel", Action::Close, secondary, !busy),
                     action(
                         "Discard all…",
                         "recovery-discard-all",
                         Action::Discard,
-                        false,
+                        destructive,
                         count > 0 && !busy
                     ),
                     Space::new().width(Length::Fill),
@@ -279,7 +280,7 @@ impl App {
                         "Restore all",
                         "recovery-restore-all",
                         Action::RestoreAll,
-                        false,
+                        secondary,
                         count > 0 && !busy
                     )
                 ]
@@ -288,7 +289,7 @@ impl App {
                     "Restore selected",
                     "recovery-restore-selected",
                     Action::RestoreSelected,
-                    true,
+                    primary,
                     !self.recovery_manager.selected.is_empty() && !busy,
                 ));
                 column![
@@ -317,13 +318,12 @@ impl App {
                 .into()
             }
             Dialog::Discard => {
-                let (question, consequence, label) = if cfg!(target_arch = "wasm32") {
+                let (question, label) = if cfg!(target_arch = "wasm32") {
                     (
                         format!(
                             "Permanently delete {count} recovery {}?",
                             plural(count, "draft", "drafts")
                         ),
-                        "The browser has no Trash. These recovery copies cannot be restored after deletion. Saved drawing files are not changed.",
                         "Delete permanently".into(),
                     )
                 } else {
@@ -332,13 +332,14 @@ impl App {
                             "Move {count} recovery {} to the {BIN_NAME}?",
                             plural(count, "draft", "drafts")
                         ),
-                        "These are the recovery copies offered at startup. Saved drawing files and drafts owned by running instances are not changed.",
                         format!("Move to {BIN_NAME}"),
                     )
                 };
                 column![
                     text(question).size(18),
-                    text(consequence).size(13).style(muted_text),
+                    text("Saved drawing files are not changed.")
+                        .size(13)
+                        .style(muted_text),
                     if busy {
                         text("Discarding recovery drafts…").size(13).into()
                     } else {
@@ -350,7 +351,7 @@ impl App {
                             "Cancel",
                             "recovery-discard-cancel",
                             Action::Close,
-                            false,
+                            secondary,
                             !busy
                         ),
                         Space::new().width(Length::Fill),
@@ -358,7 +359,7 @@ impl App {
                             label,
                             "recovery-discard-confirm",
                             Action::ConfirmDiscard,
-                            true,
+                            destructive,
                             !busy
                         )
                     ]

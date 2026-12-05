@@ -379,3 +379,58 @@ fn inspector_tab_labels_fit_their_segments() {
         }
     }
 }
+
+#[test]
+fn panel_commands_and_disclosures_use_shared_roles() {
+    let source = include_str!("../workspace.rs");
+    for name in [
+        "panel_action",
+        "command",
+        "accessible_command",
+        "keyed_command",
+    ] {
+        let declaration = format!("pub(super) fn {name}");
+        let body = source
+            .split_once(&declaration)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(
+            body.contains(".style(crate::appearance::secondary)"),
+            "{name} must use the bordered secondary style",
+        );
+    }
+
+    for (name, source) in [
+        ("TLC", include_str!("../tlc/view.rs")),
+        ("NMR", include_str!("../nmr/view.rs")),
+        ("Orbitals", include_str!("../xtb/orbitals/view.rs")),
+        ("Vibrations", include_str!("../xtb/vibrations/view.rs")),
+        ("Calculate", include_str!("../xtb/view.rs")),
+        ("Drawing style", include_str!("../document_styles.rs")),
+        ("Name import", include_str!("../naming/import_dock.rs")),
+        (
+            "Previous calculation",
+            include_str!("../xtb/palette/view.rs"),
+        ),
+        (
+            "Transform controls",
+            include_str!("../numeric_transforms.rs"),
+        ),
+        (
+            "Transition-state review",
+            include_str!("../xtb/ts/review/view.rs"),
+        ),
+    ] {
+        assert!(
+            source.contains("disclosure("),
+            "{name} must use the disclosure row"
+        );
+        assert!(
+            !source.contains(['▸', '▾']),
+            "{name} contains an alternate fold marker"
+        );
+    }
+}

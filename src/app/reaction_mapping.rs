@@ -827,6 +827,7 @@ impl App {
                     tooltip::Position::Top,
                 ),
                 accessible_command("mapping.discard", "Discard", "Discard")
+                    .style(crate::appearance::destructive)
                     .on_press(Message::Mapping(Action::Dismiss)),
             ]
             .spacing(4)

@@ -254,16 +254,11 @@ impl App {
         }
         if dialog.mode == Mode::TransitionState && dialog.retry.is_none() {
             content = content.push(
-                accessible_command(
+                crate::app::workspace::disclosure(
                     "ts.review.advanced",
-                    "Advanced (path points)",
-                    if dialog.advanced {
-                        "▾ Advanced (path points)"
-                    } else {
-                        "▸ Advanced (path points)"
-                    },
+                    "Advanced",
+                    dialog.advanced,
                 )
-                .checked(dialog.advanced)
                 .on_press(send(Action::Advanced)),
             );
             if dialog.advanced {

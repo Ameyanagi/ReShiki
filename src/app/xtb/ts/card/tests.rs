@@ -814,7 +814,7 @@ async fn the_level_fits_the_inspector_width() {
     let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
     fits(&footer, &["xtb-run", "xtb-level-more"]);
     // Pick lists draw their choice without a text operation.
-    for text in ["Level", "More settings…"] {
+    for text in ["Level", "Advanced"] {
         assert!(
             footer.texts.iter().any(|t| t == text),
             "{text}: {:?}",

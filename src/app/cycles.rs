@@ -141,12 +141,7 @@ pub(super) fn disclosure(
     open: bool,
     action: Action,
 ) -> reshiki::accessibility::Button<'static, Message> {
-    let marker = if open { '▾' } else { '▸' };
-    accessible_command(id, label, format!("{label} {marker}"))
-        .expanded(open)
-        .padding([4, 8])
-        .width(Length::Fill)
-        .on_press(Message::Cycle(action))
+    crate::app::workspace::disclosure(id, label, open).on_press(Message::Cycle(action))
 }
 
 fn labelled<'a>(
@@ -552,6 +547,7 @@ impl App {
                         .style(crate::appearance::primary)
                         .on_press(Message::Cycle(Action::LayoutApply)),
                     accessible_command("cycle.layout.discard", "Discard", "Discard")
+                        .style(crate::appearance::destructive)
                         .on_press(Message::Cycle(Action::LayoutDiscard)),
                 ]
                 .spacing(4)
@@ -883,16 +879,8 @@ impl App {
             let active = i == inputs.step;
             let expanded = active && inputs.step_expanded;
             let mut entry = column![
-                reshiki::accessibility::button(
-                    format!("cycle-step-{i}"),
-                    label.clone(),
-                    container(text(label).size(12).wrapping(text::Wrapping::None)).clip(true),
-                )
-                .padding([4, 8])
-                .width(Length::Fill)
-                .style(control(active))
-                .expanded(expanded)
-                .on_press(send(Action::Step(i))),
+                crate::app::workspace::disclosure(format!("cycle-step-{i}"), label, expanded)
+                    .on_press(send(Action::Step(i))),
             ]
             .spacing(5);
             if expanded {

@@ -2498,7 +2498,10 @@ impl App {
                         (!self.tab.selected.is_empty()).then(|| action(A::Replace)),
                     ),
                 )
-                .push(panel_action("Remove template", action(A::Remove)));
+                .push(
+                    panel_action("Remove template", action(A::Remove))
+                        .style(crate::appearance::destructive),
+                );
         }
         body
     }
@@ -3830,7 +3833,7 @@ pub(super) fn command(label: &str, message: Message) -> button::Button<'_, Messa
     button(text(label).size(12))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 /// A `command` with an accessibility id and name, for controls that
 /// assistive technology and tests activate by id. The caller sets its action.
@@ -3841,8 +3844,49 @@ pub(super) fn accessible_command<'a>(
 ) -> reshiki::accessibility::Button<'a, Message> {
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([7, 9])
+        .style(crate::appearance::secondary)
+}
+/// A fold's heading, with the state marker aligned to the panel's right edge.
+pub(super) fn disclosure_heading<'a>(
+    title: impl text::IntoFragment<'a>,
+    expanded: bool,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        text(title).size(13).width(Length::Fill),
+        text(if expanded { "−" } else { "+" })
+            .size(16)
+            .style(muted_text),
+    ]
+    .align_y(Alignment::Center)
+}
+
+pub(super) fn disclosure_control<'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    heading: impl Into<Element<'a, Message>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, heading)
+        .expanded(expanded)
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(control(false))
 }
+
+pub(super) fn disclosure<'a>(
+    id: impl Into<String>,
+    title: impl Into<std::borrow::Cow<'a, str>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    let title = title.into();
+    disclosure_control(
+        id,
+        title.to_string(),
+        disclosure_heading(title, expanded),
+        expanded,
+    )
+}
+
 /// A checkbox that publishes its id, name and checked state; `message` is
 /// the toggle, or `None` while it is unavailable.
 pub(super) fn accessible_checkbox<'a>(
@@ -3893,7 +3937,7 @@ pub(super) fn keyed_command<'a>(label: &str, message: Message) -> button::Button
     button(keyed_text(label, super::shortcuts::label(&message), ""))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 pub(super) fn icon_button(
     icon: Icon,
@@ -4315,7 +4359,15 @@ fn panel_styles_follow_surface_contrast_in_both_modes() {
         assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
         let secondary = crate::appearance::secondary(&theme, button::Status::Active);
         let primary = crate::appearance::primary(&theme, button::Status::Active);
-        for style in [selected, active_document, secondary, primary] {
+        let destructive = |status| crate::appearance::destructive(&theme, status);
+        for style in [
+            selected,
+            active_document,
+            secondary,
+            primary,
+            destructive(button::Status::Active),
+            destructive(button::Status::Hovered),
+        ] {
             let Some(iced::Background::Color(background)) = style.background else {
                 panic!("the button must have an opaque surface");
             };

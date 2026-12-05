@@ -94,6 +94,7 @@ impl App {
             ))
             .size(13),
             button(text("Go to drawing").size(12))
+                .style(crate::appearance::primary)
                 .on_press(Message::Tabs(super::super::tabs::Action::Select(id))),
             action("New conversation here", Action::Reset),
         ]
@@ -117,8 +118,8 @@ impl App {
             chat = chat.push(Space::new().height(20))
                 .push(text("What would you like to draw?").size(19))
                 .push(text("Molecules, reactions, or a starting point for your next scheme.").size(13).style(super::super::workspace::muted_text))
-                .push(action("Draw a molecule", Action::Example("Draw caffeine.")))
-                .push(action("Build a reaction", Action::Example("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.")))
+                .push(action("Draw a molecule", Action::Example("Draw caffeine.")).padding([4, 8]))
+                .push(action("Build a reaction", Action::Example("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.")).padding([4, 8]))
                 .push(text("Review each proposal before applying. Changes stay editable and can be undone.").size(11).style(super::super::workspace::muted_text));
         }
         for message in &state.messages {
@@ -140,18 +141,53 @@ impl App {
         if let Some((doc, report)) = &state.completed {
             chat = chat.push(self.assistant_completed_card(doc, report));
         }
-        if !state.busy && state.retry {
-            chat = chat.push(action("Retry", Action::Retry));
+        let repeated = self.assistant_setup_shown() && state.connection.repeats(&state.status);
+        if state.error && !repeated {
+            let error = if state.retry && state.status.contains("timed out") {
+                "Codex timed out"
+            } else {
+                &state.status
+            };
+            chat = chat.push(
+                container(
+                    row![
+                        text(error)
+                            .size(12)
+                            .style(super::super::workspace::error_text)
+                            .width(Length::Fill),
+                        (!state.busy && state.retry).then(|| {
+                            super::super::workspace::accessible_command(
+                                "assistant-retry",
+                                "Retry the last request",
+                                "Retry",
+                            )
+                            .on_press(Message::Assistant(Action::Retry))
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(9)
+                .width(Length::Fill)
+                .style(|theme| crate::appearance::container(theme, card())),
+            );
         }
-        if !state.busy && state.draft.is_none() && !self.tab.doc.all_ids().is_empty() {
-            chat = chat.push(action(
-                if self.tab.selected.is_empty() {
-                    "Improve drawing layout"
-                } else {
-                    "Improve selected layout"
-                },
-                Action::Improve,
-            ));
+        if !state.busy
+            && !state.error
+            && state.draft.is_none()
+            && !self.tab.doc.all_ids().is_empty()
+        {
+            chat = chat.push(
+                action(
+                    if self.tab.selected.is_empty() {
+                        "Improve drawing layout"
+                    } else {
+                        "Improve selected layout"
+                    },
+                    Action::Improve,
+                )
+                .padding([4, 8]),
+            );
         }
         chat.into()
     }
@@ -278,11 +314,12 @@ impl App {
                         (current && !state.busy).then_some(Message::Assistant(Action::Apply))
                     )
                     .style(crate::appearance::primary),
-                action("Improve layout", Action::Improve).on_press_maybe(
+                (!state.error).then(|| action("Improve layout", Action::Improve).on_press_maybe(
                     (current && !state.busy).then_some(Message::Assistant(Action::Improve))
-                ),
+                )),
                 action("Discard", Action::Reject)
                     .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Reject)))
+                    .style(crate::appearance::destructive)
             ]
             .spacing(6),
         );
@@ -404,15 +441,6 @@ impl App {
                 .style(super::super::workspace::muted_text),
             );
         }
-        // The setup card already explains a failed check.
-        let repeated = self.assistant_setup_shown() && state.connection.repeats(&state.status);
-        if state.error && !repeated {
-            activity = activity.push(
-                text(&state.status)
-                    .size(11)
-                    .style(crate::appearance::text_color(Color::from_rgb8(175, 54, 54))),
-            );
-        }
         activity.into()
     }
     fn assistant_composer(&self) -> Element<'_, Message> {
@@ -490,7 +518,11 @@ impl App {
             action("■ Stop", Action::Stop)
         } else {
             action("↑ Send", Action::Send)
-                .style(crate::appearance::primary)
+                .style(if state.draft.is_some() {
+                    crate::appearance::secondary
+                } else {
+                    crate::appearance::primary
+                })
                 .on_press_maybe(
                     ((state.account.as_ref().is_some_and(|a| a.connected)
                         && (!state.input.text().trim().is_empty()
