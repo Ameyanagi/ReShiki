@@ -205,16 +205,21 @@ impl Reflection {
     }
 }
 
+/// One orbital's state in a degenerate block: its value under each mirror, and its
+/// coefficients over the block's orbitals.
+pub(super) type BlockState = (Vec<f64>, Vec<f64>);
+
 /// The mirrors diagonalized together inside a degenerate block: they commute, so a
 /// generic combination Σ cₘσₘ has one eigenbasis whose states carry every mirror's
 /// label at once. Diagonalizing each mirror alone could pair signs no state has.
 /// `matrices` holds ⟨ψ_a|σₘψ_b⟩ per mirror, `previous` each orbital's values at the
-/// previous sample per mirror; the result is per orbital, per mirror. Each orbital
-/// takes the eigenstate it carries most, ties going to the signs it had before.
+/// previous sample per mirror. Each orbital takes the eigenstate it carries most, ties
+/// going to the signs it had before; the result is, per orbital, that state's value
+/// under each mirror and its coefficients over the block.
 pub(super) fn block_values(
     matrices: &[Vec<Vec<f64>>],
     previous: &[Vec<Option<f32>>],
-) -> Result<Vec<Vec<f64>>, Error> {
+) -> Result<Vec<BlockState>, Error> {
     let n = matrices.first().map_or(0, Vec::len);
     let element = |m: &[Vec<f64>], i: usize, j: usize| (m[i][j] + m[j][i]) / 2.;
     // Irrational weights keep distinct label combinations apart.
@@ -259,13 +264,19 @@ pub(super) fn block_values(
     let mut taken = vec![false; n];
     for (_, i, j) in pairs {
         if values[i].is_none() && !taken[j] {
-            values[i] = Some(labels[j].clone());
+            values[i] = Some((labels[j].clone(), eigen.vectors.col(j).to_vec()));
             taken[j] = true;
         }
     }
     Ok(values
         .into_iter()
-        .map(|v| v.unwrap_or_else(|| vec![0.; matrices.len()]))
+        .enumerate()
+        .map(|(i, v)| {
+            v.unwrap_or_else(|| {
+                let own = (0..n).map(|a| f64::from(u8::from(a == i))).collect();
+                (vec![0.; matrices.len()], own)
+            })
+        })
         .collect())
 }
 
@@ -342,10 +353,10 @@ impl WalshDiagram {
                     expectations[index(t, k, m)] = reflection.value(&orbitals, t, t) as f32;
                 }
             }
-            if let Some(reflection) = reflections.first()
-                && !forming.is_empty()
-            {
-                let approach = ao::Approach::new(b, &xyz, forming)?;
+            let approach = (!forming.is_empty())
+                .then(|| ao::Approach::new(b, &xyz, forming))
+                .transpose()?;
+            if let (Some(reflection), Some(approach)) = (reflections.first(), &approach) {
                 for (t, c) in orbitals.iter().enumerate() {
                     participation[t * samples + k] =
                         approach.population(c, &reflection.metric[t], reflection.norms[t]);
@@ -374,9 +385,27 @@ impl WalshDiagram {
                             .collect()
                     })
                     .collect();
-                for (&t, values) in block.iter().zip(block_values(&matrices, &previous)?) {
+                for (&t, (values, state)) in block.iter().zip(block_values(&matrices, &previous)?) {
                     for (m, value) in values.into_iter().enumerate() {
                         expectations[index(t, k, m)] = value as f32;
+                    }
+                    // Participation in the same symmetry-adapted state as the labels.
+                    if let (Some(reflection), Some(approach)) = (reflections.first(), &approach) {
+                        let nao = orbitals.first().map_or(0, |c| c.len());
+                        let mut c = vec![0_f32; nao];
+                        let mut sc = vec![0_f64; nao];
+                        for (&member, &weight) in block.iter().zip(&state) {
+                            for (x, &y) in c.iter_mut().zip(orbitals[member]) {
+                                *x += (weight * f64::from(y)) as f32;
+                            }
+                            for (x, &y) in sc.iter_mut().zip(&reflection.metric[member]) {
+                                *x += weight * y;
+                            }
+                        }
+                        let norm: f64 = sc.iter().zip(&c).map(|(s, &c)| s * f64::from(c)).sum();
+                        if norm > 0. {
+                            participation[t * samples + k] = approach.population(&c, &sc, norm);
+                        }
                     }
                 }
             }

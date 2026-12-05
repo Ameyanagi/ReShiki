@@ -1429,7 +1429,7 @@ impl canvas::Program<Message> for Chart {
             return mouse::Interaction::Grabbing;
         }
         match cursor.position_in(bounds) {
-            Some(at) if self.pick(&self.axes(bounds.size()), at).is_some() => {
+            Some(at) if !self.correlation && self.pick(&self.axes(bounds.size()), at).is_some() => {
                 mouse::Interaction::Pointer
             }
             Some(_) => mouse::Interaction::Grab,
@@ -1454,9 +1454,13 @@ impl canvas::Program<Message> for Chart {
             self.draw_static(frame, theme)
         });
         let mut hover = Frame::new(renderer, bounds.size());
-        self.draw_cursor(&mut hover, theme);
-        if let Some(at) = cursor.position_in(bounds).filter(|_| state.drag.is_none()) {
-            self.draw_hover(&mut hover, theme, at);
+        // The correlation diagram's x is the two ends, not the path: no frame line or
+        // hover over traces it does not draw.
+        if !self.correlation {
+            self.draw_cursor(&mut hover, theme);
+            if let Some(at) = cursor.position_in(bounds).filter(|_| state.drag.is_none()) {
+                self.draw_hover(&mut hover, theme, at);
+            }
         }
         vec![fixed, hover.into_geometry()]
     }
@@ -1573,9 +1577,11 @@ impl App {
                 }
             }
             // The correlation diagram reads the same labels.
+            // The correlation diagram opens on its own levels, whatever the zoom was.
             Action::Correlation(on) => {
                 view.symmetry = on;
                 view.correlation = on;
+                view.range = None;
                 if on && !stale {
                     labels = self.xtb_symmetry_begin(&result);
                 }
@@ -1911,8 +1917,13 @@ impl App {
             .into_iter()
             .filter_map(|(id, pinned)| Some((chart.plot.describe(id?, chart.light), pinned)))
             .collect();
-        let scan = if chart.correlation {
-            Some(correlation::below(&chart.plot, chart.light))
+        // The correlation, worked out once for everything this view shows.
+        let wh = chart
+            .correlation
+            .then(|| chart.plot.correlation(chart.light))
+            .flatten();
+        let scan = if let Some(c) = &wh {
+            Some(correlation::below(&chart.plot, c, chart.light))
         } else {
             chart
                 .plot
@@ -1920,23 +1931,17 @@ impl App {
                 .then(|| symmetry::below(&chart.plot, chart.light, chart.range, result))
         };
         let correlation_shown = chart.correlation;
-        let unresolved = chart.correlation
-            && chart.plot.correlation(chart.light).is_some_and(|c| {
-                matches!(
-                    c.verdict,
-                    reshiki::qcdata::walsh::symmetry::Verdict::Unknown { .. }
-                )
-            });
-        let name = if chart.correlation {
-            chart
-                .plot
-                .correlation(chart.light)
-                .map_or_else(String::new, |c| {
-                    format!(
-                        "Woodward–Hoffmann correlation diagram · {}",
-                        chart.plot.correlation_text(&c, chart.light)
-                    )
-                })
+        // The rigid path gives a verdict where the path's symmetry does not: a WH
+        // verdict lost to symmetry, or a path with no reacting mirror at all.
+        let unresolved = wh.as_ref().is_some_and(|c| {
+            matches!(&c.verdict,
+                reshiki::qcdata::walsh::symmetry::Verdict::Unknown { reason }
+                    if correlation::SYMMETRY_REASONS.contains(&reason.as_str()))
+        }) || (!chart.plot.is_scan()
+            && matches!(self.xtb_path_labels(result, stale),
+                symmetry::Labels::Off(reason) if reason == symmetry::NO_MIRROR));
+        let name = if let Some(c) = &wh {
+            correlation::describe(&chart.plot, c, chart.light)
         } else {
             chart.plot.accessible_name(chart.light, chart.range)
         };

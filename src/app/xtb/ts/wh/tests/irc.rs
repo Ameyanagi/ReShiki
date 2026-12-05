@@ -1524,3 +1524,87 @@ fn place_and_export_draw_the_wh_view() {
     let svg = reshiki::scene::svg(&app.tab.doc);
     assert!(svg.contains("Symmetry-forbidden (thermal)"));
 }
+
+#[test]
+fn a_path_that_misses_the_product_gets_no_wh_verdict() {
+    let plot = labelled(ScanExample::Cycloaddition, |path, _| {
+        path.reached[1] = reshiki::qcdata::IrcEndpoint::Other;
+    });
+    let c = plot.correlation(false).unwrap();
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "The path does not reach the drawn product"
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+}
+
+#[test]
+fn an_open_shell_path_gets_no_invented_pairs() {
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        for f in &mut d.frames {
+            let mut beta = f.channels[0].clone();
+            for q in &mut beta.occupations {
+                *q /= 2.;
+            }
+            for q in &mut f.channels[0].occupations {
+                *q /= 2.;
+            }
+            f.channels.push(beta);
+        }
+        let beta: Vec<_> = d
+            .tracks
+            .iter()
+            .cloned()
+            .map(|mut t| {
+                t.channel = 1;
+                t
+            })
+            .collect();
+        d.tracks.extend(beta);
+    });
+    let c = plot.correlation(false).unwrap();
+    assert!(
+        c.levels.is_empty(),
+        "no bars drawn for occupations it cannot read"
+    );
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "The WH diagram needs a closed-shell path"
+    );
+}
+
+#[test]
+fn light_stays_with_the_wh_view() {
+    // WH with Light, then Symmetry: the placed Symmetry figure is the ground state.
+    let place = |light_first: bool| {
+        let (mut app, _) = path_of(ScanExample::Cycloaddition, |_, _| {});
+        if light_first {
+            correlation(&mut app);
+            send(
+                &mut app,
+                TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+            );
+        }
+        symmetry(&mut app, true);
+        let before = app.tab.doc.graphics.len();
+        send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+        app.tab.doc.graphics[before..]
+            .iter()
+            .map(|g| (g.style.stroke, g.style.pattern, g.style.width_pt.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(place(true), place(false));
+}
+
+#[test]
+fn the_wh_view_opens_on_its_own_levels() {
+    // A zoom into the deep occupied band in Energy does not leave WH blank.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Range(Some((-40., -30.)))),
+    );
+    correlation(&mut app);
+    let chart = chart(&app, &result);
+    assert_eq!(Some(chart.range), chart.plot.correlation_range(false));
+}

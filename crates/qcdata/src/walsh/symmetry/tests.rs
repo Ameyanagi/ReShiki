@@ -581,7 +581,11 @@ fn a_mixed_degenerate_pair_is_labelled_after_diagonalizing_the_mirror() {
     let matrix: Vec<Vec<f64>> = (0..2)
         .map(|a| (0..2).map(|b| r.value(&orbitals, a, b)).collect())
         .collect();
-    let values = path::block_values(&[matrix], &[vec![Some(0.9)], vec![None]]).unwrap();
+    let values: Vec<Vec<f64>> = path::block_values(&[matrix], &[vec![Some(0.9)], vec![None]])
+        .unwrap()
+        .into_iter()
+        .map(|(labels, _)| labels)
+        .collect();
     assert!(
         (values[0][0] - 1.).abs() < 1e-6,
         "keeps the sign it had: {values:?}"
@@ -627,7 +631,11 @@ fn an_equal_mixture_of_sa_and_as_keeps_one_label_per_state() {
                 .collect()
         })
         .collect();
-    let values = path::block_values(&matrices, &[vec![None; 2], vec![None; 2]]).unwrap();
+    let values: Vec<Vec<f64>> = path::block_values(&matrices, &[vec![None; 2], vec![None; 2]])
+        .unwrap()
+        .into_iter()
+        .map(|(labels, _)| labels)
+        .collect();
     for state in &values {
         assert!((state[0] * state[1] + 1.).abs() < 1e-6, "{values:?}");
     }
@@ -719,4 +727,98 @@ fn a_saddle_that_loses_its_mirror_gives_no_verdict() {
             reason: "Symmetry is lost at the saddle".into()
         }
     );
+}
+
+/// The [2+2] scan fixture read as a relaxed path, after `edit`, with its path verdict.
+fn edited_path_verdict(edit: impl FnOnce(&mut WalshDiagram)) -> Verdict {
+    let (path, mut d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    d.symmetry = None;
+    edit(&mut d);
+    let forming = [[0, 1], [2, 3]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let all: Vec<usize> = (0..mirrors.len()).collect();
+    d.path_verdict(&labels, &all, d.frames.len() / 2, Configuration::Thermal)
+        .0
+}
+
+#[test]
+fn a_verdict_needs_symmetry_on_both_sides_of_the_saddle() {
+    let verdict = edited_path_verdict(|d| {
+        let saddle = d.frames.len() / 2;
+        mix_frontier(d, saddle - 1..saddle);
+        mix_frontier(d, saddle + 1..saddle + 2);
+    });
+    assert_eq!(
+        verdict,
+        Verdict::Unknown {
+            reason: "Symmetry holds only at the saddle".into()
+        }
+    );
+}
+
+#[test]
+fn a_reacting_line_that_breaks_gives_no_verdict() {
+    // The frontier pair exchanges across a step neither line carries over.
+    let verdict = edited_path_verdict(|d| {
+        let n = d.frames.len();
+        for track in &mut d.tracks {
+            track.steps = vec![1.; n];
+        }
+        for t in [11, 12] {
+            let k = (1..n)
+                .find(|&k| {
+                    d.tracks[11].levels[k - 1] < d.tracks[12].levels[k - 1]
+                        && d.tracks[11].levels[k] > d.tracks[12].levels[k]
+                        || d.tracks[11].levels[k - 1] > d.tracks[12].levels[k - 1]
+                            && d.tracks[11].levels[k] < d.tracks[12].levels[k]
+                })
+                .unwrap();
+            d.tracks[t].steps[k] = 0.4;
+        }
+    });
+    assert_eq!(
+        verdict,
+        Verdict::Unknown {
+            reason: "The path is too coarse to follow the reacting orbitals".into()
+        }
+    );
+}
+
+#[test]
+fn a_degenerate_block_takes_part_as_a_whole() {
+    // At the saddle the frontier pair is made degenerate and mixed half and half: each
+    // mixture still counts as reacting, as the pure pair did between them.
+    let (path, d) = replay(include_bytes!(
+        "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
+    ));
+    let forming = [[0, 1], [2, 3]];
+    let mirrors = d.path_mirrors(&path, &forming, 0.25);
+    let k = d.frames.len() / 2;
+    let pure = d.label_path(&path, &mirrors, &forming, || false).unwrap();
+    let [wa, wb] = [11, 12].map(|t| pure.forming(t, k).unwrap());
+    let mut mixed = d.clone();
+    let [a, b] = [11, 12].map(|t| mixed.tracks[t].levels[k] as usize);
+    let s = &mut mixed.frames[k].channels[0];
+    let n = s.energies_hartree.len();
+    let mean = (s.energies_hartree[a] + s.energies_hartree[b]) / 2.;
+    s.energies_hartree[a] = mean;
+    s.energies_hartree[b] = mean;
+    for i in 0..n {
+        let (x, y) = (s.coefficients[a * n + i], s.coefficients[b * n + i]);
+        s.coefficients[a * n + i] = (x + y) * std::f32::consts::FRAC_1_SQRT_2;
+        s.coefficients[b * n + i] = (x - y) * std::f32::consts::FRAC_1_SQRT_2;
+    }
+    let labels = mixed
+        .label_path(&path, &mirrors, &forming, || false)
+        .unwrap();
+    let mut measured = [11, 12].map(|t| labels.forming(t, k).unwrap());
+    let mut expected = [wa, wb];
+    measured.sort_by(f32::total_cmp);
+    expected.sort_by(f32::total_cmp);
+    for (m, e) in measured.iter().zip(expected) {
+        assert!((m - e).abs() < 1e-3, "{measured:?} vs {expected:?}");
+    }
 }

@@ -218,15 +218,59 @@ impl WalshDiagram {
         if !kept(saddle) {
             return (unknown("Symmetry is lost at the saddle"), none);
         }
+        // Every reacting line must carry over each step of the stretch, or which orbital
+        // becomes which is not known there.
+        let step = |t: usize, k: usize| {
+            self.tracks
+                .get(t)
+                .and_then(|track| self.step(track, k))
+                .or_else(|| symmetry.step(t, k))
+        };
+        let energy = |t: usize, k: usize| {
+            let track = self.tracks.get(t)?;
+            let (s, level) = self.spectrum(track, k)?;
+            s.energies_hartree.get(level).copied()
+        };
+        let carried = |k: usize| {
+            active.iter().all(|&t| {
+                step(t, k)
+                    .zip(energy(t, k - 1))
+                    .zip(energy(t, k))
+                    .is_none_or(|((step, a), b)| {
+                        crate::walsh::carries_over(step, (b - a).abs() * HARTREE_TO_EV)
+                    })
+            })
+        };
+        // Reacting lines that swap order across a step.
+        let swapped = |k: usize| {
+            active.iter().any(|&a| {
+                active.iter().any(|&b| {
+                    let (ta, tb) = (&self.tracks[a], &self.tracks[b]);
+                    ta.levels[k - 1] < tb.levels[k - 1] && ta.levels[k] > tb.levels[k]
+                })
+            })
+        };
         let mut first = saddle;
-        while first > 0 && kept(first - 1) {
+        while first > 0 && kept(first - 1) && carried(first) {
             first -= 1;
         }
         let mut last = saddle;
-        while last + 1 < samples && kept(last + 1) {
+        while last + 1 < samples && kept(last + 1) && carried(last + 1) {
             last += 1;
         }
         let range = first..=last;
+        if first == saddle || last == saddle {
+            return (unknown("Symmetry holds only at the saddle"), range);
+        }
+        // A break that hides an exchange of reacting lines leaves no verdict.
+        let hidden = (first > 0 && kept(first - 1) && !carried(first) && swapped(first))
+            || (last + 1 < samples && kept(last + 1) && !carried(last + 1) && swapped(last + 1));
+        if hidden {
+            return (
+                unknown("The path is too coarse to follow the reacting orbitals"),
+                range,
+            );
+        }
         (
             self.correlate(config, h, &active, range.clone(), &labels),
             range,

@@ -21,9 +21,18 @@ pub(crate) struct Level {
     pub track: usize,
     pub reactant: f64,
     pub product: f64,
+    /// The labels measured at each end of the stretch.
     pub label: Option<String>,
+    pub product_label: Option<String>,
     pub electrons: u8,
 }
+
+/// Verdicts whose cause is the path's symmetry, where the rigid path still gives one.
+pub(crate) const SYMMETRY_REASONS: [&str; 3] = [
+    "Symmetry is lost at the saddle",
+    "Symmetry holds only at the saddle",
+    "The path is too coarse to follow the reacting orbitals",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Correlation {
@@ -48,6 +57,20 @@ impl Plot {
     /// verdict names.
     pub(crate) fn correlation(&self, light: bool) -> Option<Correlation> {
         let labels = self.path_labels.as_ref()?;
+        // Without both drawn ends, or with open shells, there is no correlation to draw.
+        let refuse = |reason: &str| Correlation {
+            verdict: Verdict::Unknown {
+                reason: reason.into(),
+            },
+            range: self.ts..=self.ts,
+            levels: vec![],
+        };
+        if self.ends.contains(&"End") {
+            return Some(refuse("The path does not reach the drawn product"));
+        }
+        if self.alpha_only() {
+            return Some(refuse("The WH diagram needs a closed-shell path"));
+        }
         let mirrors: Vec<usize> = self.mirrors.iter().map(|&(m, _)| m).collect();
         let (verdict, range) =
             self.diagram
@@ -83,6 +106,7 @@ impl Plot {
                 reactant: self.track_energy(track, start),
                 product: self.track_energy(track, end),
                 label: self.label(id, start),
+                product_label: self.label(id, end),
                 electrons: electrons(self.level(track, start)),
             })
             .collect();
@@ -119,7 +143,7 @@ impl Plot {
         let (a, b) = (line(occupied_track)?, line(virtual_track)?);
         let (da, db) = (a.product - a.reactant, b.product - b.reactant);
         let t = (b.reactant - a.reactant) / (da - db);
-        (t.is_finite() && (0. ..=1.).contains(&t)).then(|| (t, a.reactant + t * da))
+        (t.is_finite() && (0. ..=1.).contains(&t)).then_some((t, a.reactant + t * da))
     }
 
     /// The verdict line of the correlation diagram, in words for a path: no distance.
@@ -137,7 +161,7 @@ impl Plot {
                     )
                 } else {
                     format!(
-                        "Symmetry-forbidden (thermal) · filled {occupied_label} correlates with an empty level and crosses empty {virtual_label}"
+                        "Symmetry-forbidden (thermal) · filled {occupied_label} crosses empty {virtual_label}"
                     )
                 }
             }
@@ -164,6 +188,7 @@ pub(crate) fn tags(
     product: bool,
     to_y: impl Fn(f64) -> f32,
     gap: f32,
+    fits: impl Fn(&str) -> bool,
 ) -> Vec<(f64, String)> {
     let mut sorted: Vec<&Level> = levels.iter().collect();
     let energy = |l: &Level| if product { l.product } else { l.reactant };
@@ -174,7 +199,8 @@ pub(crate) fn tags(
             (false, 1) => " ↑",
             _ => "",
         };
-        format!("{}{arrows}", l.label.as_deref().unwrap_or_default())
+        let label = if product { &l.product_label } else { &l.label };
+        format!("{}{arrows}", label.as_deref().unwrap_or_default())
             .trim()
             .to_owned()
     };
@@ -197,7 +223,21 @@ pub(crate) fn tags(
         .map(|(energies, tags, _)| {
             let mean = energies.iter().sum::<f64>() / energies.len() as f64;
             let tags: Vec<_> = tags.into_iter().filter(|t| !t.is_empty()).collect();
-            (mean, tags.join(" / "))
+            let full = tags.join(" / ");
+            if fits(&full) {
+                return (mean, full);
+            }
+            // Too wide for its column: labels alone, then the first and a count.
+            let bare: Vec<&str> = tags
+                .iter()
+                .map(|t| t.split(' ').next().unwrap_or_default())
+                .collect();
+            let short = bare.join("/");
+            if fits(&short) || bare.len() < 2 {
+                return (mean, short);
+            }
+            let first = bare.first().copied().unwrap_or_default();
+            (mean, format!("{first} +{}", bare.len() - 1))
         })
         .filter(|(_, text)| !text.is_empty())
         .collect()
@@ -217,12 +257,13 @@ impl Chart {
             return;
         };
         let at = |fraction: f32| axes.plot.x + axes.plot.width * fraction;
-        let tone = |level: &Level| match (&level.label, self.stale) {
+        let tone_of = |label: &Option<String>, level: &Level| match (label, self.stale) {
             (_, true) => muted,
-            (Some(label), _) => color(hue(label), theme),
-            (None, _) if level.electrons > 0 => ink,
-            (None, _) => muted,
+            (Some(label), _) if !label.contains('?') => color(hue(label), theme),
+            _ if level.electrons > 0 => ink,
+            _ => muted,
         };
+        let tone = |level: &Level| tone_of(&level.label, level);
         let style = |level: &Level, width: f32| {
             let stroke =
                 Stroke::default()
@@ -246,10 +287,15 @@ impl Chart {
         };
         for level in &c.levels {
             let (y0, y1) = (axes.y(level.reactant), axes.y(level.product));
-            for ((from, to), y) in [(LEFT_BARS, y0), (RIGHT_BARS, y1)] {
+            for ((from, to), y, label) in [
+                (LEFT_BARS, y0, &level.label),
+                (RIGHT_BARS, y1, &level.product_label),
+            ] {
                 frame.stroke(
                     &Path::line(Point::new(at(from), y), Point::new(at(to), y)),
-                    Stroke::default().with_color(tone(level)).with_width(2.4),
+                    Stroke::default()
+                        .with_color(tone_of(label, level))
+                        .with_width(2.4),
                 );
             }
             frame.stroke(
@@ -264,7 +310,9 @@ impl Chart {
             (false, at(LEFT_BARS.0), iced::alignment::Horizontal::Left),
             (true, at(RIGHT_BARS.1), iced::alignment::Horizontal::Right),
         ] {
-            for (energy, content) in tags(&c.levels, product, |e| axes.y(e), 11.) {
+            let column = axes.plot.width * 0.45;
+            let fits = |text: &str| text.chars().count() as f32 * super::TIP_CHAR <= column;
+            for (energy, content) in tags(&c.levels, product, |e| axes.y(e), 11., fits) {
                 frame.fill_text(Text {
                     content,
                     position: Point::new(x, axes.y(energy) - 6.),
@@ -288,20 +336,17 @@ impl Chart {
 
 /// Under the correlation diagram: the verdict, which stretch it reads, what the
 /// colors and lines mean and the light caveat. Without a verdict, why not.
-pub(super) fn below(plot: &Plot, light: bool) -> Element<'static, Message> {
+pub(super) fn below(plot: &Plot, c: &Correlation, light: bool) -> Element<'static, Message> {
     let muted = crate::app::workspace::muted_text;
-    let Some(c) = plot.correlation(light) else {
-        return column![].into();
-    };
-    let mut rows = column![text(plot.correlation_text(&c, light)).size(12)].spacing(3);
-    if let Verdict::Unknown { .. } = c.verdict {
-        rows = rows.push(
-            text(
-                "The path loses its mirror symmetry: follow the orbitals on a rigid path instead.",
-            )
-            .size(11)
-            .style(muted),
-        );
+    let mut rows = column![text(plot.correlation_text(c, light)).size(12)].spacing(3);
+    if let Verdict::Unknown { reason } = &c.verdict {
+        if SYMMETRY_REASONS.contains(&reason.as_str()) {
+            rows = rows.push(
+                text("Follow the orbitals on a rigid path instead.")
+                    .size(11)
+                    .style(muted),
+            );
+        }
         return rows.into();
     }
     let (start, end) = (*c.range.start(), *c.range.end());
@@ -331,4 +376,27 @@ pub(super) fn below(plot: &Plot, light: bool) -> Element<'static, Message> {
         rows = rows.push(text(super::symmetry::LIGHT_NOTE).size(11).style(muted));
     }
     rows.into()
+}
+
+/// The correlation diagram for a screen reader: the verdict and every level shown.
+pub(crate) fn describe(plot: &Plot, c: &Correlation, light: bool) -> String {
+    let mut text = format!(
+        "Woodward–Hoffmann correlation diagram · {}",
+        plot.correlation_text(c, light)
+    );
+    for level in &c.levels {
+        let filling = match level.electrons {
+            2 => "filled",
+            1 => "one electron",
+            _ => "empty",
+        };
+        text.push_str(&format!(
+            " · {} {filling} {:.1} eV → {} {:.1} eV",
+            level.label.as_deref().unwrap_or("?"),
+            level.reactant,
+            level.product_label.as_deref().unwrap_or("?"),
+            level.product
+        ));
+    }
+    text
 }

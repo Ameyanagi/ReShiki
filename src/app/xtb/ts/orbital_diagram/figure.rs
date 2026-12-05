@@ -153,9 +153,11 @@ pub(crate) fn build(
         ..Default::default()
     };
     let (tick_format, label_format) = (format(tick_size), format(label_size));
+    // Only a scan and the correlation view show a promoted configuration.
+    let light = view.light && (plot.is_scan() || (view.correlation && plot.path_labels.is_some()));
     let range = view.range.unwrap_or_else(|| {
         view.correlation
-            .then(|| plot.correlation_range(view.light))
+            .then(|| plot.correlation_range(light))
             .flatten()
             .unwrap_or_else(|| plot.default_range())
     });
@@ -191,20 +193,17 @@ pub(crate) fn build(
     let colored = plot.colored();
     let key = plot.legend().filter(|_| colored);
     // The correlation view draws its own diagram, with the verdict as its caption.
-    let correlation = view
-        .correlation
-        .then(|| plot.correlation(view.light))
-        .flatten();
+    let correlation = view.correlation.then(|| plot.correlation(light)).flatten();
     let mut caption = vec![];
     if let Some(c) = &correlation {
-        let verdict = plot.correlation_text(c, view.light);
+        let verdict = plot.correlation_text(c, light);
         let (head, rest) = verdict.split_once(" · ").unwrap_or((&verdict, ""));
         caption.push(head.to_owned());
         caption.extend(wrap(rest, &tick_format, right - left));
         if let Some((_, meaning)) = &key {
             caption.extend(wrap(meaning, &tick_format, right - left));
         }
-        if view.light {
+        if light {
             caption.extend(wrap(symmetry::LIGHT_NOTE, &tick_format, right - left));
         }
     } else if let Some(note) = plot.symmetry_note(range) {
@@ -213,7 +212,7 @@ pub(crate) fn build(
             caption.extend(wrap(meaning, &tick_format, right - left));
         }
     } else if scan {
-        let verdict = plot.verdict_text(view.light);
+        let verdict = plot.verdict_text(light);
         let (head, rest) = verdict.split_once(" · ").unwrap_or((&verdict, ""));
         caption.push(head.to_owned());
         caption.extend(wrap(rest, &tick_format, right - left));
@@ -221,7 +220,7 @@ pub(crate) fn build(
             caption.extend(wrap(meaning, &tick_format, right - left));
         }
         // A teaching figure keeps the caveat of the promoted configuration.
-        if view.light {
+        if light {
             caption.extend(wrap(symmetry::LIGHT_NOTE, &tick_format, right - left));
         }
     }
@@ -327,7 +326,7 @@ pub(crate) fn build(
             type Runs = Vec<Vec<(f32, f64)>>;
             let mut groups: Vec<(symmetry::LineStyle, Runs)> = vec![];
             let class =
-                |id: usize, k: usize| symmetry::electrons_class(plot.electrons(view.light, id, k));
+                |id: usize, k: usize| symmetry::electrons_class(plot.electrons(light, id, k));
             let mut add = |key: symmetry::LineStyle, a: (f32, f64), b: (f32, f64)| {
                 if !groups.iter().any(|(g, _)| *g == key) {
                     groups.push((key.clone(), vec![]));
@@ -453,7 +452,7 @@ pub(crate) fn build(
                     continue;
                 }
                 let class = if colored {
-                    symmetry::electrons_class(plot.electrons(view.light, track, k))
+                    symmetry::electrons_class(plot.electrons(light, track, k))
                 } else {
                     2
                 };
@@ -574,7 +573,9 @@ pub(crate) fn build(
             (false, at(wh::LEFT_BARS.0), 1.),
             (true, at(wh::RIGHT_BARS.1), -1.),
         ] {
-            for (e, content) in wh::tags(&c.levels, product, &y, tick_height) {
+            let column = (right - left) * 0.45;
+            let fits = |text: &str| layout(text, &tick_format).width <= column;
+            for (e, content) in wh::tags(&c.levels, product, y, tick_height, fits) {
                 if !(range.0..=range.1).contains(&e) {
                     continue;
                 }
@@ -610,10 +611,7 @@ pub(crate) fn build(
             LinePattern::Solid,
         )
     };
-    match plot
-        .mark(&plot.verdict(view.light), view.light)
-        .filter(|_| scan)
-    {
+    match plot.mark(&plot.verdict(light), light).filter(|_| scan) {
         Some(Mark::Crossing { distance, energy }) if (range.0..=range.1).contains(&energy) => {
             graphics.push(pen(
                 id(),
@@ -741,7 +739,7 @@ pub(crate) fn build(
                 LinePattern::Solid,
             ),
         ));
-        let text = format!("{name} · {}", plot.occupancy_word(track, view.light));
+        let text = format!("{name} · {}", plot.occupancy_word(track, light));
         let w = layout(&text, &tick_format).width;
         annotations.push(annotation(
             id(),

@@ -1483,6 +1483,7 @@ async fn manual_placed_figure_drag() {
         Orbital,
         ScanOrbital,
         IrcSymmetry,
+        IrcCorrelation,
         Cube,
     ]) {
         let drawing = match target {
