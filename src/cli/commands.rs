@@ -604,7 +604,8 @@ const CALC: CommandSpec = CommandSpec {
     [--charge N] [--uhf N] [--conventions axtb|xtb-6.8]
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
-    [--thermo-temperature K] [--gradient] [--wbo] FILE.xyz",
+    [--thermo-temperature K] [--gradient] [--wbo]
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz",
     options: &[
         OptionSpec {
             flag: "--task",
@@ -642,6 +643,30 @@ const CALC: CommandSpec = CommandSpec {
             flag: "--wbo",
             value: None,
             help: "Include Mayer–Wiberg bond orders.",
+            default: None,
+            sets: None,
+            equivalent: None,
+        },
+        OptionSpec {
+            flag: "--cube",
+            value: Some("DIR"),
+            help: "With --task orbitals, write each chosen orbital as a Gaussian cube in DIR.",
+            default: None,
+            sets: None,
+            equivalent: None,
+        },
+        OptionSpec {
+            flag: "--orbitals",
+            value: Some("LIST"),
+            help: "Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated.",
+            default: Some(|| json!("HOMO,LUMO")),
+            sets: None,
+            equivalent: None,
+        },
+        OptionSpec {
+            flag: "--spacing",
+            value: Some("BOHR"),
+            help: "Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.",
             default: None,
             sets: None,
             equivalent: None,

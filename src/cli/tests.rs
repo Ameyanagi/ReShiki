@@ -1,7 +1,7 @@
 use super::{
     args::{
-        Calc, CalcTask, Calculate, Compose, Convert, Export, Input, Labels, Name, Output,
-        PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
+        Calc, CalcTask, Calculate, Compose, Convert, CubeRequest, Export, Input, Labels, Name,
+        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
     },
     *,
 };
@@ -587,6 +587,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
         }))
     );
     assert_eq!(
@@ -615,6 +616,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
         }))
     );
     assert_eq!(
@@ -639,6 +641,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
         }))
     );
     for tokens in [
@@ -826,6 +829,80 @@ async fn calc_rejects_retries_below_explicit_etemp_before_io() {
             err,
             "reshiki: --scf-retry temperature must be at least the explicit --etemp\n"
         );
+    }
+}
+
+#[test]
+fn calc_writes_cubes_only_for_the_orbitals_task() {
+    let cube = |tokens: &[&str]| match parsed(tokens) {
+        Ok(Command::Calc(calc)) => Ok(calc.cube),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(
+        cube(&["calc", "--task", "orbitals", "--cube", "out", "w.xyz"]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            orbitals: vec!["HOMO".into(), "LUMO".into()],
+            spacing: None,
+        }))
+    );
+    assert_eq!(
+        cube(&[
+            "calc",
+            "--task",
+            "orbitals",
+            "--cube",
+            "out",
+            "--orbitals",
+            "HOMO-1, 7",
+            "--spacing",
+            "0.4",
+            "w.xyz",
+        ]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            orbitals: vec!["HOMO-1".into(), "7".into()],
+            spacing: Some(0.4),
+        }))
+    );
+    for (tokens, error) in [
+        (
+            &["calc", "--cube", "out", "w.xyz"][..],
+            "--cube needs --task orbitals",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--orbitals", "HOMO", "w.xyz"],
+            "--orbitals and --spacing need --cube DIR",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--spacing",
+                "2",
+                "w.xyz",
+            ],
+            "--spacing must be from 0.05 to 1 bohr",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "HOMO,",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+    ] {
+        assert_eq!(cube(tokens), Err(error.into()), "{tokens:?}");
     }
 }
 

@@ -37,6 +37,8 @@ mod calculate;
 mod commands;
 mod compose;
 mod convert;
+#[cfg(feature = "xtb")]
+mod cube;
 mod export_input;
 mod host;
 mod io;

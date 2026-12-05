@@ -176,6 +176,56 @@ pub(super) fn run(
             }),
         );
     }
+    if let Some(request) = &command.cube {
+        let orbitals = computed
+            .orbitals
+            .as_ref()
+            .ok_or_else(|| failed("the xTB worker returned no orbitals"))?;
+        let method = match command.method {
+            reshiki_xtb_worker::protocol::Method::Gfn2 => "GFN2-xTB",
+            reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
+            reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
+        };
+        let cubes = super::cube::cubes(
+            (&open.numbers, &open.positions),
+            orbitals,
+            &request.orbitals,
+            request.spacing,
+            method,
+        )
+        .map_err(CliError::Failed)?;
+        std::fs::create_dir_all(&request.dir)
+            .map_err(|error| failed(format!("cannot create {}: {error}", request.dir.display())))?;
+        let paths: Vec<_> = cubes
+            .iter()
+            .map(|cube| request.dir.join(&cube.file))
+            .collect();
+        if let Some(path) = paths
+            .iter()
+            .find(|path| std::fs::symlink_metadata(path).is_ok())
+        {
+            return Err(failed(format!("{} already exists", path.display())));
+        }
+        for (cube, path) in cubes.iter().zip(&paths) {
+            super::io::write_output(path, cube.text.as_bytes(), false).map_err(CliError::Failed)?;
+        }
+        let listed: Vec<_> = cubes
+            .iter()
+            .zip(&paths)
+            .map(|(cube, path)| {
+                json!({
+                    "file": path,
+                    "orbital": cube.orbital,
+                    "spin": cube.spin,
+                    "number": cube.number,
+                    "energy_ev": cube.energy_ev,
+                    "spacing_bohr": cube.spacing_bohr,
+                    "points": cube.points,
+                })
+            })
+            .collect();
+        result.insert("cubes".into(), json!(listed));
+    }
     writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
     if computed.near_degenerate {
         let _ = writeln!(

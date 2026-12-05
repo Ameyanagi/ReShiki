@@ -27,7 +27,17 @@ pub struct Column {
 impl Column {
     /// "HOMO", "HOMO−1", "LUMO+2", or "MO 7" without occupations.
     pub fn name(&self, index: usize) -> String {
-        let name = match self.occupied {
+        let name = self.level(index);
+        if self.label.is_empty() {
+            name
+        } else {
+            format!("{} {name}", self.label)
+        }
+    }
+
+    /// [`Self::name`] without the spin label.
+    pub fn level(&self, index: usize) -> String {
+        match self.occupied {
             None => format!("MO {}", index + 1),
             Some(n) => match index.checked_sub(n) {
                 None if index + 1 == n => "HOMO".into(),
@@ -35,12 +45,18 @@ impl Column {
                 Some(0) => "LUMO".into(),
                 Some(above) => format!("LUMO+{above}"),
             },
-        };
-        if self.label.is_empty() {
-            name
-        } else {
-            format!("{} {name}", self.label)
         }
+    }
+
+    /// The level named as [`Self::level`] shows it, in any case and with an ASCII
+    /// minus, or by its 1-based MO number.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let levels = self.energies_ev.len();
+        if let Ok(number) = name.parse::<usize>() {
+            return number.checked_sub(1).filter(|&index| index < levels);
+        }
+        let plain = |level: String| level.replace('−', "-");
+        (0..levels).find(|&index| plain(self.level(index)).eq_ignore_ascii_case(name))
     }
 
     pub fn homo(&self) -> Option<usize> {
@@ -188,6 +204,12 @@ mod tests {
         assert_eq!(column.name(2), "HOMO");
         assert_eq!(column.name(1), "HOMO−1");
         assert_eq!(column.name(4), "LUMO+1");
+        assert_eq!(column.find("homo"), Some(2));
+        assert_eq!(column.find("HOMO-1"), Some(1));
+        assert_eq!(column.find("LUMO+1"), Some(4));
+        assert_eq!(column.find("4"), Some(3));
+        assert_eq!(column.find("0"), None);
+        assert_eq!(column.find("LUMO+9"), None);
         assert_eq!(column.group(2), 1..=2);
         assert_eq!(column.group(3), 3..=4);
         assert_eq!(column.group(0), 0..=0);
