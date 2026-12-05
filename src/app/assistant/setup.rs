@@ -305,14 +305,14 @@ impl App {
             .into()
     }
 
-    pub(super) fn assistant_transfer_note(&self) -> Element<'_, Message> {
+    pub(super) fn assistant_transfer_note(&self, summary: &'static str) -> Element<'_, Message> {
         let note = if self.assistant.source_image.is_some() {
             IMAGE_TRANSFER
         } else {
             DRAWING_TRANSFER
         };
         crate::app::workspace::hover_hint(
-            text("ⓘ").size(13).style(muted_text),
+            text(summary).size(11).style(muted_text),
             note,
             iced::widget::tooltip::Position::Top,
         )

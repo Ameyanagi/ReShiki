@@ -518,7 +518,6 @@ impl App {
                         state.preferences.auto_apply,
                         review_required
                     ),
-                    self.assistant_transfer_note(),
                     submit.padding([6, 4]),
                 ]
                 .spacing(3)
@@ -529,9 +528,7 @@ impl App {
                         .size(11)
                         .style(super::super::workspace::muted_text)
                 }),
-                text(SEND_SHARING)
-                    .size(11)
-                    .style(super::super::workspace::muted_text),
+                self.assistant_transfer_note(SEND_SHARING),
             ]
             .spacing(4),
         )
