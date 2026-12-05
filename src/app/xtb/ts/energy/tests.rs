@@ -880,6 +880,7 @@ mod execution {
 
         let ui = ts::card::tests::ViewHarness::new().await.at_width(330.);
         for (action, view) in [
+            (Action::Show, View::Path),
             (Action::Path(path.clone()), View::Path),
             (Action::Show, View::Reaction),
         ] {

@@ -2168,7 +2168,7 @@ impl App {
         if self.inspector_open && width.is_finite() {
             let old_width = self.inspector_width();
             let max = self.max_inspector_width();
-            self.inspector_preferred_width = width.round().clamp(260_f32.min(max), max);
+            self.inspector_preferred_width = width.round().clamp(260., max.max(260.));
             self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
