@@ -434,20 +434,12 @@ fn reaction_note(label: &str) -> bool {
     }
 }
 
-/// Condition annotations assigned to the reaction or placed directly above
-/// its arrow. Unlinked text is inferred only on a single-arrow drawing.
+/// Conditions shown beside reaction results. Legacy annotations around a
+/// species may be its caption or measurements even if linked to the reaction.
 pub fn condition_text<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = &'a str> {
-    let mut arrows = doc
-        .arrows
-        .iter()
-        .filter(|arrow| arrow.purpose.is_chemistry());
-    let single = arrows
-        .next()
-        .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
-    let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
     let caption_areas: Vec<_> = reaction
         .reactants
         .iter()
@@ -457,18 +449,44 @@ pub fn condition_text<'a>(
         .collect();
     let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow);
     let bond = doc.drawing_style.bond_length_world;
-    doc.annotations.iter().filter_map(move |text| {
-        let under_species = text.text.trim() != "+"
-            && !doc
-                .arrow_labels
-                .iter()
-                .any(|label| label.annotation == text.id)
-            && arrow.is_none_or(|arrow| crate::arrow_labels::slot(doc, arrow, text).is_none())
-            && caption_areas
-                .iter()
-                .any(|area| area.distance(text, bond).is_some());
-        (Some(text.id) != legend
-            && !under_species
+    condition_annotations(doc, reaction)
+        .filter(move |text| {
+            text.text.trim() == "+"
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|label| label.annotation == text.id)
+                || arrow.is_some_and(|arrow| crate::arrow_labels::slot(doc, arrow, text).is_some())
+                || !caption_areas
+                    .iter()
+                    .any(|area| area.distance(text, bond).is_some())
+        })
+        .map(|text| text.text.as_str())
+}
+
+/// Conditions supplied to a calculation. A linked condition remains an
+/// input wherever it is placed in the drawing.
+pub fn calculation_condition_text<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a str> {
+    condition_annotations(doc, reaction).map(|text| text.text.as_str())
+}
+
+fn condition_annotations<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a crate::document::Annotation> {
+    let mut arrows = doc
+        .arrows
+        .iter()
+        .filter(|arrow| arrow.purpose.is_chemistry());
+    let single = arrows
+        .next()
+        .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
+    let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
+    doc.annotations.iter().filter(move |text| {
+        Some(text.id) != legend
             && !crate::molecule_names::is_caption(doc, text.id)
             && !doc
                 .compound_numbers
@@ -485,8 +503,7 @@ pub fn condition_text<'a>(
                             crate::arrow_labels::slot(doc, arrow, text),
                             Some((crate::arrow_labels::Side::Above, _))
                         )
-                })))
-        .then_some(text.text.as_str())
+                }))
     })
 }
 

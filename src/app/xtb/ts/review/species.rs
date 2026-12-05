@@ -282,7 +282,7 @@ pub(super) fn hydrogen_conditions<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = Option<u32>> + 'a {
-    reactions::condition_text(doc, reaction)
+    reactions::calculation_condition_text(doc, reaction)
         .flat_map(condition_parts)
         .flat_map(|part| part.split('/'))
         .filter_map(hydrogen_token)

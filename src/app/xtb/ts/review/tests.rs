@@ -125,6 +125,21 @@ fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
 }
 
 #[test]
+fn saved_linked_hydrogen_below_the_reactant_still_balances_the_reaction() {
+    let (mut doc, _) = hydrogenation(false, Some("H2"), false);
+    let note = &mut doc.annotations[0];
+    note.position = Point::new(-130. - note.size().0 / 2., 20.);
+    let doc = Document::from_json(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    let reaction = &doc.reactions[0];
+    assert_eq!(reaction.annotations, [doc.annotations[0].id]);
+    assert!(reactions::condition_text(&doc, reaction).next().is_none());
+
+    let (inputs, _) = species::inputs(&doc, reaction).unwrap();
+    assert_eq!(species::added_hydrogen(&inputs), Some(1));
+    assert!(species::validate(&inputs).is_ok());
+}
+
+#[test]
 fn hydrogenation_review_labels_calculation_only_hydrogens() {
     for (element, drawn) in [("N", true), ("O", false)] {
         let (mut doc, arrow) = hydrogenation(true, (!drawn).then_some("H₂"), drawn);
