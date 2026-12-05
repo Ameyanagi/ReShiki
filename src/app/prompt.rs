@@ -5,7 +5,7 @@
 use super::{
     App, Message,
     help::{Placement, modal},
-    workspace::{control, muted_text},
+    workspace::muted_text,
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{column, container, row, scrollable, stack, text};
@@ -144,7 +144,11 @@ impl App {
             reshiki::accessibility::button(id.to_owned(), label, text(label.to_owned()).size(13))
                 .padding([7, 14])
                 .on_press(Message::Prompt(answer))
-                .style(control(primary))
+                .style(if primary {
+                    crate::appearance::primary
+                } else {
+                    crate::appearance::secondary
+                })
         };
         let (title, description, buttons) = match prompt {
             Prompt::Download { action, .. } => (
@@ -164,7 +168,8 @@ impl App {
                 format!("Do you want to save the changes you made to “{name}”?"),
                 "Your changes will be lost if you don’t save them.".to_owned(),
                 row![
-                    button("prompt-dont-save", "Don’t Save", Answer::DontSave, false),
+                    button("prompt-dont-save", "Don’t Save", Answer::DontSave, false)
+                        .style(crate::appearance::destructive),
                     button("prompt-cancel", "Cancel", Answer::Cancel, false),
                     button("prompt-save", "Save", Answer::Save, true),
                 ],
@@ -227,7 +232,7 @@ impl App {
                     .width(32)
                     .height(32)
                     .padding(0)
-                    .style(control(false))
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Prompt(Answer::Cancel)),
             ]
             .spacing(8)

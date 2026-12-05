@@ -379,3 +379,110 @@ fn inspector_tab_labels_fit_their_segments() {
         }
     }
 }
+
+#[test]
+fn panel_commands_and_disclosures_use_shared_roles() {
+    let source = include_str!("../workspace.rs");
+    for name in [
+        "panel_action",
+        "command",
+        "accessible_command",
+        "keyed_command",
+    ] {
+        let declaration = format!("pub(super) fn {name}");
+        let body = source
+            .split_once(&declaration)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert!(
+            body.contains(".style(crate::appearance::secondary)"),
+            "{name} must use the bordered secondary style",
+        );
+    }
+
+    for (name, source) in [
+        ("TLC", include_str!("../tlc/view.rs")),
+        ("NMR", include_str!("../nmr/view.rs")),
+        ("Orbitals", include_str!("../xtb/orbitals/view.rs")),
+        ("Vibrations", include_str!("../xtb/vibrations/view.rs")),
+        ("Calculate", include_str!("../xtb/view.rs")),
+        ("Drawing style", include_str!("../document_styles.rs")),
+        ("Name import", include_str!("../naming/import_dock.rs")),
+        (
+            "Previous calculation",
+            include_str!("../xtb/palette/view.rs"),
+        ),
+        (
+            "Transform controls",
+            include_str!("../numeric_transforms.rs"),
+        ),
+        (
+            "Transition-state review",
+            include_str!("../xtb/ts/review/view.rs"),
+        ),
+    ] {
+        assert!(
+            source.contains("disclosure("),
+            "{name} must use the disclosure row"
+        );
+        assert!(
+            !source.contains(['▸', '▾']),
+            "{name} contains an alternate fold marker"
+        );
+    }
+}
+
+#[test]
+fn only_final_destructive_commands_use_the_danger_style() {
+    for (name, source) in [
+        ("Arrow editing", include_str!("../arrows.rs")),
+        (
+            "Equipment drafts",
+            include_str!("../equipment_authoring.rs"),
+        ),
+        ("Page layout", include_str!("../pages.rs")),
+        ("TLC editing", include_str!("../tlc/view.rs")),
+        ("Reaction mapping", include_str!("../reaction_mapping.rs")),
+        ("Properties", include_str!("../inspector.rs")),
+        ("Assistant proposals", include_str!("../assistant/view.rs")),
+        ("Optimized geometry", include_str!("../xtb/view.rs")),
+        ("Ring layout", include_str!("../cycles.rs")),
+        ("Drawing templates", include_str!("../workspace.rs")),
+    ] {
+        assert!(
+            !source.contains(".style(crate::appearance::destructive)"),
+            "{name} contains a danger style on an ordinary editing action"
+        );
+    }
+
+    let context_menu = include_str!("../context_menu.rs");
+    assert!(
+        !context_menu.contains("if destructive {"),
+        "Context menu Delete is an ordinary editing action"
+    );
+
+    for (source, action) in [
+        (
+            include_str!("../prompt.rs"),
+            "Answer::DontSave,false).style(crate::appearance::destructive)",
+        ),
+        (
+            include_str!("../qc_export.rs"),
+            ".style(crate::appearance::destructive).on_press_maybe(user_template.then(||send(Action::DeleteTemplate)))",
+        ),
+        (
+            include_str!("../recovery_manager/view.rs"),
+            "Action::ConfirmDiscard,crate::appearance::destructive,",
+        ),
+    ] {
+        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(compact.matches("destructive").count(), 1);
+        assert!(
+            compact.contains(action),
+            "Missing danger style for {action}"
+        );
+    }
+}
