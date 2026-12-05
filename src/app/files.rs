@@ -801,7 +801,7 @@ pub(super) async fn read(path: PathBuf) -> Opened {
     Some((path, result))
 }
 
-/// The Open dialog's title, which names what it opens: it has no filter.
+/// The Open dialog's title. The dialog has no extension filter.
 const OPEN_TITLE: &str = "Open drawing or structure";
 
 /// Opens the files the user chooses, each in a tab.
