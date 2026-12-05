@@ -6,6 +6,9 @@ use super::*;
 pub(in crate::canvas) struct EditPlan {
     part: Document,
     remainder: Rc<ScenePart>,
+    /// Within a nearby figure the edited member can often move clear of its peers.
+    member_plan: Option<Box<EditPlan>>,
+    peers_clear: std::cell::Cell<Option<(f32, bool)>>,
     margin: f32,
     /// Single group members can leave their group without changing their ink.
     member: Option<Footprint>,
@@ -13,19 +16,43 @@ pub(in crate::canvas) struct EditPlan {
 
 impl EditPlan {
     pub(in crate::canvas) fn new(base: &Document, id: u64) -> Option<Self> {
+        Self::single(base, base, id)
+    }
+
+    fn single(drawing: &Document, base: &Document, id: u64) -> Option<Self> {
         if !can_split_artwork(base) || base.object_ids().nth(1).is_none() {
             return None;
         }
-        let ids = attached_ink(base, id);
+        let ids = attached_ink(base, [id]);
+        // A simple atom move already has a molecular component cache.
+        if base.atom(id).is_some()
+            && !base.groups.iter().any(|g| g.members.contains(&id))
+            && base.atoms.iter().filter(|a| ids.contains(&a.id)).count() == ids.len()
+        {
+            return None;
+        }
+        Self::from_ids(drawing, base, id, ids)
+    }
+
+    fn for_groups(base: &Document, id: u64, groups: &[usize]) -> Option<Self> {
+        if groups.is_empty() {
+            return None;
+        }
+        let mut seeds = vec![id];
+        for &i in groups {
+            seeds.extend(&base.groups.get(i)?.members);
+        }
+        let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds))?;
+        if base.atom(id).is_none() {
+            plan.member_plan = Self::single(base, &plan.part, id).map(Box::new);
+        }
+        Some(plan)
+    }
+
+    fn from_ids(drawing: &Document, base: &Document, id: u64, ids: HashSet<u64>) -> Option<Self> {
         let selected = |id: u64| ids.contains(&id);
         let kept: Vec<_> = base.object_ids().filter(|&id| !selected(id)).collect();
-        // The complete scene is already local in a solo drawing. Keep the
-        // existing molecular path for a simple atom move as well.
-        if kept.is_empty()
-            || (base.atom(id).is_some()
-                && !base.groups.iter().any(|g| g.members.contains(&id))
-                && base.atoms.iter().filter(|a| selected(a.id)).count() == ids.len())
-        {
+        if kept.is_empty() {
             return None;
         }
         // A logical group has no paint. A group owning a panel, cycle or
@@ -59,10 +86,11 @@ impl EditPlan {
             return None;
         }
         let rest = reshiki::editing::drag_selection(&source, &kept)?;
-        let ink = scene::drag_component(base, &rest)?;
+        let ink = scene::drag_component(drawing, &rest)?;
         let layout = edit_bounds(&rest, &ink);
         let remainder = ScenePart {
             scene: ink.into(),
+            geometry: Default::default(),
             markers: Rc::default(),
             layout,
             index: None,
@@ -72,15 +100,27 @@ impl EditPlan {
             && base.groups.iter().any(|group| group.members.contains(&id))
             && (!part.graphics.is_empty() || !part.annotations.is_empty())
         {
-            Footprint::new(edit_bounds(&part, &scene::drag_component(base, &part)?))
+            Footprint::new(edit_bounds(&part, &scene::drag_component(drawing, &part)?))
         } else {
             None
         };
+        let mut margin = 0.12 * label_font(drawing);
+        if drawing
+            .graphics
+            .iter()
+            .any(|g| matches!(g.kind, reshiki::graphics::GraphicKind::Orbital(_)))
+        {
+            // The orbital stroke is in its ink bounds. Its label knockout can
+            // reach another full halo radius beyond that stroke, at any zoom.
+            margin = margin.max(reshiki::scientific::label_halo_radius());
+        }
         Some(Self {
             part,
             remainder: Rc::new(remainder),
             member,
-            margin: 0.12 * label_font(base),
+            member_plan: None,
+            peers_clear: Default::default(),
+            margin,
         })
     }
 
@@ -90,6 +130,52 @@ impl EditPlan {
         draft: &Document,
         camera: Camera,
     ) -> Option<Fragment> {
+        let margin = 3. / camera.zoom + self.margin;
+        let member = self.member_plan.as_deref();
+        // The group can absorb contact with its own peers. Contact with the
+        // outer stationary drawing rules out both paint bands.
+        let candidates = member
+            .map(|inner| (inner, Some(&inner.remainder)))
+            .into_iter()
+            .chain([(self, None)]);
+        for (plan, peers) in candidates {
+            let Some(mut part) = plan.edited_part(base, draft) else {
+                continue;
+            };
+            let mut ink = None;
+            let painted_bounds;
+            let (footprint, delta) = if let Some((bounds, delta)) = plan
+                .member
+                .as_ref()
+                .and_then(|bounds| Some((bounds, member_delta(&plan.part, &mut part)?)))
+            {
+                (Some(bounds), delta)
+            } else {
+                let scene = scene::drag_component(draft, &part)?;
+                painted_bounds = Footprint::new(edit_bounds(&part, &scene));
+                ink = Some(scene);
+                (painted_bounds.as_ref(), World::default())
+            };
+            if let Some(bounds) = footprint {
+                if !bounds.clear_of(&self.remainder, delta, margin) {
+                    return None;
+                }
+                if peers.is_some_and(|rest| !bounds.clear_of(rest, delta, margin)) {
+                    continue;
+                }
+            }
+            return Some(Fragment {
+                remainder: self.remainder.clone(),
+                peers: peers.cloned(),
+                scene: ink.or_else(|| scene::drag_component(draft, &part))?.into(),
+                shift: None,
+                figure: None,
+            });
+        }
+        None
+    }
+
+    fn edited_part(&self, base: &Document, draft: &Document) -> Option<Document> {
         // A snap, copy or relayout can widen the edit after the plan was made.
         // Copy the reconciled positions into the local scene only if every
         // object outside it still matches. Logical group and arrow-label links
@@ -106,6 +192,8 @@ impl EditPlan {
         {
             return None;
         }
+        #[cfg(test)]
+        EDIT_COPIES.update(|n| n + self.part.object_ids().count());
         let mut part = self.part.clone();
         copy_edits(&mut part.atoms, &base.atoms, &draft.atoms, |a| a.id)?;
         copy_edits(&mut part.arrows, &base.arrows, &draft.arrows, |a| a.id)?;
@@ -118,31 +206,159 @@ impl EditPlan {
         copy_edits(&mut part.graphics, &base.graphics, &draft.graphics, |g| {
             g.id
         })?;
-        // Building the stationary scene without the edited ink lets a member
-        // that starts inside its figure use it as soon as it is pulled clear.
+        Some(part)
+    }
+
+    fn peers_are_clear(&self, inner: &Self, camera: Camera) -> bool {
+        if let Some((zoom, clear)) = self.peers_clear.get()
+            && camera.zoom == zoom
+        {
+            return clear;
+        }
         let margin = 3. / camera.zoom + self.margin;
-        let translated = self
-            .member
-            .as_ref()
-            .and_then(|boxes| Some((boxes, member_delta(&self.part, &mut part)?)));
-        if let Some((boxes, delta)) = translated
-            && !boxes.clear_of(&self.remainder, delta, margin)
-        {
+        let clear = inner.remainder.layout.iter().all(|&(lo, hi)| {
+            self.remainder
+                .apart(&[(lo.offset(-margin, -margin), hi.offset(margin, margin))])
+        });
+        self.peers_clear.set(Some((camera.zoom, clear)));
+        clear
+    }
+}
+
+#[derive(Default)]
+struct GroupPaint {
+    groups: Vec<usize>,
+    plan: Option<EditPlan>,
+}
+
+/// Group membership and source geometry are fixed for a gesture. An atom
+/// may enter or leave a different figure on every subsequent pointer move.
+#[derive(Default)]
+pub(in crate::canvas) struct ContactPlan {
+    moving_atoms: Vec<usize>,
+    bounds: Vec<Option<Bounds>>,
+    current: GroupPaint,
+    // A pointer crossing a figure edge can alternate between two sets of
+    // groups. Keep both stationary scenes and their tessellated geometry.
+    previous: GroupPaint,
+}
+
+impl ContactPlan {
+    pub(in crate::canvas) fn new(base: &Document, id: u64) -> Option<Self> {
+        if base.groups.is_empty() || !can_split_artwork(base) {
             return None;
         }
-        let ink = scene::drag_component(draft, &part)?;
-        if translated.is_none()
-            && let Some(bounds) = Footprint::new(edit_bounds(&part, &ink))
-            && !bounds.clear_of(&self.remainder, World::default(), margin)
-        {
-            return None;
+        if base.atom(id).is_some() {
+            let atoms = reshiki::molecule_names::component(base, id)
+                .into_iter()
+                .collect::<HashSet<_>>();
+            let moving_atoms = base
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| atoms.contains(&a.id).then_some(i))
+                .collect();
+            let members = base
+                .groups
+                .iter()
+                .map(|g| g.members.clone())
+                .collect::<Vec<_>>();
+            return Some(Self {
+                moving_atoms,
+                bounds: scene::selections_bounds(base, &members),
+                ..Self::default()
+            });
         }
-        Some(Fragment {
-            remainder: self.remainder.clone(),
-            scene: ink.into(),
-            shift: None,
-            figure: None,
+        let groups: Vec<_> = base
+            .groups
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| g.members.contains(&id).then_some(i))
+            .collect();
+        let plan = EditPlan::for_groups(base, id, &groups)?;
+        Some(Self {
+            current: GroupPaint {
+                groups,
+                plan: Some(plan),
+            },
+            ..Self::default()
         })
+    }
+
+    pub(in crate::canvas) fn plan(
+        &mut self,
+        base: &Document,
+        draft: &Document,
+        id: u64,
+        camera: Camera,
+    ) -> Option<&EditPlan> {
+        if !self.moving_atoms.is_empty() {
+            let mut lo = World::new(f32::INFINITY, f32::INFINITY);
+            let mut hi = World::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for &i in &self.moving_atoms {
+                let atom = draft.atoms.get(i)?;
+                if atom.id != base.atoms.get(i)?.id {
+                    return None;
+                }
+                let p = atom.position;
+                lo = World::new(lo.x.min(p.x), lo.y.min(p.y));
+                hi = World::new(hi.x.max(p.x), hi.y.max(p.y));
+            }
+            let margin = label_font(base);
+            let area = (lo.offset(-margin, -margin), hi.offset(margin, margin));
+            let groups = self
+                .bounds
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.is_some_and(|b| overlap(&area, &b)).then_some(i));
+            if !groups.clone().eq(self.current.groups.iter().copied()) {
+                if !groups.clone().eq(self.previous.groups.iter().copied()) {
+                    self.previous.plan = None;
+                    self.previous.groups.clear();
+                    self.previous.groups.extend(groups);
+                    self.previous.plan = EditPlan::for_groups(base, id, &self.previous.groups);
+                }
+                std::mem::swap(&mut self.current, &mut self.previous);
+            }
+        }
+        // Keep overlapping stationary peers in the ordinary edit plan's
+        // single stationary layer. Otherwise this plan can check the member
+        // against its peers and the rest of the drawing separately.
+        self.current.plan.as_ref().filter(|plan| {
+            plan.member_plan
+                .as_deref()
+                .is_none_or(|inner| plan.peers_are_clear(inner, camera))
+        })
+    }
+}
+
+impl Fragment {
+    pub(in crate::canvas::paper) fn edit(
+        cache: &mut SceneCache,
+        base: &Document,
+        draft: &Document,
+        camera: Camera,
+        id: u64,
+        delta: Option<World>,
+    ) -> Option<Self> {
+        let member = base.groups.iter().any(|g| g.members.contains(&id)) && base.atom(id).is_none();
+        if member && let Some(plan) = cache.contact_plan(base, draft, id, camera) {
+            // This plan tries the member alone first. If it reaches unrelated
+            // ink, trying the same narrow scene again cannot separate it.
+            return plan.at(base, draft, camera);
+        }
+        // A molecule leaving a figure can immediately return to painting just
+        // its own ink. A numbered molecule uses its attachment-aware plan.
+        let narrow = match cache.edit_plan(base, id) {
+            Some(plan) => plan.at(base, draft, camera),
+            None => Self::new(cache, base, draft, camera, delta),
+        };
+        if narrow.is_some() || member {
+            return narrow;
+        }
+        cache
+            .contact_plan(base, draft, id, camera)?
+            .at(base, draft, camera)
     }
 }
 
@@ -256,7 +472,7 @@ fn copy_edits<T: Clone + PartialEq>(
 /// Keep each painted attachment with its targets. Walking through both ends
 /// includes other arrows, leaders and captions that share a molecule. The
 /// closure can span a whole scheme; the caller declines an empty remainder.
-fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
+fn attached_ink(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> HashSet<u64> {
     // Extraction requires intact bonds, centroid links and explicit reaction
     // records. A reaction includes its arrow, participants and annotations.
     let mut neighbors = HashMap::<u64, Vec<u64>>::new();
@@ -312,11 +528,12 @@ fn attached_ink(doc: &Document, id: u64) -> HashSet<u64> {
         )
     {
         for &atom in atoms {
-            neighbors.entry(atom).or_default().push(text);
+            // Moving the name can also move the number anchored below it.
+            join(atom, text);
         }
     }
-    let mut pending = vec![id];
-    let mut ids = HashSet::from([id]);
+    let mut ids: HashSet<_> = seeds.into_iter().collect();
+    let mut pending: Vec<_> = ids.iter().copied().collect();
     while let Some(current) = pending.pop() {
         for &next in neighbors.get(&current).into_iter().flatten() {
             if ids.insert(next) {

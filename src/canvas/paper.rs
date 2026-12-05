@@ -3,9 +3,9 @@
 mod bond_text;
 mod draft;
 mod fragment;
+pub(super) use fragment::{ContactPlan, EditPlan, FigurePlan, ScenePart};
 #[cfg(test)]
 pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
-pub(super) use fragment::{EditPlan, FigurePlan, ScenePart};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -310,13 +310,6 @@ impl MoleculeCanvas<'_> {
                         }
                         _ => None,
                     };
-                    if memo.is_some()
-                        && let Some((target, delta)) = target.zip(*move_delta)
-                        && let Some(plan) =
-                            cache.figure_plan(self.doc, &target, self.camera, bounds)
-                    {
-                        return plan.at(&target, self.doc, preview, self.camera, delta);
-                    }
                     // A group member may have left its group, clearing move_delta.
                     // All these edits paint the reconciled candidate in place.
                     let edit = match state.gesture.as_ref() {
@@ -340,13 +333,35 @@ impl MoleculeCanvas<'_> {
                     };
                     #[cfg(test)]
                     let edit = edit.filter(|_| SPLIT.get() && EDIT_CACHE.get());
-                    if let Some(id) = edit
-                        && self.graphics.profile_animation.is_none()
-                        && self.joining.is_none()
-                        && self.hidden_annotation.is_none()
-                        && let Some(plan) = cache.edit_plan(self.doc, id)
+                    let edit = edit.filter(|_| {
+                        self.graphics.profile_animation.is_none()
+                            && self.joining.is_none()
+                            && self.hidden_annotation.is_none()
+                    });
+                    if memo.is_some()
+                        && let Some((target, delta)) = target.zip(*move_delta)
+                        && let Some(plan) =
+                            cache.figure_plan(self.doc, &target, self.camera, bounds)
                     {
-                        return plan.at(self.doc, preview, self.camera);
+                        return plan
+                            .at(&target, self.doc, preview, self.camera, delta)
+                            .or_else(|| {
+                                // A single atom can translate rigidly in clear space and
+                                // still need the touched figure's ordered paint on this move.
+                                cache
+                                    .contact_plan(self.doc, preview, edit?, self.camera)?
+                                    .at(self.doc, preview, self.camera)
+                            });
+                    }
+                    if let Some(id) = edit {
+                        return Fragment::edit(
+                            &mut cache,
+                            self.doc,
+                            preview,
+                            self.camera,
+                            id,
+                            *move_delta,
+                        );
                     }
                     Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
                 })
@@ -385,11 +400,7 @@ impl MoleculeCanvas<'_> {
                 markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            let remainder_geometry = fragment
-                .figure
-                .as_ref()
-                .map_or(&state.fragment, |plan| &plan.geometry);
-            remainder_geometry.borrow_mut().draw(
+            fragment.remainder.geometry.borrow_mut().draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
@@ -400,6 +411,17 @@ impl MoleculeCanvas<'_> {
                 &[],
                 self.reviewing_pair,
             );
+            if let Some(peers) = &fragment.peers {
+                self.reserve_result_label_ink(frame, &peers.scene, self.camera, bounds);
+                peers.geometry.borrow_mut().draw(
+                    frame,
+                    (peers.markers.clone(), peers.scene.clone()),
+                    (self.camera, bounds),
+                    None,
+                    &[],
+                    self.reviewing_pair,
+                );
+            }
             if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
                 state
@@ -546,6 +568,14 @@ impl MoleculeCanvas<'_> {
             draw_document(frame, drawing, self.camera, bounds);
         }
         models3d::end();
+        // Resolve drawing ink before compositing the moving selection handles.
+        // Both the ordered and retained painters then sample an axis crossed by
+        // an antialiased handle in the same layer order.
+        if !self.doc.groups.is_empty()
+            && matches!(&state.gesture, Some(super::Gesture::Move { ids, .. }) if ids.len() == 1)
+        {
+            frame.split();
+        }
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
         self.draw_outdated_models(frame, preview, bounds);

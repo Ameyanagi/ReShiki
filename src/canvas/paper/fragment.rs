@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 mod edit;
-pub(in crate::canvas) use edit::EditPlan;
+pub(in crate::canvas) use edit::{ContactPlan, EditPlan};
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +76,7 @@ impl BoundsTree {
 
 #[cfg(test)]
 thread_local! {
+    static EDIT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::canvas) static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The audit can measure dependent edits against the other drag caches alone.
     pub(in crate::canvas) static EDIT_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -86,6 +87,7 @@ thread_local! {
 /// A retained part of a drawing and the area it can affect.
 pub(in crate::canvas) struct ScenePart {
     pub scene: Rc<[Primitive]>,
+    pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
     /// Empty: the preview draws its own selection markers below both parts.
     pub markers: Rc<Markers>,
     layout: Vec<Bounds>,
@@ -100,6 +102,7 @@ impl ScenePart {
 
     fn from_scene(doc: &Document, scene: Rc<[Primitive]>) -> Self {
         Self {
+            geometry: Default::default(),
             layout: layout(doc, &scene),
             index: None,
             markers: Rc::default(),
@@ -246,7 +249,6 @@ pub(in crate::canvas) struct FigurePlan {
     remainder: Rc<ScenePart>,
     moving: Rc<[Primitive]>,
     pub(super) markers: Rc<Markers>,
-    pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
     pub selection: Option<SelectionBox>,
     footprint: Footprint,
     origin_clear: std::cell::Cell<Option<(f32, bool)>>,
@@ -343,7 +345,6 @@ impl FigurePlan {
             remainder: Rc::new(remainder),
             moving: moving.into(),
             markers: Rc::new(markers),
-            geometry: Default::default(),
             selection,
             footprint,
             origin_clear: Default::default(),
@@ -407,6 +408,7 @@ impl FigurePlan {
             remainder: self.remainder.clone(),
             scene: self.moving.clone(),
             shift: Some(delta),
+            peers: None,
             figure: Some(self.clone()),
         })
     }
@@ -522,6 +524,7 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
 
 pub(super) struct Fragment {
     pub remainder: Rc<ScenePart>,
+    pub peers: Option<Rc<ScenePart>>,
     pub scene: Rc<[Primitive]>,
     pub shift: Option<World>,
     pub figure: Option<Rc<FigurePlan>>,
@@ -613,6 +616,7 @@ impl Fragment {
             remainder,
             scene,
             shift,
+            peers: None,
             figure: None,
         })
     }

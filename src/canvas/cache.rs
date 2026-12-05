@@ -1,6 +1,6 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{EditPlan, FigurePlan, SceneGeometryCache, ScenePart};
+use super::paper::{ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -42,6 +42,7 @@ pub(super) struct SceneCache {
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
     edit: Option<(u64, Option<EditPlan>)>,
+    contact: Option<(u64, Option<ContactPlan>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
     /// Orbital meshes registered when the scene was made: a new mesh
@@ -351,6 +352,7 @@ impl SceneCache {
     pub(super) fn release_move(&mut self) {
         self.figure = None;
         self.edit = None;
+        self.contact = None;
         self.moved_part = None;
         self.moved_geometry = None;
         self.preview = None;
@@ -471,6 +473,24 @@ impl SceneCache {
             self.edit = Some((id, EditPlan::new(doc, id)));
         }
         self.edit.as_ref()?.1.as_ref()
+    }
+
+    pub fn contact_plan(
+        &mut self,
+        base: &Document,
+        draft: &Document,
+        id: u64,
+        camera: Camera,
+    ) -> Option<&EditPlan> {
+        self.document(base);
+        if !matches!(&self.contact, Some((key, _)) if *key == id) {
+            self.contact = Some((id, ContactPlan::new(base, id)));
+        }
+        self.contact
+            .as_mut()?
+            .1
+            .as_mut()?
+            .plan(base, draft, id, camera)
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {
