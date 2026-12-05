@@ -227,6 +227,34 @@ fn templates_keep_3d_models() {
 }
 
 #[test]
+fn imported_templates_upgrade_legacy_mo_frames() {
+    use crate::document::{CALC_LEVEL, Document, MO_ENERGY_AXES};
+    use crate::templates::Anchor;
+
+    let bytes = include_bytes!("../../../../tests/fixtures/canvas-performance/placed-figures.rsk");
+    let mut document: Document = serde_json::from_slice(bytes).unwrap();
+    document.version = CALC_LEVEL;
+    let legacy = document.graphics.iter().find(|g| g.mo.is_some()).unwrap();
+    let opened = Document::from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let reopened = opened.graphics.iter().find(|g| g.id == legacy.id).unwrap();
+    assert_ne!(reopened.axis_x, legacy.axis_x);
+
+    let mut library = super::Library::default();
+    library
+        .add("Orbitals", "Mine", document, Anchor::Auto)
+        .unwrap();
+    let imported = super::Library::from_bytes(&library.to_bytes().unwrap()).unwrap();
+    let imported = &imported.templates[0].document;
+    let restored = imported
+        .graphics
+        .iter()
+        .find(|g| g.id == reopened.id)
+        .unwrap();
+    assert_eq!(restored.axis_x, reopened.axis_x);
+    assert_eq!(imported.version, MO_ENERGY_AXES);
+}
+
+#[test]
 fn templates_store_no_science() {
     let (doc, oxygen) = crate::payload::calculated_water();
     let anchor = crate::templates::Anchor::Atom(oxygen);

@@ -19,15 +19,16 @@ fn abandoned(directory: &Path, name: &str, saved_at: u64) -> Candidate {
 }
 
 #[test]
-fn recovering_a_legacy_mo_diagram_keeps_its_saved_label_size() {
+fn recovering_a_version_49_mo_diagram_keeps_its_saved_label_size() {
     let bytes = include_bytes!("../../../../tests/fixtures/canvas-performance/placed-figures.rsk");
-    let document: Document = serde_json::from_slice(bytes).unwrap();
+    let mut document: Document = serde_json::from_slice(bytes).unwrap();
+    document.version = crate::document::CALC_LEVEL;
     let legacy = document
         .graphics
         .iter()
         .find(|graphic| graphic.mo.is_some())
         .unwrap();
-    let opened = Document::from_json(bytes).unwrap();
+    let opened = Document::from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
     let reopened = opened
         .graphics
         .iter()

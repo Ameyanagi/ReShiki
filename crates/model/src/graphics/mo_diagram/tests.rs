@@ -171,11 +171,26 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
 
 #[test]
 fn crowded_diels_alder_levels_have_separate_label_leaders() {
-    use crate::atom_labels::segment_hits_rect;
-
     let mo = diels_alder();
     let layout = Layout::new(&mo, &style::DEFAULT);
     assert!(layout.label_leaders.len() >= 3);
+    assert_separate_label_leaders(&layout);
+}
+
+#[test]
+fn near_degenerate_benzene_levels_have_separate_label_leaders() {
+    let mut mo = benzene();
+    mo.columns[0].energies_ev[2] += 0.002;
+    mo.columns[0].energies_ev[4] += 0.003;
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    assert_eq!(layout.columns[0].groups.len(), 4);
+    assert!(layout.label_leaders.len() >= 2);
+    assert_separate_label_leaders(&layout);
+}
+
+fn assert_separate_label_leaders(layout: &Layout) {
+    use crate::atom_labels::segment_hits_rect;
+
     for (i, first) in layout.label_leaders.iter().enumerate() {
         for second in layout.label_leaders.iter().skip(i + 1) {
             for a in first.windows(2) {
@@ -194,39 +209,46 @@ fn crowded_diels_alder_levels_have_separate_label_leaders() {
 
 #[test]
 fn opening_a_legacy_mo_diagram_preserves_its_label_size_and_affine_scale() {
-    let doc_style: &DrawingStyle = &style::DEFAULT;
-    let mo = diels_alder();
-    let mut legacy_width = 0.;
-    let layout = Layout::build(&mo, doc_style, Some(&mut legacy_width));
-    assert!(layout.width > legacy_width);
-    let mut graphic = placed(mo, doc_style);
-    let label_scale = 0.65;
-    graphic.axis_x = Point::new(
-        0.6 * legacy_width * label_scale,
-        0.8 * legacy_width * label_scale,
-    );
-    graphic.axis_y = Point::new(-0.8 * layout.height, 0.6 * layout.height);
-    let legacy = Document {
-        version: CALCULATIONS,
-        drawing_style: doc_style.clone(),
-        graphics: vec![graphic.clone()],
-        ..Document::default()
-    };
-    let opened = Document::from_native_file(&serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let reopened = &opened.graphics[0];
-    assert_eq!(opened.file_version(), MO_ENERGY_AXES);
-    assert_eq!(reopened.origin, graphic.origin);
-    assert_eq!(reopened.axis_y, graphic.axis_y);
-    assert!((reopened.axis_x.x - 0.6 * layout.width * label_scale).abs() < 0.001);
-    assert!((reopened.axis_x.y - 0.8 * layout.width * label_scale).abs() < 0.001);
-    let (_, labels) = reopened.mo_parts(doc_style);
-    let homo = labels
-        .iter()
-        .find(|label| label.text.starts_with("HOMO "))
-        .unwrap();
-    assert!((homo.format.style.size_pt - doc_style.font_size_pt * label_scale).abs() < 0.001);
-    let resaved = Document::from_native_file(&opened.file_json().unwrap()).unwrap();
-    assert_eq!(resaved.graphics[0].axis_x, reopened.axis_x);
+    crate::atom_labels::test_support::with_fonts(|| {
+        // Measured on the base build (0079e695b) with the bundled Liberation Sans.
+        const LEGACY_WIDTH: f32 = 696.4579;
+        const LEGACY_HEIGHT: f32 = 325.20837;
+        let doc_style = &DrawingStyle {
+            font_family: "Liberation Sans".into(),
+            ..style::DEFAULT.clone()
+        };
+        let mo = diels_alder();
+        let layout = Layout::new(&mo, doc_style);
+        assert!(layout.width > LEGACY_WIDTH);
+        let mut graphic = placed(mo, doc_style);
+        let label_scale = 0.65;
+        graphic.axis_x = Point::new(
+            0.6 * LEGACY_WIDTH * label_scale,
+            0.8 * LEGACY_WIDTH * label_scale,
+        );
+        graphic.axis_y = Point::new(-0.8 * LEGACY_HEIGHT, 0.6 * LEGACY_HEIGHT);
+        let legacy = Document {
+            version: CALCULATIONS,
+            drawing_style: doc_style.clone(),
+            graphics: vec![graphic.clone()],
+            ..Document::default()
+        };
+        let opened = Document::from_native_file(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let reopened = &opened.graphics[0];
+        assert_eq!(opened.file_version(), MO_ENERGY_AXES);
+        assert_eq!(reopened.origin, graphic.origin);
+        assert_eq!(reopened.axis_y, graphic.axis_y);
+        assert!((reopened.axis_x.x - 0.6 * layout.width * label_scale).abs() < 0.001);
+        assert!((reopened.axis_x.y - 0.8 * layout.width * label_scale).abs() < 0.001);
+        let (_, labels) = reopened.mo_parts(doc_style);
+        let homo = labels
+            .iter()
+            .find(|label| label.text.starts_with("HOMO "))
+            .unwrap();
+        assert!((homo.format.style.size_pt - doc_style.font_size_pt * label_scale).abs() < 0.001);
+        let resaved = Document::from_native_file(&opened.file_json().unwrap()).unwrap();
+        assert_eq!(resaved.graphics[0].axis_x, reopened.axis_x);
+    });
 }
 
 #[test]

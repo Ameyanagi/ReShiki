@@ -164,9 +164,12 @@ impl Library {
         if bytes.len() > 32 * 1024 * 1024 {
             return Err("Template collection exceeds 32 MB".into());
         }
-        let library: Self = serde_json::from_slice(bytes)
+        let mut library: Self = serde_json::from_slice(bytes)
             .map_err(|e| format!("Invalid template collection: {e}"))?;
         library.validate()?;
+        for template in &mut library.templates {
+            template.document.migrate();
+        }
         Ok(library)
     }
     pub fn load(path: &Path) -> Result<Self, String> {
