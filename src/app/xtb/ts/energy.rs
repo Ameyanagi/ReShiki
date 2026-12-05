@@ -1024,7 +1024,7 @@ impl App {
         level: Level,
     ) -> Option<(&[Species], &[Input], Totals)> {
         let (summary, result) = self
-            .xtb_dock_energy_candidates(arrow)
+            .xtb_dock_energy_candidates(arrow, None)
             .into_iter()
             .find(|(summary, _)| summary.level == level)?;
         Some((&summary.species, &summary.inputs, result.totals))
@@ -1033,16 +1033,28 @@ impl App {
     pub(in crate::app::xtb) fn xtb_available_reaction_energy_level(
         &self,
         arrow: u64,
+        preferred: Option<Level>,
+        newer_ts: Option<&Arc<CalcResult>>,
     ) -> Option<Level> {
-        self.xtb_dock_energy_candidates(arrow)
-            .first()
-            .map(|(summary, _)| summary.level)
+        let candidates = self.xtb_dock_energy_candidates(arrow, newer_ts);
+        preferred
+            .filter(|level| {
+                candidates
+                    .iter()
+                    .any(|(summary, _)| summary.level == *level)
+            })
+            .or_else(|| candidates.first().map(|(summary, _)| summary.level))
     }
 
-    fn xtb_dock_energy_candidates(&self, arrow: u64) -> Vec<(&Summary, EndpointResult)> {
-        let newer_ts = self
-            .xtb_palette_path_energy(arrow)
-            .map(|(shown, _)| &shown.stored.result);
+    fn xtb_dock_energy_candidates(
+        &self,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Vec<(&Summary, EndpointResult)> {
+        let newer_ts = newer_ts.or_else(|| {
+            self.xtb_palette_path_energy(arrow)
+                .map(|(shown, _)| &shown.stored.result)
+        });
         self.xtb_energy_candidates(&self.tab.doc, arrow, newer_ts)
     }
 

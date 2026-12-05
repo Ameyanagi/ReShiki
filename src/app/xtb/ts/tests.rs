@@ -1206,6 +1206,21 @@ async fn running_path_shows_one_cancel_in_the_whole_window() {
         check_cancel(&app, "hidden", "xtb-ts-cancel");
         let _ = app.update(Message::ToggleInspector);
         check_cancel(&app, "inspector closed", "xtb.status.cancel");
+
+        let _ = app.update(Message::ToggleInspector);
+        send(
+            &mut app,
+            XtbAction::Ts(Action::Card(card::Action::ShowPath)),
+        );
+        send(&mut app, XtbAction::Palette(palette::Action::Dock));
+        assert!(app.xtb.dock.inspector);
+        check_cancel(&app, "docked in inspector", "xtb-path-cancel");
+        let _ = app.update(Message::ToggleInspector);
+        check_cancel(&app, "inspector dock closed", "xtb.status.cancel");
+        let _ = app.update(Message::ToggleInspector);
+        check_cancel(&app, "inspector dock restored", "xtb-path-cancel");
+        send(&mut app, XtbAction::Palette(palette::Action::Close));
+        check_cancel(&app, "inspector dock hidden", "xtb-ts-cancel");
     }
 }
 
