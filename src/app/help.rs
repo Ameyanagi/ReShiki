@@ -305,21 +305,13 @@ pub(super) fn modal<'a>(
         })
         .max_height(height)
         .style(|theme| {
-            crate::appearance::container(
+            crate::appearance::panel_surface(
                 theme,
-                container::Style {
-                    background: Some(Color::WHITE.into()),
-                    border: Border {
-                        radius: 14.into(),
-                        width: 1.,
-                        color: Color::from_rgb8(207, 216, 216),
-                    },
-                    shadow: crate::appearance::surface_shadow(iced::Shadow {
-                        color: Color::from_rgba8(20, 40, 35, 0.18),
-                        offset: iced::Vector::new(0., 8.),
-                        blur_radius: 30.,
-                    }),
-                    ..Default::default()
+                14.,
+                iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.18),
+                    offset: iced::Vector::new(0., 8.),
+                    blur_radius: 30.,
                 },
             )
         });
@@ -357,18 +349,17 @@ pub(super) fn chord(keys: &str, size: u32) -> Element<'static, Message> {
     container(rich_text(super::shortcuts::spans(keys)).size(size))
         .padding([3, 6])
         .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::from_rgb8(245, 247, 249).into()),
-                    border: Border {
-                        radius: 4.into(),
-                        width: 1.,
-                        color: Color::from_rgb8(224, 228, 233),
-                    },
-                    ..Default::default()
+            let colors = crate::appearance::panel_colors(theme);
+            container::Style {
+                background: Some(colors.raised.into()),
+                text_color: Some(theme.palette().text),
+                border: Border {
+                    radius: 4.into(),
+                    width: 1.,
+                    color: colors.border,
                 },
-            )
+                ..Default::default()
+            }
         })
         .into()
 }

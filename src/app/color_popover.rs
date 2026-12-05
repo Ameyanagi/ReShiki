@@ -968,7 +968,7 @@ pub(super) fn paper<'a>(
         .style(move |theme| container::Style {
             background: Some(background.into()),
             border: Border {
-                color: crate::appearance::themed(theme, Color::from_rgb8(214, 220, 226)),
+                color: crate::appearance::panel_colors(theme).border,
                 width: 1.,
                 radius: 8.into(),
             },
@@ -1072,21 +1072,13 @@ fn link(label: &str, message: Message) -> button::Button<'_, Message> {
 }
 
 pub(super) fn surface(theme: &Theme) -> container::Style {
-    crate::appearance::container(
+    crate::appearance::panel_surface(
         theme,
-        container::Style {
-            background: Some(Color::WHITE.into()),
-            border: Border {
-                color: Color::from_rgb8(192, 204, 201),
-                width: 1.,
-                radius: 10.into(),
-            },
-            shadow: crate::appearance::surface_shadow(iced::Shadow {
-                color: Color::from_rgba8(20, 40, 35, 0.18),
-                offset: iced::Vector::new(0., 5.),
-                blur_radius: 18.,
-            }),
-            ..Default::default()
+        10.,
+        iced::Shadow {
+            color: Color::BLACK.scale_alpha(0.18),
+            offset: iced::Vector::new(0., 5.),
+            blur_radius: 18.,
         },
     )
 }

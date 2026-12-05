@@ -780,7 +780,7 @@ struct Spectrum {
 impl Spectrum {
     const LEFT: f32 = 14.;
     const RIGHT: f32 = 10.;
-    const TOP: f32 = 18.;
+    const TOP: f32 = 31.;
     const BOTTOM: f32 = 30.;
 
     fn new(result: &Arc<CalcResult>, settings: &State, selected: usize) -> Self {
@@ -887,7 +887,7 @@ impl canvas::Program<Message> for Spectrum {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let muted = crate::appearance::muted(theme);
         let ink = theme.palette().text;
-        let axis_text = Color { a: 0.75, ..ink };
+        let axis_text = muted;
         let accent = theme.palette().primary;
         let plot = self.plot(bounds);
         let base = plot.y + plot.height;
@@ -948,7 +948,7 @@ impl canvas::Program<Message> for Spectrum {
                 "Relative absorbance"
             }
             .into(),
-            Point::new(plot.x, plot.y - 14.),
+            Point::new(plot.x, 4.),
             axis_text,
             iced::alignment::Horizontal::Left,
         ));
@@ -1012,8 +1012,6 @@ impl canvas::Program<Message> for Spectrum {
                 canvas::Stroke::default().with_color(ink).with_width(1.4),
             );
         }
-        // The selected mode's label and the imaginary note win; then the
-        // tallest peaks, each clear of the text already placed.
         let extent = |text: &str| text_extent(text, CHART_FONT_SIZE);
         let mut placed = Vec::new();
         if let Some(frequency) = self.selected {
@@ -1021,14 +1019,19 @@ impl canvas::Program<Message> for Spectrum {
             let label = format!("{frequency:.0} cm⁻¹");
             let label_width = extent(&label);
             if label_width <= width {
-                let lo = (x + 4.).min(plot.x + width - label_width).max(plot.x);
+                let left = (x - label_width / 2.).clamp(plot.x, plot.x + width - label_width);
                 frame.fill_text(small(
                     label,
-                    Point::new(lo, plot.y + 2.),
-                    accent,
+                    Point::new(left, plot.y - 14.),
+                    ink,
                     iced::alignment::Horizontal::Left,
                 ));
-                placed.push((lo.min(x), (lo + label_width).max(x)));
+                frame.stroke(
+                    &canvas::Path::line(Point::new(x, plot.y - 3.), Point::new(x, plot.y + 5.)),
+                    canvas::Stroke::default().with_color(ink).with_width(1.),
+                );
+                // The leader already identifies the peak at this position.
+                placed.push((x, x));
             }
         }
         if self.imaginary_selected {
