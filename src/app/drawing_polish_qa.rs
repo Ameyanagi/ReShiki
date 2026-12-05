@@ -91,7 +91,7 @@ impl Ui {
             let _ = app.update(m);
         }
     }
-    fn operate(&mut self, app: &App, op: &mut dyn Operation) {
+    pub(super) fn operate(&mut self, app: &App, op: &mut dyn Operation) {
         let mut view = self.view(app);
         self.tree.diff(view.as_widget());
         let node = view.as_widget_mut().layout(

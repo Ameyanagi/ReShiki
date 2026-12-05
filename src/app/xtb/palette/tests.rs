@@ -663,7 +663,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     if size.width == 480. {
                         assert!(place.y >= copy.y + copy.height, "charges should wrap");
                     } else {
-                        assert_eq!(place.y, copy.y);
+                        assert!((place.center_y() - copy.center_y()).abs() < 0.01);
                     }
                 }
             }

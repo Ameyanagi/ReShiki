@@ -205,6 +205,7 @@ fn the_tab_plots_epsilon_on_the_left_and_strengths_on_the_right() {
 async fn place_spectrum_has_a_border_without_a_filled_background() {
     use crate::app::drawing_polish_qa::Ui;
     use crate::appearance::Mode;
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
     use reshiki::canvas_theme::CanvasTheme;
 
     let scratch = tempfile::tempdir().unwrap();
@@ -230,17 +231,30 @@ async fn place_spectrum_has_a_border_without_a_filled_background() {
             let _ = app.update(Message::WindowSize(size));
             app.tab.xtb.palette.collapsed = false;
             let mut ui = Ui::new(size, false).await;
+            let scroll_to_control = |ui: &mut Ui, id| {
+                let snapshot = ui.semantics(&app);
+                let node = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+                ui.operate(
+                    &app,
+                    &mut scroll_to::<()>(
+                        "inspector-content".into(),
+                        AbsoluteOffset {
+                            x: None,
+                            y: Some((node.bounds.center_y() - size.height / 2.).max(0.)),
+                        },
+                    ),
+                );
+                ui.semantics(&app)
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .unwrap()
+                    .visible_bounds
+                    .expect("the scrolled control should be visible")
+            };
+            let bounds = scroll_to_control(&mut ui, "xtb-uv-place");
             let path = directory.join(format!("place-spectrum-{theme}-{}.png", size.width));
             ui.capture(&app, Some(&path));
-            let node = ui
-                .semantics(&app)
-                .nodes
-                .into_iter()
-                .find(|node| node.id == "xtb-uv-place")
-                .unwrap();
-            let bounds = node
-                .visible_bounds
-                .expect("a visible Place spectrum button");
             let png = image::open(path).unwrap().to_rgba8();
             let y = bounds.center_y() as u32;
             let end = (bounds.x + bounds.width).round() as u32;
@@ -252,6 +266,17 @@ async fn place_spectrum_has_a_border_without_a_filled_background() {
             }
 
             let details = "xtb-storage-details";
+            ui.operate(
+                &app,
+                &mut scroll_to::<()>(
+                    "inspector-content".into(),
+                    AbsoluteOffset {
+                        x: None,
+                        y: Some(0.),
+                    },
+                ),
+            );
+            scroll_to_control(&mut ui, details);
             ui.activate(&mut app, details);
             let snapshot = ui.semantics(&app);
             let button = snapshot
