@@ -68,6 +68,7 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
 
     struct Surface {
         fail: bool,
+        evaluations: usize,
     }
 
     impl Potential for Surface {
@@ -81,7 +82,12 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
                 return Err(EvalError::Scf("SCF retries exhausted".into()));
             }
             gradient.fill(0.);
+            self.evaluations += 1;
             Ok(-1.)
+        }
+
+        fn electronic_temperature_k(&self, _: &[f64], _: f64) -> Option<f64> {
+            Some(if self.evaluations > 2 { 1000. } else { 300. })
         }
     }
 
@@ -101,10 +107,19 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
         },
     };
     let error = ts::search(
-        &mut [Surface { fail: false }, Surface { fail: true }],
+        &mut [
+            Surface {
+                fail: false,
+                evaluations: 0,
+            },
+            Surface {
+                fail: true,
+                evaluations: 0,
+            },
+        ],
         &search,
         |event| {
-            partial.observe(event);
+            partial.observe(event, true);
             ControlFlow::Continue(())
         },
     )
@@ -126,12 +141,20 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
     assert_eq!(report["image_index"], 2);
     assert_eq!(report["neb"]["iteration"], 0);
     assert_eq!(
+        report["endpoints_relaxed"],
+        serde_json::json!([false, false])
+    );
+    assert_eq!(
         report["failure_reason"],
         "NEB image 2: SCF failure: SCF retries exhausted"
     );
     assert_eq!(
         report["path_energies_eh"],
         serde_json::json!([-1., null, -1., null, -1.])
+    );
+    assert_eq!(
+        report["path_electronic_temperatures_k"],
+        serde_json::json!([300., null, 1000., null, 300.])
     );
     for name in ["reactant.xyz", "product.xyz"] {
         assert_eq!(
@@ -280,6 +303,40 @@ fn summary<'a>(command: &'a Ts) -> Summary<'a> {
         moving_hydrogens: Vec::new(),
         reactive_start: None,
         source_report: None,
+        scf: Default::default(),
+        endpoints_relaxed: [true; 2],
+        path_temperatures_k: vec![Some(300.); 3],
+    }
+}
+
+#[test]
+fn scf_retries_in_verification_stages_withhold_the_barrier() {
+    for stage in [None, Some("endpoints"), Some("saddle"), Some("frequencies")] {
+        let directory = tempfile::tempdir().unwrap();
+        let command = command(directory.path());
+        let mut summary = summary(&command);
+        summary.scf.by_stage.insert("neb", 3);
+        if let Some(stage) = stage {
+            summary.scf.by_stage.insert(stage, 1);
+        }
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert_eq!(success, stage.is_none());
+        assert_eq!(json["verified"], stage.is_none());
+        assert_eq!(json["stage"], serde_json::json!(stage));
+        assert!(json["image_index"].is_null());
+        assert_eq!(json["scf_retried_evaluations"]["neb"], 3);
+        assert_eq!(json["energies"]["ts"], -1.);
+        if let Some(stage) = stage {
+            let reason = format!("Barrier unverified because {stage} used SCF retry settings");
+            assert!(table.contains("Barrier       unavailable"));
+            assert!(stderr.contains(&reason));
+            assert_eq!(json["barriers"]["reason"], reason);
+            assert_eq!(json["scf_retried_evaluations"][stage], 1);
+            assert!(json["barriers"]["forward"].is_null());
+            assert!(json["barriers"]["reverse"].is_null());
+        } else {
+            assert!(json["barriers"]["forward"].is_number());
+        }
     }
 }
 

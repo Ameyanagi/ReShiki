@@ -93,6 +93,9 @@ pub fn refine_with_verification<P: Potential, T>(
             Event::PreparedEndpoint {
                 product,
                 minimum: &minimum,
+                relaxed: true,
+                electronic_temperature_k: counted
+                    .electronic_temperature_k(&minimum.positions, minimum.energy),
             },
         )?;
         Ok::<_, TsError>(minimum)

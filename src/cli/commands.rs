@@ -820,7 +820,7 @@ const TS: CommandSpec = CommandSpec {
         ts_option(
             "--scf-retry",
             Some("K[:N]"),
-            "Set a retry at K kelvin with optional N iterations (repeatable). Replaces the automatic retries.",
+            "Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.",
         ),
         OptionSpec {
             default: Some(|| json!(reshiki_optimize::ts::TsOptions::default().images)),

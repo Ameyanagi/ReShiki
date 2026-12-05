@@ -61,6 +61,33 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 }
 
 #[test]
+fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverified() {
+    for (stage, reliable) in [
+        ("neb", true),
+        ("endpoints", false),
+        ("saddle", false),
+        ("frequencies", false),
+    ] {
+        let (launch, mut done) = completion();
+        done.trace.scf.by_stage.insert(stage, 1);
+        let report = complete(&launch, done).unwrap();
+        assert_eq!(
+            super::super::view::presentation(&report.result, None).reliable(),
+            reliable
+        );
+        assert_eq!(report.frames.len(), 3);
+        assert_eq!(
+            report
+                .extras
+                .diagnostics
+                .iter()
+                .any(|(name, _)| name == SCF_VERIFICATION_WARNING),
+            !reliable
+        );
+    }
+}
+
+#[test]
 fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
     let launch = launch();
     let changes = changes(&launch, &plan(Side::Reactant)).unwrap();

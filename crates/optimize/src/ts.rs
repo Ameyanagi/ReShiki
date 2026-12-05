@@ -128,6 +128,19 @@ pub enum Stage {
     Irc,
 }
 
+impl Stage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Endpoints => "endpoints",
+            Self::Interpolation => "interpolation",
+            Self::Neb => "neb",
+            Self::Saddle => "saddle",
+            Self::Frequencies => "frequencies",
+            Self::Irc => "irc",
+        }
+    }
+}
+
 /// Progress on the calling thread. Energies are hartree, forces and gradients hartree/bohr.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
@@ -139,12 +152,15 @@ pub enum Event<'a> {
     PreparedEndpoint {
         product: bool,
         minimum: &'a Minimum,
+        relaxed: bool,
+        electronic_temperature_k: Option<f64>,
     },
     /// The evaluated or interrupted NEB band. NaN marks an unevaluated image.
     Band {
         iteration: usize,
         positions: &'a [Vec<f64>],
         energies: &'a [f64],
+        electronic_temperatures_k: &'a [Option<f64>],
     },
     Neb {
         iteration: usize,
@@ -443,6 +459,10 @@ impl<P: Potential> Potential for Counted<'_, P> {
         self.potential.evaluate(x, g, a)
     }
 
+    fn electronic_temperature_k(&self, positions: &[f64], energy: f64) -> Option<f64> {
+        self.potential.electronic_temperature_k(positions, energy)
+    }
+
     fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
         self.hessians += 1;
         self.potential.hessian(x, h)
@@ -581,6 +601,9 @@ pub fn search_with_verification<P: Potential + Send, T>(
             Event::PreparedEndpoint {
                 product,
                 minimum: &minimum,
+                relaxed: options.optimize_endpoints,
+                electronic_temperature_k: pool[0]
+                    .electronic_temperature_k(&minimum.positions, minimum.energy),
             },
         )?;
         Ok::<_, TsError>(minimum)

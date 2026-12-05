@@ -462,9 +462,13 @@ impl discovery::Backend for Native<'_> {
             .iter()
             .map(|worker| worker.evaluations.len())
             .collect();
+        let scf = trace_scf(self.workers, self.tx);
         let trace = RefCell::new(SearchTrace::default());
         let mut last_band = None;
         let observe = |event: ts::Event<'_>| {
+            if let ts::Event::Stage(stage) = event {
+                scf.enter(stage.key());
+            }
             trace.borrow_mut().observe(event);
             if let Some(event) = progress(event, &mut last_band, Instant::now)
                 && send(self.tx, self.cancel, event).is_err()
@@ -492,6 +496,7 @@ impl discovery::Backend for Native<'_> {
             cancel: self.cancel,
             tx: self.tx,
             trace: &trace,
+            scf: &scf,
         };
         let (mut report, checked) = ts::search_with_verification(
             self.workers,
@@ -505,6 +510,13 @@ impl discovery::Backend for Native<'_> {
         }
         let mut trace = trace.into_inner();
         trace.finish();
+        trace.scf = scf.summary();
+        if trace.verification_warning().is_some() {
+            // The discovery planner certifies edges from both IRC branches.
+            // Mixed-temperature branches are insufficient for that certificate.
+            report.connects = false;
+            report.irc = None;
+        }
         let evaluations = self
             .workers
             .iter()

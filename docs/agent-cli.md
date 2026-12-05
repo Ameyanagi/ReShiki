@@ -1071,12 +1071,27 @@ measured-to-predicted energy and squared-force ratios alongside the decision.
 The trace also gives projected gradients, followed curvatures, mode overlaps,
 trust radii and stopping reasons.
 
-An interrupted search exits 1. With `--out-dir`, it writes the available
-endpoints and the last NEB geometry for each image in `path.xyz`. The JSON
-report has `status: "failed"`, `stage`, `failure_reason` and `image_index`
-(1-based, including endpoints, or `null` if no NEB image was identified).
-Images without a converged energy have `null` in `path_energies_eh` and no
-energy in their XYZ comment. Use these files to inspect the failed search.
+The JSON report has `status: "ok"` and `null` for `stage` and `image_index`
+when verification succeeds. A failed run exits 1 and records `status: "failed"`,
+`failure_reason`, and the stage (`input`, `worker`, `endpoint_build`,
+`endpoints`, `interpolation`, `neb`, `saddle`, `frequencies`, or `irc`).
+`image_index` is 1-based in band order including endpoints, or `null` if no
+NEB image was identified. `endpoints_relaxed` contains two booleans in reactant,
+product order. Each flag indicates whether the saved endpoint was relaxed.
+
+With `--out-dir`, an interrupted search writes the available endpoints and
+the last NEB band to `path.xyz` when available. Its `neb.iteration` is the
+zero-based index of the saved band iteration, or `null` if NEB had no band.
+`path_electronic_temperatures_k` follows the same image order as
+`path_energies_eh`. Unavailable values are `null`. Images without a converged
+energy have no energy in their XYZ comment.
+
+`scf_retried_evaluations` maps stages to counts of completed evaluations that
+used a retry rung. When retries are exhausted, the failure reason lists the
+attempts. If endpoint, saddle, frequency or IRC evaluations used retry settings,
+the report marks the barrier unverified, gives the reason in `barriers.reason`,
+and withholds both numeric barriers. The candidate and its diagnostics remain
+available.
 
 An unverified g-xTB candidate prints `Barrier unavailable`; both numeric
 `barriers` fields are `null` in JSON. Its structures and absolute energies remain

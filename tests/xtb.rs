@@ -103,7 +103,7 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
 #[cfg(feature = "xtb")]
 #[test]
 fn neb_retries_the_image_whose_first_scf_fails() {
-    use reshiki::xtb_pool::Worker;
+    use reshiki::xtb_pool::{ScfTrace, Worker};
     use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};
     use std::ops::ControlFlow;
 
@@ -125,6 +125,7 @@ fn neb_retries_the_image_whose_first_scf_fails() {
         },
     };
     let run = |retry| {
+        let trace = ScfTrace::default();
         let mut workers = (0..3)
             .map(|index| {
                 let mut open = open.clone();
@@ -136,31 +137,56 @@ fn neb_retries_the_image_whose_first_scf_fails() {
                 if retry {
                     open.scf = reshiki_xtb_jobs::scf::ts_settings(open.scf);
                 }
-                Worker::start(executable().into(), open, limits(), Cancel::default())
-                    .unwrap()
-                    .0
+                let mut worker =
+                    Worker::start(executable().into(), open, limits(), Cancel::default())
+                        .unwrap()
+                        .0;
+                worker.trace_scf(&trace);
+                worker
             })
             .collect::<Vec<_>>();
         let mut first_band_evaluated = false;
+        let mut first_band_temperatures = Vec::new();
         let result = ts::search(&mut workers, &search, |event| {
-            if matches!(event, Event::Neb { iteration: 0, .. }) {
-                first_band_evaluated = true;
-                return ControlFlow::Break(());
+            match event {
+                Event::Stage(stage) => trace.enter(stage.key()),
+                Event::Band {
+                    iteration: 0,
+                    electronic_temperatures_k,
+                    ..
+                } => {
+                    first_band_temperatures = electronic_temperatures_k.to_vec();
+                }
+                Event::Neb { iteration: 0, .. } => {
+                    first_band_evaluated = true;
+                    return ControlFlow::Break(());
+                }
+                _ => {}
             }
             ControlFlow::Continue(())
         });
-        (result, first_band_evaluated)
+        (
+            result,
+            first_band_evaluated,
+            first_band_temperatures,
+            trace.summary(),
+        )
     };
 
-    let (result, advanced) = run(false);
+    let (result, advanced, temperatures, trace) = run(false);
     assert!(matches!(
         result,
         Err(TsError::Image { index: 2, source }) if matches!(*source, TsError::Scf(_))
     ));
     assert!(!advanced);
-    let (result, advanced) = run(true);
+    assert_eq!(temperatures[1], None);
+    assert!(trace.by_stage.is_empty());
+    let (result, advanced, temperatures, trace) = run(true);
     assert!(matches!(result, Err(TsError::Cancelled)), "{result:?}");
     assert!(advanced);
+    assert_eq!(&temperatures[1..4], &[Some(1000.), Some(300.), Some(300.)]);
+    assert_eq!(trace.by_stage.get("neb"), Some(&1));
+    assert!(trace.verification_warning().is_none());
 }
 
 #[cfg(feature = "xtb")]

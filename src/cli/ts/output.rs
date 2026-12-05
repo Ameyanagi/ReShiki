@@ -92,7 +92,7 @@ mod report {
     use crate::cli::{args::Ts, host::CliError, io};
     use reshiki_io::{qc_input::write_orca_hess, qcdata::Frame};
     use reshiki_optimize::ts::{
-        Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, Stage, TsError, TsReport,
+        Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
     };
     use reshiki_xtb_worker::protocol::{Engine, Method};
     use serde_json::json;
@@ -103,6 +103,7 @@ mod report {
     };
 
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
+    use crate::xtb_pool::{ScfSummary, ScfTrace};
 
     const OUTPUTS: [&str; 7] = [
         "reactant.xyz",
@@ -196,12 +197,22 @@ mod report {
     }
 
     pub(in crate::cli::ts) struct PartialRun {
-        pub stage: &'static str,
+        stage: &'static str,
         pub numbers: Vec<u8>,
+        pub scf: ScfTrace,
+        pub exporting: bool,
         image_index: Option<usize>,
-        endpoints: [Option<Minimum>; 2],
+        endpoints: [EndpointSnapshot; 2],
         band: Vec<Minimum>,
+        band_temperatures_k: Vec<Option<f64>>,
         iteration: Option<usize>,
+    }
+
+    #[derive(Default)]
+    struct EndpointSnapshot {
+        point: Option<Minimum>,
+        relaxed: bool,
+        electronic_temperature_k: Option<f64>,
     }
 
     impl Default for PartialRun {
@@ -209,15 +220,23 @@ mod report {
             Self {
                 stage: "input",
                 numbers: Vec::new(),
+                scf: ScfTrace::default(),
+                exporting: false,
                 image_index: None,
-                endpoints: [None, None],
+                endpoints: Default::default(),
                 band: Vec::new(),
+                band_temperatures_k: Vec::new(),
                 iteration: None,
             }
         }
     }
 
     impl PartialRun {
+        pub fn enter(&mut self, stage: &'static str) {
+            self.stage = stage;
+            self.scf.enter(stage);
+        }
+
         pub fn search_error(&mut self, error: TsError) -> CliError {
             if let TsError::Image { index, .. } = &error {
                 self.image_index = Some(*index);
@@ -225,37 +244,60 @@ mod report {
             CliError::Failed(error.to_string())
         }
 
-        pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2]) {
-            self.endpoints = positions.map(|positions| {
-                positions.map(|positions| Minimum {
+        pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2], relaxed: [bool; 2]) {
+            for ((snapshot, positions), relaxed) in
+                self.endpoints.iter_mut().zip(positions).zip(relaxed)
+            {
+                snapshot.point = positions.map(|positions| Minimum {
                     positions,
                     energy: f64::NAN,
-                })
-            });
+                });
+                snapshot.relaxed = relaxed;
+            }
         }
 
-        pub fn observe(&mut self, event: Event<'_>) {
+        pub fn endpoints_relaxed(&self) -> [bool; 2] {
+            self.endpoints.each_ref().map(|endpoint| endpoint.relaxed)
+        }
+
+        fn endpoint_temperatures(&self) -> [Option<f64>; 2] {
+            self.endpoints
+                .each_ref()
+                .map(|endpoint| endpoint.electronic_temperature_k)
+        }
+
+        pub fn path_temperatures(&self, points: usize) -> Vec<Option<f64>> {
+            if self.band_temperatures_k.len() == points {
+                return self.band_temperatures_k.clone();
+            }
+            let mut temperatures = vec![None; points];
+            if let [reactant, .., product] = temperatures.as_mut_slice() {
+                [*reactant, *product] = self.endpoint_temperatures();
+            }
+            temperatures
+        }
+
+        pub fn observe(&mut self, event: Event<'_>, save_band: bool) {
             match event {
-                Event::Stage(stage) => {
-                    self.stage = match stage {
-                        Stage::Endpoints => "endpoints",
-                        Stage::Interpolation => "interpolation",
-                        Stage::Neb => "neb",
-                        Stage::Saddle => "saddle",
-                        Stage::Frequencies => "frequencies",
-                        Stage::Irc => "irc",
-                    };
-                }
-                Event::PreparedEndpoint { product, minimum } => {
+                Event::Stage(stage) => self.enter(stage.key()),
+                Event::PreparedEndpoint {
+                    product,
+                    minimum,
+                    relaxed,
+                    electronic_temperature_k,
+                } => {
                     let [reactant, product_endpoint] = &mut self.endpoints;
                     let endpoint = if product { product_endpoint } else { reactant };
-                    *endpoint = Some(minimum.clone());
+                    endpoint.point = Some(minimum.clone());
+                    endpoint.relaxed |= relaxed;
+                    endpoint.electronic_temperature_k = electronic_temperature_k;
                 }
                 Event::Band {
                     iteration,
                     positions,
                     energies,
-                } => {
+                    electronic_temperatures_k,
+                } if save_band => {
                     self.iteration = Some(iteration);
                     self.band = positions
                         .iter()
@@ -263,6 +305,11 @@ mod report {
                         .zip(energies.iter().copied())
                         .map(|(positions, energy)| Minimum { positions, energy })
                         .collect();
+                    self.band_temperatures_k = electronic_temperatures_k.to_vec();
+                    let endpoint_temperatures = self.endpoint_temperatures();
+                    if let [reactant, .., product] = self.band_temperatures_k.as_mut_slice() {
+                        [*reactant, *product] = endpoint_temperatures;
+                    }
                 }
                 _ => {}
             }
@@ -276,8 +323,8 @@ mod report {
                 fs::create_dir_all(dir)
                     .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
                 let annotation = format!(" method={} verification=failed", command.method_key());
-                for (point, name) in self.endpoints.iter().zip(["reactant", "product"]) {
-                    if let Some(point) = point {
+                for (snapshot, name) in self.endpoints.iter().zip(["reactant", "product"]) {
+                    if let Some(point) = &snapshot.point {
                         let mut text = String::new();
                         let comment = energy_comment(name, point.energy);
                         xyz(
@@ -305,6 +352,7 @@ mod report {
                     "stage": self.stage,
                     "image_index": self.image_index,
                     "failure_reason": reason,
+                    "endpoints_relaxed": self.endpoints_relaxed(),
                     "settings": {
                         "method": command.method_key(),
                         "charge": command.charge,
@@ -312,7 +360,9 @@ mod report {
                         "scf": reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
                     },
                     "neb": {"iteration": self.iteration},
+                    "scf_retried_evaluations": self.scf.summary().by_stage,
                     "path_energies_eh": self.band.iter().map(|image| image.energy).collect::<Vec<_>>(),
+                    "path_electronic_temperatures_k": self.band_temperatures_k,
                 }),
             )
         }
@@ -333,6 +383,9 @@ mod report {
         pub moving_hydrogens: Vec<MovingHydrogen>,
         pub reactive_start: Option<ReactiveStart>,
         pub source_report: Option<&'a serde_json::Value>,
+        pub scf: ScfSummary,
+        pub endpoints_relaxed: [bool; 2],
+        pub path_temperatures_k: Vec<Option<f64>>,
     }
 
     fn imaginary(frequencies: &[f64]) -> usize {
@@ -481,6 +534,7 @@ mod report {
                         self.report.imaginary,
                     )
                 })
+                .or_else(|| self.scf.verification_warning())
                 .or_else(|| {
                     let reached = self
                         .report
@@ -500,7 +554,8 @@ mod report {
         }
 
         fn barriers_allowed(&self) -> bool {
-            self.command.target_method() != Method::Gxtb || self.failure_reason().is_none()
+            self.scf.verification_stage().is_none()
+                && (self.command.target_method() != Method::Gxtb || self.failure_reason().is_none())
         }
 
         pub fn write_table(&self, out: &mut dyn Write) -> Result<(), CliError> {
@@ -568,6 +623,8 @@ mod report {
                     report.forward_barrier_kcal(),
                     report.reverse_barrier_kcal()
                 )
+            } else if let Some(stage) = self.scf.verification_stage() {
+                format!("unavailable · SCF retry settings used during {stage}")
             } else {
                 "unavailable · g-xTB candidate is unverified".into()
             };
@@ -705,7 +762,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 } else if report.imaginary != 1 {
                     "frequencies"
                 } else {
-                    "irc"
+                    self.scf.verification_stage().unwrap_or("irc")
                 }
             });
             let [plus, minus] = report.irc_diagnostics();
@@ -732,6 +789,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "status": if failure.is_some() { "failed" } else { "ok" },
                 "stage": stage,
                 "image_index": null,
+                "endpoints_relaxed": self.endpoints_relaxed,
                 "verified": failure.is_none(),
                 "operation": if self.command.refine.is_some() { "refine" } else { "search" },
                 "engine": self.engine,
@@ -761,6 +819,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "method": method,
                     "units": "kcal/mol",
                     "verified": self.failure_reason().is_none(),
+                    "reason": self.scf.verification_warning(),
                     "forward": self.barriers_allowed().then(|| report.forward_barrier_kcal()),
                     "reverse": self.barriers_allowed().then(|| report.reverse_barrier_kcal()),
                 },
@@ -806,7 +865,9 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "minus": minus.map(|trace| branch(trace, minus_energies)),
                 })),
                 "connects": report.connects,
+                "scf_retried_evaluations": self.scf.by_stage,
                 "path_energies_eh": report.path.iter().map(|image| image.energy).collect::<Vec<_>>(),
+                "path_electronic_temperatures_k": self.path_temperatures_k,
                 "neb": {"method": method, "performed": self.command.refine.is_none(), "converged": report.neb_converged, "iterations": self.iterations},
                 "saddle": {
                     "method": method,

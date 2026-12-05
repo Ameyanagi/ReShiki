@@ -409,7 +409,7 @@ Options:
   --uhf N                      Set unpaired electrons (default from valence count).
   --etemp K                    Set the initial electronic temperature in kelvin.
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
-  --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). Replaces the automatic retries.
+  --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
