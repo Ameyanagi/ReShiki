@@ -178,7 +178,7 @@ pub(in crate::app::xtb) struct State {
 }
 
 /// Where the canvas's box was placed for: the tab and file, revision,
-/// attachment and arrow, the camera and the canvas's size.
+/// attachment and arrow, the camera and the paper's size.
 #[derive(Clone, PartialEq)]
 pub(in crate::app::xtb) struct CanvasPlace {
     owner: u64,
@@ -186,7 +186,7 @@ pub(in crate::app::xtb) struct CanvasPlace {
     attachment: u64,
     arrow: Option<u64>,
     camera: [u32; 3],
-    viewport: [u32; 2],
+    paper: [u32; 2],
 }
 
 /// The canvas's temporary box: the playing frame beside the reaction
@@ -194,10 +194,16 @@ pub(in crate::app::xtb) struct CanvasPlace {
 pub(in crate::app::xtb) struct CanvasPreview {
     lo: reshiki::document::Point,
     hi: reshiki::document::Point,
-    /// Each frame's image, made the first time the frame shows, so a frame
-    /// change only picks one. One slot per frame of the path or period.
-    images: Vec<Option<crate::canvas::ModelImage>>,
+    /// Each frame's image and what it was drawn from, made the first time
+    /// the frame shows, so a frame change only picks one.
+    images: Vec<Option<(u64, iced::widget::image::Handle)>>,
+    /// How many frames keep an image. A loop too long for the budget keeps
+    /// its first frames and draws each other one as it shows, into `spare`.
+    kept: usize,
+    spare: Option<(usize, u64, iced::widget::image::Handle)>,
     frame: usize,
+    /// Raster pixels per drawing unit, the same for every frame.
+    scale: f32,
     /// What it was placed and drawn for: drawn again only when they change.
     place: CanvasPlace,
     drawn: (View, reshiki::canvas_theme::CanvasTheme),
@@ -243,6 +249,37 @@ impl State {
             ));
         }
     }
+}
+
+impl CanvasPreview {
+    /// `frame`'s image and what it was drawn from, kept or spare.
+    fn image(&self, frame: usize) -> Option<(u64, &iced::widget::image::Handle)> {
+        match self.images.get(frame) {
+            Some(Some((made, image))) => Some((*made, image)),
+            _ => self
+                .spare
+                .as_ref()
+                .filter(|(k, ..)| *k == frame)
+                .map(|(_, made, image)| (*made, image)),
+        }
+    }
+}
+
+/// Bytes of frame images one canvas box keeps.
+const CANVAS_BUDGET: f32 = 32. * 1024. * 1024.;
+/// Bytes of one frame image: iced uploads an image under 2 MiB in the frame
+/// that first draws it, a larger one later, leaving the box empty meanwhile.
+const CANVAS_UPLOAD: f32 = 1.9 * 1024. * 1024.;
+
+/// Raster pixels per drawing unit for `frames` images of a `width × height`
+/// box at `zoom`: one per screen point when they fit the budget, else less,
+/// down to a quarter; never past the single-upload size. Screen points, not
+/// device pixels: on a high-DPI screen the box is a little soft.
+fn canvas_scale(width: f32, height: f32, zoom: f32, frames: usize) -> f32 {
+    let bytes = 4. * width * height;
+    let fit = (CANVAS_BUDGET / (bytes * frames.max(1) as f32)).sqrt();
+    let upload = (CANVAS_UPLOAD / bytes).sqrt();
+    zoom.min(fit.max(zoom / 4.)).min(upload)
 }
 
 impl Default for State {
@@ -446,8 +483,9 @@ impl App {
     }
 
     /// What plays on the canvas now, in Play in: Canvas while a path or a
-    /// mode plays: which box, its frame and view, and what it sits beside.
-    fn xtb_canvas_target(&self) -> Option<(CanvasPlace, usize, View)> {
+    /// mode plays: which box, its frame and view, what it sits beside and
+    /// what its frames are drawn from.
+    fn xtb_canvas_target(&self) -> Option<(CanvasPlace, usize, View, u64)> {
         use crate::app::xtb::results::View as Tab;
         if self.appearance.play_in != crate::app::animation::PlayIn::Canvas {
             return None;
@@ -467,15 +505,60 @@ impl App {
             return None;
         };
         let camera = self.tab.camera;
+        let paper = self.xtb_canvas_paper();
         let place = CanvasPlace {
             owner: self.xtb_box_owner(kind),
             revision: self.tab.revision,
             attachment: shown.stored.attachment,
             arrow: shown.arrow.filter(|_| kind == 0),
             camera: [camera.center.x, camera.center.y, camera.zoom].map(f32::to_bits),
-            viewport: [self.viewport.width, self.viewport.height].map(f32::to_bits),
+            paper: [paper.width, paper.height].map(f32::to_bits),
         };
-        Some((place, frame, view))
+        Some((place, frame, view, self.xtb_canvas_content(kind == 1)))
+    }
+
+    /// The canvas's paper: the canvas less its rulers.
+    fn xtb_canvas_paper(&self) -> iced::Size {
+        self.guides
+            .paper(Rectangle::with_size(self.viewport))
+            .size()
+    }
+
+    /// What a frame's ink is drawn from besides its index and the view: the
+    /// vibration's result, mode, amplitude and arrows, or the path's result,
+    /// the frame's orbital surface, the orbital that sets the fit and the
+    /// meshes built so far. A frame drawn from anything else is drawn again.
+    fn xtb_canvas_content(&self, vibration: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        if vibration {
+            if let Some(v) = self.xtb_vibration_box() {
+                let (attachment, mode, amplitude) = v.made_for;
+                (
+                    v.result.as_ptr() as usize,
+                    attachment,
+                    mode,
+                    amplitude.to_bits(),
+                )
+                    .hash(&mut hasher);
+            }
+            let settings = &self.tab.xtb.vibrations;
+            (settings.arrows.then_some(settings.amplitude.to_bits())).hash(&mut hasher);
+        } else {
+            if let Some((frames, result)) = self.xtb_irc_viewer_frames() {
+                (frames.result.as_ptr() as usize).hash(&mut hasher);
+                let surface = self.xtb_irc_model().and_then(|m| m.surface.as_ref());
+                format!("{surface:?}").hash(&mut hasher);
+                if surface.is_some() {
+                    let fit = super::saved(&result)
+                        .and_then(|path| self.tab.xtb.orbital_diagram.shown_on(path));
+                    format!("{fit:?} {:?}", self.tab.xtb.orbitals.appearance()).hash(&mut hasher);
+                    // A mesh arriving redraws the frames that showed none.
+                    reshiki::models3d::surface::draw::generation().hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
     }
 
     /// Where the canvas's box goes: under or over the reaction arrow, else
@@ -515,9 +598,10 @@ impl App {
             ]
         };
         let camera = self.tab.camera;
+        let paper = self.xtb_canvas_paper();
         let (half_w, half_h) = (
-            self.viewport.width / 2. / camera.zoom,
-            self.viewport.height / 2. / camera.zoom,
+            paper.width / 2. / camera.zoom,
+            paper.height / 2. / camera.zoom,
         );
         let fits = |lo: Point| {
             lo.x >= camera.center.x - half_w
@@ -530,61 +614,88 @@ impl App {
     }
 
     /// After every message, last: draw the canvas's temporary box again
-    /// only when its spot, frame or view changed, or drop it when nothing
-    /// plays there. With no room on the canvas, the dock keeps playing.
+    /// only when its spot, frame, view or content changed, or drop it when
+    /// nothing plays there. With no room on the canvas, the dock keeps playing.
     pub(in crate::app) fn xtb_canvas_preview_sync(&mut self) {
         let target = self.xtb_canvas_target();
         let previous = self.tab.xtb.palette.irc_viewer.canvas.take();
         self.tab.xtb.palette.irc_viewer.canvas_blocked = false;
-        let Some((place, frame, view)) = target else {
-            return;
-        };
-        let spot = match previous.as_ref().filter(|p| p.place == place) {
-            Some(previous) => Some((previous.lo, previous.hi)),
-            None => self.xtb_canvas_spot(&place),
-        };
-        let Some((lo, hi)) = spot else {
-            self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
+        let Some((place, frame, view, content)) = target else {
             return;
         };
         let drawn = (view, self.tab.doc.canvas_theme);
-        let mut preview = previous
-            .filter(|p| p.place == place && p.drawn == drawn)
-            .unwrap_or(CanvasPreview {
-                lo,
-                hi,
+        let mut preview = match previous.filter(|p| p.place == place) {
+            Some(previous) if previous.drawn == drawn => previous,
+            // Turned or another theme: the same spot, every frame drawn again.
+            Some(previous) => CanvasPreview {
                 images: vec![],
-                frame,
-                place,
+                kept: 0,
+                spare: None,
                 drawn,
-            });
+                ..previous
+            },
+            None => {
+                let Some((lo, hi)) = self.xtb_canvas_spot(&place) else {
+                    self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
+                    return;
+                };
+                CanvasPreview {
+                    lo,
+                    hi,
+                    images: vec![],
+                    kept: 0,
+                    spare: None,
+                    frame,
+                    scale: 0.,
+                    place,
+                    drawn,
+                }
+            }
+        };
         preview.frame = frame;
-        if preview.images.get(frame).is_some_and(Option::is_some) {
+        if preview
+            .image(frame)
+            .is_some_and(|(made, _)| made == content)
+        {
             self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
             return;
         }
-        let viewer = if preview.place.arrow.is_some()
-            || self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
-        {
-            self.xtb_irc_viewer()
-        } else {
+        // The target plays a mode only from the Vibrations tab.
+        let viewer = if self.tab.xtb.palette.view == crate::app::xtb::results::View::Vibrations {
             self.xtb_vibration_box_viewer()
+        } else {
+            self.xtb_irc_viewer()
         };
         let Some(viewer) = viewer else {
             return;
         };
+        let (lo, hi) = (preview.lo, preview.hi);
+        let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+        if preview.images.is_empty() {
+            preview.images = vec![None; viewer.geometries.len().max(frame + 1)];
+            preview.scale = canvas_scale(width, height, self.tab.camera.zoom, preview.images.len());
+        }
         let center = reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-        let ink = viewer.ink_at(center, hi.x - lo.x, hi.y - lo.y, false);
-        // The image holds only the box, so a zoomed view never paints past
-        // it; drawn at the turning resolution so a loop stays cached.
-        let image = crate::canvas::ModelImage::new(ink, lo, hi).turning();
-        preview
-            .images
-            .resize(viewer.geometries.len().max(frame + 1), None);
-        if let Some(slot) = preview.images.get_mut(frame) {
-            *slot = Some(image);
+        let ink = viewer.ink_at(center, width, height, false);
+        let Some((image, bytes)) =
+            crate::canvas::raster(&ink, lo, hi, preview.scale, self.tab.doc.canvas_theme)
+        else {
+            return;
+        };
+        let room = (CANVAS_BUDGET / bytes.max(1) as f32) as usize;
+        match preview.images.get_mut(frame) {
+            Some(slot) if slot.is_some() || preview.kept < room => {
+                preview.kept += usize::from(slot.is_none());
+                *slot = Some((content, image));
+            }
+            _ => preview.spare = Some((frame, content, image)),
         }
         self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
+    }
+
+    /// Drop the canvas's box and its frames, as when leaving the tab.
+    pub(in crate::app::xtb) fn xtb_canvas_preview_leave(&mut self) {
+        self.tab.xtb.palette.irc_viewer.canvas = None;
     }
 
     /// The canvas's temporary box, while a path or a mode plays there.
@@ -593,7 +704,7 @@ impl App {
         Some(crate::canvas::PlayPreview {
             lo: preview.lo,
             hi: preview.hi,
-            image: preview.images.get(preview.frame)?.as_ref()?,
+            image: preview.image(preview.frame)?.1,
         })
     }
 

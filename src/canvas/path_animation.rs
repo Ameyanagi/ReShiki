@@ -470,12 +470,16 @@ impl MoleculeCanvas<'_> {
             return;
         };
         let lo = self.camera.screen(preview.lo, bounds);
-        let theme = frame.canvas_theme();
-        frame.split();
-        preview.image.draw(frame, lo, self.camera.zoom, theme);
-        frame.split();
         let hi = self.camera.screen(preview.hi, bounds);
-        let outline = Path::rounded_rectangle(lo, Size::new(hi.x - lo.x, hi.y - lo.y), 8.0.into());
+        let size = Size::new(hi.x - lo.x, hi.y - lo.y);
+        // Exactly the box, whatever the image's pixel size.
+        frame.split();
+        frame.draw_image(
+            Rectangle::new(lo, size),
+            canvas::Image::new(preview.image.clone()),
+        );
+        frame.split();
+        let outline = Path::rounded_rectangle(lo, size, 8.0.into());
         frame.stroke(
             &outline,
             Stroke {
@@ -486,19 +490,31 @@ impl MoleculeCanvas<'_> {
                 ..Stroke::default().with_color(ACCENT).with_width(1.5)
             },
         );
-        frame.fill_text(canvas::Text {
-            content: PREVIEW.into(),
-            position: Point::new(lo.x + 8., lo.y + 6.),
-            color: ACCENT_STRONG,
-            size: 11.into(),
-            font: iced::Font::with_name(reshiki::style::ui_font_family()),
-            ..Default::default()
-        });
+        if caption_fits(size) {
+            frame.fill_text(canvas::Text {
+                content: PREVIEW.into(),
+                position: Point::new(lo.x + CAPTION_INSET, lo.y + 6.),
+                color: ACCENT_STRONG,
+                size: CAPTION_SIZE.into(),
+                font: iced::Font::with_name(reshiki::style::ui_font_family()),
+                ..Default::default()
+            });
+        }
     }
 }
 
 /// The caption on the canvas's temporary box.
 pub(crate) const PREVIEW: &str = "Preview · not saved";
+const CAPTION_SIZE: f32 = 11.;
+const CAPTION_INSET: f32 = 8.;
+
+/// Whether the caption fits inside a box of `size` with its insets; a box
+/// too small for it shows none.
+fn caption_fits(size: Size) -> bool {
+    static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let width = *WIDTH.get_or_init(|| crate::app::text_width(PREVIEW, CAPTION_SIZE));
+    size.width >= width + 2. * CAPTION_INSET && size.height >= 6. + 1.3 * CAPTION_SIZE + 6.
+}
 
 #[cfg(test)]
 mod tests {
@@ -509,6 +525,14 @@ mod tests {
     fn drawing() -> (reshiki::document::Document, u64) {
         let doc = reshiki::document::Document::default();
         super::super::performance::with_path_animation(&doc, World::new(0., 0.))
+    }
+
+    #[test]
+    fn the_preview_caption_shows_only_inside_its_box() {
+        let width = crate::app::text_width(PREVIEW, CAPTION_SIZE);
+        assert!(caption_fits(Size::new(width + 16., 40.)));
+        assert!(!caption_fits(Size::new(width + 15., 40.)), "too narrow");
+        assert!(!caption_fits(Size::new(width + 40., 20.)), "too short");
     }
 
     #[test]

@@ -2357,7 +2357,7 @@ fn play_in_canvas_shows_a_temporary_box_beside_the_molecule() {
     assert_eq!(app.appearance.play_in, PlayIn::Canvas);
     vibrations(&mut app, Action::Tick);
     let preview = app.xtb_canvas_preview().expect("a box on the canvas");
-    assert!(!preview.image.content().0.is_empty());
+    assert!(canvas_pixels(&app).iter().any(|&v| v != 0));
     let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
     let (_, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
     assert!(preview.lo.x > hi.x, "beside the molecule");
@@ -2589,8 +2589,11 @@ fn the_canvas_box_finds_room_in_view_or_leaves_the_mode_in_the_dock() {
     let preview = app.xtb_canvas_preview().expect("room on the left");
     assert!(preview.hi.x < lo.x, "left of the molecule");
     // The image holds only the box: a zoomed view never paints past it.
-    let (_, lo, hi) = preview.image.content();
-    assert_eq!((lo, hi), (preview.lo, preview.hi));
+    let iced::widget::image::Handle::Rgba { width, height, .. } = preview.image else {
+        panic!("{:?}", preview.image);
+    };
+    let aspect = (preview.hi.x - preview.lo.x) / (preview.hi.y - preview.lo.y);
+    assert!((*width as f32 / *height as f32 - aspect).abs() < 0.02);
     // Zoomed in so far that no side fits: the dock plays and says so.
     app.tab.camera.zoom = 5.;
     vibrations(&mut app, Action::Tick);
@@ -2598,6 +2601,34 @@ fn the_canvas_box_finds_room_in_view_or_leaves_the_mode_in_the_dock() {
     assert!(app.xtb_canvas_blocked());
     assert!(!app.xtb_plays_on_canvas(), "the dock box shows the mode");
     assert!(app.xtb_vibration_box_viewer().is_some());
+}
+
+/// The canvas box's image now, as RGBA pixels.
+fn canvas_pixels(app: &App) -> Vec<u8> {
+    match app.xtb_canvas_preview().expect("a box on the canvas").image {
+        iced::widget::image::Handle::Rgba { pixels, .. } => pixels.to_vec(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Every phase of one loop of the canvas box, from where it is: each
+/// phase and its image's id.
+fn canvas_loop(app: &mut App) -> Vec<(usize, iced::advanced::image::Id)> {
+    let id = |app: &App| app.xtb_canvas_preview().unwrap().image.id();
+    let mut seen = vec![(app.xtb_vibration_phase(), id(app))];
+    let start = seen[0].0;
+    let mut left = false;
+    loop {
+        vibrations(app, Action::Tick);
+        let phase = app.xtb_vibration_phase();
+        if left && phase == start {
+            return seen;
+        }
+        left |= phase != start;
+        if !seen.iter().any(|(p, _)| *p == phase) {
+            seen.push((phase, id(app)));
+        }
+    }
 }
 
 /// Nothing new to show, nothing drawn again: a message that changes neither
@@ -2610,34 +2641,107 @@ fn the_canvas_box_draws_each_phase_once() {
     let mut app = opened();
     send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
     vibrations(&mut app, Action::Play(true));
-    let image = |app: &App| app.xtb_canvas_preview().unwrap().image.clone();
-    let before = image(&app);
+    let id = |app: &App| app.xtb_canvas_preview().unwrap().image.id();
+    let before = id(&app);
     let speed = app.tab.xtb.vibrations.speed;
     vibrations(&mut app, Action::Speed(speed));
-    assert!(image(&app).same(&before), "kept");
-    // Two loops: the second shows the first's images again.
-    let mut seen = vec![(app.xtb_vibration_phase(), before.clone())];
-    let (mut last, mut loops) = (seen[0].0, 0);
-    while loops < 2 {
-        vibrations(&mut app, Action::Tick);
-        let phase = app.xtb_vibration_phase();
-        loops += usize::from(phase < last);
-        last = phase;
-        let now = image(&app);
-        match seen.iter().find(|(p, _)| *p == phase) {
-            Some((_, first)) => assert!(now.same(first), "phase {phase} made again"),
-            None => seen.push((phase, now)),
-        }
-    }
-    assert!(seen.len() > 1, "a new phase is drawn");
-    // A turned view draws the phases again.
+    assert_eq!(id(&app), before, "kept");
+    let first = canvas_loop(&mut app);
+    assert!(first.len() > 1, "a new phase is drawn");
+    assert_eq!(
+        canvas_loop(&mut app),
+        first,
+        "the next loop draws none again"
+    );
+    // A turned view draws the phase again.
     send(
         &mut app,
         XtbAction::Ts(Ts::IrcView(crate::app::xtb::ts::irc::viewer::Action::Turn(
             30., 0.,
         ))),
     );
-    assert!(!image(&app).same(&before), "the turned view is drawn");
+    assert_ne!(id(&app), before, "the turned view is drawn");
+}
+
+/// After a whole loop drew every phase, another mode, another amplitude or
+/// arrows on or off draws the canvas box again: it never shows the old
+/// mode's frames.
+#[test]
+fn the_canvas_box_draws_again_for_another_mode_amplitude_or_arrows() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let arrows = app.tab.xtb.vibrations.arrows;
+    for change in [
+        Action::Mode(1),
+        Action::Amplitude(0.5),
+        Action::Arrows(!arrows),
+    ] {
+        canvas_loop(&mut app);
+        let before = canvas_pixels(&app);
+        let phase = app.xtb_vibration_phase();
+        let name = format!("{change:?}");
+        vibrations(&mut app, change);
+        assert!(app.tab.xtb.vibrations.playing, "{name}");
+        assert_eq!(app.xtb_vibration_phase(), phase, "{name}");
+        assert_ne!(canvas_pixels(&app), before, "{name} draws the box again");
+    }
+}
+
+/// With rulers on, the box goes only where the paper beside them shows it:
+/// a spot that fits the canvas but runs under the rulers' margin is skipped.
+#[test]
+fn the_canvas_box_stays_on_the_paper_beside_the_rulers() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
+    let bond = app.tab.doc.drawing_style.bond_length_world;
+    app.guides.rulers = true;
+    app.tab.camera.zoom = 1.;
+    // The box right of the molecule ends 1 point inside the canvas's edge,
+    // past the paper's: the rulers take 38 points of the canvas's width.
+    let right = hi.x + bond + 6. * bond;
+    app.tab.camera.center =
+        reshiki::document::Point::new(right - app.viewport.width / 2. + 1., (lo.y + hi.y) / 2.);
+    vibrations(&mut app, Action::Tick);
+    let preview = app.xtb_canvas_preview().expect("room left of the molecule");
+    let paper = (app.viewport.width - crate::canvas::guides::RULER_WIDTH) / 2.;
+    assert!(
+        preview.hi.x <= app.tab.camera.center.x + paper,
+        "on the paper"
+    );
+    assert!(preview.hi.x < lo.x, "left of the molecule");
+}
+
+/// Zoomed in until the box fills most of the canvas, each frame's image is
+/// still small enough for iced to upload in the frame that draws it, so the
+/// box never shows empty.
+#[test]
+fn a_zoomed_canvas_box_uploads_each_frame_at_once() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    vibrations(&mut app, Action::Play(true));
+    let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
+    app.viewport = iced::Size::new(2000., 1400.);
+    app.tab.camera.zoom = 3.5;
+    // The molecule at the left: the box beside it, about 880 × 660 points.
+    app.tab.camera.center = reshiki::document::Point::new(
+        lo.x - 20. + app.viewport.width / 2. / 3.5,
+        (lo.y + hi.y) / 2.,
+    );
+    vibrations(&mut app, Action::Tick);
+    let preview = app.xtb_canvas_preview().expect("room beside the molecule");
+    assert!((preview.hi.x - preview.lo.x) * 3.5 > 800.);
+    assert!(canvas_pixels(&app).len() < 2 * 1024 * 1024);
 }
 
 /// The canvas's box follows the shown result in the same message: selecting

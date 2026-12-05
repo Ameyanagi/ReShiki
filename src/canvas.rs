@@ -34,7 +34,7 @@ mod input;
 pub mod layered;
 mod markers;
 mod models3d;
-pub(crate) use models3d::ModelImage;
+pub(crate) use models3d::{ModelImage, raster};
 mod movement;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
@@ -769,12 +769,12 @@ pub(crate) struct ProfileAnimation<'a> {
 
 /// A path or a mode playing on the canvas (Play in: Canvas): its frame's
 /// image in a temporary box from `lo` to `hi`, which is not part of the
-/// drawing. Each frame is rasterized once and cached.
+/// drawing. The app keeps each frame's image.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlayPreview<'a> {
     pub lo: World,
     pub hi: World,
-    pub image: &'a ModelImage,
+    pub image: &'a iced::widget::image::Handle,
 }
 
 /// A placed path animation's session: the frame drawn in place of its still.
