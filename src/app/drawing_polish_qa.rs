@@ -39,11 +39,15 @@ pub(super) struct Ui {
 }
 impl Ui {
     pub(super) async fn new(size: Size, panel: bool) -> Self {
+        Self::with_backend(size, panel, None).await
+    }
+
+    pub(super) async fn with_backend(size: Size, panel: bool, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .unwrap(),

@@ -60,7 +60,7 @@ impl App {
                     )
                     .padding([5, 10])
                     .style(control(false))
-                    .on_press(Message::DismissRecovery),
+                    .on_press(Message::Recovery(Action::DismissReceipt)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
