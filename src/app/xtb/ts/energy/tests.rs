@@ -761,6 +761,261 @@ mod execution {
         );
     }
 
+    #[test]
+    fn show_results_reopens_a_completed_reaction_without_a_path() {
+        use crate::app::xtb::{palette::Action, results::View};
+
+        let (mut app, arrow, _) = energies_at(&[Level::gas(qcdata::XtbMethod::Gfn2Xtb)]);
+        assert!(app.xtb_arrow_result(arrow).is_none());
+        assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::Close)));
+        assert!(app.xtb_can_show());
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::Show)));
+        assert!(app.tab.xtb.palette.open);
+        assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+    }
+
+    fn store_path(
+        app: &mut App,
+        arrow: u64,
+        endpoint_energies: Option<[f64; 2]>,
+    ) -> Arc<CalcResult> {
+        let mut stored = app.tab.doc.science.results[0].clone();
+        let result = Arc::make_mut(&mut stored.result);
+        result.task = qcdata::Task::TransitionState;
+        result.trajectory = None;
+        result.endpoints = Some(qcdata::Endpoints {
+            reactant: result.frame,
+            product: app.tab.doc.science.results[1].result.frame,
+        });
+        result.run.as_mut().unwrap().transition_state =
+            Some(Box::new(qcdata::TransitionStateRun {
+                method: qcdata::XtbMethod::Gfn2Xtb,
+                refined_from: None,
+                irc: None,
+                arrow: Some(arrow),
+                context: None,
+                free_energy: false,
+                endpoint_energies_hartree: endpoint_energies,
+                endpoint_thermo: None,
+                reached_positions_angstrom: vec![],
+                saddle_converged: true,
+                imaginary: 0,
+                imaginary_cm1: None,
+                climbing_image: 0,
+                forming_bonds: vec![],
+                breaking_bonds: vec![],
+                mapping: qcdata::TransitionStateMapping {
+                    formed: vec![],
+                    broken: vec![],
+                    hydrogen_moves: vec![],
+                    automatic: false,
+                },
+                diagnostics: vec![],
+            }));
+        let path = Arc::clone(&stored.result);
+        app.tab.doc.science.results.push(stored);
+        path
+    }
+
+    #[tokio::test]
+    async fn opening_a_saved_path_leaves_the_reaction_tab_available() {
+        use crate::app::xtb::{palette::Action, results::View};
+
+        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let (mut app, arrow, _) = energies_at(&[level]);
+        app.xtb.dock.inspector = true;
+        let path = store_path(&mut app, arrow, None);
+
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        for (label, action) in [
+            ("Open path", Action::Path(path.clone())),
+            ("Show results", Action::Show),
+        ] {
+            app.tab.xtb.palette.clear_result();
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(action)));
+            assert_eq!(app.tab.xtb.palette.view, View::Path, "{label}");
+            assert!(Arc::ptr_eq(&app.xtb_shown().unwrap().stored.result, &path));
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot
+                    .semantics
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == "xtb-results-reaction" && node.enabled)
+            );
+
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
+                View::Reaction,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::ReactionSpecies(
+                arrow, 0,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Summary);
+            assert!(!app.xtb_can_show());
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_new_path_uses_its_own_reaction_energy_and_level() {
+        use crate::app::xtb::{palette::Action, results::View, ts};
+
+        let gas = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let water = Level {
+            solvent: Some("water"),
+            ..gas
+        };
+        let (mut app, arrow, _) = energies_at(&[water]);
+        app.xtb.dock.inspector = true;
+        let previous = app.xtb_reaction_energy_for_dock(arrow, water).unwrap().2;
+        let path = store_path(&mut app, arrow, Some([-5., -5.1]));
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        assert_eq!(app.xtb_level(), gas);
+        let energy = ts::view::reaction_energy_kcal(&path).unwrap();
+        let unit = app.appearance.energy_unit;
+        assert_ne!(unit.format(energy), unit.format(previous.energy));
+
+        let ui = ts::card::tests::ViewHarness::new().await.at_width(330.);
+        for (action, view) in [
+            (Action::Path(path.clone()), View::Path),
+            (Action::Show, View::Reaction),
+        ] {
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::Close)));
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(action)));
+            assert_eq!(app.tab.xtb.palette.view, view);
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
+                View::Reaction,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot.texts.contains(&"GFN2-xTB · water (ALPB)".into()),
+                "{:?}",
+                snapshot.texts
+            );
+            assert!(
+                snapshot
+                    .texts
+                    .contains(&format!("ΔE {}", unit.format(energy)))
+            );
+            assert!(
+                !snapshot
+                    .texts
+                    .contains(&format!("ΔE {}", unit.format(previous.energy)))
+            );
+            assert!(
+                snapshot
+                    .semantics
+                    .nodes
+                    .iter()
+                    .all(|n| !n.id.starts_with("xtb-reaction-species-"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scf_failure_offers_retries_when_an_earlier_reaction_is_displayed() {
+        use crate::app::xtb::{palette::Action, results::View, run::Event, state::Failure};
+
+        let (mut app, _, species) = energies_at(&[Level::gas(qcdata::XtbMethod::Gfn2Xtb)]);
+        app.xtb.dock.inspector = true;
+        app.set_selection(species[0].atoms.clone());
+        app.xtb.settings.task = CalcTask::Energy;
+        app.xtb.settings.iterations = "120".into();
+        let _ = app.update(Message::Xtb(xtb::Action::Run));
+        assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+        event(
+            &mut app,
+            Event::Done(Err(Failure::Scf("not converged".into()))),
+        );
+
+        if let Some(directory) = std::env::var_os("RESHIKI_SCF_REVIEW_QA") {
+            use crate::app::drawing_polish_qa::Ui;
+            use crate::appearance::Mode;
+            use reshiki::canvas_theme::CanvasTheme;
+
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            reshiki::atom_labels::refresh::refresh_hydrogens(&Default::default(), &mut app.tab.doc);
+            for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+                let _ = app.update(Message::WindowSize(size));
+                app.set_viewport(iced::Size::new(
+                    size.width - 104. - app.inspector_width(),
+                    size.height - 180.,
+                ));
+                let _ = app.update(Message::Fit);
+                for (theme, mode, paper) in [
+                    ("light", Mode::Light, CanvasTheme::Light),
+                    ("dark", Mode::Dark, CanvasTheme::Dark),
+                ] {
+                    app.appearance.mode = mode;
+                    app.tab.doc.canvas_theme = paper;
+                    let mut ui = Ui::new(size, false).await;
+                    ui.capture(
+                        &app,
+                        Some(
+                            &directory
+                                .join(format!("reaction-scf-retry-{theme}-{}.png", size.width)),
+                        ),
+                    );
+                }
+            }
+        }
+
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        let contents = ui.inspect(app.xtb_inspector_palette().unwrap());
+        for control in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
+            assert!(
+                contents
+                    .semantics
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == control && node.enabled),
+                "{control}: {:?}",
+                contents.texts
+            );
+        }
+        let size = iced::Size::new(1024., 700.);
+        let _ = app.update(Message::WindowSize(size));
+        let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+        let snapshot = ui.semantics(&app);
+        for id in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
+            let button = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+            let visible = button.visible_bounds.expect("retry is in the viewport");
+            assert!(
+                (visible.width - button.bounds.width).abs() < 0.01
+                    && (visible.height - button.bounds.height).abs() < 0.01,
+                "{id}"
+            );
+        }
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
+            View::Reaction,
+        ))));
+        assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+    }
+
+    #[test]
+    fn a_species_failure_belongs_to_its_reaction_while_the_arrow_is_selected() {
+        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let (mut app, arrow, species) = energies_at(&[level]);
+        let _ = app.update(Message::Xtb(xtb::Action::Level(Level {
+            solvent: Some("water"),
+            ..level
+        })));
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        event(
+            &mut app,
+            xtb::run::Event::Done(Err(xtb::state::Failure::Scf("not converged".into()))),
+        );
+        assert_eq!(app.xtb_selected_reaction(), Some(arrow));
+        assert!(app.xtb_palette_has_failure());
+    }
+
     /// GFN-FF ignores the solvent, so two solvents are one level: the second
     /// run reuses the first and no Also entry repeats GFN-FF.
     #[test]
@@ -779,6 +1034,19 @@ mod execution {
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 1);
         let status = app.xtb_energy_status(arrow).unwrap();
         assert!(status.ends_with("· GFN-FF"), "{status}");
+        assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Reaction);
+        assert!(app.xtb_shown().is_none());
+        let reactant = app
+            .xtb_reaction_species_result(arrow, force_field.effective(), 0)
+            .unwrap();
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(
+            xtb::palette::Action::ReactionSpecies(arrow, 0),
+        )));
+        assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Summary);
+        assert!(Arc::ptr_eq(
+            &reactant,
+            &app.xtb_shown().unwrap().stored.result
+        ));
     }
 
     /// After a newer search, only energies calculated with it count: neither
@@ -818,6 +1086,47 @@ mod execution {
             status(&app)
         );
         let _ = water;
+    }
+
+    #[tokio::test]
+    async fn reaction_dock_keeps_the_batch_level_when_the_drawing_level_differs() {
+        use crate::app::xtb::palette::Action;
+        let (mut app, arrow, species, gas, water) = energies_at_two_levels();
+        app.xtb.dock.inspector = true;
+        assert_eq!(app.xtb_level(), water);
+        let _ =
+            app.xtb_reaction_energy_begin_at_level(arrow, species, CalcTask::Optimize, None, gas);
+        assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
+
+        let inspect = |app: &App, ui: &crate::app::xtb::ts::card::tests::ViewHarness| {
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot.texts.iter().any(|text| text == &gas.label()),
+                "{:?}",
+                snapshot.texts
+            );
+            assert!(
+                !snapshot.texts.iter().any(|text| text == &water.label()),
+                "{:?}",
+                snapshot.texts
+            );
+        };
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        inspect(&app, &ui);
+        let _ = app.update(Message::Xtb(xtb::Action::Level(Level {
+            solvent: Some("toluene"),
+            ..gas
+        })));
+        inspect(&app, &ui);
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::ReactionSpecies(
+            arrow, 0,
+        ))));
+        let shown = app.xtb_shown().unwrap();
+        assert!(
+            matches!(&shown.stored.result.settings, qcdata::Settings::Xtb(settings) if gas.matches(settings))
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
