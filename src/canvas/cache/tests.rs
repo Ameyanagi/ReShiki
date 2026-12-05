@@ -68,8 +68,32 @@ fn caption_hit_sizes_invalidate_on_edits_undo_reordering_and_font_changes() {
     assert!(!Rc::ptr_eq(&loaded, &cache.caption_sizes(&doc).unwrap()));
 }
 
+const PUBLISH_DURING_CAPTION_HIT: &str = "RESHIKI_TEST_PUBLISH_DURING_CAPTION_HIT";
+
 #[test]
 fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
+    let publish = std::env::var_os(PUBLISH_DURING_CAPTION_HIT).is_some();
+    for attempt in 0..32 {
+        if check_caption_hit_sample(publish && attempt == 0) {
+            assert!(
+                !publish || attempt > 0,
+                "the forced mesh must interrupt the first sample"
+            );
+            return;
+        }
+    }
+    panic!("mesh or font registration interrupted 32 consecutive caption-hit samples");
+}
+
+// A concurrent mesh or font can clear the same cache as our font. Return
+// false when it interrupts the sample, including after we load the fixture.
+fn check_caption_hit_sample(publish_mesh: bool) -> bool {
+    let generations = || {
+        (
+            reshiki::models3d::surface::draw::generation(),
+            reshiki::style::font_generation(),
+        )
+    };
     let mut doc = Document::default();
     let source = doc.add_atom("C", Point::default());
     let mut caption = Annotation {
@@ -81,6 +105,7 @@ fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
     };
     caption.format.style.family = "ReShiki Font Export Fixture".into();
     doc.annotations.push(caption);
+    let (meshes, fonts) = generations();
     let pointer = reshiki::atom_text::text_first_glyph_center(&doc.annotations[0]).unwrap();
     let mut cache = SceneCache::default();
     let resolve = |cache: &mut SceneCache, point| {
@@ -94,21 +119,28 @@ fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
         )
     };
     resolve(&mut cache, pointer).unwrap();
+    if publish_mesh {
+        reshiki::models3d::surface::draw::register_path(
+            "path:caption-hit-regression".into(),
+            Default::default(),
+        );
+    }
     resolve(&mut cache, pointer.offset(100., 100.)).unwrap();
     resolve(&mut cache, pointer).unwrap();
-    assert_eq!(cache.bond_target.target_builds, 3);
     let old_sizes = cache.caption_sizes(&doc).unwrap();
-    let before = reshiki::style::font_generation();
+    if generations() != (meshes, fonts) {
+        return false;
+    }
+    assert_eq!(cache.bond_target.target_builds, 3);
     reshiki::style::add_font(
         include_bytes!("../../../tests/fixtures/font-export-103/cff-static-400.subset.otf")
             .to_vec(),
     )
     .unwrap();
-    assert!(reshiki::style::font_generation() > before);
+    assert!(reshiki::style::font_generation() > fonts);
     // No Program::draw occurs between adding the font and resolving this hit.
     let actual = resolve(&mut cache, pointer).map(|target| (target.end, target.atom, target.text));
-    assert_eq!(cache.bond_target.target_builds, 1);
-    assert!(!Rc::ptr_eq(&old_sizes, &cache.caption_sizes(&doc).unwrap()));
+    let new_sizes = cache.caption_sizes(&doc).unwrap();
     let expected = super::super::hit::bond_target_with_text(
         &doc,
         Point::default(),
@@ -118,7 +150,39 @@ fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
         reshiki::chains::BondDrawing::default(),
         super::super::Tool::Bond(1),
     );
+    if generations() != (meshes, fonts + 1) {
+        return false;
+    }
+    assert_eq!(cache.bond_target.target_builds, 1);
+    assert!(!Rc::ptr_eq(&old_sizes, &new_sizes));
     assert_eq!(actual, expected);
+    true
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn caption_hit_shares_a_process_with_cube_mesh_publishers() {
+    let caption = "caption_hit_font_change_refreshes_bond_targets_before_the_next_draw";
+    let publisher = "app::cube::tests::a_placed_panel_reveals_its_legend_when_the_mesh_arrives";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "app::cube::tests::",
+            caption,
+            "--test-threads=4",
+            "--color=never",
+            "--format=pretty",
+        ])
+        .env(PUBLISH_DURING_CAPTION_HIT, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && stdout.contains(&format!("::{caption} ... ok"))
+            && stdout.contains(&format!("test {publisher} ... ok")),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
