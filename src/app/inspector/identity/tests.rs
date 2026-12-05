@@ -886,19 +886,34 @@ async fn copied_identifiers_wrap_in_a_narrow_inspector() {
         .as_str()
         .unwrap();
     app.tab.analysis.as_mut().unwrap().inchi = inchi.to_owned();
-    let size = iced::Size::new(260., 90.);
-    let mut ui = iced_runtime::UserInterface::build(
-        app.identity_copy_value(IdentityField::Inchi, true, 12.),
-        size,
-        Default::default(),
-        &mut renderer,
-    );
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.show_molecular_properties();
+    app.resize_inspector(260.);
+    assert_eq!(app.inspector_width(), 260.);
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut controls = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut controls));
+    let row = controls
+        .snapshot()
+        .nodes
+        .iter()
+        .find(|node| node.id == "identity-copy-inchi")
+        .and_then(|node| node.visible_bounds)
+        .expect("The copyable InChI is visible in the Properties inspector");
+    assert!(row.x >= size.width - app.inspector_width() && row.x + row.width <= size.width);
     let mut value = Value::default();
     ui.operate(&renderer, &mut operation::black_box(&mut value));
     let (text, bounds) = value.0.expect("The inspector lays out the InChI text");
     assert_eq!(text, inchi);
     assert!(bounds.height > 14., "The InChI must wrap: {bounds:?}");
     assert!(bounds.height <= 42., "At most three lines: {bounds:?}");
-    assert!(bounds.x >= 0. && bounds.y >= 0.);
-    assert!(bounds.x + bounds.width <= size.width && bounds.y + bounds.height <= size.height);
+    assert!(
+        bounds.x >= row.x
+            && bounds.y >= row.y
+            && bounds.x + bounds.width <= row.x + row.width
+            && bounds.y + bounds.height <= row.y + row.height,
+        "The InChI {bounds:?} must fit inside its visible row {row:?}"
+    );
 }
