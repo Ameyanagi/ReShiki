@@ -638,7 +638,11 @@ pub fn destructive(
     };
     Style {
         background: Some(colors.color.into()),
-        text_color: colors.text,
+        text_color: readable(
+            colors.text,
+            &[colors.color],
+            reshiki::color_contrast::TEXT_TARGET,
+        ),
         border: iced::border::rounded(6),
         ..Default::default()
     }
