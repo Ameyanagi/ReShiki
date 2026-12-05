@@ -221,11 +221,18 @@ fn positioning_marks_keeps_properties_scroll_but_reveals_other_pages() {
 }
 
 #[test]
-fn wave_zero_inspector_is_capped_at_half_the_window_or_480() {
+fn wave_zero_inspector_reserves_canvas_at_its_width_cap() {
     let mut app = ready(InspectorTab::Properties, 1.);
-    for (window, limit) in [(1280., 640.), (1024., 512.), (900., 480.)] {
+    for (window, limit) in [
+        (1280., 640.),
+        (1024., 512.),
+        (900., 480.),
+        (620., 356.),
+        (480., 216.),
+    ] {
         app.window_size.width = window;
         let _ = app.update(Message::ResizeInspector(10000.));
         assert_eq!(app.inspector_width(), limit);
+        assert!(window - PALETTE_WIDTH - app.inspector_width() >= 160.);
     }
 }

@@ -590,6 +590,62 @@ async fn wave_zero_arrow_palette_fits_at_1024_by_700() {
 }
 
 #[tokio::test]
+async fn xtb_tab_retires_nmr_status_and_keeps_a_narrow_canvas_visible() {
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let output = std::env::var_os("RESHIKI_INSPECTOR_FEEDBACK_QA").map(PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    let mut failures = Vec::new();
+    for size in [
+        Size::new(1280., 820.),
+        Size::new(1024., 700.),
+        Size::new(620., 700.),
+    ] {
+        let mut ui = Ui::new(size, false).await;
+        for (scheme, mode, paper) in [
+            ("light", Mode::Light, CanvasTheme::Light),
+            ("dark", Mode::Dark, CanvasTheme::Dark),
+        ] {
+            let (mut app, _) = App::new();
+            app.appearance.mode = mode;
+            app.tab.doc.canvas_theme = paper;
+            app.tab.busy = false;
+            app.recovered.clear();
+            let _ = app.update(Message::WindowSize(size));
+            let _ = app.update(Message::Nmr(nmr::Action::Dock));
+            assert!(!app.status.is_empty());
+            ui.activate(&mut app, "predict-page-xtb");
+            assert_eq!(ui.node(&app, "predict-page-xtb").checked, Some(true));
+            let _ = app.update(Message::ResizeInspector(10_000.));
+            ui.tree = Tree::empty();
+            ui.event(
+                &mut app,
+                Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                &mut iced::advanced::clipboard::Null,
+            );
+            if let Some(output) = &output {
+                ui.capture(
+                    &app,
+                    Some(&output.join(format!(
+                        "xtb-status-{scheme}-{}x{}.png",
+                        size.width, size.height
+                    ))),
+                );
+            }
+            if !app.status.is_empty() || app.viewport.width < 160. {
+                failures.push((size, scheme, app.status, app.viewport.width));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
 async fn wave_zero_vibrations_omit_thermochemistry_without_data() {
     let (mut app, _) = App::new();
     let filename = "CH2O_CO2.log";

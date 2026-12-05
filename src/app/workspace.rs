@@ -2072,13 +2072,17 @@ impl App {
     }
 
     fn max_inspector_width(&self) -> f32 {
-        (self.window_size.width / 2.).max(480.)
+        let width = self.window_size.width;
+        (width / 2.)
+            .max(480.)
+            .min((width - PALETTE_WIDTH - 160.).max(0.))
     }
 
     pub(super) fn resize_inspector(&mut self, width: f32) {
         if self.inspector_open && width.is_finite() {
             let old_width = self.inspector_width();
-            self.inspector_preferred_width = width.round().clamp(260., self.max_inspector_width());
+            let max = self.max_inspector_width();
+            self.inspector_preferred_width = width.round().clamp(260_f32.min(max), max);
             self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
