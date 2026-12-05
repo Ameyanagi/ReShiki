@@ -20,10 +20,11 @@ const MAX_SIDE: u32 = 8192;
 /// text outlined unless live text is asked for, as the `render` tool draws it.
 fn preview_svg(doc: &Document, svg_text: SvgText) -> Result<String, Error> {
     let svg = scene::svg(doc);
-    match svg_text {
-        SvgText::Live => Ok(svg),
-        SvgText::Outline => text(export::outlined_svg(svg).map_err(failed)?),
-    }
+    let svg = match svg_text {
+        SvgText::Live => svg,
+        SvgText::Outline => text(export::outlined_svg(svg).map_err(failed)?)?,
+    };
+    Ok(scene::inline_ids(&svg))
 }
 
 /// The editor's PNG preview on white, scaled up to three times and down to fit
@@ -150,8 +151,8 @@ pub async fn convert(
 }
 
 /// The editor's SVG preview of `data` read as `format`; `svg_text` is
-/// `outline` (the default) or `live`, and `theme` `light` (the default) or
-/// `dark`, the editor's dark canvas.
+/// `outline` (the default) or `live`, and `theme` `light` or `dark` (the
+/// editor's dark canvas) in place of the drawing's own.
 #[wasm_bindgen(js_name = renderSvg)]
 pub async fn render_svg(
     data: Vec<u8>,
@@ -161,12 +162,15 @@ pub async fn render_svg(
 ) -> Result<String, Error> {
     let mode = svg_text(svg_text_mode)?;
     let theme = match theme.as_deref() {
-        None | Some("light") => CanvasTheme::Light,
-        Some("dark") => CanvasTheme::Dark,
+        None => None,
+        Some("light") => Some(CanvasTheme::Light),
+        Some("dark") => Some(CanvasTheme::Dark),
         Some(_) => return Err(invalid("theme must be \"light\" or \"dark\"".to_owned())),
     };
     let mut doc = document(data, &format).await?;
-    doc.canvas_theme = theme;
+    if let Some(theme) = theme {
+        doc.canvas_theme = theme;
+    }
     preview_svg(&doc, mode)
 }
 

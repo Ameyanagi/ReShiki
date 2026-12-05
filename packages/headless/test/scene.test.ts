@@ -7,7 +7,7 @@ import * as wasm from "../dist/wasm/reshiki_web.js";
 import { createApi } from "../src/api.js";
 import "./wasm.ts";
 
-const { openScene, renderSvg } = createApi({
+const { convert, openScene, renderSvg } = createApi({
   load: async () => {},
   wasm,
   workerOptions: { available: () => false },
@@ -18,6 +18,19 @@ const fixture = (name: string) =>
 // Each surface is a single-threaded mesh build of a few seconds.
 const MESHES = 60_000;
 const viewBox = (svg: string) => svg.match(/viewBox="([^"]+)"/)?.[1];
+// The IDs an SVG defines, and those its references point at.
+const ids = (svg: string) => ({
+  defined: new Set([...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1])),
+  used: new Set([...svg.matchAll(/url\(#([^)]+)\)|href="#([^"]+)"/g)].map((m) => m[1] ?? m[2])),
+});
+// Two pictures inlined in one page: each refers only to its own definitions.
+const sharePage = (a: string, b: string) => {
+  const [x, y] = [ids(a), ids(b)];
+  expect(x.used.size).toBeGreaterThan(0);
+  expect([...x.used].every((id) => x.defined.has(id))).toBeTrue();
+  expect([...y.used].every((id) => y.defined.has(id))).toBeTrue();
+  expect([...x.defined].some((id) => y.defined.has(id))).toBeFalse();
+};
 
 describe("orbital scenes", () => {
   test(
@@ -39,6 +52,7 @@ describe("orbital scenes", () => {
       expect(turning.length).toBeLessThan(still.length);
       const dark = await scene.render({ theme: "dark", background: "#102030" });
       expect(dark).toContain('fill="rgb(16,32,48)"');
+      sharePage(still, turning);
       await scene.close();
       await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
     },
@@ -90,6 +104,18 @@ describe("orbital scenes", () => {
       await expect(renderSvg("CCO", "smiles", { theme: "dim" as never })).rejects.toMatchObject({
         code: "invalid_arguments",
       });
+      // A drawing saved dark keeps its theme unless the caller picks one.
+      const saved = JSON.parse(await convert("CCO", "smiles", "rsk"));
+      saved.canvas_theme = "dark";
+      const darkSave = JSON.stringify(saved);
+      expect(await renderSvg(darkSave, "rsk")).toBe(dark);
+      expect(await renderSvg(darkSave, "rsk", { theme: "light" })).toBe(light);
+      // Inlined figures with gradients do not share them.
+      const models = fixture("butadiene.rsk");
+      sharePage(
+        await renderSvg(models, "rsk", { svgText: "live" }),
+        await renderSvg(models, "rsk", { svgText: "live", theme: "dark" }),
+      );
     },
     MESHES,
   );

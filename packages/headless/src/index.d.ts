@@ -28,8 +28,9 @@ export interface SvgOptions {
    * appearance in every viewer; `live` keeps text elements. The MCP tools,
    * the CLI and Python name this option `svg_text`. Other formats ignore it. */
   svgText?: "outline" | "live";
-  /** `light` (the default) draws for a white page; `dark` uses the editor's
-   * dark-canvas ink and colours, for a dark page. renderSvg only. */
+  /** `light` draws for a white page; `dark` uses the editor's dark-canvas
+   * ink and colours, for a dark page. Without it a drawing keeps its saved
+   * theme (light for other formats). renderSvg only. */
   theme?: Theme;
 }
 

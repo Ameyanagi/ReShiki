@@ -4796,6 +4796,21 @@ pub fn svg_with_background(doc: &Document) -> String {
 pub fn svg_on(doc: &Document, paper: Option<[u8; 3]>) -> String {
     svg_of(doc, primitives(doc), paper)
 }
+/// `svg` with its IDs, and the references to them, prefixed by a hash of its
+/// content, so pictures inlined in one HTML page never take each other's
+/// gradients, clips or masks. Identical pictures keep identical definitions.
+pub fn inline_ids(svg: &str) -> String {
+    if !svg.contains(" id=\"") {
+        return svg.to_owned();
+    }
+    let hash = svg.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    let prefix = format!("r{:012x}-", hash >> 16);
+    svg.replace(" id=\"", &format!(" id=\"{prefix}"))
+        .replace("url(#", &format!("url(#{prefix}"))
+        .replace("href=\"#", &format!("href=\"#{prefix}"))
+}
 
 #[cfg(test)]
 mod cage_crossing_tests;

@@ -87,7 +87,9 @@ same in every viewer. Pass `{ svgText: "live" }` to keep `<text>` elements,
 which a viewer without the drawing's font draws with a substitute. This is the
 `svg_text` option of the MCP tools, the command line and the Python package,
 with the same default. `renderSvg` takes `{ theme: "dark" }` for a dark page:
-it draws with the editor's dark-canvas ink and colours.
+it draws with the editor's dark-canvas ink and colours. Without `theme`, a
+drawing keeps the theme it was saved with (light for other formats). IDs inside
+each SVG are unique to its picture, so several can be inlined in one page.
 
 Failures reject with an `Error` that carries the app's message and a `code`,
 the [error code](https://reshiki.com/developer/agent-api/#error-codes) the MCP
@@ -154,7 +156,9 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   `quality: "turning"` draws the coarse mesh the desktop shows while a model
   turns; draw `full` once the turning stops.
 - `close()` frees the scene. A scene lives in the rendering worker: if the
-  worker stops (a request reached its time limit), open the scene again.
+  worker stops (a request reached its time limit), the scene's calls reject
+  with `invalid_arguments`; open it again.
+- A scene draws geometries of up to 1000 atoms.
 
 ## Predict NMR
 

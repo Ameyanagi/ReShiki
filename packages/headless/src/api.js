@@ -10,20 +10,21 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   const fonts = [];
   let loading;
   let renderer;
-  let scenes;
+  let local;
+  let scenes = 0;
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
-  const figure = (operation, args) => {
+  const figure = (operation, args, options) => {
     renderer ??= createFigureWorker({
       module: () => wasm.workerModule(),
       direct: (name, values) =>
         sceneOperations.includes(name)
-          ? (scenes ??= createScenes(wasm))[name](...values)
+          ? (local ??= createScenes(wasm))[name](...values)
           : wasm[name](...values),
       fonts,
       createWorker,
       ...workerOptions,
     });
-    return renderer.run(operation, args);
+    return renderer.run(operation, args, options);
   };
   const api = {
     init(module) {
@@ -54,14 +55,18 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
     },
     async openScene(data, options = {}) {
       await api.init();
-      const { id, info } = await figure("openScene", [bytes(data), options.result]);
-      let closed = false;
+      const id = ++scenes;
+      // The scene lives where it opened: that worker, or this thread.
+      const [info, pin] = await figure("openScene", [id, bytes(data), options.result], {
+        report: true,
+      });
+      let closing;
       const call = (operation, ...args) =>
-        closed
+        closing
           ? Promise.reject(
               Object.assign(new Error("This scene is closed"), { code: "invalid_arguments" }),
             )
-          : figure(operation, [id, ...args]);
+          : figure(operation, [id, ...args], { pin });
       const spec = (shown) =>
         typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
       return {
@@ -70,11 +75,14 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
           call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
         showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
         render: (view = {}) => call("renderScene", JSON.stringify(view)),
-        close() {
-          if (closed) return Promise.resolve();
-          closed = true;
-          return figure("closeScene", [id]);
-        },
+        // One close at a time; a close the queue turned away can be retried.
+        // A scene whose worker stopped is already gone.
+        close: () =>
+          (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+            if (error.lost) return;
+            closing = undefined;
+            throw error;
+          })),
       };
     },
     async renderPng(data, format, options = {}) {

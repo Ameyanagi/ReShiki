@@ -1,12 +1,15 @@
 use super::*;
 
-fn open(name: &str) -> Scene {
+fn fixture(name: &str) -> Document {
     let path = format!(
         "{}/tests/fixtures/orbital-scene/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let doc = Document::from_native_file(&std::fs::read(path).unwrap()).unwrap();
-    Scene::open(&doc, None)
+    Document::from_native_file(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn open(name: &str) -> Scene {
+    Scene::open(&fixture(name), None)
         .map_err(|p| format!("{p:?}"))
         .unwrap()
 }
@@ -163,6 +166,162 @@ fn bad_requests_are_invalid_and_missing_rows_fail() {
         scene.show(&[shown(name("HOMO-1"))]),
         Err(Problem::Failed(_))
     ));
+}
+
+/// The IDs an SVG defines, and those its references point at.
+fn ids(
+    svg: &str,
+) -> (
+    std::collections::HashSet<&str>,
+    std::collections::HashSet<&str>,
+) {
+    let after = |marker: &'static str, end: char| {
+        svg.split(marker)
+            .skip(1)
+            .filter_map(move |rest| rest.split(end).next())
+    };
+    (
+        after(" id=\"", '"').collect(),
+        after("url(#", ')').chain(after("href=\"#", '"')).collect(),
+    )
+}
+
+#[test]
+fn two_pictures_on_one_page_keep_their_own_definitions() {
+    let mut scene = open("butadiene.rsk");
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    let a = scene.render(&View::default()).unwrap();
+    let b = scene
+        .render(&View {
+            rotation: Some([0.9, 0.3, -0.2, 0.1]),
+            ..View::default()
+        })
+        .unwrap();
+    let ((a_defined, a_used), (b_defined, b_used)) = (ids(&a), ids(&b));
+    assert!(!a_used.is_empty() && !b_used.is_empty());
+    assert!(a_used.is_subset(&a_defined) && b_used.is_subset(&b_defined));
+    assert!(a_defined.is_disjoint(&b_defined));
+}
+
+#[test]
+fn a_rejected_selection_builds_and_keeps_nothing() {
+    let mut scene = open("butadiene.rsk");
+    let new_iso = Shown {
+        iso: 0.04,
+        ..shown(name("HOMO"))
+    };
+    let bad_colour = Shown {
+        colors: Some(["red".into(), "#000".into()]),
+        ..shown(name("LUMO"))
+    };
+    assert!(matches!(
+        scene.show(&[new_iso.clone(), bad_colour]),
+        Err(Problem::Invalid(_))
+    ));
+    assert!(scene.built.is_empty());
+    // A later orbital without coefficients keeps the earlier build too.
+    assert!(matches!(
+        scene.show(&[new_iso, shown(name("HOMO-1"))]),
+        Err(Problem::Failed(_))
+    ));
+    assert!(scene.built.is_empty());
+}
+
+#[test]
+fn a_light_save_with_only_a_beta_row_opens_by_default() {
+    let mut doc = fixture("butadiene.rsk");
+    let result = Arc::make_mut(&mut doc.science.results[0].result);
+    let orbitals = result.orbitals.as_mut().unwrap();
+    let mut beta = orbitals.alpha.clone();
+    orbitals.alpha.rows.clear();
+    orbitals.alpha.coefficients.clear();
+    beta.rows.truncate(1);
+    let n = beta.coefficients.len() / 2;
+    beta.coefficients.truncate(n);
+    orbitals.beta = Beta::Unrestricted(beta);
+    let scene = Scene::open(&doc, None)
+        .map_err(|p| format!("{p:?}"))
+        .unwrap();
+    let info = scene.info();
+    assert_eq!(info.kind, "single");
+    assert!(
+        info.orbitals
+            .iter()
+            .any(|o| o.spin == Some(Spin::Beta) && o.available)
+    );
+}
+
+#[test]
+fn a_crowded_or_huge_frame_is_refused_before_bonding() {
+    let mut frame = scene_frame(&fixture("butadiene.rsk"));
+    frame.numbers = vec![6; 20];
+    frame.positions_angstrom = vec![[0.; 3]; 20];
+    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    frame.numbers = vec![1; MAX_ATOMS + 1];
+    frame.positions_angstrom = (0..=MAX_ATOMS).map(|i| [i as f64 * 3., 0., 0.]).collect();
+    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    frame.numbers.pop();
+    frame.positions_angstrom.pop();
+    assert_eq!(bonds(&frame).map(|b| b.len()).ok(), Some(0));
+}
+
+fn scene_frame(doc: &Document) -> Frame {
+    let result = &doc.science.results[0].result;
+    doc.science.frame(&result.frame).unwrap().as_ref().clone()
+}
+
+/// The desktop's own route for a placed orbital: a figure on the linked
+/// model naming the stored result and level, its meshes built from the stored
+/// row and registered under the figure's key, then the document's export.
+/// The scene's HOMO, drawn on that same model, must match it exactly.
+#[test]
+fn the_scenes_homo_is_the_desktops_placed_homo() {
+    let mut doc = fixture("butadiene.rsk");
+    doc.models.truncate(1);
+    let stored = doc.science.results[0].clone();
+    let orbitals = stored.result.orbitals.as_ref().unwrap();
+    let homo = orbitals
+        .alpha
+        .occupations
+        .iter()
+        .rposition(|&o| o > 0.)
+        .unwrap();
+    doc.models[0].surface = Some(Figure {
+        orbital: OrbitalRef {
+            result: reshiki_model::science::result_key(&stored.result),
+            spin: Spin::Alpha,
+            index: homo as u32,
+        },
+        iso: ISO,
+        look: Look::default(),
+        snapshot: None,
+    });
+    let model = &doc.models[0];
+    assert!(draw::figure_ready(&doc, model));
+    let basis = orbitals.basis.as_ref().unwrap();
+    let n: usize = basis.shells.iter().map(Shell::n_functions).sum();
+    let at = orbitals.alpha.rows.binary_search(&(homo as u32)).unwrap();
+    let row = &orbitals.alpha.coefficients[at * n..(at + 1) * n];
+    let points = model.frame_positions();
+    let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
+    let field = orbital::OrbitalField::new(basis, row, &centres).unwrap();
+    let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+    draw::register(draw::key(&doc, model).unwrap(), Arc::new(meshes));
+    let desktop = scene::svg(&doc);
+
+    let mut scene = Scene::open(&doc, None).unwrap();
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    let mut placed = doc.clone();
+    placed.models[0].surface.as_mut().unwrap().orbital.result = draw::EXPORT_ORBITAL.into();
+    let headless = draw::with_export_meshes(scene.merged.clone().unwrap(), || scene::svg(&placed));
+    assert!(desktop.contains("fill-rule"));
+    assert_eq!(headless, desktop);
+    if let Ok(out) = std::env::var("RESHIKI_SCENE_PARITY") {
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("placed-homo-desktop.svg"), &desktop).unwrap();
+        std::fs::write(out.join("placed-homo-scene.svg"), &headless).unwrap();
+    }
 }
 
 /// Rotations the parity evidence compares at, `[w, x, y, z]`.

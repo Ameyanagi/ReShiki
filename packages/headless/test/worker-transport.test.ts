@@ -11,11 +11,12 @@ const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const coded = (message: string, code = "invalid_arguments") =>
   Object.assign(new Error(message), { code });
 
-function setup(options: Record<string, unknown> = {}) {
+function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   const workers: any[] = [];
   const modules: unknown[] = [];
   const direct: unknown[] = [];
   const initialized: unknown[] = [];
+  const freed: string[] = [];
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -37,6 +38,16 @@ function setup(options: Record<string, unknown> = {}) {
       convert: (...args: unknown[]) => invoke("convert", ...args),
       renderSvg: (...args: unknown[]) => invoke("renderSvg", ...args),
       renderPng: (...args: unknown[]) => invoke("renderPng", ...args),
+      // A scene draws the text it was opened from.
+      openScene(data: Uint8Array) {
+        const text = decoder.decode(data);
+        return {
+          info: () => JSON.stringify({ text }),
+          show: () => {},
+          render: () => text,
+          free: () => freed.push(text),
+        };
+      },
     };
   };
   class FakeWorker {
@@ -73,6 +84,7 @@ function setup(options: Record<string, unknown> = {}) {
     },
     wasm: wasmFor(true),
     createWorker: () => {
+      if (failedStarts-- > 0) throw new Error("CSP");
       const worker = new FakeWorker();
       workers.push(worker);
       return worker;
@@ -86,6 +98,7 @@ function setup(options: Record<string, unknown> = {}) {
     module,
     direct,
     initialized,
+    freed,
     setOperation: (value: typeof operation) => {
       operation = value;
     },
@@ -280,4 +293,55 @@ test("pending count and queue wait are bounded", async () => {
   await expect(second).rejects.toThrow("waited too long");
   release!();
   await first;
+});
+
+test("a scene opened before a worker restart never reaches a scene opened after it", async () => {
+  const run = setup({ jobTimeout: 5 });
+  const a = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toThrow("time limit");
+  run.setOperation(undefined);
+  const b = await run.api.openScene("B");
+  expect(run.workers).toHaveLength(2);
+  await expect(a.render()).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: expect.stringContaining("open it again"),
+  });
+  await a.close();
+  expect(await b.render()).toBe("B");
+  expect(run.freed).toEqual([]);
+});
+
+test("a scene's close retries after the queue turns it away and is shared while in flight", async () => {
+  const run = setup({ maxPending: 1, jobTimeout: 1000 });
+  const scene = await run.api.openScene("A");
+  let release: (() => void) | undefined;
+  run.setOperation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(new Uint8Array([1]));
+      }),
+  );
+  const busy = run.api.renderPng("CC", "smiles");
+  await pause();
+  await expect(scene.close()).rejects.toThrow("queue is full");
+  release!();
+  await busy;
+  run.setOperation(undefined);
+  const closing = scene.close();
+  expect(scene.close()).toBe(closing);
+  await closing;
+  expect(run.freed).toEqual(["A"]);
+  await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
+});
+
+test("a scene opened on the calling thread stays there once a worker starts", async () => {
+  const run = setup({}, 1);
+  const scene = await run.api.openScene("A");
+  expect(run.workers).toHaveLength(0);
+  await run.api.renderSvg("CC", "smiles");
+  expect(run.workers).toHaveLength(1);
+  expect(await scene.render()).toBe("A");
+  await scene.close();
+  expect(run.freed).toEqual(["A"]);
 });

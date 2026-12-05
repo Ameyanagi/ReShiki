@@ -27,6 +27,10 @@ const ISO: f32 = 0.05;
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
 const KEPT: usize = 8;
+/// Atoms a scene draws: bonding is quadratic and every surface samples them.
+const MAX_ATOMS: usize = 1000;
+/// Bonds per atom beyond any molecule's: atoms piled on one another.
+const MAX_BONDS_PER_ATOM: usize = 8;
 
 /// Why a scene call failed: a request it does not take, or work that failed.
 #[derive(Debug)]
@@ -208,20 +212,9 @@ impl Scene {
                     )
                 })?,
         };
-        let positions: Vec<f64> = frame
-            .positions_angstrom
-            .iter()
-            .flatten()
-            .map(|x| x / ANGSTROM_PER_BOHR)
-            .collect();
-        let bonds = reshiki_optimize::ts::bonds(&frame.numbers, &positions)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(a, b)| [a, b])
-            .collect();
         let geometry = EnergyProfileGeometry {
+            bonds: bonds(&frame)?,
             frame,
-            bonds,
             forming: vec![],
             breaking: vec![],
         };
@@ -296,21 +289,25 @@ impl Scene {
             if !(0.005..=0.2).contains(&spec.iso) {
                 return Err(invalid("Orbital isovalue must be between 0.005 and 0.2"));
             }
-            let level = self.level(&spec.orbital, spec.spin)?;
             let key = Key {
-                level,
+                level: self.level(&spec.orbital, spec.spin)?,
                 iso: spec.iso.to_bits(),
             };
-            if !self.built.iter().any(|(k, _)| *k == key) {
-                let meshes = self.build(level, spec.iso)?;
-                self.built.push((key, Arc::new(meshes)));
-            }
             let colors = match &spec.colors {
                 Some([positive, negative]) => Some([color(positive)?, color(negative)?]),
                 None => None,
             };
             next.push((key, colors));
         }
+        // Every build must succeed before the cache keeps any of them.
+        let mut fresh: Vec<(Key, Arc<[Mesh; 2]>)> = vec![];
+        for (key, _) in &next {
+            if !self.built.iter().chain(&fresh).any(|(k, _)| k == key) {
+                let meshes = self.build(key.level, f32::from_bits(key.iso))?;
+                fresh.push((*key, Arc::new(meshes)));
+            }
+        }
+        self.built.extend(fresh);
         // Forget the oldest meshes shown neither now nor recently.
         while self.built.len() > KEPT + next.len() {
             let Some(old) = self
@@ -404,6 +401,7 @@ impl Scene {
             Some(meshes) => draw::with_scene_meshes(meshes.clone(), colors, draw),
             None => draw(),
         }
+        .map(|svg| scene::inline_ids(&svg))
         .ok_or_else(|| failed("The molecule cannot be drawn"))
     }
 
@@ -536,7 +534,8 @@ impl Scene {
 /// A result with stored rows and their basis, at its own geometry.
 fn single(doc: &Document, result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     let orbitals = result.orbitals.as_ref()?;
-    if need_rows && (orbitals.basis.is_none() || orbitals.alpha.rows.is_empty()) {
+    let beta_rows = matches!(&orbitals.beta, Beta::Unrestricted(beta) if !beta.rows.is_empty());
+    if need_rows && (orbitals.basis.is_none() || orbitals.alpha.rows.is_empty() && !beta_rows) {
         return None;
     }
     let frame = doc.science.frame(&result.frame)?;
@@ -563,6 +562,30 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
         .min_by_key(|&i| diagram.frames[i].path_index.abs_diff(irc.ts_index))?;
     let frame = irc.orbital_frame(diagram.frames[sample].path_index)?;
     Some((Source::Path { diagram, sample }, frame))
+}
+
+/// The frame's bonds as the reaction viewer finds them, for a frame of
+/// molecule size whose atoms stand apart.
+fn bonds(frame: &Frame) -> Result<Vec<[usize; 2]>, Problem> {
+    let atoms = frame.numbers.len();
+    if atoms > MAX_ATOMS {
+        return Err(failed(format!(
+            "This geometry has {atoms} atoms; a scene draws up to {MAX_ATOMS}"
+        )));
+    }
+    let positions: Vec<f64> = frame
+        .positions_angstrom
+        .iter()
+        .flatten()
+        .map(|x| x / ANGSTROM_PER_BOHR)
+        .collect();
+    let bonds = reshiki_optimize::ts::bonds(&frame.numbers, &positions).unwrap_or_default();
+    if bonds.len() > MAX_BONDS_PER_ATOM * atoms.max(1) {
+        return Err(failed(
+            "This geometry's atoms overlap one another, so it cannot be drawn",
+        ));
+    }
+    Ok(bonds.into_iter().map(|(a, b)| [a, b]).collect())
 }
 
 fn column_spin(column: usize) -> Spin {
