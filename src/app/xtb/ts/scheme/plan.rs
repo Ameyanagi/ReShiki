@@ -180,6 +180,7 @@ pub(in crate::app::xtb::ts) struct Plan {
     pub species: Vec<Species>,
     pub steps: Vec<Step>,
     pub notes: Vec<String>,
+    pub(super) endpoint_warning: bool,
     pub snapshot: String,
     pub cyclic: bool,
     pub(super) cycle: Option<u64>,
@@ -213,6 +214,20 @@ impl Plan {
     pub(super) fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
         let (drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
         Self::read_path(&drawing, &arrows, false, Some(id))
+    }
+
+    pub(super) fn has_endpoint_warning(doc: &Document, arrows: &[u64], cycle: Option<u64>) -> bool {
+        if let Some(cycle) = cycle {
+            return reshiki::cycles::steps::calculation_reactions(doc, cycle).is_ok_and(
+                |(drawing, arrows)| Self::has_endpoint_warning(&drawing, &arrows, None),
+            );
+        }
+        arrows
+            .iter()
+            .filter_map(|&arrow| preview(doc, arrow).ok())
+            .any(|reaction| {
+                super::super::review::species::has_drawn_transition_state(doc, &reaction)
+            })
     }
 
     pub(in crate::app::xtb::ts) fn resting_fingerprint(
@@ -264,6 +279,7 @@ impl Plan {
             species: Vec::new(),
             steps: Vec::new(),
             notes: Vec::new(),
+            endpoint_warning: false,
             snapshot: String::new(),
             cyclic: false,
             cycle,
@@ -288,7 +304,6 @@ impl Plan {
                     "Each selected arrow needs starting material and product molecules".into(),
                 );
             }
-            super::super::review::species::check_reaction_endpoints(doc, &reaction)?;
             validate_side(doc, &reaction.reactants)?;
             validate_side(doc, &reaction.products)?;
             let drawn_reactants = plan.read_side(doc, &reaction.reactants)?;

@@ -675,6 +675,15 @@ impl App {
                     free_barrier: choices.barrier && choices.free_energy,
                 };
             }
+            if self
+                .tab
+                .xtb
+                .scheme
+                .as_ref()
+                .is_some_and(|state| state.plan.endpoint_warning)
+            {
+                return Some(task);
+            }
             return Some(Task::batch([task, self.xtb_prepare_scheme(None)]));
         }
         Some(task)
@@ -705,6 +714,16 @@ impl App {
         });
         let current = selected.is_some() && self.xtb_scheme_current();
         let cycle = cycle.or_else(|| selected.and_then(|state| state.plan.cycle));
+        let warning_arrows = if let Some(arrow) = requested.as_ref() {
+            std::slice::from_ref(arrow)
+        } else if let Some(state) = selected
+            && (current || state.plan.arrows.len() == 1 || self.selected_energy_profile().is_some())
+        {
+            &state.plan.arrows
+        } else {
+            &self.tab.selected
+        };
+        let endpoint_warning = Plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
         let plan = match (selected, requested, cycle) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
@@ -721,6 +740,9 @@ impl App {
         };
         let mut plan = match plan {
             Ok(plan) => plan,
+            Err(reason) if endpoint_warning => {
+                return self.xtb_warn_before_endpoint_error("Review scheme", reason);
+            }
             Err(reason) => {
                 self.status = reason;
                 self.error = true;
@@ -747,6 +769,7 @@ impl App {
         if cycle.is_some() {
             self.tab.xtb.cycle_setup_error = None;
         }
+        plan.endpoint_warning = endpoint_warning;
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });

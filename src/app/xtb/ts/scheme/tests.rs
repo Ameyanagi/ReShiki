@@ -5,6 +5,37 @@ use crate::app::xtb::ts::card::tests::hydrogen_transfer;
 use reshiki::document::Point;
 
 #[test]
+fn continuing_a_scheme_warning_starts_the_energy_jobs() {
+    let mut doc = reshiki::document::Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let arrows = vec![doc.arrows[0].id, doc.arrows[1].id];
+    let second = plan::preview(&doc, arrows[1]).unwrap();
+    doc.reactions[0].products = second.reactants.clone();
+    doc.reactions.push(second);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = arrows;
+
+    let _ = app.update(send(Action::Open));
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    assert!(app.tab.xtb.scheme.as_ref().unwrap().plan.endpoint_warning);
+    assert!(!app.xtb_scheme_running());
+    for step in 0..2 {
+        let _ = app.update(send(Action::Toggle(step, Quantity::Barrier)));
+    }
+    let _ = app.update(send(Action::Run));
+    assert!(!app.scheme_sheet_visible());
+    assert!(
+        app.tab.xtb.scheme.as_ref().unwrap().work.running(),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
 fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
     let (mut doc, first) = hydrogen_transfer();
     // Return from the shared intermediate to the starting material.

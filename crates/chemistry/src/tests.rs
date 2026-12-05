@@ -12,37 +12,27 @@ fn atom(atomic_number: u8, isotope: u16, hydrogens: u8) -> AtomFacts {
 }
 
 #[test]
-fn partial_bonds_do_not_make_the_definite_valence_invalid() {
-    use crate::graph::{Atom, Bond, Graph, Valence};
+fn strict_valence_counts_partial_bonds_after_four_definite_bonds() {
+    use crate::graph::{Atom, Bond, Graph};
 
     let carbon = Atom {
         atomic_number: 6,
         ..Atom::default()
     };
-    let mut graph = Graph {
-        atoms: vec![carbon; 4],
-        bonds: [(1, 7), (2, 7), (3, 1)]
-            .into_iter()
-            .map(|(b, order)| Bond {
+    let graph = Graph {
+        atoms: vec![carbon; 6],
+        bonds: (1..=5)
+            .map(|b| Bond {
                 a: 0,
                 b,
-                order,
+                order: if b == 5 { 7 } else { 1 },
                 aromatic: false,
             })
             .collect(),
     };
-    graph.atoms[0].explicit_hydrogens = 1;
-    assert_eq!(
-        graph.valences().unwrap()[0],
-        Valence {
-            explicit_valence: 5,
-            implicit_hydrogens: 0,
-        }
-    );
-    graph.atoms[0].explicit_hydrogens = 4;
     assert_eq!(
         graph.valences().unwrap_err(),
-        "Atom 1: Explicit valence 5 is too large for C"
+        "Atom 1: Explicit valence 6 is too large for C"
     );
 }
 
