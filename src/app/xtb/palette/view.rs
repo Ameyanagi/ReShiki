@@ -1111,7 +1111,7 @@ impl App {
                 );
             }
         }
-        let (saved, full) = self.xtb_sizes(shown);
+        let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
         let storage = match view {
             View::Vibrations => {
@@ -1131,11 +1131,11 @@ impl App {
             View::Conformers => "Up to 32 ranked conformers stay in the file as compact frames.",
             _ => "Keep the complete calculation data in the drawing file.",
         };
-        let storage_details = format!(
-            "{storage}\nSaved in file: {} · Keep full adds +{}",
-            results::size(saved),
-            results::size(full)
-        );
+        let mut storage_details = format!("{storage}\nSaved in file: {}", results::size(saved));
+        if extra > 0 {
+            storage_details.push_str(" · Keep full adds +");
+            storage_details.push_str(&results::size(extra));
+        }
         let toggle = hover_hint(
             toggle(
                 "xtb-keep-full",

@@ -164,10 +164,8 @@ struct Sizes {
     attachments: Vec<science::Attachment>,
     pins: HashMap<String, Vec<(Spin, u32)>>,
     index: usize,
-    /// Saved bytes per result, in `Science::results` order.
-    saved: Vec<usize>,
-    /// Extra bytes of the shown result's full data.
-    full: usize,
+    /// Saved bytes and extra full-result data for the shown result.
+    bytes: (usize, usize),
 }
 
 impl Palette {
@@ -1018,7 +1016,7 @@ impl App {
             .map(|(step, _)| step)
     }
 
-    /// "Saved in file" for each result, and the shown result's full extra,
+    /// "Saved in file" and the data Keep full adds for the shown result,
     /// measured again when the calculation data, shown result or pins change.
     fn xtb_sizes(&self, shown: &Shown<'_>) -> (usize, usize) {
         let doc = &self.tab.doc;
@@ -1046,15 +1044,13 @@ impl App {
                     .collect(),
                 attachments: science.attachments.clone(),
                 index: shown.index,
-                saved: science.saved_sizes_with_pins(&pins),
+                bytes: science
+                    .saved_result_size(shown.index, &pins)
+                    .unwrap_or_default(),
                 pins,
-                full: shown.stored.result.heavy_bytes(),
             }),
         };
-        (
-            sizes.saved.get(shown.index).copied().unwrap_or_default(),
-            sizes.full,
-        )
+        sizes.bytes
     }
 
     /// The on-screen charges and energy for the current result.
