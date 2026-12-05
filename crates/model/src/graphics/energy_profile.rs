@@ -768,6 +768,12 @@ impl PictureSlot {
         (self.centre.offset(-x, -y), self.centre.offset(x, y))
     }
 }
+#[derive(Clone, Default)]
+struct Connector {
+    path: Vec<PathCommand>,
+    endpoint_only: bool,
+}
+
 struct Layout {
     width: f32,
     height: f32,
@@ -777,7 +783,7 @@ struct Layout {
     labels: Vec<Label>,
     pictures: Vec<PictureSlot>,
     lines: Vec<Vec<Point>>,
-    curves: Vec<Vec<PathCommand>>,
+    curves: Vec<Connector>,
     bar: f32,
     line_width_pt: f32,
     bar_width_pt: f32,
@@ -867,7 +873,7 @@ impl Layout {
             labels: vec![],
             pictures: vec![],
             lines: vec![],
-            curves: vec![vec![]; profile.states.len().saturating_sub(1)],
+            curves: vec![Connector::default(); profile.states.len().saturating_sub(1)],
             bar,
             line_width_pt,
             bar_width_pt: (2. * line_width_pt).min(12.),
@@ -913,10 +919,10 @@ impl Layout {
             .collect();
         for step in profile.steps.iter().filter(|s| !s.unresolved) {
             if let Some(ts) = step.transition {
-                layout.connect(step.from, ts, &step.irc, 0., 0.5);
-                layout.connect(ts, step.to, &step.irc, 0.5, 1.);
+                layout.connect(step.from, ts, &step.irc, 0., 0.5, false);
+                layout.connect(ts, step.to, &step.irc, 0.5, 1., false);
             } else {
-                layout.connect(step.from, step.to, &step.irc, 0., 1.);
+                layout.connect(step.from, step.to, &step.irc, 0., 1., step.irc.is_empty());
             }
         }
         let default_source;
@@ -1133,7 +1139,7 @@ impl Layout {
                 && !self
                     .curves
                     .iter()
-                    .flat_map(|p| super::flattened(p))
+                    .flat_map(|curve| super::flattened(&curve.path))
                     .any(|p| hits_path(&p))
                 && !self.states.iter().any(|p| {
                     hits(
@@ -1155,14 +1161,24 @@ impl Layout {
     fn energy_y(&self, energy: f64) -> f32 {
         self.top + (self.bottom - self.top) * ((self.high - energy) / (self.high - self.low)) as f32
     }
-    fn connect(&mut self, from: usize, to: usize, irc: &[EnergyProfileSample], lo: f64, hi: f64) {
+    fn connect(
+        &mut self,
+        from: usize,
+        to: usize,
+        irc: &[EnergyProfileSample],
+        lo: f64,
+        hi: f64,
+        endpoint_only: bool,
+    ) {
         let (Some(&a), Some(&b)) = (self.states.get(from), self.states.get(to)) else {
             return;
         };
         let a = a.offset(self.bar / 2., 0.);
         let b = b.offset(-self.bar / 2., 0.);
         let mut path = vec![PathCommand::Move(a)];
-        if irc.is_empty() {
+        if endpoint_only {
+            path.push(PathCommand::Line(b));
+        } else if irc.is_empty() {
             let mx = (a.x + b.x) / 2.;
             path.push(PathCommand::Cubic(
                 Point::new(mx, a.y),
@@ -1177,7 +1193,10 @@ impl Layout {
             blend_irc_ends(&mut path, a, b, trace);
         }
         if let Some(curve) = self.curves.get_mut(from) {
-            *curve = path;
+            *curve = Connector {
+                path,
+                endpoint_only,
+            };
         }
     }
     /// The vertical edge of the curve within a label or model's column.
@@ -1193,7 +1212,7 @@ impl Layout {
             .get(start..end)
             .unwrap_or_default()
             .iter()
-            .flat_map(|curve| super::flattened(curve))
+            .flat_map(|curve| super::flattened(&curve.path))
             .fold(y, |edge, path| {
                 path.windows(2).fold(edge, |edge, pair| {
                     let [a, b] = pair else { return edge };
@@ -1280,13 +1299,26 @@ impl Layout {
                 )
             })
             .collect();
-        parts.extend(self.curves.iter().filter(|p| !p.is_empty()).map(|p| {
-            line_part(
-                g,
-                p.iter().map(|p| p.map(|p| self.world(g, p))).collect(),
-                self.line_width_pt,
-            )
-        }));
+        parts.extend(
+            self.curves
+                .iter()
+                .filter(|curve| !curve.path.is_empty())
+                .map(|curve| {
+                    let mut part = line_part(
+                        g,
+                        curve
+                            .path
+                            .iter()
+                            .map(|p| p.map(|p| self.world(g, p)))
+                            .collect(),
+                        self.line_width_pt,
+                    );
+                    if curve.endpoint_only {
+                        part.style.pattern = LinePattern::Dashed;
+                    }
+                    part
+                }),
+        );
         parts.extend(self.states.iter().map(|s| {
             let mut part = line_part(
                 g,

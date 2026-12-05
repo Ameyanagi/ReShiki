@@ -429,7 +429,22 @@ fn labels_and_models_stay_clear_of_each_other_and_every_curve() {
 }
 
 #[test]
-fn short_equal_bars_and_smooth_connectors_span_evenly_spaced_levels() {
+fn endpoint_only_profile_draws_a_straight_dashed_connector() {
+    let graphic = placed(profile(&[0., -8.6]));
+    let (parts, _) = graphic.energy_profile_parts(&style::DEFAULT);
+    let dashed: Vec<_> = parts
+        .iter()
+        .filter(|part| part.style.pattern == LinePattern::Dashed)
+        .collect();
+    assert_eq!(dashed.len(), 1);
+    assert!(matches!(
+        dashed[0].commands.as_slice(),
+        [PathCommand::Move(from), PathCommand::Line(to)] if from.x < to.x && from.y < to.y
+    ));
+}
+
+#[test]
+fn short_equal_bars_and_connectors_span_evenly_spaced_levels() {
     for energies in [&[0., -6.][..], &[0., 18., -6.], &[0., 18., -6., 12., -17.]] {
         let p = profile(energies);
         let g = placed(p.clone());
@@ -455,11 +470,18 @@ fn short_equal_bars_and_smooth_connectors_span_evenly_spaced_levels() {
             assert!((pair[1].x - pair[0].x - slot).abs() < 1e-3);
             let a = pair[0].offset(layout.bar / 2., 0.);
             let b = pair[1].offset(-layout.bar / 2., 0.);
-            let [PathCommand::Move(start), PathCommand::Cubic(c1, c2, end)] = gap.as_slice() else {
-                panic!("connector should be cubic");
-            };
-            assert_eq!((*start, *end), (a, b));
-            assert_eq!((c1.y, c2.y), (a.y, b.y));
+            match gap.path.as_slice() {
+                [PathCommand::Move(start), PathCommand::Line(end)] if energies.len() == 2 => {
+                    assert!(gap.endpoint_only);
+                    assert_eq!((*start, *end), (a, b));
+                }
+                [PathCommand::Move(start), PathCommand::Cubic(c1, c2, end)] => {
+                    assert!(!gap.endpoint_only);
+                    assert_eq!((*start, *end), (a, b));
+                    assert_eq!((c1.y, c2.y), (a.y, b.y));
+                }
+                _ => panic!("unexpected connector"),
+            }
         }
     }
 }
@@ -608,7 +630,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
     ];
     let layout = Layout::new(&p, &style::DEFAULT);
-    for ((path, pair), (fraction, energy)) in layout
+    for ((connector, pair), (fraction, energy)) in layout
         .curves
         .iter()
         .zip(layout.states.windows(2))
@@ -620,10 +642,11 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
             PathCommand::Line(sample),
             PathCommand::Line(leave),
             PathCommand::Cubic(leave_handle, end_handle, end),
-        ] = path.as_slice()
+        ] = connector.path.as_slice()
         else {
             panic!("each gap should contain one continuous branch");
         };
+        assert!(!connector.endpoint_only);
         assert_eq!(*start, pair[0].offset(layout.bar / 2., 0.));
         assert_eq!(*end, pair[1].offset(-layout.bar / 2., 0.));
         assert_eq!(start_handle.y, start.y);
@@ -1010,7 +1033,7 @@ fn unresolved_gap_is_visible_as_two_separate_levels_and_round_trips() {
     assert!(p.validate(&graphic).is_ok());
     let layout = Layout::new(&p, &DrawingStyle::default());
     assert_eq!(layout.states.len(), 2);
-    assert!(layout.curves.iter().all(Vec::is_empty));
+    assert!(layout.curves.iter().all(|curve| curve.path.is_empty()));
     let roundtrip: EnergyProfile =
         serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert!(roundtrip.steps[0].unresolved);

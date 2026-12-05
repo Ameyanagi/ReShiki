@@ -161,7 +161,7 @@ impl Layout {
         let start = a.x + self.bar / 2.;
         let end = b.x - self.bar / 2.;
         let x = start + (end - start) * t as f32;
-        point_at_x(self.curves.get(from)?, x)
+        point_at_x(&self.curves.get(from)?.path, x)
     }
 }
 
