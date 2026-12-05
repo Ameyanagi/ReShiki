@@ -1,6 +1,6 @@
 use super::{App, Document, InspectorTab, Job, Message, Point, Tool, editing, input_request};
 use iced::{Subscription, Task, time::Instant, window};
-use reshiki::clipboard::{CopyFormat, CopyOutcome, PasteOutcome, PreparedCopy};
+use reshiki::clipboard::{CopyFormat, CopyOutcome, PasteOutcome, PasteSource, PreparedCopy};
 
 // Plain text goes through iced's clipboard, or the page's in the browser,
 // where reshiki::clipboard otherwise copies and pastes every format.
@@ -657,16 +657,17 @@ impl App {
                 return;
             }
         };
-        let part = if outcome.native {
-            reshiki::canvas_theme::for_native_paste(outcome.document, self.tab.doc.canvas_theme)
-        } else {
-            // Another program's structure has no label settings of its own:
-            // it follows this drawing's instead of overriding them per atom.
-            let mut part =
-                reshiki::canvas_theme::for_paste(outcome.document, self.tab.doc.canvas_theme);
-            part.atom_labels = self.tab.doc.atom_labels.clone();
-            part
+        let target = self.tab.doc.canvas_theme;
+        let mut part = match outcome.source {
+            PasteSource::Native => {
+                reshiki::canvas_theme::for_native_paste(outcome.document, target)
+            }
+            PasteSource::ChemDraw => reshiki::canvas_theme::for_paste(outcome.document, target),
+            PasteSource::Unstyled => outcome.document,
         };
+        if outcome.source != PasteSource::Native {
+            part.atom_labels = self.tab.doc.atom_labels.clone();
+        }
         if !self.append_pasted(&part) {
             self.status = "Could not insert the clipboard drawing".into();
             self.error = true;

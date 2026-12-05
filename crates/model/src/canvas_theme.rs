@@ -45,8 +45,9 @@ impl std::fmt::Display for CanvasTheme {
 }
 
 /// Materialize the visible colors of a drawing from another source (ChemDraw,
-/// CDX/CDXML, text) or bound for another editor. Such drawings keep their source
-/// appearance as custom colors, which are exact on any canvas. Ink pasted onto
+/// CDX/CDXML) or bound for another editor. Text structures already use the
+/// drawing's ink. Drawings with source appearance keep it as custom colors,
+/// which are exact on any canvas. Ink pasted onto
 /// the same canvas already looks the same, so it stays Ink and keeps following
 /// the canvas. Templates still inherit their destination canvas.
 pub fn for_paste(doc: crate::document::Document, target: CanvasTheme) -> crate::document::Document {

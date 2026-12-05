@@ -108,7 +108,7 @@ async fn tools_and_atoms_scroll_together_at_the_minimum_window() -> Result<(), S
     .await
     .ok_or("No renderer")?;
     let (app, _) = App::new();
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let mut ui = iced_runtime::UserInterface::build(
         app.view(),
         size,

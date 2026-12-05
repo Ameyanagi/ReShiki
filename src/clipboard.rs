@@ -196,17 +196,26 @@ pub struct CopyOutcome {
     pub notices: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteSource {
+    /// ReShiki palette colors follow the destination.
+    Native,
+    /// ChemDraw colors retain their source appearance.
+    ChemDraw,
+    /// A text structure uses the destination's ink.
+    Unstyled,
+}
+
 #[derive(Debug, Clone)]
 pub struct PasteOutcome {
     pub document: Document,
     pub warnings: Vec<String>,
-    /// ReShiki's own drawing data, whose palette colors can follow the target.
-    pub native: bool,
+    pub source: PasteSource,
 }
 impl PasteOutcome {
     pub fn native(document: Document) -> Self {
         Self {
-            native: true,
+            source: PasteSource::Native,
             ..document.into()
         }
     }
@@ -220,7 +229,7 @@ impl From<Document> for PasteOutcome {
         Self {
             document,
             warnings: Vec::new(),
-            native: false,
+            source: PasteSource::Unstyled,
         }
     }
 }
@@ -1101,7 +1110,7 @@ async fn import_candidate(
                             return Ok(Some(PasteOutcome {
                                 document,
                                 warnings: vec![RESTORED_DRAWING_NOTICE.into()],
-                                native: true,
+                                source: PasteSource::Native,
                             }));
                         }
                         Some(Err(error)) => Some(format!(
@@ -1137,7 +1146,7 @@ async fn import_candidate(
                 .map(|document| PasteOutcome {
                     document,
                     warnings: vec![RESTORED_DRAWING_NOTICE.into()],
-                    native: true,
+                    source: PasteSource::Native,
                 })
                 .map(Some)
                 .map_err(|error| {
@@ -1185,6 +1194,11 @@ async fn import_candidate(
         if drawing_failed && !drawing {
             return Ok(None);
         }
+        let source = match request.format.as_deref() {
+            Some("cdxml" | "cdx") => PasteSource::ChemDraw,
+            Some("reshiki") => PasteSource::Native,
+            _ => PasteSource::Unstyled,
+        };
         let response = engine.request(request).await?;
         let doc = response
             .document
@@ -1193,7 +1207,7 @@ async fn import_candidate(
         Ok(Some(PasteOutcome {
             document: doc,
             warnings: response.warnings,
-            native: false,
+            source,
         }))
     }
     .await;

@@ -508,7 +508,8 @@ async fn manual_ui_layout_snapshots() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("reshiki-ui-qa"));
     std::fs::create_dir_all(&directory).unwrap();
-    for (width, height) in [(1280, 820), (1040, 680)] {
+    let minimum = crate::MIN_DESKTOP_SIZE;
+    for (width, height) in [(1280, 820), (minimum.width as u32, minimum.height as u32)] {
         for (name, setup) in STATES {
             let (mut app, _) = App::new();
             app.appearance.mode = crate::appearance::Mode::Light;
@@ -827,7 +828,7 @@ async fn tab_strip_clicks_switch_and_close_tabs() {
     let _ = app.update(Message::Tabs(Action::Close(Some(ids[2]))));
     assert_eq!(app.strip().count(), 2);
     // At the minimum window, the ▾ list holds the tabs that do not fit.
-    let size = Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let (mut app, _) = App::new();
     many_tabs(&mut app);
     let _ = app.update(Message::Tabs(Action::Menu(false)));
@@ -892,7 +893,7 @@ async fn compact_search_header_keeps_three_tabs_with_each_shortcut_hint() {
     }
 }
 
-/// Every tool's context row fits the canvas of a 1040 px window with any
+/// Every tool's context row fits the minimum-width canvas with any
 /// inspector tab or none, including Reset and bonded-movement controls.
 #[tokio::test]
 #[ignore = "Opt-in renderer layout check"]
@@ -955,7 +956,10 @@ async fn every_context_row_fits_the_minimum_window() {
             app.tab.bond_drawing.fixed_angles = !reset;
             app.inspector_open = tab.is_some();
             app.inspector_tab = tab.unwrap_or(app.inspector_tab);
-            let width = 1040. - PALETTE_WIDTH - app.inspector_width() - 2. * CONTEXT_PADDING;
+            let width = crate::MIN_DESKTOP_SIZE.width
+                - PALETTE_WIDTH
+                - app.inspector_width()
+                - 2. * CONTEXT_PADDING;
             // Lay out without a width limit; the arrange group sits in a
             // filling container, so count the group itself.
             let mut row = app.context_row(width);
