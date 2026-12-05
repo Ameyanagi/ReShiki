@@ -1109,13 +1109,15 @@ the automatic report itself; it is written once.
 When IRC ran, `--out-dir` also writes `irc-path.json`, the input of
 [path-orbitals](#path-orbitals). It is one JSON object, `schema_version` 1:
 
-| Key        | Meaning                                                                                                                                                                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `verified` | The same combined check as `report.json`.                                                                                                                                                     |
-| `settings` | The xTB settings the app stores with a path result: `method` (`gfn2_xtb` or `g_xtb`), `solvent` when set and `threads`.                                                                       |
-| `form`     | 1-based atom pairs whose bonds form: the `--form` pairs, or, without `--form` and `--break`, the relaxed endpoints' bond changes.                                                             |
-| `break`    | 1-based atom pairs whose bonds break, chosen the same way.                                                                                                                                    |
-| `path`     | The IRC as the app keeps it for its Path tab: ångström frames from the reactant side, hartree energies, arc lengths in √amu·bohr with the NEB band projected onto them, and the relaxed ends. |
+| Key                     | Meaning                                                                                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verified`              | The same combined check as `report.json`.                                                                                                                                                                         |
+| `settings`              | The xTB settings the app stores with a path result: `method` (`gfn2_xtb` or `g_xtb`), `solvent` when set and `threads`.                                                                                           |
+| `form`                  | 1-based atom pairs whose bonds form: the `--form` pairs, or, without `--form` and `--break`, the relaxed endpoints' bond changes.                                                                                 |
+| `break`                 | 1-based atom pairs whose bonds break, chosen the same way.                                                                                                                                                        |
+| `path`                  | The IRC as the app keeps it for its Path tab: ångström frames from the reactant side, hartree energies, arc lengths in √amu·bohr with the NEB band projected onto them, and the relaxed ends.                     |
+| `positions_angstrom`    | The frames' positions at full precision, step-major. `path` stores its positions in the app's compact single-precision form; `path-orbitals` reads these instead, so it computes at the live search's geometries. |
+| `relaxed_ends_angstrom` | The relaxed ends' positions at full precision, reactant end first, when the path has them.                                                                                                                        |
 
 The path is built by the same code as the app's, so `path-orbitals` gives the
 app's numbers. `irc.xyz` rounds coordinates and has no arc lengths, so it
@@ -1146,35 +1148,47 @@ of the `ts` run. There is no `--method` or `--alpb`, because the app never shows
 path's orbitals at another level. Rerun `ts` for another level, for example
 `ts --refine gxtb --from DIR`.
 
-| Option           | Command       | Meaning                                                                                                                 |
-| ---------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `--from DIR`     | path-orbitals | A `ts --out-dir`. Its `irc-path.json` gives the path, the level and the bonds that form and break.                      |
-| `--json FILE`    | path-orbitals | Write the report below to a new file.                                                                                   |
-| `--svg FILE`     | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                     |
-| `--diagram VIEW` | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram). |
-| `--light`        | path-orbitals | Promote one electron from HOMO to LUMO for the `wh` verdict and figure, as the tab's light switch does.                 |
-| `--coefficients` | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                    |
+| Option           | Command       | Meaning                                                                                                                                                                                            |
+| ---------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from DIR`     | path-orbitals | A `ts --out-dir`. Its `irc-path.json` gives the path, the level and the bonds that form and break.                                                                                                 |
+| `--json FILE`    | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
+| `--svg FILE`     | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
+| `--diagram VIEW` | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
+| `--light`        | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
+| `--coefficients` | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
 
 Without `--diagram`, a path with mirror planes through its forming bonds at the
 saddle opens on `wh`, and any other path on `energy`; `symmetry.reason` says why
-there are no labels. The SVG is the app's default figure export: outlined text,
-the canvas background and the editable drawing inside, in the default drawing
-style. The stdout summary names the view, the verdict, the five top-ranked
+there are no labels.
+
+The SVG is what the Path tab's Export writes from a new document, so it matches
+the app's export when both use the same appearance:
+
+- the drawing style: the CLI always uses the default style (JACS / ACS), while the
+  app uses the open document's style;
+- Settings › Export at their defaults: outlined text (`svg-office`), the canvas
+  background, the editable drawing included, 1200 dpi.
+
+Neither file holds the path result, so the figure in it links to no result.
+`--json` and `--svg` must name different new files; both are checked before
+any computation.
+
+The stdout summary names the view, the verdict, the five top-ranked
 tracks, the first five circled crossings and the localized orbitals the Path tab
 lists (up to five that move at least 0.1 e). Progress goes to
 stderr. A path whose `ts` checks failed gets a warning on stderr.
 
 The JSON object (`schema_version` 1) has these keys:
 
-| Key         | Meaning                                                                                                                                                                                                                                                                                                                                 |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `view`      | The view reported: `energy`, `symmetry` or `wh`. `light` repeats `--light`.                                                                                                                                                                                                                                                             |
-| `path`      | `samples`, `ts_sample` (0-based), `ends` (`R`, `P` or `End`), `coordinate_units`, `span`, `atoms`, 1-based `forming` and `breaking` pairs, and `unrestricted`.                                                                                                                                                                          |
-| `frames`    | One entry per sampled frame: `sample`, `path_index` (frame of the IRC), `coordinate`, `energy_hartree`, 0-based `homo` and `lumo`, and `channels` with each spin's `energies_ev` and `occupations` in energy order.                                                                                                                     |
-| `tracks`    | Each orbital followed by overlap: `id`, `channel`, `name`, `summary` (the tab's line), `rank` (1 is the largest energy span × reacting-atom share, `score_hartree`), `levels` (0-based energy rank per frame), `energies_ev`, `occupations`, `overlaps` (\|⟨ψ(k−1)\|ψ(k)⟩\|), characters, and `labels` per frame in the labelled views. |
-| `crossings` | Each encounter: `tracks`, `sample`, `path_index`, `coordinate`, `kind` (`avoided_candidate`, `unresolved_exchange` or `degenerate`), `gap_ev`, `circled` (drawn in this view) and `text`.                                                                                                                                               |
-| `symmetry`  | `status` (`labelled`; `unavailable`, with the `reason`; or `not_requested` for `--diagram energy`), `mirrors`, `legend`, `note`, and in the `wh` view `correlation`: the `verdict` (`allowed`, `forbidden` or `unknown`), its `text`, `columns`, the `samples` read, and `levels` with their energies, labels and electrons.            |
-| `ibos`      | `status`, `warning`, and the localized `tracks` ranked by the electrons they move: `label` ("π C1=C2 → σ C1–C6 · 0.95 e", atoms named by element and XYZ number), `transferred_electrons`, and each change of character.                                                                                                                |
+| Key         | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view`      | The view reported: `energy`, `symmetry` or `wh`. `light` repeats `--light`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `path`      | `samples`, `ts_sample` (0-based), `ends` (`R`, `P` or `End`), `coordinate_units`, `span`, `atoms`, 1-based `forming` and `breaking` pairs, and `unrestricted`.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `frames`    | One entry per sampled frame: `sample`, `path_index` (frame of the IRC), `coordinate`, `energy_hartree`, 0-based `homo` and `lumo`, and `channels` with each spin's `energies_ev` and `occupations` in energy order.                                                                                                                                                                                                                                                                                                                                            |
+| `tracks`    | Each orbital followed by overlap: `id`, `channel`, `name`, `summary` (the tab's line), `rank` (1 is the largest energy span × reacting-atom share, `score_hartree`), `levels` (0-based energy rank per frame), `energies_ev`, `occupations`, `overlaps` (\|⟨ψ(k−1)\|ψ(k)⟩\|), characters, and `labels` per frame in the labelled views.                                                                                                                                                                                                                        |
+| `crossings` | Each encounter: `tracks`, `sample`, `path_index`, `coordinate`, `kind` (`avoided_candidate`, `unresolved_exchange` or `degenerate`), `gap_ev`, `circled` (drawn in this view) and `text`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `symmetry`  | `status` (`labelled`; `unavailable`, with the `reason`; or `not_requested` for `--diagram energy`), `mirrors`, `legend`, `note`, `crossings` (the rings the Symmetry view draws: filled–empty crossings of different symmetry, with the two `samples` they lie between, `coordinate`, `energy_ev` and `resolved`, false where the path is too coarse to place it), and in the `wh` view `correlation`: the `verdict` (`allowed`, `forbidden` or `unknown`), its `text`, `columns`, the `samples` read, and `levels` with their energies, labels and electrons. |
+| `ibos`      | `status`, `warning`, `listed` (how many the tab lists), and the localized `tracks` ranked by the electrons they move: `label` ("π C1=C2 → σ C1–C6 · 0.95 e", atoms named by element and XYZ number), `transferred_electrons`, `population_change` per frame (the tab's sparkline), `populations` per frame and atom, the candidate curly `arrow`, and each change of character.                                                                                                                                                                                |
 
 With `--coefficients`, each frame also has `basis` and `coefficients` (track id to
 its AO row), and each localized track its rows per frame.

@@ -1188,7 +1188,7 @@ impl App {
             Action::Surface(..) | Action::Settle | Action::Pictures(..) | Action::Labels(..) => {}
             Action::Export(format) => {
                 self.tab.xtb.orbital_diagram = view.clone();
-                return self.xtb_export_orbital_diagram(&result, &plot, &view, format);
+                return self.xtb_export_orbital_diagram(&plot, &view, format);
             }
         }
         self.tab.xtb.orbital_diagram = view;
@@ -1740,30 +1740,9 @@ impl App {
         );
     }
 
-    fn xtb_export_orbital_diagram(
-        &self,
-        result: &CalcResult,
-        plot: &Plot,
-        view: &View,
-        format: &'static str,
-    ) -> Task {
+    fn xtb_export_orbital_diagram(&self, plot: &Plot, view: &View, format: &'static str) -> Task {
         use crate::app::figure_export::{Kind, Prepared};
-        let source = &self.tab.doc;
-        let mut doc = reshiki::document::Document {
-            drawing_style: source.drawing_style.clone(),
-            canvas_theme: source.canvas_theme,
-            color_theme: source.color_theme,
-            custom_theme: source.custom_theme.clone(),
-            ..Default::default()
-        };
-        figure::build(
-            &doc,
-            plot,
-            view,
-            (reshiki::science::result_key(result), 0),
-            reshiki::document::Point::default(),
-        )
-        .add_to(&mut doc);
+        let doc = figure::standalone(&self.tab.doc, plot, view);
         let engine = self.engine.clone();
         let appearance = &self.appearance;
         let render_format = if format == "svg" && !appearance.export_svg_live_text {

@@ -4707,6 +4707,36 @@ fn path_orbitals_parses_its_outputs_and_views() {
 
 #[cfg(feature = "xtb")]
 #[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let json = dir.path().join("out");
+    let svg = dir.path().join(".").join("out");
+    let (code, out, err) = call(&[
+        "path-orbitals",
+        "--from",
+        from,
+        "--json",
+        json.to_str().unwrap(),
+        "--svg",
+        svg.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    // Refused before reading the (missing) source, so before the worker.
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: --json and --svg both name {}\n",
+            svg.display()
+        )
+    );
+    assert!(!json.exists());
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
 async fn path_orbitals_needs_the_ts_irc_path() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().to_str().unwrap();

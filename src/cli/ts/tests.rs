@@ -311,6 +311,14 @@ fn out_dir_keeps_the_app_irc_path_for_path_orbitals() {
     assert_eq!(stored["schema_version"], 1);
     assert_eq!(stored["verified"], true);
     assert_eq!(stored["path"], serde_json::json!(path));
+    // The compact copy rounds to f32; the sidecar restores the path exactly.
+    let text = std::fs::read(dir.join("irc-path.json")).unwrap();
+    assert_eq!(
+        crate::path_orbitals::irc::Sidecar::read(&text)
+            .unwrap()
+            .path,
+        path
+    );
     assert_eq!(
         stored["settings"],
         serde_json::json!({"method": "gfn2_xtb", "threads": 1})

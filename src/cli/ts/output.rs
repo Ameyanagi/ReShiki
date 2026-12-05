@@ -612,15 +612,13 @@ Work          {} gradients · {} Hessians · {:.1} s",
             let pairs = |pairs: Vec<(usize, usize)>| -> Vec<[usize; 2]> {
                 pairs.into_iter().map(|(i, j)| [i, j]).collect()
             };
-            let mut text = json!({
-                "schema_version": 1,
-                "verified": self.failure_reason().is_none(),
-                "settings": settings,
-                "form": pairs(form),
-                "break": pairs(break_),
-                "path": path,
-            })
-            .to_string();
+            let sidecar = crate::path_orbitals::irc::Sidecar::new(
+                self.failure_reason().is_none(),
+                settings,
+                (pairs(form), pairs(break_)),
+                path,
+            );
+            let mut text = serde_json::to_string(&sidecar).map_err(|error| error.to_string())?;
             text.push('\n');
             Ok(Some(text))
         }

@@ -164,6 +164,25 @@ fn gap_band(edges: &[(f32, f64, f64)], (lo, hi): (f64, f64)) -> Vec<Vec<(f32, f6
         .collect()
 }
 
+/// The figure alone in a new document with `source`'s drawing style and themes, as the
+/// Path tab's Export and `path-orbitals --svg` write it. The file holds no result, so
+/// its frame links to none.
+pub fn standalone(source: &Document, plot: &Plot, view: impl Into<Shown>) -> Document {
+    let mut doc = Document {
+        drawing_style: source.drawing_style.clone(),
+        canvas_theme: source.canvas_theme,
+        color_theme: source.color_theme,
+        custom_theme: source.custom_theme.clone(),
+        ..Default::default()
+    };
+    let mut figure = build(&doc, plot, view, (String::new(), 0), Point::default());
+    for graphic in &mut figure.graphics {
+        graphic.orbital_path = None;
+    }
+    figure.add_to(&mut doc);
+    doc
+}
+
 pub fn build(
     doc: &Document,
     plot: &Plot,

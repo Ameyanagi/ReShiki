@@ -1,25 +1,13 @@
 //! `path-orbitals`: the Path tab's "Orbitals along the path" for a `ts --out-dir`.
 use super::{args::PathOrbitals, host::CliError, io};
+use crate::path_orbitals::irc::Sidecar;
 use crate::path_orbitals::{
     localized,
     report::{self, View},
 };
-use crate::qcdata::{IrcPath, XtbSettings};
 use std::{io::Write, path::Path, sync::Arc};
 
-/// `irc-path.json` as `ts --out-dir` writes it (schema_version 1).
-#[derive(serde::Deserialize)]
-struct Source {
-    schema_version: u32,
-    verified: bool,
-    settings: XtbSettings,
-    form: Vec<[usize; 2]>,
-    #[serde(rename = "break")]
-    break_: Vec<[usize; 2]>,
-    path: IrcPath,
-}
-
-fn read(dir: &Path) -> Result<Source, String> {
+fn read(dir: &Path) -> Result<Sidecar, String> {
     let file = dir.join("irc-path.json");
     let text = std::fs::read(&file).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -31,32 +19,7 @@ fn read(dir: &Path) -> Result<Source, String> {
             format!("cannot read {}: {error}", file.display())
         }
     })?;
-    let source: Source = serde_json::from_slice(&text)
-        .map_err(|error| format!("{} is not a ts irc-path.json: {error}", file.display()))?;
-    if source.schema_version != 1 {
-        return Err(format!(
-            "{} has schema_version {}; this version reads 1",
-            file.display(),
-            source.schema_version
-        ));
-    }
-    source
-        .path
-        .validate()
-        .map_err(|error| format!("{}: {error}", file.display()))?;
-    let atoms = source.path.trajectory.numbers.len();
-    if let Some([i, j]) = source
-        .form
-        .iter()
-        .chain(&source.break_)
-        .find(|pair| pair.iter().any(|&a| a == 0 || a > atoms))
-    {
-        return Err(format!(
-            "{}: bond {i}-{j} names no atom of the path",
-            file.display()
-        ));
-    }
-    Ok(source)
+    Sidecar::read(&text).map_err(|error| format!("{}: {error}", file.display()))
 }
 
 pub(super) async fn run(
@@ -71,6 +34,14 @@ pub(super) async fn run(
                 path.display()
             )));
         }
+    }
+    if let (Some(json), Some(svg)) = (&command.json, &command.svg)
+        && resolved(json) == resolved(svg)
+    {
+        return Err(CliError::Failed(format!(
+            "--json and --svg both name {}",
+            svg.display()
+        )));
     }
     let source = read(&command.from).map_err(CliError::Failed)?;
     if !source.verified {
@@ -119,50 +90,61 @@ pub(super) async fn run(
             }
         },
     };
+    // Only the WH view draws a promoted configuration, so --light changes nothing else.
+    let light = report::lit(view, command.light);
+    if command.light && !light {
+        let _ = writeln!(
+            err,
+            "reshiki: --light applies only to the wh view; showing the {} view as computed",
+            view.key()
+        );
+    }
     if let Some(file) = &command.json {
         let mut text = report::json(
             &plot,
             &path,
             (&forming, &breaking),
-            (view, command.light, off.as_deref()),
+            (view, light, off.as_deref()),
             command.coefficients,
         )
         .to_string();
         text.push('\n');
-        io::write_output(file, text.as_bytes(), false).map_err(CliError::Failed)?;
+        write(file, text.as_bytes())?;
     }
     if let Some(file) = &command.svg {
-        use crate::export::{Background, FILE_PIXELS, publication};
-        let doc = report::document(
-            &plot,
-            report::shown(view, command.light),
-            "path-orbitals".into(),
-        );
-        // The app's default figure export: outlined text, the editable drawing inside.
-        let engine = crate::engine::LocalEngine::in_process();
-        let svg = publication(
-            &engine,
-            doc,
-            "svg-office",
-            false,
-            true,
-            Background::Canvas,
-            1200,
-            FILE_PIXELS,
-        )
-        .await
-        .map_err(CliError::Failed)?;
-        io::write_output(file, &svg.bytes, false).map_err(CliError::Failed)?;
+        let svg = report::svg(&plot, report::shown(view, light))
+            .await
+            .map_err(CliError::Failed)?;
+        write(file, &svg)?;
     }
     write_summary(
         &plot,
         &path.trajectory.numbers,
         view,
-        command.light,
+        light,
         off.as_deref(),
         out,
     )
     .map_err(CliError::Stdout)
+}
+
+/// A new output file. Both were checked before the computation, so one that exists now
+/// appeared meanwhile.
+fn write(file: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    io::write_output(file, bytes, false)
+        .map_err(|error| CliError::Failed(error.replace("; pass --force to replace", " already")))
+}
+
+/// A destination as the file system resolves it, so two spellings of one file match.
+fn resolved(path: &Path) -> std::path::PathBuf {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match (parent.canonicalize(), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// What the Path tab lists: the view and verdict, the top-ranked tracks, the circled
@@ -204,10 +186,27 @@ fn write_summary(
         let head = if i == 0 { "Tracks" } else { "" };
         writeln!(out, "{head:<14}{}. {}", i + 1, plot.describe(id, light))?;
     }
-    let circled: Vec<_> = plot.crossings().collect();
-    for (i, &c) in circled.iter().take(5).enumerate() {
+    // The labelled views circle the filled–empty crossings of different symmetry.
+    let circled: Vec<String> =
+        if plot.path_labels.is_some() {
+            plot.symmetry_crossings()
+            .iter()
+            .map(|r| {
+                let coarse = if r.resolved { "" } else { " (path too coarse to resolve)" };
+                format!(
+                    "Filled–empty, different symmetry · {:.2} eV between frames {} and {}{coarse}",
+                    r.energy,
+                    r.step,
+                    r.step + 1
+                )
+            })
+            .collect()
+        } else {
+            plot.crossings().map(|c| plot.crossing_text(c)).collect()
+        };
+    for (i, text) in circled.iter().take(5).enumerate() {
         let head = if i == 0 { "Crossings" } else { "" };
-        writeln!(out, "{head:<14}{}", plot.crossing_text(c))?;
+        writeln!(out, "{head:<14}{text}")?;
     }
     if circled.len() > 5 {
         writeln!(

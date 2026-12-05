@@ -1,7 +1,6 @@
 //! What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed:
 //! the Path tab's plot in one of its views, as JSON and as the figure its Export makes.
 use super::{Plot, figure, localized, symmetry};
-use crate::document::{Document, Point};
 use crate::qcdata::walsh::{CrossingKind, IboStatus, OrbitalLabel, symmetry::Verdict};
 use crate::qcdata::{HARTREE_TO_EV, IrcPath};
 use serde_json::{Value, json};
@@ -52,21 +51,41 @@ pub fn plot(path: &IrcPath, forming: &[[usize; 2]], view: View) -> Option<(Plot,
     Some((plot, off))
 }
 
-/// The figure the Path tab exports for `shown`, on a new drawing in the default style.
-pub fn document(plot: &Plot, shown: figure::Shown, key: String) -> Document {
-    let mut doc = Document::default();
-    figure::build(&doc, plot, shown, (key, 0), Point::default()).add_to(&mut doc);
-    doc
+/// `path-orbitals --svg`: the Path tab's Export of `shown` from a new document, so in
+/// the default drawing style, with the app's default export settings: outlined text,
+/// the canvas background, the editable drawing inside, 1200 dpi.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn svg(plot: &Plot, shown: figure::Shown) -> Result<Vec<u8>, String> {
+    use crate::export::{Background, FILE_PIXELS, publication};
+    let doc = figure::standalone(&crate::document::Document::default(), plot, shown);
+    let engine = crate::engine::LocalEngine::in_process();
+    publication(
+        &engine,
+        doc,
+        "svg-office",
+        false,
+        true,
+        Background::Canvas,
+        1200,
+        FILE_PIXELS,
+    )
+    .await
+    .map(|svg| svg.bytes)
 }
 
 /// What the view shows: the WH view draws the correlation diagram; `light` promotes
 /// one electron where the view shows a configuration.
 pub fn shown(view: View, light: bool) -> figure::Shown {
     figure::Shown {
-        light,
+        light: lit(view, light),
         correlation: view == View::Wh,
         ..Default::default()
     }
+}
+
+/// Whether `--light` applies: only the WH view draws a promoted configuration.
+pub fn lit(view: View, light: bool) -> bool {
+    light && view == View::Wh
 }
 
 /// The path, its frames, tracks, crossings, labels, verdict and localized orbitals,
@@ -78,6 +97,7 @@ pub fn json(
     (view, light, off): (View, bool, Option<&str>),
     coefficients: bool,
 ) -> Value {
+    let light = lit(view, light);
     let d = &plot.diagram;
     let ev = |hartree: f64| hartree * HARTREE_TO_EV;
     let one_based = |pairs: &[[usize; 2]]| -> Vec<[usize; 2]> {
@@ -200,6 +220,12 @@ pub fn json(
         "mirrors": plot.mirrors.iter().map(|&(index, name)| json!({"index": index, "name": name})).collect::<Vec<_>>(),
         "legend": plot.legend().map(|(labels, meaning)| json!({"labels": labels, "meaning": meaning})),
         "note": plot.path_labels.as_ref().and_then(|_| plot.symmetry_note(plot.default_range())),
+        "crossings": plot.symmetry_crossings().iter().map(|r| json!({
+            "samples": [r.step.saturating_sub(1), r.step],
+            "coordinate": r.x,
+            "energy_ev": r.energy,
+            "resolved": r.resolved,
+        })).collect::<Vec<_>>(),
         "correlation": correlation.as_ref().map(|c| json!({
             "verdict": verdict(&c.verdict),
             "text": plot.correlation_text(c, light),

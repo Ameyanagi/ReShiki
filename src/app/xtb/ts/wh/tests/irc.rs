@@ -236,6 +236,25 @@ fn a_forbidden_path_circles_its_filled_empty_crossing() {
     let plot = chart(&app, &result).plot;
     let crossings = plot.symmetry_crossings();
     assert!(!crossings.is_empty());
+    // The CLI lists the same rings, with where and whether they are resolved.
+    {
+        use reshiki::path_orbitals::report::{self, View};
+        let search = super::super::super::saved_search(&result).unwrap();
+        let path = search.irc.as_ref().unwrap();
+        let bonds = (&search.forming_bonds[..], &search.breaking_bonds[..]);
+        let value = report::json(&plot, path, bonds, (View::Symmetry, false, None), false);
+        let rings = value["symmetry"]["crossings"].as_array().unwrap();
+        assert_eq!(rings.len(), crossings.len());
+        for (json, ring) in rings.iter().zip(&crossings) {
+            assert_eq!(json["coordinate"], ring.x);
+            assert_eq!(json["energy_ev"], ring.energy);
+            assert_eq!(json["resolved"], ring.resolved);
+            assert_eq!(json["samples"][1], ring.step);
+        }
+        // --light changes only the WH view.
+        let lit = report::json(&plot, path, bonds, (View::Symmetry, true, None), false);
+        assert_eq!(lit, value);
+    }
     // The scan's verdict crossing is among them, at its forming distance's frame.
     let (_, scan) = scanned(ScanExample::Cycloaddition);
     let exact = Plot::of(&scan).unwrap();
@@ -1772,7 +1791,8 @@ fn the_cli_reports_and_exports_what_the_path_tab_shows() {
     );
 
     // The app's Export, with the default appearance, against the CLI's figure. The
-    // example opens with its saved (legacy) style; the CLI draws in a new document's.
+    // export takes the open document's drawing style; the example keeps its saved
+    // legacy style, so the comparison is on a document in the default style.
     app.tab.doc.drawing_style = reshiki::document::Document::default().drawing_style;
     let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
         DiagramAction::Export("svg"),
@@ -1789,25 +1809,12 @@ fn the_cli_reports_and_exports_what_the_path_tab_shows() {
             exported = Some(export.bytes);
         }
     }
-    let doc = report::document(
-        &cli,
-        report::shown(View::Wh, false),
-        reshiki::science::result_key(&result),
-    );
+    // The CLI's own SVG: a new document, so the default style, and no result link.
     let svg = runtime
-        .block_on(reshiki::export::publication(
-            &reshiki::engine::LocalEngine::in_process(),
-            doc,
-            "svg-office",
-            false,
-            true,
-            reshiki::export::Background::Canvas,
-            1200,
-            reshiki::export::FILE_PIXELS,
-        ))
+        .block_on(report::svg(&cli, report::shown(View::Wh, false)))
         .unwrap();
     let exported = exported.expect("the export finishes");
-    assert!(exported == svg.bytes, "the CLI's SVG is the app's export");
+    assert!(exported == svg, "the CLI's SVG is the app's export");
 }
 
 /// A path off the mirror reports why it has no labels; the energy view never asks.
