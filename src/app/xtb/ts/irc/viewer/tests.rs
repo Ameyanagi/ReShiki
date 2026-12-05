@@ -145,6 +145,43 @@ fn the_path_box_reopens_and_resets_to_its_own_opening_view() {
     );
 }
 
+/// A row first shown as NEB keeps no camera: when its Path box first shows,
+/// it opens as the drawing's model is then, not as it was on NEB.
+#[test]
+fn a_row_shown_as_neb_opens_its_box_as_the_model_is_when_it_shows() {
+    use super::super::Profile;
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let a = app.tab.doc.science.results[0].result.clone();
+    // B's IRC reached neither end, so B shows as NEB first.
+    let mut b = (*a).clone();
+    let search = b.run.as_mut().unwrap().transition_state.as_mut().unwrap();
+    let path = search.irc.as_mut().unwrap();
+    path.completed = [false; 2];
+    path.reached = [IrcEndpoint::Other; 2];
+    let b = Arc::new(b);
+    let attachment = app.tab.doc.science.results[0].attachment;
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(attachment, false, b.clone()));
+    let show = |app: &mut App, result: &Arc<CalcResult>| {
+        app.tab.xtb.palette.show(result);
+        app.xtb_irc_viewer_sync();
+    };
+    show(&mut app, &b);
+    assert_eq!(app.xtb_profile(&b), Profile::Neb);
+    let shown = app.xtb_irc_view().unwrap();
+    let turned = reshiki::models3d::turn(shown.rotation, 60., 20., false);
+    for model in &mut app.tab.doc.models {
+        model.rotation = turned;
+    }
+    show(&mut app, &a);
+    show(&mut app, &b);
+    ts(&mut app, TsAction::Profile(Profile::Irc));
+    assert_eq!(app.xtb_irc_view().unwrap().rotation, turned);
+}
+
 #[test]
 fn the_focused_box_keys_turn_zoom_and_reset() {
     use iced::keyboard::{
@@ -848,6 +885,53 @@ async fn a_click_on_another_tabs_box_is_not_a_double_click() {
 
 /// A playing mode's phases are drawn once per view: the next loop shows each
 /// phase's kept image, and turning the box draws them again.
+/// A box dragged round while its path plays draws at the turning
+/// resolution; released, the same phase in the same view is sharp again.
+#[test]
+fn a_released_drag_draws_the_playing_box_sharp_again() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    ts(&mut app, TsAction::PlayIrc);
+    assert!(app.xtb_irc_playing());
+    let viewer = app.xtb_irc_viewer().unwrap();
+    let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    let dragged = viewer.image(240., 200., true, theme);
+    assert_eq!(dragged.oversample(), 1., "dragged");
+    let released = viewer.image(240., 200., false, theme);
+    assert_eq!(released.oversample(), 2., "released");
+    assert!(released.same(&dragged), "the same kept image");
+}
+
+/// Scrubbed end to end, a long path's box keeps its images within budget:
+/// the frames shown longest ago go, the latest stay.
+#[test]
+fn a_long_path_keeps_its_box_images_in_budget() {
+    let (app, _) = super::super::super::tests::irc_profile::finished();
+    let mut viewer = app.xtb_irc_viewer().unwrap();
+    let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    // Long enough that its images would fill the budget three times over.
+    let one = viewer.image(240., 200., false, theme).bytes();
+    let frames = 3 * KEPT_BUDGET / one + 1;
+    let frame = viewer.geometry().unwrap().clone();
+    viewer.geometries = std::iter::repeat_n(frame, frames).collect();
+    let mut last = None;
+    for k in 0..frames {
+        viewer.frame = k;
+        last = Some(viewer.image(240., 200., false, theme));
+    }
+    let last = last.unwrap();
+    let kept = viewer.kept.lock().unwrap();
+    let held: usize = kept.images.iter().flatten().map(|(i, ..)| i.bytes()).sum();
+    println!("{frames} frames of {one} bytes: {held} held");
+    assert!(held <= KEPT_BUDGET, "{held} bytes held");
+    assert!(held > KEPT_BUDGET / 2, "{held} bytes held");
+    assert!(kept.images[0].is_none(), "the first frame went");
+    drop(kept);
+    assert!(
+        viewer.image(240., 200., false, theme).same(&last),
+        "the last stays"
+    );
+}
+
 #[test]
 fn the_box_keeps_each_phase_image_for_its_view() {
     let mut app = crate::app::xtb::vibrations::tests::opened();

@@ -51,6 +51,8 @@ const ARROW_PX: f32 = 8.;
 pub(in crate::app::xtb) struct Frames {
     result: Weak<CalcResult>,
     key: Key,
+    /// The saddle's frame, whose broadest side a box opens on.
+    ts: usize,
     geometries: Arc<[EnergyProfileGeometry]>,
     /// The widest frame's reach: one scale for every frame.
     reach: f32,
@@ -230,60 +232,73 @@ fn initial_view(
 
 impl App {
     /// After every message: read the shown path's frames once per result.
+    /// A row's box keeps the view it first showed with; until it shows, it
+    /// opens as the drawing's model is now.
     pub(in crate::app) fn xtb_irc_viewer_sync(&mut self) {
         let Some(shown) = self.xtb_shown() else {
             return;
         };
         let result = shown.stored.result.clone();
-        let state = &self.tab.xtb.palette.irc_viewer;
-        if state
+        let key = (shown.stored.row, PATH);
+        let atom = shown.atoms.iter().flatten().next().copied();
+        let visible = self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
+            && self.xtb_profile(&result) == super::Profile::Irc;
+        let read = self
+            .tab
+            .xtb
+            .palette
+            .irc_viewer
             .frames
             .as_ref()
-            .is_some_and(|f| std::ptr::eq(f.result.as_ptr(), Arc::as_ptr(&result)))
-        {
-            return;
+            .is_some_and(|f| std::ptr::eq(f.result.as_ptr(), Arc::as_ptr(&result)));
+        if !read {
+            let Some(path) = super::saved(&result).filter(|p| p.has_frames() && p.steps() > 0)
+            else {
+                self.tab.xtb.palette.irc_viewer.frames = None;
+                return;
+            };
+            let Some(geometries) = path_frames(path, None).and_then(|f| geometries(&f)) else {
+                self.tab.xtb.palette.irc_viewer.frames = None;
+                return;
+            };
+            let reach = geometries
+                .iter()
+                .filter_map(|g| frame_reach(g, Style::default()))
+                .fold(0., f32::max);
+            let ts = path.ts_index.min(geometries.len() - 1);
+            // Set below, as the drawing or the row's camera has it.
+            let initial = geometries.get(ts).map(|g| initial_view(None, g));
+            self.tab.xtb.palette.irc_viewer.frames =
+                initial.filter(|_| reach > 0.).map(|initial| Frames {
+                    result: Arc::downgrade(&result),
+                    key,
+                    ts,
+                    geometries,
+                    reach,
+                    initial,
+                    kept: Arc::default(),
+                });
         }
-        let Some(path) = super::saved(&result).filter(|p| p.has_frames() && p.steps() > 0) else {
-            self.tab.xtb.palette.irc_viewer.frames = None;
-            return;
-        };
-        let Some(geometries) = path_frames(path, None).and_then(|f| geometries(&f)) else {
-            self.tab.xtb.palette.irc_viewer.frames = None;
-            return;
-        };
-        let reach = geometries
-            .iter()
-            .filter_map(|g| frame_reach(g, Style::default()))
-            .fold(0., f32::max);
-        let ts = path.ts_index.min(geometries.len() - 1);
         // The view the drawing shows: the model the path used to play in.
-        let model = shown.atoms.iter().flatten().next().and_then(|atom| {
+        let model = atom.and_then(|atom| {
             self.tab
                 .doc
                 .models
                 .iter()
-                .find(|m| m.linked_atoms.contains(atom))
+                .find(|m| m.linked_atoms.contains(&atom))
         });
-        // The row's box opens as it first did, whatever the model did since.
-        let key = (shown.stored.row, PATH);
         let state = &mut self.tab.xtb.palette.irc_viewer;
-        let Some(initial) = state
-            .opening(key)
-            .or_else(|| geometries.get(ts).map(|g| initial_view(model, g)))
-        else {
+        let opening = state.opening(key);
+        let Some(frames) = state.frames.as_mut() else {
             return;
         };
-        if reach > 0. {
+        if let Some(g) = frames.geometries.get(frames.ts) {
+            frames.initial = opening.unwrap_or_else(|| initial_view(model, g));
+        }
+        let initial = frames.initial;
+        if visible {
             state.open(key, initial);
         }
-        state.frames = (reach > 0.).then(|| Frames {
-            result: Arc::downgrade(&result),
-            key,
-            geometries,
-            reach,
-            initial,
-            kept: Arc::default(),
-        });
     }
 
     /// The shown path's frames, while they belong to the shown result.
@@ -471,8 +486,16 @@ pub(crate) struct Kept {
     drawn: Option<Drawn>,
     /// The drawing's themes and style the images were drawn in.
     look: Document,
-    images: Vec<Option<crate::canvas::ModelImage>>,
+    /// Each frame's image, its bytes and when it last showed. Past
+    /// [`KEPT_BUDGET`], the image shown longest ago goes.
+    images: Vec<Option<(crate::canvas::ModelImage, usize, u64)>>,
+    bytes: usize,
+    clock: u64,
 }
+
+/// Bytes of frame images one box keeps: a long path scrubbed end to end
+/// draws again the frames shown longest ago.
+const KEPT_BUDGET: usize = 16 << 20;
 
 /// What the kept images were drawn for: the view, the box's size, coarse
 /// or fine, the theme and the arrows' amplitude.
@@ -677,25 +700,48 @@ impl Viewer {
         }
         if !same_look || kept.drawn.as_ref() != Some(&drawn) {
             kept.images.clear();
+            kept.bytes = 0;
             kept.drawn = Some(drawn);
         }
+        kept.clock += 1;
+        let clock = kept.clock;
+        // Kept sharp: a drag draws a kept image at the turning resolution,
+        // and the release draws the same image sharp again.
+        let turning = |image: crate::canvas::ModelImage| {
+            if dragged { image.turning() } else { image }
+        };
         let keep = self.surface.is_none() && self.fit.1.is_none();
-        if keep && let Some(Some(image)) = kept.images.get(self.frame) {
-            return image.clone();
+        if keep && let Some(Some((image, _, shown))) = kept.images.get_mut(self.frame) {
+            *shown = clock;
+            return turning(image.clone());
         }
         let image = crate::canvas::ModelImage::new(
             self.ink_in(&mut kept.scratch, width, height, dragged),
             reshiki::document::Point::new(0., 0.),
             reshiki::document::Point::new(width, height),
         );
-        let image = if dragged { image.turning() } else { image };
         if keep {
             kept.images.resize(self.geometries.len(), None);
             if let Some(slot) = kept.images.get_mut(self.frame) {
-                *slot = Some(image.clone());
+                let bytes = image.bytes();
+                *slot = Some((image.clone(), bytes, clock));
+                kept.bytes += bytes;
+            }
+            while kept.bytes > KEPT_BUDGET {
+                let Some(oldest) = kept
+                    .images
+                    .iter_mut()
+                    .filter(|slot| slot.is_some())
+                    .min_by_key(|slot| slot.as_ref().map_or(u64::MAX, |(.., shown)| *shown))
+                else {
+                    break;
+                };
+                if let Some((_, bytes, _)) = oldest.take() {
+                    kept.bytes -= bytes;
+                }
             }
         }
-        image
+        turning(image)
     }
 }
 

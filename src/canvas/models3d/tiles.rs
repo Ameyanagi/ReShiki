@@ -116,6 +116,18 @@ impl ModelImage {
         std::sync::Arc::ptr_eq(&self.run, &other.run)
     }
 
+    /// About the bytes its primitives hold, their heap included: what a
+    /// cache of images counts against its budget.
+    pub(crate) fn bytes(&self) -> usize {
+        self.run.iter().map(held).sum()
+    }
+
+    /// Raster pixels per point it draws at: 2, or 1 while dragged round.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn oversample(&self) -> f32 {
+        self.oversample
+    }
+
     /// Rasterized at the turning resolution while the image is dragged
     /// round: a quarter of the pixels, sharp again once it stops.
     pub(crate) fn turning(mut self) -> Self {
@@ -161,6 +173,46 @@ impl ModelImage {
             canvas::Image::new(handle),
         );
     }
+}
+
+/// About the bytes `primitive` holds, its heap included.
+fn held(primitive: &Primitive) -> usize {
+    use reshiki::graphics::PathCommand;
+    use std::mem::size_of;
+    let points = |n: usize| n * size_of::<World>();
+    let stops = |n: usize| n * size_of::<(f32, [u8; 3])>();
+    let commands = |n: usize| n * size_of::<PathCommand>();
+    size_of::<Primitive>()
+        + match primitive {
+            Primitive::Clip { primitives, .. }
+            | Primitive::Rotated { primitives, .. }
+            | Primitive::Halo { primitives, .. } => primitives.iter().map(held).sum(),
+            Primitive::Opacity { primitive, .. } => held(primitive),
+            Primitive::Path { commands: c, .. } | Primitive::Glow { commands: c, .. } => {
+                commands(c.len())
+            }
+            Primitive::Gradient {
+                commands: c,
+                stops: s,
+                ..
+            } => commands(c.len()) + s.len() * size_of::<(f32, [u8; 3], f32)>(),
+            Primitive::Polyline { points: p, .. } | Primitive::Polygon(p) => points(p.len()),
+            Primitive::Text { text, .. } => text.len(),
+            Primitive::Sphere { stops: s, .. } | Primitive::Ellipsoid { stops: s, .. } => {
+                stops(s.len())
+            }
+            Primitive::ShadedQuad { cap, stops: s, .. } => points(cap.len()) + stops(s.len()),
+            Primitive::ShadedPolygon {
+                points: p,
+                stops: s,
+                ..
+            } => points(p.len()) + stops(s.len()),
+            Primitive::Contour { polygons, .. } => polygons
+                .iter()
+                .map(|p| size_of::<Vec<World>>() + points(p.len()))
+                .sum(),
+            _ => 0,
+        }
 }
 
 /// Models render coarser while one turns or morphs.
