@@ -82,7 +82,6 @@ pub(super) fn load(command: &mut Ts) -> Result<Option<Loaded>, String> {
         && text("/barriers/units") == Some("kcal/mol")
         && flag("/barriers/verified") == Some(true)
         && text("/settings/conventions") == Some("axtb")
-        && null("/settings/solvent")
         && null("/failure_reason")
         && null("/worker_check_error")
         && flag("/saddle/converged") == Some(true)
@@ -111,12 +110,29 @@ pub(super) fn load(command: &mut Ts) -> Result<Option<Loaded>, String> {
             })
             == Some(1)
     };
-    if !verified || !connects || !count("frequencies_cm1") || !count("worker_frequencies_cm1") {
+    // A GFN2 source ran in the gas phase or in one of the app's ALPB solvents.
+    let solvent = match report.pointer("/settings/solvent") {
+        Some(Value::Null) => Some(None),
+        Some(value) => crate::science::SOLVENTS
+            .into_iter()
+            .find(|&name| {
+                serde_json::to_value(reshiki_xtb_jobs::method::alpb(
+                    crate::qcdata::XtbMethod::Gfn2Xtb,
+                    name,
+                ))
+                .is_ok_and(|expected| expected == *value)
+            })
+            .map(Some),
+        None => None,
+    };
+    let Some(solvent) = solvent.filter(|_| {
+        verified && connects && count("frequencies_cm1") && count("worker_frequencies_cm1")
+    }) else {
         return Err(format!(
-            "{} does not prove a verified, gas-phase GFN2-xTB transition state; {fallback}",
+            "{} does not prove a verified GFN2-xTB transition state; {fallback}",
             path.display()
         ));
-    }
+    };
     let numbers: Vec<u8> = report
         .pointer("/structures/numbers")
         .cloned()
@@ -181,8 +197,15 @@ pub(super) fn load(command: &mut Ts) -> Result<Option<Loaded>, String> {
     {
         return Err("--charge or --uhf disagrees with the verified source report".into());
     }
+    if command.solvent.is_some_and(|name| Some(name) != solvent) {
+        return Err(format!(
+            "--alpb disagrees with the verified source report, which ran in {}",
+            solvent.unwrap_or("the gas phase")
+        ));
+    }
     command.charge = charge;
     command.uhf = Some(uhf);
+    command.solvent = solvent;
     Ok(Some(Loaded {
         report: Some(report),
         geometries,

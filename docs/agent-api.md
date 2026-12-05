@@ -55,9 +55,32 @@ MCP messages on stdin.
 | `--allow-write <folder>` | Let `file_save` write files in `<folder>`; repeatable                   |
 | `-h`, `--help`           | Print the usage to stderr and exit 0                                    |
 
-`--attach`, for connecting to a running app, is reserved and exits 2. See
-[Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
+See [Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
 `agent-access.json`.
+
+### Attaching to the open window
+
+```text
+reshiki --mcp --attach [--instance <id>]
+```
+
+`--attach` connects the MCP client to an open ReShiki window instead of
+starting a headless server. It works on macOS and Linux; on Windows it exits 2
+for now. The window listens only when it was started with `RESHIKI_ATTACH=1`,
+and it asks before it shares a drawing. One agent can attach to a window at a
+time. The bridge checks that the window runs as the same user and holds the
+window's key, then relays MCP messages until either side ends.
+
+| Situation                                                        | Exit |
+| ---------------------------------------------------------------- | ---- |
+| No window is listening                                           | 1    |
+| Several windows are listening; stderr lists their IDs            | 2    |
+| `--instance <id>` names no listening window                      | 1    |
+| The window speaks another attach protocol version                | 1    |
+| `--attach` with `--allow-read`, `--allow-write` or `--log-level` | 2    |
+
+An attached agent never reads or writes files, so `--attach` takes only
+`--instance`. Pass the ID the bridge lists to pick one of several windows.
 
 Stdout carries MCP messages only. Stderr carries a bounded, content-free log
 in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.17.1;

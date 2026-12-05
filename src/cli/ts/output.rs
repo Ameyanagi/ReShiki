@@ -442,7 +442,10 @@ Imaginary     {} · {} ({worker_check})\n\
 IRC           {irc}\n\
 Path          {path}\n\
 Work          {} gradients · {} Hessians · {:.1} s",
-                self.command.method_label(),
+                match self.command.solvent {
+                    Some(solvent) => format!("{} · {solvent}", self.command.method_label()),
+                    None => self.command.method_label().into(),
+                },
                 self.engine.name,
                 self.engine.version,
                 self.engine.rev,
@@ -589,7 +592,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "settings": {
                     "method": method,
                     "conventions": "axtb",
-                    "solvent": null,
+                    "solvent": self.command.solvent(),
                     "charge": self.command.charge,
                     "uhf": self.uhf,
                     "images": self.command.images,

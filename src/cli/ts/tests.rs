@@ -154,6 +154,7 @@ fn command(directory: &std::path::Path) -> Ts {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        solvent: None,
         images: 5,
         workers: 1,
         remap_hydrogens: false,
@@ -529,6 +530,44 @@ fn from_requires_verified_gfn2_provenance_and_preserves_the_source() {
 }
 
 #[test]
+fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut original = command(directory.path());
+    original.solvent = Some("water");
+    let (_, table, _, json) = finish_report(&summary(&original));
+    assert!(
+        table.starts_with("Transition state · GFN2-xTB · water · "),
+        "{table}"
+    );
+    assert_eq!(
+        json["settings"]["solvent"],
+        serde_json::json!({"model": "alpb", "name": "water", "state": "gsolv"})
+    );
+    let mut refine = from_command(directory.path());
+    super::source::load(&mut refine).unwrap();
+    assert_eq!(refine.solvent, Some("water"));
+    // The g-xTB refinement adds the GFN2-xTB solvation energy, as the app does.
+    assert_eq!(
+        refine.solvent().unwrap().correction,
+        Some(crate::qcdata::SolventCorrection::Gfn2)
+    );
+    let mut other = from_command(directory.path());
+    other.solvent = Some("methanol");
+    let error = super::source::load(&mut other).err().unwrap();
+    assert_eq!(
+        error,
+        "--alpb disagrees with the verified source report, which ran in water"
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    finish_report(&summary(&command(directory.path())));
+    let mut solvated = from_command(directory.path());
+    solvated.solvent = Some("water");
+    let error = super::source::load(&mut solvated).err().unwrap();
+    assert!(error.ends_with("ran in the gas phase"), "{error}");
+}
+
+#[test]
 fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
     for failure in [
         "legacy",
@@ -542,6 +581,9 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
         "branch-method",
         "barrier-energy",
         "missing-null-proof",
+        "gbsa-solvent",
+        "unlisted-solvent",
+        "missing-solvent",
         "scalar-report",
         "geometry",
     ] {
@@ -564,6 +606,17 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
             "barrier-energy" => json["barriers"]["forward"] = 1234.into(),
             "missing-null-proof" => {
                 json.as_object_mut().unwrap().remove("failure_reason");
+            }
+            "gbsa-solvent" => {
+                json["settings"]["solvent"] =
+                    serde_json::json!({"model": "gbsa", "name": "water", "state": "gsolv"})
+            }
+            "unlisted-solvent" => {
+                json["settings"]["solvent"] =
+                    serde_json::json!({"model": "alpb", "name": "octanol", "state": "gsolv"})
+            }
+            "missing-solvent" => {
+                json["settings"].as_object_mut().unwrap().remove("solvent");
             }
             "scalar-report" => json = "not a report".into(),
             "geometry" => {

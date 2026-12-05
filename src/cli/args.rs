@@ -85,6 +85,8 @@ pub(crate) struct Ts {
     pub(crate) charge: i32,
     pub(crate) charge_explicit: bool,
     pub(crate) uhf: Option<u32>,
+    /// One of the app's ALPB solvents; `None` is the gas phase.
+    pub(crate) solvent: Option<&'static str>,
     pub(crate) images: usize,
     pub(crate) workers: usize,
     pub(crate) remap_hydrogens: bool,
@@ -97,6 +99,13 @@ impl Ts {
     #[cfg(any(feature = "xtb", test))]
     pub(crate) fn target_method(&self) -> Method {
         self.refine.unwrap_or(self.method)
+    }
+
+    /// The worker solvent, exactly as the app's Level block opens it.
+    #[cfg(feature = "xtb")]
+    pub(crate) fn solvent(&self) -> Option<Solvent> {
+        self.solvent
+            .map(|name| reshiki_xtb_jobs::method::alpb(self.target_method().xtb_method(), name))
     }
 
     #[cfg(feature = "xtb")]
@@ -609,6 +618,30 @@ fn ts(options: &Options) -> Result<Command, String> {
             "atom pair {i}-{j} cannot be both formed and broken"
         ));
     }
+    if options.gbsa.is_some() {
+        return Err(
+            "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
+                .into(),
+        );
+    }
+    let solvent = options
+        .alpb
+        .as_deref()
+        .map(|name| {
+            name.to_str()
+                .and_then(|name| {
+                    crate::science::SOLVENTS
+                        .into_iter()
+                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "--alpb must be one of {}",
+                        crate::science::SOLVENTS.join(", ")
+                    )
+                })
+        })
+        .transpose()?;
     let count = |value: Option<&OsStr>, flag, min, max| {
         value
             .map(|value| {
@@ -638,6 +671,7 @@ fn ts(options: &Options) -> Result<Command, String> {
         charge: charge(options.charge.as_deref())?,
         charge_explicit: options.charge.is_some(),
         uhf: uhf(options.uhf.as_deref())?,
+        solvent,
         images,
         workers,
         remap_hydrogens: options.remap_hydrogens,

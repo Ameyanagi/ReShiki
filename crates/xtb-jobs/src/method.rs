@@ -36,6 +36,16 @@ pub fn solvent_correction(method: XtbMethod) -> Option<SolventCorrection> {
         .then_some(SolventCorrection::Gfn2)
 }
 
+/// The ALPB solvent a calculation level runs in: the GUI Level block and
+/// `ts --alpb` both use it. g-xTB adds the GFN2-xTB solvation energy.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub fn alpb(method: XtbMethod, name: &str) -> Solvent {
+    Solvent {
+        correction: solvent_correction(method),
+        ..solvent(SolventModel::Alpb, name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
