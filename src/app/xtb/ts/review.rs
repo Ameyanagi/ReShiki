@@ -31,7 +31,7 @@ mod view;
 pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
-pub(super) const NO_CHANGE_NOTE: &str = "No bond changes. Click a reactant atom, then the product atom it becomes. ReShiki matches the rest.";
+pub(super) const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
 /// Why "Orbitals along the path" waits when the map forms no bond.
 pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
 /// Two different hydrogen transfers fit the drawing about equally well.

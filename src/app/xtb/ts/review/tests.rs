@@ -2320,10 +2320,6 @@ async fn a_map_with_no_bond_changes_opens_the_sheet_for_pinning() {
         assert_eq!(dialog.mode, Mode::TransitionState);
         assert!(dialog.pinnable());
         assert!(dialog.energy_only());
-        assert_eq!(
-            NO_CHANGE_NOTE,
-            "No bond changes. Click a reactant atom, then the product atom it becomes. ReShiki matches the rest."
-        );
         assert_eq!(dialog.run_label(), "Run energy only");
         // C1 becomes the product's C3: the [3,3] shift.
         click(&mut app, Action::Pin(left[0])).await;
@@ -2335,6 +2331,22 @@ async fn a_map_with_no_bond_changes_opens_the_sheet_for_pinning() {
         let _ = app.update(send(Action::Accept));
         assert!(app.xtb_live_ts().is_some(), "the barrier search starts");
     }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_no_change_review_shows_the_atom_matching_note() {
+    use crate::app::xtb::ts::card::tests::ViewHarness;
+    use iced::widget::text;
+
+    let (doc, arrow, _, _) = degenerate_cope();
+    let mut app = app(doc, arrow);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))));
+    assert!(app.ts_review_visible());
+    let ui = ViewHarness::new().await;
+    let snapshot = ui.inspect(app.with_ts_review(text("").into()));
+    assert!(snapshot.texts.iter().any(|text| text == NO_CHANGE_NOTE));
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
