@@ -265,6 +265,7 @@ impl FigurePlan {
         target: &FigureTarget<'_>,
         camera: Camera,
         bounds: Rectangle,
+        cache: &mut SceneCache,
     ) -> Option<Self> {
         // These scopes can clip or derive ink across object boundaries.
         if !can_split_artwork(base) {
@@ -313,8 +314,8 @@ impl FigurePlan {
                     rest.indexed(),
                     moving,
                     footprint,
-                    SelectionBox::new(base, ids, camera, bounds),
-                    Markers::new(base, ids),
+                    cache.selection(base, ids, camera, bounds),
+                    cache.markers(base, ids),
                 )
             }
             FigureTarget::ModelView(id) => {
@@ -336,7 +337,7 @@ impl FigurePlan {
                     moving,
                     footprint,
                     Some(SelectionBox::model_view(base, *id, camera, bounds)?),
-                    Markers::default(),
+                    Rc::default(),
                 )
             }
         };
@@ -344,7 +345,7 @@ impl FigurePlan {
         Some(Self {
             remainder: Rc::new(remainder),
             moving: moving.into(),
-            markers: Rc::new(markers),
+            markers,
             selection,
             footprint,
             origin_clear: Default::default(),
@@ -386,6 +387,12 @@ impl FigurePlan {
         {
             return None;
         }
+        self.translated(camera, delta)
+    }
+
+    /// The candidate is already known to translate the selection exactly.
+    /// Paint-order and label clearance still depend on this pointer position.
+    pub(super) fn translated(self: &Rc<Self>, camera: Camera, delta: World) -> Option<Fragment> {
         // Include selected atom halos as well as antialiasing in the clearance.
         let margin = if self.markers.has_atom_markers() {
             10.

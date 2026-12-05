@@ -368,6 +368,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
 - `src/canvas/paper/placement.rs`: Previews that place new structure onto the draft, stroking the conflict when a placement fails.
+- `src/canvas/paper/translation.rs`: Reuse a move candidate when only the selected objects' coordinates can change.
 - `src/canvas/path_animation.rs`: Placed reaction-path animations on the paper
 - `src/canvas/pen.rs`: One shared plan for pen previews and completed segments.
 - `src/canvas/performance.rs`: Opt-in release-mode measurements of the actual canvas Program path.

@@ -159,13 +159,17 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
     let camera = Camera::default();
     let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     let delta = World::new(42., 8.);
     let mut preview = doc.clone();
     preview.translate(&ids, delta.x, delta.y);
     assert!(plan.at(&target, &doc, &preview, camera, delta).is_some());
     preview.annotations[0].position.x += 1.;
-    let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let fresh = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     assert!(fresh.at(&target, &doc, &preview, camera, delta).is_none());
     let mut overlapping = doc.clone();
     let delta = World::new(-740., 100.);
@@ -179,7 +183,11 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     assert!(independent_artwork(&doc, members).is_some());
     assert!(independent_artwork(&doc, &members[..members.len() - 1]).is_none());
     doc.page_layout = Some(Default::default());
-    assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+    assert!(
+        SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .is_none()
+    );
 }
 
 #[test]
@@ -212,13 +220,17 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
     for (id, source) in plots {
         let selection = [id];
         let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
-        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let plan = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         let delta = World::new(24., 8.);
         let mut moved = doc.clone();
         moved.translate(&selection, delta.x, delta.y);
         assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
         moved.translate(&[source], delta.x, delta.y);
-        let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let fresh = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         assert!(fresh.at(&target, &doc, &moved, camera, delta).is_none());
         assert!(independent_artwork(&doc, &[id, source]).is_none());
         let mut connected = doc.clone();
@@ -248,7 +260,11 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
             shifted.graphics.last(),
             "leader endpoint follows the moving plot"
         );
-        assert!(FigurePlan::new(&connected, &target, camera, bounds).is_none());
+        assert!(
+            SceneCache::default()
+                .figure_plan(&connected, &target, camera, bounds)
+                .is_none()
+        );
     }
     let reactant = &doc.reactions[0].reactants[0].atoms;
     assert!(EditPlan::new(&doc, reactant[0]).is_none());
@@ -288,7 +304,9 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         step.source_key = Some("0".repeat(64));
         let selection = [id];
         let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
-        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let plan = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         let delta = World::new(24., 8.);
         let mut moved = doc.clone();
         moved.translate(&selection, delta.x, delta.y);
@@ -354,7 +372,9 @@ fn molecule_beside_a_model_keeps_its_frame_unless_the_links_or_ink_cross() {
 
     let id = doc.models[0].linked_atoms[0];
     let target = FigureTarget::ModelView(id);
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     let origin = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
     let crossing = World::new(
         doc.atom(a).unwrap().position.x - origin.x,
@@ -410,10 +430,16 @@ fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
         Default::default(),
     ));
     let ids = [caption];
+    assert!(
+        SceneCache::default().translation(&doc, &ids).is_none(),
+        "the moving caption can acquire a label slot during this gesture"
+    );
     let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
     let camera = Camera::default();
     let bounds = Rectangle::with_size(iced::Size::new(720., 400.));
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     for (dy, attaches) in [(20., false), (208., true), (40., false)] {
         let delta = World::new(0., dy);
         let mut preview = doc.clone();

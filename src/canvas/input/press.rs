@@ -638,6 +638,12 @@ impl MoleculeCanvas<'_> {
             }
             _ => return Some(Action::publish(Edit::Click(p)).and_capture()),
         };
+        if let Some(Gesture::Move { ids, .. }) = &state.gesture {
+            let mut cache = state.scene.borrow_mut();
+            if cache.translation(self.doc, ids).is_some() {
+                cache.selection(self.doc, ids, self.camera, bounds);
+            }
+        }
         Some(self.profile_animation_gesture(Action::publish(Edit::Hover(None)).and_capture()))
     }
 }
