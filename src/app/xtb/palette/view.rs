@@ -609,7 +609,14 @@ impl App {
                         super::ts::view::reaction_gibbs_kcal(result),
                         shown.stale,
                     ))
-                    .push(line(super::ts::view::method_name(result), Tone::Muted))
+                    .push(line(
+                        format!(
+                            "{} · {}",
+                            super::ts::view::method_name(result),
+                            results::solvent(result),
+                        ),
+                        Tone::Muted,
+                    ))
                     .spacing(6)
                     .into();
             }

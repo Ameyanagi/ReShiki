@@ -282,7 +282,7 @@ pub(super) fn previous_result(result: &CalcResult) -> String {
     }
 }
 
-fn solvent(result: &CalcResult) -> String {
+pub(super) fn solvent(result: &CalcResult) -> String {
     match &result.settings {
         Settings::Xtb(settings) => settings.solvent.as_ref().map_or_else(
             || "gas phase".into(),

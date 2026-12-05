@@ -860,14 +860,20 @@ mod execution {
     }
 
     #[tokio::test]
-    async fn opening_a_new_path_uses_its_own_reaction_energy() {
+    async fn opening_a_new_path_uses_its_own_reaction_energy_and_level() {
         use crate::app::xtb::{palette::Action, results::View, ts};
 
-        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
-        let (mut app, arrow, _) = energies_at(&[level]);
+        let gas = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let water = Level {
+            solvent: Some("water"),
+            ..gas
+        };
+        let (mut app, arrow, _) = energies_at(&[water]);
         app.xtb.dock.inspector = true;
-        let previous = app.xtb_reaction_energy_for_dock(arrow, level).unwrap().2;
+        let previous = app.xtb_reaction_energy_for_dock(arrow, water).unwrap().2;
         let path = store_path(&mut app, arrow, Some([-5., -5.1]));
+        let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
+        assert_eq!(app.xtb_level(), gas);
         let energy = ts::view::reaction_energy_kcal(&path).unwrap();
         let unit = app.appearance.energy_unit;
         assert_ne!(unit.format(energy), unit.format(previous.energy));
@@ -885,6 +891,11 @@ mod execution {
             ))));
             assert_eq!(app.tab.xtb.palette.view, View::Reaction);
             let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot.texts.contains(&"GFN2-xTB · water (ALPB)".into()),
+                "{:?}",
+                snapshot.texts
+            );
             assert!(
                 snapshot
                     .texts
