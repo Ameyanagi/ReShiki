@@ -559,11 +559,7 @@ impl App {
                     "For a figure in another document, export the cropped drawing",
                     iced::widget::tooltip::Position::Top,
                 ))
-                .push(
-                    command("Remove page layout")
-                        .on_press(Message::Pages(Action::Remove))
-                        .style(crate::appearance::destructive),
-                );
+                .push(command("Remove page layout").on_press(Message::Pages(Action::Remove)));
         } else {
             body = body.push(text("Choose a paper size and margins to prepare a publication or a multipage PDF.").size(12))
                 .push(command("Page setup…").on_press(Message::Pages(Action::Open)));
@@ -741,11 +737,8 @@ impl App {
             if overflow > 0 {
                 body = body.push(overflow_warning(overflow));
             }
-            body = body.push(
-                command("Remove page layout")
-                    .on_press(Message::Pages(Action::Remove))
-                    .style(crate::appearance::destructive),
-            );
+            body =
+                body.push(command("Remove page layout").on_press(Message::Pages(Action::Remove)));
         }
         if self.tab.doc.page_layout.is_none() && reshiki::printing::available() {
             body = body.push(self.page_print_controls());

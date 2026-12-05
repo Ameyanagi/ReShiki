@@ -1079,7 +1079,6 @@ impl App {
                 "Discard equipment draft",
                 "Discard"
             )
-            .style(crate::appearance::destructive)
             .on_press(Message::EquipmentAuthoring(Action::Discard)),
             accessible_command("equipment-draft-accept", "Accept equipment piece", "Accept")
                 .style(crate::appearance::primary)

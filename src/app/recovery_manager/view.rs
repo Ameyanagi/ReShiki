@@ -3,7 +3,7 @@ use crate::app::{
     help::{Placement, modal},
     workspace::{control, hover_hint, muted_text},
 };
-use crate::appearance::{destructive, primary, secondary};
+use crate::appearance::{primary, secondary};
 use iced::widget::{Space, button, column, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -191,7 +191,7 @@ impl App {
                     .then_some(Message::Recovery(Action::Discard))
             )
             .padding([3, 5])
-            .style(destructive),
+            .style(secondary),
             hover_hint(
                 reshiki::accessibility::button(
                     "recovery-dismiss",
@@ -272,7 +272,7 @@ impl App {
                         "Discard all…",
                         "recovery-discard-all",
                         Action::Discard,
-                        destructive,
+                        secondary,
                         count > 0 && !busy
                     ),
                     Space::new().width(Length::Fill),
@@ -359,7 +359,7 @@ impl App {
                             label,
                             "recovery-discard-confirm",
                             Action::ConfirmDiscard,
-                            destructive,
+                            crate::appearance::destructive,
                             !busy
                         )
                     ]

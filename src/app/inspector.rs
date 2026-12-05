@@ -1300,7 +1300,7 @@ impl App {
             )
             .padding([6, 8])
             .width(Length::Fill)
-            .style(crate::appearance::destructive)
+            .style(crate::appearance::secondary)
             .on_press(Message::Delete),
         )
         .into()
@@ -2293,7 +2293,6 @@ impl App {
                         .width(Length::Fill),
                         panel_action("Rotate", Message::RotateMark(a.id, index)),
                         panel_action("Remove", Message::RemoveMark(a.id, index))
-                            .style(crate::appearance::destructive)
                     ]
                     .spacing(4),
                 );
@@ -3091,7 +3090,6 @@ impl App {
                     "Remove pictures",
                     "Remove pictures"
                 )
-                .style(crate::appearance::destructive)
                 .on_press_maybe(
                     (!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))
                 ),

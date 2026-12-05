@@ -547,7 +547,6 @@ impl App {
                         .style(crate::appearance::primary)
                         .on_press(Message::Cycle(Action::LayoutApply)),
                     accessible_command("cycle.layout.discard", "Discard", "Discard")
-                        .style(crate::appearance::destructive)
                         .on_press(Message::Cycle(Action::LayoutDiscard)),
                 ]
                 .spacing(4)

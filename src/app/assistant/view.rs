@@ -324,7 +324,6 @@ impl App {
                 ),
                 action("Discard", Action::Reject)
                     .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Reject)))
-                    .style(crate::appearance::destructive)
             ]
             .spacing(6),
         );

@@ -2498,10 +2498,7 @@ impl App {
                         (!self.tab.selected.is_empty()).then(|| action(A::Replace)),
                     ),
                 )
-                .push(
-                    panel_action("Remove template", action(A::Remove))
-                        .style(crate::appearance::destructive),
-                );
+                .push(panel_action("Remove template", action(A::Remove)));
         }
         body
     }

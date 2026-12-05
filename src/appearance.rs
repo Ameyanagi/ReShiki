@@ -621,7 +621,7 @@ pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::wid
     }
     style
 }
-/// Confirmation and other destructive actions use the theme's danger color.
+/// Final destructive commands use the theme's danger color.
 pub fn destructive(
     theme: &Theme,
     status: iced::widget::button::Status,

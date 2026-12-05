@@ -733,7 +733,6 @@ pub(super) fn outcome_view<'a>(app: &App, outcome: &'a Outcome) -> Element<'a, M
                     .style(crate::appearance::primary)
                     .on_press(Message::Xtb(Action::ApplyAnyway)),
                     accessible_command("xtb-discard", "Discard optimized geometry", "Discard")
-                        .style(crate::appearance::destructive)
                         .on_press(Message::Xtb(Action::Discard)),
                 ]
                 .spacing(8),

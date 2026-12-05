@@ -70,7 +70,7 @@ impl App {
                     text("Delete lane").size(12)
                 )
                 .padding([5, 8])
-                .style(crate::appearance::destructive)
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     t.lanes
                         .get(k.lane)
@@ -117,7 +117,7 @@ impl App {
                             text("Delete spot").size(12)
                         )
                         .padding([5, 8])
-                        .style(crate::appearance::destructive)
+                        .style(crate::appearance::secondary)
                         .on_press_maybe(k.spot.map(|_| Message::Tlc(Action::DeleteSpot(k))))
                     ]
                     .spacing(8),

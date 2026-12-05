@@ -746,7 +746,6 @@ impl App {
                                 "Delete arrow node",
                                 "Delete node"
                             )
-                            .style(crate::appearance::destructive)
                             .width(Length::Fill)
                             .on_press_maybe(
                                 self.selected_arrow_node()
