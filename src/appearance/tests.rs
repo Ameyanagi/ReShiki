@@ -222,12 +222,12 @@ fn field_and_menu_roles_pass_on_both_interface_surfaces() {
                     assert!(contrast(rgb(ink), rgb(bg)) >= TEXT_TARGET);
                 }
                 assert!(contrast(rgb(style.handle_color), rgb(bg)) >= 3.);
-                if matches!(status, pick_list::Status::Hovered) {
-                    for background in [bg, theme.palette().background] {
-                        assert!(
-                            contrast(rgb(style.border.color), rgb(background)) >= OUTLINE_TARGET
-                        );
-                    }
+                let panel = panel_colors(&theme).panel;
+                for background in [bg, theme.palette().background, panel] {
+                    assert!(
+                        contrast(rgb(style.border.color), rgb(background)) >= OUTLINE_TARGET,
+                        "{mode} {status:?}: control border on {background:?}",
+                    );
                 }
             }
             let menu = dropdown_menu(&theme);

@@ -330,14 +330,14 @@ impl<Message> canvas::Program<Message> for Glyph {
     ) -> Vec<canvas::Geometry> {
         use canvas::{Path, Stroke};
         use iced::{Point, Size};
-        let mut frame =
-            crate::canvas::layered::Frame::new(renderer, bounds.size()).with_theme(theme);
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let colors = crate::appearance::panel_colors(theme);
         let ink = if self.1 {
-            iced::Color::from_rgb8(51, 62, 72)
+            theme.palette().text
         } else {
-            iced::Color::from_rgb8(187, 193, 199)
+            colors.disabled
         };
-        let line = |frame: &mut crate::canvas::layered::Frame<'_>, points: &[(f32, f32)]| {
+        let line = |frame: &mut canvas::Frame, points: &[(f32, f32)]| {
             frame.stroke(
                 &Path::new(|p| {
                     if let Some((&(x, y), rest)) = points.split_first() {
@@ -350,7 +350,7 @@ impl<Message> canvas::Program<Message> for Glyph {
                 Stroke::default().with_width(1.5).with_color(ink),
             );
         };
-        let rect = |frame: &mut crate::canvas::layered::Frame<'_>, x, y, w, h, filled| {
+        let rect = |frame: &mut canvas::Frame, x, y, w, h, filled| {
             let path = Path::rectangle(Point::new(x, y), Size::new(w, h));
             if filled {
                 frame.fill(&path, ink);
@@ -364,7 +364,7 @@ impl<Message> canvas::Program<Message> for Glyph {
                 // Clear the overlap so the foreground rectangle reads as stacked.
                 frame.fill(
                     &Path::rectangle(Point::new(9., 9.), Size::new(12., 12.)),
-                    iced::Color::from_rgb8(250, 251, 252),
+                    colors.panel,
                 );
                 rect(&mut frame, 9., 9., 12., 12., front);
             }
@@ -377,7 +377,7 @@ impl<Message> canvas::Program<Message> for Glyph {
                         | Arrange::DistributeVertical
                 );
                 let map = |x, y| if transpose { (y, x) } else { (x, y) };
-                let bar = |frame: &mut crate::canvas::layered::Frame<'_>, x, y, w, h| {
+                let bar = |frame: &mut canvas::Frame, x, y, w, h| {
                     if transpose {
                         rect(frame, y, x, h, w, true);
                     } else {
@@ -446,7 +446,7 @@ impl<Message> canvas::Program<Message> for Glyph {
                 });
             }
         }
-        frame.finish()
+        vec![frame.into_geometry()]
     }
 }
 

@@ -3,7 +3,7 @@ use super::{Message, icons::Glyph, icons::Icon, palettes};
 use crate::canvas::Tool;
 use iced::time::Instant;
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
-use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
+use iced::{Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 use std::time::Duration;
 
 const HOLD: Duration = Duration::from_millis(450);
@@ -110,6 +110,8 @@ impl canvas::Program<Message> for ToolButton {
         let mut frame =
             crate::canvas::layered::Frame::new(renderer, bounds.size()).with_theme(theme);
         let hovered = cursor.is_over(bounds);
+        let colors = crate::appearance::panel_colors(theme);
+        let ink = |color| crate::appearance::themed(theme, color);
         if self.active || hovered || state.pressed.is_some() {
             let path = Path::rounded_rectangle(
                 Point::new(0.5, 0.5),
@@ -118,25 +120,25 @@ impl canvas::Program<Message> for ToolButton {
             );
             frame.fill(
                 &path,
-                if self.active {
-                    Color::from_rgb8(224, 239, 233)
+                ink(if self.active {
+                    colors.selection
                 } else {
-                    Color::from_rgb8(235, 239, 243)
-                },
+                    colors.hover
+                }),
             );
             if self.active {
                 frame.stroke(
                     &path,
-                    Stroke::default()
-                        .with_width(1.)
-                        .with_color(Color::from_rgb8(121, 176, 159)),
+                    Stroke::default().with_width(1.).with_color(ink(
+                        crate::appearance::focus_border(theme, colors.selection),
+                    )),
                 );
             }
         }
         // Center the 24 px glyph; the flyout corner sits 3 px inside.
         let inset = Vector::new(bounds.width - 24., bounds.height - 24.) * 0.5;
         frame.translate(inset);
-        Glyph(self.icon, true).paint(&mut frame);
+        Glyph(self.icon, true).paint(&mut frame, theme);
         frame.translate(-inset);
         if palettes::family(self.tool).is_some() {
             let (right, bottom) = (bounds.width - 3., bounds.height - 3.);
@@ -146,7 +148,7 @@ impl canvas::Program<Message> for ToolButton {
                 p.line_to(Point::new(right, bottom));
                 p.close();
             });
-            frame.fill(&triangle, Color::from_rgb8(51, 62, 72));
+            frame.fill(&triangle, ink(theme.palette().text));
         }
         frame.finish()
     }
