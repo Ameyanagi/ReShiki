@@ -9,7 +9,7 @@ mod planes;
 mod verdict;
 pub use path::{KEPT, PathSymmetry};
 pub use planes::Mirror;
-pub use verdict::{Configuration, Verdict};
+pub use verdict::{Configuration, PathVerdict, Verdict};
 
 const DISTANCE_TOLERANCE: f64 = 1e-4;
 const PARITY_TOLERANCE: f32 = 1e-3;

@@ -310,8 +310,14 @@ impl App {
                         }
                         Ok(())
                     });
-                    if let Err(error) = result {
-                        self.tab.xtb.walsh.error = Some((active.owner.cache.clone(), error));
+                    match result {
+                        Ok(()) => {
+                            let relabel = self.xtb_relabel_shown();
+                            return Task::batch([relabel, self.tab.xtb.walsh.next()]);
+                        }
+                        Err(error) => {
+                            self.tab.xtb.walsh.error = Some((active.owner.cache.clone(), error));
+                        }
                     }
                 }
                 return self.tab.xtb.walsh.next();
