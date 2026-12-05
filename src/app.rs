@@ -436,6 +436,7 @@ pub enum Message {
     ),
     Restore,
     DismissRecovery,
+    FileFeedback(files::feedback::Action),
     Recovery(recovery_manager::Action),
     Charge(i32),
     Isotope(String),
@@ -574,6 +575,7 @@ pub struct App {
     error: bool,
     bond_text_hint: Option<(String, bool, String)>,
     file_io: files::State,
+    file_feedback: Option<files::feedback::Feedback>,
     office: office::State,
     #[cfg(any(windows, target_os = "linux"))]
     desktop: desktop::State,
@@ -583,6 +585,7 @@ pub struct App {
     ring_size: u8,
     aromatic_ring: bool,
     custom_element: String,
+    custom_element_invalid: bool,
     recovered: Vec<Draft>,
     recovery_manager: recovery_manager::State,
     exit: autosave::Exit,
@@ -756,6 +759,7 @@ impl App {
             error: false,
             bond_text_hint: None,
             file_io: files::State::default(),
+            file_feedback: None,
             office: office::State::default(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop: desktop::State::default(),
@@ -764,6 +768,7 @@ impl App {
             ring_size: 6,
             aromatic_ring: false,
             custom_element: String::new(),
+            custom_element_invalid: false,
             recovered: Vec::new(),
             recovery_manager: recovery_manager::State::default(),
             exit: autosave::Exit::default(),
@@ -886,6 +891,7 @@ impl App {
             self.star_subscription(),
             self.properties_subscription(),
             self.engine_subscription(),
+            self.file_feedback_subscription(),
             self.xtb_subscription(),
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
@@ -1498,6 +1504,12 @@ impl App {
         if let Message::SaveAsPicked(tab, epoch, result) = message {
             let task = self.save_as_picked(tab, epoch, result);
             return ControlFlow::Break(tagged(task, self.tab.id));
+        }
+        if let Message::FileFeedback(
+            action @ (files::feedback::Action::Expired(_) | files::feedback::Action::Hover(_)),
+        ) = message
+        {
+            return ControlFlow::Break(self.file_feedback_action(action));
         }
         let message = match message {
             Message::WindowSize(size) => {

@@ -2916,7 +2916,7 @@ fn header_analyze_retains_its_structure_check_status() {
     app.inspector_tab = InspectorTab::Reactions;
     let _ = app.update(Message::Analyze);
     assert!(app.tab.busy);
-    assert_eq!(app.status, "Working…");
+    assert_eq!(app.status, "Checking drawing…");
     let _ = app.update(Message::EngineDone {
         revision: app.tab.revision,
         kind: Job::Analyze,
