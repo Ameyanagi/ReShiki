@@ -249,7 +249,7 @@ fn charge_ink(doc: &Document, id: u64, text: &str) -> Vec<(Point, Point)> {
 }
 
 #[test]
-fn halide_charge_stays_to_the_right_and_close_to_its_label() {
+fn halide_charge_stays_near_its_label_and_clear_of_its_lone_pairs() {
     for element in ["Cl", "Br"] {
         for font_size_pt in [10., 12.] {
             let mut doc = Document::default();
@@ -298,6 +298,27 @@ fn halide_charge_stays_to_the_right_and_close_to_its_label() {
                 distance_from_label(charge) < farthest_dot,
                 "{element}− at {font_size_pt} pt is farther from its label than its dots"
             );
+            let (lo, hi) = charge;
+            let minimum_gap = doc.drawing_style.font_size() * 0.20;
+            for (index, part) in parts.into_iter().enumerate() {
+                let mut points = part
+                    .commands
+                    .iter()
+                    .flat_map(crate::graphics::PathCommand::iter_points);
+                let first = points.next().expect("a lone-pair dot has path points");
+                let (a, b) = points.fold((first, first), |(a, b), p| {
+                    (
+                        Point::new(a.x.min(p.x), a.y.min(p.y)),
+                        Point::new(b.x.max(p.x), b.y.max(p.y)),
+                    )
+                });
+                let stroke = part.style.width() * 0.5;
+                let gap = (a.x - hi.x).max(lo.x - b.x).max(a.y - hi.y).max(lo.y - b.y) - stroke;
+                assert!(
+                    gap + 0.001 >= minimum_gap,
+                    "{element}− at {font_size_pt} pt clears dot {index} by {gap}, expected {minimum_gap}"
+                );
+            }
         }
     }
 }
