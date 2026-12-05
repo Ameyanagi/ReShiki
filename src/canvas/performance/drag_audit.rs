@@ -1581,7 +1581,15 @@ async fn linked_sources_and_cell_contents_match_full_wgpu() {
             SOURCE_AND_CELL_EDITS
                 .iter()
                 .copied()
-                .chain([(AuditKind::Cube, Mode::ModelView)]),
+                .chain([(AuditKind::TableAgainstInk, Mode::Member)]),
+        )
+        .await;
+    }
+    for busy in [false, true] {
+        check_edit_pixels(
+            "wgpu",
+            busy,
+            [(AuditKind::Cube, Mode::ModelView)].into_iter(),
         )
         .await;
     }
@@ -1779,6 +1787,7 @@ async fn check_edit_pixels(
                 panic!("{kind:?} {mode:?} at {dx}, busy={busy}");
             }
             if busy && matches!(kind, Table | TableAgainstInk) {
+                // Tiny-skia can paint identical pixels on either route, so assert the overlap guard used for GPU compositing.
                 let route = if matches!(kind, TableAgainstInk) {
                     4
                 } else {
