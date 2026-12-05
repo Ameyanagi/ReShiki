@@ -206,6 +206,21 @@ async fn prompt_sheets_fit_short_long_and_narrow_windows() {
 
         app.prompt = Some(Prompt::Save("Scheme.rsk".into()));
         let snapshot = ui.snapshot(&app);
+        let actions: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                matches!(
+                    node.id.as_str(),
+                    "prompt-dont-save" | "prompt-cancel" | "prompt-save"
+                )
+                .then_some(node.id.as_str())
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            ["prompt-dont-save", "prompt-cancel", "prompt-save"]
+        );
         for id in [
             "prompt-close",
             "prompt-dont-save",

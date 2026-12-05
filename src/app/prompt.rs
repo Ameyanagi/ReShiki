@@ -160,8 +160,8 @@ impl App {
                 format!("Do you want to save the changes you made to “{name}”?"),
                 "Your changes will be lost if you don’t save them.".to_owned(),
                 row![
-                    button("prompt-cancel", "Cancel", Answer::Cancel, false),
                     button("prompt-dont-save", "Don’t Save", Answer::DontSave, false),
+                    button("prompt-cancel", "Cancel", Answer::Cancel, false),
                     button("prompt-save", "Save", Answer::Save, true),
                 ],
             ),
