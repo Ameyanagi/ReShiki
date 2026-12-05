@@ -1312,7 +1312,28 @@ impl App {
         use reshiki::keyboard_drawing::Target;
         let target = self.tab.keyboard_drawing.target();
         if let Some(marked) = self.tab.keyboard_drawing.marked() {
-            return vec![
+            let mut commands = Vec::new();
+            if let Target::Atom(id) = target
+                && self
+                    .tab
+                    .doc
+                    .atom(marked)
+                    .is_some_and(reshiki::joining::coordination_donor)
+                && self
+                    .tab
+                    .doc
+                    .atom(id)
+                    .is_some_and(reshiki::joining::coordination_metal)
+            {
+                // This is the next drawing step for a donor and a metal.
+                commands.push(RowCommand {
+                    label: "Coordinate",
+                    menu: "Coordinate marked donor to metal",
+                    message: Message::KeyboardDrawing(Action::Coordinate),
+                    enabled: true,
+                });
+            }
+            commands.extend([
                 RowCommand {
                     label: "Connect",
                     menu: "Connect to marked atom",
@@ -1325,7 +1346,8 @@ impl App {
                     message: Message::KeyboardDrawing(Action::ClearMark),
                     enabled: true,
                 },
-            ];
+            ]);
+            return commands;
         }
         if matches!(target, Target::Atom(_)) {
             vec![RowCommand {
@@ -3660,6 +3682,7 @@ pub(super) fn keyboard_control_id(message: &Message) -> Option<&'static str> {
         Message::KeyboardDrawing(Action::Mark) => Some("keyboard-mark"),
         Message::KeyboardDrawing(Action::Connect) => Some("keyboard-connect"),
         Message::KeyboardDrawing(Action::ClearMark) => Some("keyboard-clear-mark"),
+        Message::KeyboardDrawing(Action::Coordinate) => Some("keyboard-coordinate"),
         Message::Join(super::joining::Action::BeginCoordination) => Some("coordination.begin"),
         Message::KeyboardDrawing(Action::Leave) => Some("keyboard-done"),
         _ => None,

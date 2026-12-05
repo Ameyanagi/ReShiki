@@ -1234,6 +1234,7 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             "marked same",
             "marked bond",
             "marked different",
+            "marked metal",
             "long label",
         ] {
             let (mut app, a, b, c) = triangle();
@@ -1257,6 +1258,14 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 "marked same" => app.tab.keyboard_drawing.mark(a),
                 "marked different" => {
                     app.tab.selected = vec![c];
+                    app.tab
+                        .keyboard_drawing
+                        .set_target(Target::Atom(c), &app.tab.doc);
+                    app.tab.keyboard_drawing.mark(a);
+                }
+                "marked metal" => {
+                    app.tab.doc.atom_mut(a).unwrap().element = "N".into();
+                    app.tab.doc.atom_mut(c).unwrap().element = "Co".into();
                     app.tab
                         .keyboard_drawing
                         .set_target(Target::Atom(c), &app.tab.doc);
@@ -1292,6 +1301,20 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             let target = app.tab.keyboard_drawing.target();
             let marked = app.tab.keyboard_drawing.marked();
             let row = ui.row(&app);
+            if state == "marked metal" && width >= 636. {
+                let coordinate = row
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == "keyboard-coordinate");
+                assert!(
+                    coordinate.is_some_and(|node| node.enabled),
+                    "{width}: Coordinate"
+                );
+                assert!(matches!(
+                    ui.activate(&app, "keyboard-coordinate"),
+                    Some(Message::KeyboardDrawing(Action::Coordinate))
+                ));
+            }
             if state == "long label" {
                 assert!(
                     row.nodes
@@ -1329,7 +1352,7 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 };
                 assert_eq!(command.enabled, enabled, "{state}: {id}");
                 let (folded, _) = ui.control(&mut app, id, enabled, Some(command.menu));
-                if width >= 636. {
+                if width >= 636. && state != "marked metal" {
                     assert!(!folded, "{width}/{state}: {id} must be visible");
                 }
             }
@@ -1413,7 +1436,18 @@ fn marked_coordination_is_explicit_and_preserves_ordinary_connect_checks() {
     let _ = app.keyboard_drawing_action(Action::Connect);
     assert!(app.error);
     assert_eq!(app.tab.doc, original);
-    let _ = app.keyboard_context_key("}");
+    let commands = app.context_commands();
+    let command = commands
+        .first()
+        .filter(|command| {
+            matches!(
+                command.message,
+                Message::KeyboardDrawing(Action::Coordinate)
+            )
+        })
+        .expect("Coordinate must be the next command for a marked donor and metal target");
+    assert!(command.enabled);
+    let _ = app.update(command.message.clone());
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.atoms, original.atoms);
     assert!(
