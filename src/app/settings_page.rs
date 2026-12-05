@@ -777,22 +777,9 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            row![
-                text("Saved as you change them. They apply to every drawing. Esc closes.")
-                    .size(12)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                reshiki::accessibility::button(
-                    "settings-done",
-                    "Done; close Settings",
-                    text("Done").size(13)
-                )
-                .padding([7, 18])
-                .on_press(close.clone())
-                .style(control(true)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            text("Saved as you change them. They apply to every drawing.")
+                .size(12)
+                .style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)

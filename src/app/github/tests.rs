@@ -2835,10 +2835,7 @@ fn a_read_only_drawing_saves_here_and_offers_a_copy() {
     // Or this computer.
     github(&mut app, Action::Picker(picker::Action::ThisComputer));
     assert!(app.github.dialog.is_none());
-    assert!(matches!(
-        app.prompt,
-        Some(crate::app::prompt::Prompt::SaveAs)
-    ));
+    assert!(app.prompt.is_none() && app.file_io.saving);
 }
 
 #[test]

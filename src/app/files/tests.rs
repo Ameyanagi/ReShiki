@@ -4,6 +4,29 @@ use crate::session::Binding;
 use reshiki::document::{Document, Point};
 use rfd::MessageDialogResult as Answer;
 
+#[test]
+fn save_as_formats_follow_the_preferred_chemdraw_order() {
+    use crate::appearance::ChemDrawFormat;
+    let codes = |chemdraw| save_formats(chemdraw).map(|(format, _)| format);
+    assert_eq!(codes(ChemDrawFormat::Cdxml), ["rsk", "cdxml", "cdx", "mol"]);
+    assert_eq!(codes(ChemDrawFormat::Cdx), ["rsk", "cdx", "cdxml", "mol"]);
+    for name in ["water.CDXML", "water.cdx", "water.mol", "water.rsk"] {
+        assert_eq!(
+            save_as_target(std::path::Path::new(name), None),
+            Ok(name.into())
+        );
+    }
+    assert_eq!(
+        save_as_target(std::path::Path::new("water"), None),
+        Ok("water.rsk".into())
+    );
+    assert!(save_as_target(std::path::Path::new("water.svg"), None).is_err());
+    assert_eq!(
+        save_as_target(std::path::Path::new("water.rsk"), Some("mol")),
+        Ok("water.mol".into())
+    );
+}
+
 const BUTANOL_ATOMS: &str = "\
         C 1.25803 -0.24884 -1.03575\n\
         C 0.71249 0.40000 0.22840\n\

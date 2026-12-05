@@ -176,10 +176,11 @@ fn answer(messages: Vec<Message>) -> Answer {
 #[tokio::test]
 #[ignore = "Opt-in actual Prompt sheet layout and scrolling"]
 async fn prompt_sheets_fit_short_long_and_narrow_windows() {
-    for size in [Size::new(1040., 680.), Size::new(320., 480.)] {
+    for size in [Size::new(1024., 700.), Size::new(320., 480.)] {
         let mut ui = Ui::new(size).await;
         let (mut app, _) = App::new();
         app.tab.busy = false;
+        let _ = app.update(Message::WindowSize(size));
         app.prompt = Some(Prompt::Notice {
             title: "Notice".into(),
             text: "The operation finished.".into(),
@@ -226,26 +227,20 @@ async fn prompt_sheets_fit_short_long_and_narrow_windows() {
         assert!(long.height > short.height);
         assert!(long.y >= 0. && long.y + long.height <= size.height + 0.02);
         assert!(content.height > viewport.height);
-        visible(node(&ui.snapshot(&app), "prompt-close"));
+        let snapshot = ui.snapshot(&app);
+        let close = node(&snapshot, "prompt-close");
+        let ok = node(&snapshot, "prompt-ok");
+        visible(close);
+        visible(ok);
+        assert!(close.bounds.y + close.bounds.height <= viewport.y);
+        assert!(viewport.y + viewport.height <= ok.bounds.y);
         ui.focus(&app, "prompt-close");
         assert!(ui.key(&app, Named::Tab).is_empty());
         let snapshot = ui.snapshot(&app);
         let ok = node(&snapshot, "prompt-ok");
-        assert!(
-            ok.focused,
-            "Tab reaches and reveals the final action through the scroll area"
-        );
-        let visible = ok.visible_bounds.expect("revealed OK button");
-        assert!((visible.x - ok.bounds.x).abs() < 0.02, "{ok:?}");
-        assert!((visible.y - ok.bounds.y).abs() < 0.02, "{ok:?}");
-        assert!((visible.width - ok.bounds.width).abs() < 0.02, "{ok:?}");
-        // Iced rounds the scroll translation to whole logical pixels. At the
-        // content end this can clip <=0.5 logical pixels from the trailing edge:
-        // allow at most one physical pixel at 2x, only for this revealed edge.
+        assert!(ok.focused, "Tab reaches the pinned final action");
+        visible(ok);
         let scale = 2.;
-        let clipped_bottom = ok.bounds.y + ok.bounds.height - visible.y - visible.height;
-        assert!(clipped_bottom * scale <= 1., "{ok:?}");
-        assert!(visible.contains(ok.bounds.center()), "{ok:?}");
 
         let mut native = reshiki::accessibility::tree::NativeTree::default();
         let tree = native
@@ -302,11 +297,7 @@ async fn prompt_widgets_keep_existing_answers_and_export_ownership() {
         assert_eq!(app.tab.doc, drawing);
     }
 
-    for prompt in [
-        Prompt::Save("Scheme.rsk".into()),
-        Prompt::KeepFormat("mol"),
-        Prompt::SaveAs,
-    ] {
+    for prompt in [Prompt::Save("Scheme.rsk".into()), Prompt::KeepFormat("mol")] {
         app.prompt = Some(prompt.clone());
         let primary = answer(ui.key(&app, Named::Enter));
         assert_eq!(primary, Answer::Save);
@@ -324,11 +315,10 @@ async fn prompt_widgets_keep_existing_answers_and_export_ownership() {
         app.prompt.clone().unwrap().answer(keep),
         Message::KeepFormat
     ));
-    app.prompt = Some(Prompt::SaveAs);
-    let format = answer(ui.click(&app, "prompt-format-cdxml"));
+    let cancel = answer(ui.click(&app, "prompt-cancel"));
     assert!(matches!(
-        app.prompt.clone().unwrap().answer(format),
-        Message::SaveFormat("cdxml")
+        app.prompt.clone().unwrap().answer(cancel),
+        Message::Cancel
     ));
 
     // Closing a notice retains its acknowledgement continuation.
