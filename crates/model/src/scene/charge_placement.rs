@@ -1,4 +1,4 @@
-//! Placement of automatic charges around label ink and incident bonds.
+//! Placement of automatic charges around label ink, marks and incident bonds.
 
 use super::{
     Atom, Document, HydrogenIsotopeLabels, LabelFrame, Point, Primitive, label_end,
@@ -87,7 +87,7 @@ pub(super) fn place_automatic_charge(
         return;
     };
     let mut occupied = Vec::new();
-    let mut reserve_marks = |atom: &Atom| {
+    let mut reserve_marks = |atom: &Atom, extra_clearance: f32| {
         for part in crate::scientific::document_mark_parts(atom, doc) {
             let points: Vec<_> = part
                 .commands
@@ -96,16 +96,17 @@ pub(super) fn place_automatic_charge(
                 .map(|p| (p, p))
                 .collect();
             if let Some((lo, hi)) = extent(&points) {
-                let pad = part.style.width() * 0.5;
+                let pad = part.style.width() * 0.5 + extra_clearance;
                 occupied.push((lo.offset(-pad, -pad), hi.offset(pad, pad)));
             }
         }
     };
-    reserve_marks(a);
+    // Leave extra space between a charge and its own marks so they read separately.
+    reserve_marks(a, frame.size * 0.08);
     // Even a core-covered bond's visible neighbor still paints its label and
     // user-positioned marks; only its shaft constraint was discarded above.
     for other in &neighbors {
-        reserve_marks(other);
+        reserve_marks(other, 0.);
     }
     for other in &neighbors {
         // Unplaced neighbor runs avoid recursive charge/indicator placement.
