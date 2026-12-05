@@ -45,7 +45,7 @@ async fn style_chooser_keeps_footer_and_canvas_geometry_and_keyboard_focus() {
             .find(|n| n.id == "status-style")
             .unwrap();
         assert_eq!(summary.expanded, Some(false));
-        assert!(summary.name.contains("JACS / ACS · Publication"));
+        assert!(summary.name.contains("JACS · Publication"));
         assert!(ui.text(&app, "JACS · Publication").height > 10.);
         assert!(!snapshot.nodes.iter().any(|n| n.id == "journal-preset"));
         ui.focus_control(&mut app, "status-style").await;

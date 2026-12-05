@@ -95,21 +95,14 @@ impl App {
         let current = self.status_journal();
         let (themes, theme) = self.theme_choices();
         let style = &self.tab.doc.drawing_style;
-        let preset_name = |preset: Preset| {
-            if preset == Preset::Jacs {
-                "JACS".into()
-            } else {
-                preset.to_string()
-            }
-        };
         let journal = match current {
-            Choice::Journal(preset) => preset_name(preset),
+            Choice::Journal(_) => current.to_string(),
             _ => Preset::ALL
                 .into_iter()
                 .find(|preset| preset.to_string() == style.name)
                 .map_or_else(
                     || style.name.clone(),
-                    |preset| format!("{} (edited)", preset_name(preset)),
+                    |preset| format!("{} (edited)", Choice::Journal(preset)),
                 ),
         };
         let label = compact(&format!("{journal} · {theme}"));
@@ -132,18 +125,16 @@ impl App {
                 .collect();
             // These are the original independent selectors. Their leaf messages
             // still pass through the editor's ordinary modal and draft gates.
+            let presets: Vec<_> = Preset::ALL.into_iter().map(Choice::Journal).collect();
             let journal = reshiki::accessibility::select(
                 "journal-preset",
                 "Journal preset",
-                Preset::ALL.to_vec(),
+                presets.clone(),
                 journal.clone(),
-                |preset| Message::QuickDrawingStyle(Choice::Journal(preset)),
+                Message::QuickDrawingStyle,
                 crate::appearance::close_on_escape(
                     crate::appearance::pick_list(
-                        Preset::ALL
-                            .into_iter()
-                            .map(Choice::Journal)
-                            .collect::<Vec<_>>(),
+                        presets,
                         (current != Choice::Custom).then_some(current),
                         Message::QuickDrawingStyle,
                     )
