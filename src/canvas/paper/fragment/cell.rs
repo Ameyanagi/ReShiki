@@ -14,7 +14,8 @@ impl CellPlan {
         base: &Document,
         id: u64,
         camera: Camera,
-        scene: impl FnOnce() -> Rc<[Primitive]>,
+        source: &[Primitive],
+        ranges: &scene::table::PaintRanges,
     ) -> Option<Self> {
         if !can_split_artwork(base) {
             return None;
@@ -41,12 +42,16 @@ impl CellPlan {
             .collect();
         let kept: Vec<_> = base.object_ids().filter(|id| !all.contains(id)).collect();
         let rest = reshiki::editing::drag_selection(base, &kept)?;
-        let outside = scene::drag_component(base, &rest)?;
+        let table = ranges.get(&owner.id)?.clone();
+        let outside = source
+            .get(..table.start)?
+            .iter()
+            .chain(source.get(table.end..)?);
         let corners = paint.frame.corners();
         let (lo, hi) = enclosing(&corners.map(|p| (p, p)))?;
         let margin = 3. / camera.zoom + edit::label_margin(base);
         let bounds = (lo.offset(-margin, -margin), hi.offset(margin, margin));
-        if edit::edit_bounds(&rest, &outside)
+        if edit::edit_bounds(&rest, outside)
             .iter()
             .any(|b| overlap(b, &bounds))
         {
@@ -55,16 +60,15 @@ impl CellPlan {
 
         // Keep the exact full-scene order, including every border and other
         // cell. An ambiguous clip or a cut through one raster run stays live.
-        let source = scene();
-        let mut clips = source
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| matches!(p,Primitive::Clip{corners: other,..} if *other == corners));
+        let mut clips =
+            source.get(table.clone())?.iter().enumerate().filter(
+                |(_, p)| matches!(p,Primitive::Clip{corners: other,..} if *other == corners),
+            );
         let (slot, _) = clips.next()?;
         if clips.next().is_some() {
             return None;
         }
-        let (before, tail) = source.split_at(slot);
+        let (before, tail) = source.split_at(table.start + slot);
         let (_, after) = tail.split_first()?;
         if before.last().is_some_and(crate::canvas::models3d::is_model)
             || after.first().is_some_and(crate::canvas::models3d::is_model)

@@ -17,7 +17,8 @@ pub(super) struct SceneCache {
     document: Option<Document>,
     scene: Option<Rc<[Primitive]>>,
     model_scene: Option<scene::ModelScene>,
-    pub plots: scene::PlotLayouts,
+    pub(super) plots: scene::PlotLayouts,
+    table_ranges: scene::table::PaintRanges,
     profile_scene: Option<ProfileScene>,
     stretch: Option<Rc<reshiki::editing::reference::Stretch>>,
     stretch_key: Option<(u64, u64)>,
@@ -193,6 +194,7 @@ impl SceneCache {
             self.bond_target = Default::default();
             self.remainder = None;
             self.cell_members = None;
+            self.table_ranges.clear();
             self.release_move();
         }
     }
@@ -433,6 +435,11 @@ impl SceneCache {
         let model_scene = &mut self.model_scene;
         self.scene
             .get_or_insert_with(|| {
+                if doc.graphics.iter().any(|g| g.table.is_some()) {
+                    let (ink, ranges) = scene::table::scene_with_ranges(doc);
+                    self.table_ranges = ranges;
+                    return ink.into();
+                }
                 let flat = reshiki::models3d::drawn(doc);
                 let paint = opacity.get_or_insert_with(|| Rc::new(Paint::new(&flat)));
                 if let Some((retained, primitives)) = scene::ModelScene::new(doc, &flat, paint) {
@@ -503,7 +510,8 @@ impl SceneCache {
             return None;
         }
         if !matches!(&self.cell, Some((old, zoom, _)) if *old == id && *zoom == camera.zoom) {
-            let plan = CellPlan::new(doc, id, camera, || self.scene(doc));
+            let scene = self.scene(doc);
+            let plan = CellPlan::new(doc, id, camera, &scene, &self.table_ranges);
             self.cell = Some((id, camera.zoom, plan));
         }
         self.cell.as_ref()?.2.as_ref()

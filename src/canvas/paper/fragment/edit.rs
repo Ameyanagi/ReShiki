@@ -412,7 +412,10 @@ fn member_delta(base: &Document, draft: &mut Document) -> Option<World> {
     }
 }
 
-pub(super) fn edit_bounds(doc: &Document, ink: &[Primitive]) -> Vec<Bounds> {
+pub(super) fn edit_bounds<'a>(
+    doc: &Document,
+    ink: impl IntoIterator<Item = &'a Primitive>,
+) -> Vec<Bounds> {
     let mut boxes = layout_with(doc, ink, canvas_ink);
     // Automatic indicators avoid the full caption box, including gaps
     // between text runs. Individual glyphs alone cannot prove clearance.

@@ -418,14 +418,31 @@ pub(crate) fn ready_result<'a>(
     model: &Model3d,
     orbital: &OrbitalRef,
 ) -> Option<(usize, &'a science::Stored)> {
+    let result = matching_frame_result(doc, model, orbital)?;
+    (doc.science.attachment(result.1.attachment)?.freshness(doc) == Freshness::Current)
+        .then_some(result)
+}
+
+/// The calculation attachment controlling this picture's availability when
+/// only drawing positions can change. Its model XYZ and result already match.
+pub fn figure_attachment<'a>(
+    doc: &'a Document,
+    model: &Model3d,
+) -> Option<&'a science::Attachment> {
+    let orbital = &model.surface.as_ref()?.orbital;
+    let (_, stored) = matching_frame_result(doc, model, orbital)?;
+    doc.science.attachment(stored.attachment)
+}
+
+fn matching_frame_result<'a>(
+    doc: &'a Document,
+    model: &Model3d,
+    orbital: &OrbitalRef,
+) -> Option<(usize, &'a science::Stored)> {
     if !supported(model) {
         return None;
     }
     let (index, stored) = science::figure_result_for(doc, model, orbital)?;
-    let attachment = doc.science.attachment(stored.attachment)?;
-    if attachment.freshness(doc) != Freshness::Current {
-        return None;
-    }
     let frame = doc.science.frame(&stored.result.frame)?;
     let points = model.in_frame_order(model.points(doc)?);
     (points.len() == frame.numbers.len()

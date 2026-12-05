@@ -247,7 +247,7 @@ fn listed_arrow(doc: &mut Document, at: World) -> u64 {
     id
 }
 
-fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
+pub(in crate::canvas) fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
     Graphic::dragged(
         doc.next_id(),
         GraphicKind::Rectangle,
@@ -259,7 +259,7 @@ fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
     )
 }
 
-fn audit_table(doc: &mut Document, at: World) -> (u64, u64, World) {
+pub(in crate::canvas) fn audit_table(doc: &mut Document, at: World) -> (u64, u64, World) {
     let mut g = rectangle(doc, at, 240., 140.);
     let id = g.id;
     // Reserve the graphic's ID before adding the caption.
@@ -932,7 +932,7 @@ fn audit_moves(
 
 /// A worker mesh or newly loaded font legitimately invalidates the scene.
 /// Measure an uninterrupted gesture, including both distinct warm positions.
-fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
+pub(in crate::canvas) fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
     let resources = || {
         (
             reshiki::models3d::surface::draw::generation(),
@@ -1432,40 +1432,6 @@ async fn free_moves_skip_the_full_candidate_solver() {
 }
 
 #[test]
-fn cell_drag_preserves_the_affine_clip_and_border_order() {
-    let mut doc = Document::default();
-    let (_, child, point) = audit_table(&mut doc, World::default());
-    doc.graphics[0].axis_y.x += 19.;
-    let far = rectangle(&doc, World::new(540., 450.), 40., 30.);
-    doc.graphics.push(far);
-    let (paint, cell) = reshiki::scene::table::CellPaint::new(&doc, child).unwrap();
-    let original = reshiki::scene::primitives(&doc);
-    for dx in [10., 55., 250., -8.] {
-        let mut draft = doc.clone();
-        draft.translate(&[child], dx, 2.);
-        let mut cell = cell.clone();
-        cell.annotations.clone_from(&draft.annotations);
-        let mut scene = original.clone();
-        let clip=scene.iter_mut().find(|p| matches!(p,reshiki::scene::Primitive::Clip{corners,..} if *corners == paint.frame.corners())).unwrap();
-        *clip = paint.clip(&draft, &mut cell);
-        assert!(
-            reshiki::scene::svg_of(&draft, scene, None)
-                == reshiki::scene::svg_of(&draft, reshiki::scene::primitives(&draft), None),
-            "cell at {dx}"
-        );
-    }
-    assert!(paper::CellPlan::new(&doc, child, Camera::default(), || original.into()).is_some());
-    let overlap = rectangle(&doc, point, 40., 28.);
-    doc.graphics.push(overlap);
-    assert!(
-        paper::CellPlan::new(&doc, child, Camera::default(), || unreachable!(
-            "outside artwork meets cell"
-        ))
-        .is_none()
-    );
-}
-
-#[test]
 fn full_plot_layouts_follow_their_inputs_across_overlap() {
     use reshiki::graphics::{energy_profile, mo_diagram};
     let measurements = in_one_canvas_generation(|| {
@@ -1503,14 +1469,52 @@ fn full_plot_layouts_follow_their_inputs_across_overlap() {
         let table = doc.graphics.iter_mut().find(|g| g.id == table).unwrap();
         table.table.as_mut().unwrap().cells[0].members.push(profile);
         states.push(measure(&doc));
+        doc.canvas_theme = doc.canvas_theme.toggled();
+        states.push(measure(&doc));
         states
     });
     let initial = measurements[0].0;
     assert!(initial.0 > 0 && initial.1 > 0);
     assert_eq!(
         measurements,
-        [initial, (0, 0), (0, 0), (0, 1), (1, 0), initial, (0, 0)].map(|layouts| (layouts, true))
+        [
+            initial,
+            (0, 0),
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            initial,
+            (0, 0),
+            (0, initial.1)
+        ]
+        .map(|layouts| (layouts, true))
     );
+}
+
+#[test]
+fn plot_layouts_refresh_after_a_font_is_registered() {
+    use reshiki::graphics::{energy_profile, mo_diagram};
+    let doc = placed_figures();
+    let draw = |plots: &reshiki::scene::PlotLayouts| {
+        mo_diagram::LAYOUTS.set(0);
+        energy_profile::LAYOUTS.set(0);
+        plots.scene(&doc);
+        (mo_diagram::LAYOUTS.get(), energy_profile::LAYOUTS.get())
+    };
+    let (plots, cold, warm) = in_one_canvas_generation(|| {
+        let plots = reshiki::scene::PlotLayouts::default();
+        let cold = draw(&plots);
+        let warm = draw(&plots);
+        (plots, cold, warm)
+    });
+    assert!(cold.0 > 0 && cold.1 > 0);
+    assert_eq!(warm, (0, 0));
+    reshiki::style::add_font(
+        include_bytes!("../../../tests/fixtures/font-export-103/cff-static-400.subset.otf")
+            .to_vec(),
+    )
+    .unwrap();
+    assert_eq!(draw(&plots), cold);
 }
 
 const SOURCE_AND_CELL_EDITS: &[(AuditKind, Mode)] = &[
@@ -1609,7 +1613,11 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
     check_edit_pixels(
         "tiny-skia",
         false,
-        cases.iter().chain(BONDED_EDITS).copied(),
+        cases
+            .iter()
+            .chain(BONDED_EDITS)
+            .chain(SOURCE_AND_CELL_EDITS)
+            .copied(),
     )
     .await;
 }

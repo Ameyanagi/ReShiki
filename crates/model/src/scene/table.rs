@@ -417,6 +417,24 @@ fn cell_ink(
     )
 }
 
+/// Each table's contiguous paint range in the resting scene, including all
+/// of its cell clips and the borders interleaved between them.
+pub type PaintRanges = HashMap<u64, std::ops::Range<usize>>;
+
+pub fn scene_with_ranges(doc: &Document) -> (Vec<Primitive>, PaintRanges) {
+    let ranges = std::cell::RefCell::default();
+    let ink = primitives_with_options(
+        doc,
+        doc,
+        false,
+        super::SceneGraphics {
+            table_ranges: Some(&ranges),
+            ..Default::default()
+        },
+    );
+    (ink, ranges.into_inner())
+}
+
 pub(super) fn primitives_with_lines(doc: &Document, lines: bool) -> Vec<Primitive> {
     primitives_with_options(doc, doc, lines, Default::default())
 }

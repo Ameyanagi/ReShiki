@@ -857,3 +857,138 @@ fn grouped_edit_of_an_arrow_endpoint_keeps_the_spectrum_cached() {
     }
     assert_eq!(work, [(Some(true), 1), (None, 1), (Some(false), 2)]);
 }
+
+#[test]
+fn cell_plan_replaces_only_the_affine_clip_between_retained_bands() {
+    use crate::canvas::performance::drag_audit::{audit_table, rectangle};
+    use scene::SCENE_BUILDS;
+    let mut doc = Document::default();
+    let behind = rectangle(&doc, World::new(-150., 50.), 40., 30.);
+    doc.graphics.push(behind);
+    let (table, child, point) = audit_table(&mut doc, World::default());
+    doc.graphics
+        .iter_mut()
+        .find(|g| g.id == table)
+        .unwrap()
+        .axis_y
+        .x += 19.;
+    let far = rectangle(&doc, World::new(540., 450.), 40., 30.);
+    let outside = far.id;
+    doc.graphics.push(far);
+    let (mut cache, cold, zoomed) =
+        crate::canvas::performance::drag_audit::in_one_canvas_generation(|| {
+            // Start with a cached resting scene, as in the actual canvas.
+            let mut cache = SceneCache::default();
+            cache.render(&doc, &[]);
+            SCENE_BUILDS.set(0);
+            cache.cell_plan(&doc, child, Camera::default()).unwrap();
+            let cold = SCENE_BUILDS.get();
+            SCENE_BUILDS.set(0);
+            cache
+                .cell_plan(
+                    &doc,
+                    child,
+                    Camera {
+                        zoom: 3.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            (cache, cold, SCENE_BUILDS.get())
+        });
+    assert_eq!(
+        (cold, zoomed),
+        (0, 0),
+        "setting up a cell reuses the base scene"
+    );
+    let plan = cache.cell_plan(&doc, child, Camera::default()).unwrap();
+    for dx in [10., 55., 250., -8.] {
+        let mut draft = doc.clone();
+        draft.translate(&[child], dx, 2.);
+        let fragment = plan.at(&doc, &draft).expect("cell edit");
+        assert!(matches!(&*fragment.scene, [Primitive::Clip { .. }]));
+        let mut assembled = fragment.remainder.scene.to_vec();
+        assembled.extend_from_slice(&fragment.scene);
+        assembled.extend_from_slice(&fragment.after.as_ref().unwrap().scene);
+        let full = scene::primitives(&draft);
+        assert_eq!(assembled, full, "cell at {dx}");
+    }
+    for id in [outside, table] {
+        let mut draft = doc.clone();
+        draft.translate(&[id], 3., 8.);
+        assert!(
+            plan.at(&doc, &draft).is_none(),
+            "changed stationary object {id}"
+        );
+    }
+    let overlap = rectangle(&doc, point, 40., 28.);
+    doc.graphics.push(overlap);
+    assert!(cache.cell_plan(&doc, child, Camera::default()).is_none());
+}
+
+fn linked_mo_behind_source() -> Document {
+    let doc = crate::canvas::performance::placed_figures();
+    let id = doc
+        .graphics
+        .iter()
+        .find(|g| g.mo.as_ref().is_some_and(|mo| mo.linked))
+        .unwrap()
+        .id;
+    let mut ids = doc.models[0].linked_atoms.clone();
+    ids.push(id);
+    let mut doc = reshiki::editing::drag_selection(&doc, &ids).unwrap();
+    doc.models[0].display = reshiki::models3d::Display::TwoD;
+    doc.graphics[0].layer = -1;
+    doc
+}
+
+#[test]
+fn source_edit_plan_paints_the_full_svg_at_a_clear_position() {
+    let doc = linked_mo_behind_source();
+    let id = doc.models[0].linked_atoms[0];
+    let plan = EditPlan::new(&doc, id).unwrap();
+    let mut draft = doc.clone();
+    draft.atom_mut(id).unwrap().position.x += 9.;
+    let fragment = plan
+        .at(&doc, &draft, Camera::default())
+        .expect("clear linked source");
+    let mut assembled = fragment.remainder.scene.to_vec();
+    assembled.extend_from_slice(&fragment.scene);
+    assert!(
+        scene::svg_of(&draft, assembled, None)
+            == scene::svg_of(&draft, scene::primitives(&draft), None)
+    );
+}
+
+#[test]
+fn a_source_atom_crossing_a_wedge_invalidates_the_retained_pictures() {
+    use reshiki::models3d::surface::draw::figure_ready;
+    let mut doc = linked_mo_behind_source();
+    // Reduce the ester carbonyl to a tetrahedral carbon with three distinct
+    // drawn substituents and one implicit hydrogen. Atom 1 is its wedge.
+    let bond = doc.bonds.iter_mut().find(|b| b.a == 1 && b.b == 2).unwrap();
+    bond.reverse();
+    bond.display = "wedge".into();
+    doc.bonds
+        .iter_mut()
+        .find(|b| b.a == 2 && b.b == 3)
+        .unwrap()
+        .order = 1;
+    for (id, x, y) in [(2, 0., 0.), (1, 0., -32.), (3, -26., 18.), (4, 26., 18.)] {
+        doc.atom_mut(id).unwrap().position = World::new(x, y);
+    }
+    let baseline = reshiki::science::baseline(&doc, &doc.models[0].linked_atoms);
+    doc.science.attachments[0].baseline = baseline;
+    let picture = doc.graphics[0].mo_picture_models(&doc).next().unwrap();
+    assert!(figure_ready(&doc, &picture));
+    let plan = EditPlan::new(&doc, 3).unwrap();
+    let mut draft = doc.clone();
+    draft.atom_mut(3).unwrap().position.x -= 2.;
+    assert!(plan.at(&doc, &draft, Camera::default()).is_some());
+    draft.atom_mut(3).unwrap().position = World::new(47., 18.);
+    assert!(
+        !figure_ready(&draft, &picture),
+        "wedge has changed handedness"
+    );
+    assert!(plan.at(&doc, &draft, Camera::default()).is_none());
+}

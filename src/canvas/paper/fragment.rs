@@ -834,9 +834,9 @@ fn layout(doc: &Document, scene: &[Primitive]) -> Vec<Bounds> {
     layout_with(doc, scene, push_ink)
 }
 
-fn layout_with(
+fn layout_with<'a>(
     doc: &Document,
-    scene: &[Primitive],
+    scene: impl IntoIterator<Item = &'a Primitive>,
     ink: fn(&Primitive, &mut Vec<Bounds>),
 ) -> Vec<Bounds> {
     #[cfg(test)]

@@ -28,7 +28,7 @@ mod svg;
 pub mod table;
 pub use table::annotation_layout as table_annotation_layout;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     /// A native table cell's affine content boundary. Children retain their
     /// complete editable geometry; every backend clips this same scene group.
@@ -179,7 +179,7 @@ pub enum Primitive {
     },
 }
 /// An anisotropic ellipsoid's visible principal sections and darker octant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EllipsoidSection {
     pub octant: Vec<Point>,
     pub arcs: Vec<Vec<Point>>,
@@ -2584,6 +2584,7 @@ fn primitives_in_cell(
 #[derive(Clone, Copy, Default)]
 struct SceneGraphics<'a> {
     plots: Option<&'a PlotLayouts>,
+    table_ranges: Option<&'a std::cell::RefCell<table::PaintRanges>>,
     tables: Option<&'a std::collections::HashMap<u64, Vec<Primitive>>>,
     hidden_picture: Option<(u64, usize)>,
     figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
@@ -2597,7 +2598,13 @@ impl SceneGraphics<'_> {
         if let Some((_, moving)) = self.figure.filter(|(ids, _)| ids.contains(&id)) {
             draw(&mut moving.borrow_mut());
         } else {
+            let start = out.len();
             draw(out);
+            if let Some(ranges) = self.table_ranges
+                && self.tables.is_some_and(|tables| tables.contains_key(&id))
+            {
+                ranges.borrow_mut().insert(id, start..out.len());
+            }
         }
     }
 }
