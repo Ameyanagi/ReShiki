@@ -334,7 +334,8 @@ impl App {
             })
             .width(Length::Fill)
             .height(SPARK_HEIGHT);
-            let name = chart.plot.spin_label(label(track, &names));
+            // The label already names its spin.
+            let name = label(track, &names);
             let preview = reshiki::accessibility::button(
                 format!("xtb-ibo-{rank}"),
                 name.clone(),

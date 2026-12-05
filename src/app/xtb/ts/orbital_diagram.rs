@@ -1687,7 +1687,8 @@ impl App {
             .chain(plot.diagram.ibos.iter().enumerate().map(|(rank, track)| {
                 (
                     surfaces::Orbital::Localized(rank),
-                    plot.spin_label(localized::label(track, &names)),
+                    // A localized label already names its spin.
+                    localized::label(track, &names),
                 )
             }))
             .filter(|(orbital, _)| view.exports.contains(orbital))

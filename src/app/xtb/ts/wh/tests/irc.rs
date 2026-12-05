@@ -1817,6 +1817,41 @@ fn the_cli_reports_and_exports_what_the_path_tab_shows() {
     assert!(exported == svg, "the CLI's SVG is the app's export");
 }
 
+/// An open-shell localized orbital names its own spin once, in the CLI as in the tab.
+#[test]
+fn open_shell_localized_labels_name_their_spin_once() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, d| {
+        let symbols: Vec<_> = p
+            .trajectory
+            .numbers
+            .iter()
+            .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+            .collect();
+        let geometry = |i| p.orbital_frame(i).map(|frame| frame.positions_angstrom);
+        d.localize(geometry, &symbols, || false).unwrap();
+    });
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let mut diagram = (*path.orbitals.get().unwrap()).clone();
+    for frame in &mut diagram.frames {
+        frame.channels.push(frame.channels[0].clone());
+    }
+    diagram.ibos[0].spin = Some(reshiki::qcdata::Spin::Beta);
+    path.orbitals.publish(std::sync::Arc::new(diagram));
+    let (plot, _) = report::plot(path, &search.forming_bonds, View::Energy).unwrap();
+    assert!(plot.unrestricted());
+    let json = report::json(
+        &plot,
+        path,
+        (&search.forming_bonds, &search.breaking_bonds),
+        (View::Energy, false, None),
+        false,
+    );
+    let label = json["ibos"]["tracks"][0]["label"].as_str().unwrap();
+    assert!(label.contains("(β)") && !label.contains('α'), "{label}");
+}
+
 /// A path off the mirror reports why it has no labels; the energy view never asks.
 #[test]
 fn the_cli_reports_why_a_path_has_no_symmetry_labels() {

@@ -254,7 +254,7 @@ pub fn json(
         "listed": localized::listed(d),
         "tracks": d.ibos.iter().enumerate().map(|(rank, t)| json!({
             "rank": rank + 1,
-            "label": plot.spin_label(localized::label(t, &names)),
+            "label": localized::label(t, &names),
             "spin": t.spin,
             "transferred_electrons": t.transferred_charge,
             "transfer_path_indices": t.transfer_frames,

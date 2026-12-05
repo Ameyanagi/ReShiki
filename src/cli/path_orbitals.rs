@@ -219,12 +219,7 @@ fn write_summary(
     let names = report::names(numbers);
     for (i, t) in d.ibos.iter().take(localized::listed(d)).enumerate() {
         let head = if i == 0 { "Localized" } else { "" };
-        writeln!(
-            out,
-            "{head:<14}{}. {}",
-            i + 1,
-            plot.spin_label(localized::label(t, &names))
-        )?;
+        writeln!(out, "{head:<14}{}. {}", i + 1, localized::label(t, &names))?;
     }
     if let Some(warning) = &d.ibo_warning {
         writeln!(out, "Localized     {}", localized::plain(warning))?;
