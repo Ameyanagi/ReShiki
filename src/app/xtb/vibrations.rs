@@ -731,7 +731,14 @@ impl App {
             }
             *doc.models.get_mut(index)? = model;
             let arrows = if key.arrows {
-                arrows(&doc, index, positions, mode, key.amplitude, short(&doc))?
+                arrows(
+                    &doc,
+                    index,
+                    positions,
+                    mode,
+                    key.amplitude,
+                    ArrowFit::Drawing,
+                )?
             } else {
                 vec![]
             };
@@ -818,7 +825,11 @@ impl App {
             Action::Temperature(value) => settings.temperature = value,
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
+                // A tick queued before the box scrolled away leaves it be.
+                let shown = self.tab.xtb.palette.irc_viewer.shown;
+                let settings = &mut self.tab.xtb.vibrations;
                 if settings.playing
+                    && shown
                     && let Some(animation) = &mut settings.animation
                 {
                     let step = settings.speed * TICK.as_secs_f32();
@@ -1182,7 +1193,8 @@ impl App {
         else {
             return;
         };
-        let Some(arrows) = arrows(&doc, index, positions, mode, amplitude, short(&doc)) else {
+        let Some(arrows) = arrows(&doc, index, positions, mode, amplitude, ArrowFit::Drawing)
+        else {
             return;
         };
         let count = arrows.len();
@@ -1499,24 +1511,35 @@ impl App {
     }
 }
 
+/// Where displacement arrows are drawn.
+#[derive(Clone, Copy)]
+pub(in crate::app::xtb) enum ArrowFit {
+    /// On the drawing: full heads, and arrows too short for one left out.
+    Drawing,
+    /// In the dock's box: every atom that moves at least a tenth as far as
+    /// the farthest gets an arrow at least this long (box pixels), with a
+    /// head scaled to its shaft. Never saved.
+    Box(f32),
+}
+
 /// Displacement arrows for each atom that moves visibly in `mode`, drawn
 /// from the atoms of model `index` in `doc` (at `positions`, frame order).
-/// Arrows shorter than `shortest` (drawing units) are left out.
 pub(in crate::app::xtb) fn arrows(
     doc: &Document,
     index: usize,
     positions: &[[f64; 3]],
     mode: &[f64],
     amplitude: f32,
-    shortest: f32,
+    fit: ArrowFit,
 ) -> Option<Vec<Graphic>> {
     use reshiki::graphics::{PathCommand, PathHeads};
     let model = doc.models.get(index)?;
     let (directions, _) = mode.as_chunks::<3>();
-    let largest = directions
+    let sizes: Vec<f64> = directions
         .iter()
         .map(|d| d.iter().map(|x| x * x).sum::<f64>().sqrt())
-        .fold(0., f64::max);
+        .collect();
+    let largest = sizes.iter().copied().fold(0., f64::max);
     if largest <= 0. {
         return Some(vec![]);
     }
@@ -1541,42 +1564,59 @@ pub(in crate::app::xtb) fn arrows(
         width_pt: 1.2,
         ..Default::default()
     };
-    // A head at most 45% of its shaft, so a short arrow is still a line.
-    let point = doc.drawing_style.world(1.).max(f32::EPSILON);
-    let heads = |length: f32| {
-        let head = (0.45 * length / point).min(5.);
-        PathHeads {
-            head: reshiki::arrows::Head::Full,
-            head_length_pt: head,
-            head_width_pt: head * 0.4,
-            ..Default::default()
-        }
+    let full = PathHeads {
+        head: reshiki::arrows::Head::Full,
+        head_length_pt: 5.,
+        head_width_pt: 2.,
+        ..Default::default()
     };
+    let point = doc.drawing_style.world(1.).max(f32::EPSILON);
     let mut id = doc.next_id();
     Some(
         points
             .as_chunks::<2>()
             .0
             .iter()
-            .filter(|[start, end]| start.distance(*end) >= shortest)
-            .map(|&[start, end]| {
+            .zip(&sizes)
+            .filter_map(|(&[start, end], &size)| {
+                let shaft = start.distance(end);
+                let (end, heads) = match fit {
+                    // Shorter than a fifth of a bond, an arrow would be all head.
+                    ArrowFit::Drawing => (shaft >= doc.drawing_style.bond_length_world * 0.2)
+                        .then_some((end, full))?,
+                    ArrowFit::Box(shortest) => {
+                        // Pointing at the viewer, or barely moving: no arrow.
+                        if size < largest * 0.1 || shaft < 1e-3 {
+                            return None;
+                        }
+                        let stretch = (shortest / shaft).max(1.);
+                        let end = Point::new(
+                            start.x + (end.x - start.x) * stretch,
+                            start.y + (end.y - start.y) * stretch,
+                        );
+                        // A head at most 45% of its shaft, so a short arrow
+                        // is still a line; within the arrowhead's limits.
+                        let head = (0.45 * shaft * stretch / point).clamp(0.5, 5.);
+                        let heads = PathHeads {
+                            head_length_pt: head,
+                            head_width_pt: (head * 0.4).max(0.25),
+                            ..full
+                        };
+                        (end, heads)
+                    }
+                };
                 // A plain pen path: no reaction-arrow meaning, drawn in front
                 // of the model it annotates.
                 let mut arrow = Graphic::pen_curve(id, start, end, style.clone());
                 arrow.path = vec![PathCommand::Move(start), PathCommand::Line(end)];
                 arrow.node_types.clear();
-                arrow.heads = Some(heads(start.distance(end)));
+                arrow.heads = Some(heads);
                 arrow.layer = 1;
                 id += 1;
-                arrow
+                Some(arrow)
             })
             .collect(),
     )
-}
-
-/// On the drawing, arrows shorter than a fifth of a bond would be all head.
-fn short(doc: &Document) -> f32 {
-    doc.drawing_style.bond_length_world * 0.2
 }
 
 #[cfg(test)]

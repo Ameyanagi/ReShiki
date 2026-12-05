@@ -45,7 +45,7 @@ const KEY_TURN: f32 = 16.;
 /// One scroll line, or one + or − key.
 const ZOOM_STEP: f32 = 1.1;
 /// The box's shortest displacement arrow, in its pixels.
-const ARROW_PX: f32 = 3.;
+const ARROW_PX: f32 = 8.;
 
 /// Every frame of the shown path, ready to draw, and the view it opens with.
 pub(in crate::app::xtb) struct Frames {
@@ -70,8 +70,35 @@ pub(in crate::app::xtb) struct Vibration {
     /// Each phase's positions (Å) and the mode's displacement vector.
     positions: Arc<[Vec<[f64; 3]>]>,
     vector: Arc<[f64]>,
+    /// The widest phase's reach (Å), with room for the arrows past it.
     reach: f32,
     initial: View,
+}
+
+/// How far (Å) the displacement arrows reach past the atoms at
+/// `positions`: each atom's distance from their centre plus its arrow,
+/// beyond the farthest atom. Arrows are `amplitude × ARROW_SCALE` Å long for
+/// the atom that moves most.
+fn arrow_room(positions: &[[f64; 3]], vector: &[f64], amplitude: f32) -> f32 {
+    let (directions, _) = vector.as_chunks::<3>();
+    let size = |d: &[f64; 3]| d.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let largest = directions.iter().map(size).fold(0., f64::max);
+    if largest <= 0. || positions.is_empty() {
+        return 0.;
+    }
+    let length = f64::from(amplitude * crate::app::xtb::vibrations::ARROW_SCALE) / largest;
+    let count = positions.len() as f64;
+    let center = positions.iter().fold([0.; 3], |[x, y, z], p| {
+        [x + p[0] / count, y + p[1] / count, z + p[2] / count]
+    });
+    let from = |p: &[f64; 3]| size(&[p[0] - center[0], p[1] - center[1], p[2] - center[2]]);
+    let atoms = positions.iter().map(from).fold(0., f64::max);
+    let tips = positions
+        .iter()
+        .zip(directions)
+        .map(|(p, d)| from(p) + size(d) * length)
+        .fold(0., f64::max);
+    (tips - atoms).max(0.) as f32
 }
 
 impl Vibration {
@@ -105,6 +132,12 @@ impl Vibration {
             .fold(0., f32::max);
         let first = geometries.first()?;
         let initial = opened.unwrap_or_else(|| initial_view(model, first));
+        // Room for the arrows whether they show or not: turning them on or
+        // off never changes the molecule's size in the box.
+        let reach = reach
+            + positions
+                .first()
+                .map_or(0., |p| arrow_room(p, &vector, made_for.2));
         (reach > 0.).then(|| Self {
             result: Arc::downgrade(result),
             made_for,
@@ -267,10 +300,7 @@ impl App {
             geometry,
             view: self.xtb_box_view(&vibration.key, vibration.initial),
             // Room for the longest arrow (Å) past the atoms, so its tip shows.
-            reach: vibration.reach
-                + arrows.map_or(0., |amplitude| {
-                    amplitude * crate::app::xtb::vibrations::ARROW_SCALE
-                }),
+            reach: vibration.reach,
             surface: None,
             moving: playing,
             frame: phase,
@@ -414,6 +444,26 @@ impl Viewer {
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
+        let Some((mut ink, arrows)) = self.parts(width, height, dragged) else {
+            return vec![];
+        };
+        // Only the arrows: the scratch drawing's atoms are its model's.
+        if !arrows.is_empty() {
+            ink.extend(reshiki::scene::primitives(&Document {
+                graphics: arrows,
+                ..self.doc.clone()
+            }));
+        }
+        ink
+    }
+
+    /// The frame's model ink and, for a vibration, its arrows.
+    pub(crate) fn parts(
+        &self,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Option<(Vec<reshiki::scene::Primitive>, Vec<Graphic>)> {
         let animation = PathAnimation {
             link: OrbitalPathLink {
                 result: "viewer".into(),
@@ -448,10 +498,8 @@ impl Viewer {
             height,
             animation,
         );
-        let Some(animation) = g.path_animation.as_deref() else {
-            return vec![];
-        };
-        let Some((mut ink, doc)) = frame_view(
+        let animation = g.path_animation.as_deref()?;
+        let (ink, doc) = frame_view(
             &g,
             animation,
             &self.geometry,
@@ -459,28 +507,20 @@ impl Viewer {
             self.surface.as_ref(),
             self.moving || dragged,
             &self.doc,
-        ) else {
-            return vec![];
-        };
-        // A vibration's arrows, projected by the model as the box draws it.
-        if let Some(arrows) = &self.arrows
-            && let Some(graphics) = crate::app::xtb::vibrations::arrows(
+        )?;
+        // A vibration's arrows, projected by the model as the box draws it,
+        // in the box's own pixels so a small amplitude still shows.
+        let arrows = self.arrows.as_ref().and_then(|arrows| {
+            crate::app::xtb::vibrations::arrows(
                 &doc,
                 0,
                 &arrows.positions,
                 &arrows.vector,
                 arrows.amplitude,
-                // In the box's own pixels, so a small amplitude still shows.
-                ARROW_PX,
+                crate::app::xtb::vibrations::ArrowFit::Box(ARROW_PX),
             )
-        {
-            // Only the arrows: the scratch drawing's atoms are its model's.
-            ink.extend(reshiki::scene::primitives(&Document {
-                graphics,
-                ..self.doc.clone()
-            }));
-        }
-        ink
+        });
+        Some((ink, arrows.unwrap_or_default()))
     }
 }
 

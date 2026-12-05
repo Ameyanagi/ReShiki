@@ -612,3 +612,72 @@ fn a_diffuse_orbital_stays_inside_the_box_at_one_scale() {
     let handed = scale(&viewer(ts, Some(diffuse(&frames[ts], 7.)), None).ink(width, height, false));
     assert!((handed - atoms).abs() < 1e-4, "{handed} against {atoms}");
 }
+
+/// A long molecule at the smallest amplitude still shows an arrow for each
+/// atom that moves, at least the box's shortest length, with a head that
+/// fits its shaft and stays within the arrowhead's limits.
+#[test]
+fn a_long_molecule_at_a_small_amplitude_still_shows_its_arrows() {
+    // Ten carbons in a row: about 13.5 Å end to end.
+    let positions: Vec<[f64; 3]> = (0..10).map(|i| [1.5 * f64::from(i), 0., 0.]).collect();
+    let geometry = EnergyProfileGeometry {
+        frame: reshiki::qcdata::Frame {
+            numbers: vec![6; 10],
+            positions_angstrom: positions.clone(),
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        },
+        bonds: (0..9).map(|i| [i, i + 1]).collect(),
+        forming: vec![],
+        breaking: vec![],
+    };
+    // The end atoms move across the chain; the middle barely moves.
+    let mut vector = vec![0.; 30];
+    vector[1] = 1.;
+    vector[28] = -0.8;
+    vector[14] = 0.01;
+    let reach = frame_reach(&geometry, Style::default()).unwrap();
+    let viewer = Viewer {
+        fit: (geometry.clone(), None),
+        arrows: Some(Arrows {
+            positions,
+            vector: vector.into(),
+            amplitude: 0.1,
+        }),
+        geometry: geometry.clone(),
+        view: View {
+            rotation: opening_view(&geometry),
+            zoom: 1.,
+            style: Style::default(),
+            card: true,
+        },
+        reach,
+        surface: None,
+        moving: false,
+        frame: 0,
+        frames: 1,
+        caption: Some("Mode 1".into()),
+        doc: Document::default(),
+    };
+    let (_, arrows) = viewer.parts(200., 150., false).unwrap();
+    assert_eq!(arrows.len(), 2, "both moving ends, not the still middle");
+    for arrow in &arrows {
+        let [start, end] = [arrow.path.first(), arrow.path.last()].map(|c| match c {
+            Some(
+                reshiki::graphics::PathCommand::Move(p) | reshiki::graphics::PathCommand::Line(p),
+            ) => *p,
+            other => panic!("{other:?}"),
+        });
+        assert!(
+            start.distance(end) >= ARROW_PX - 1e-3,
+            "{}",
+            start.distance(end)
+        );
+        let heads = arrow.heads.unwrap();
+        assert!((0.5..=5.).contains(&heads.head_length_pt), "{heads:?}");
+        assert!(heads.head_width_pt >= 0.25, "{heads:?}");
+    }
+}

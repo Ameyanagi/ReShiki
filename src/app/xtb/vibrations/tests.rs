@@ -2062,3 +2062,179 @@ fn each_copy_of_a_molecule_keeps_its_own_box_view() {
     );
     assert_eq!(view(&app).rotation, initial.rotation);
 }
+
+/// PNGs of the Vibrations box as the dock draws it (2×): mode 1 of the
+/// water example at three phases with its arrows, and at rest without.
+#[tokio::test]
+#[ignore = "Opt-in renders; set RESHIKI_VIB_BOX_EVIDENCE"]
+async fn manual_vibration_box_frames() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+    use iced::widget::canvas::Program;
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_VIB_BOX_EVIDENCE").expect("RESHIKI_VIB_BOX_EVIDENCE"),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut app = opened();
+    vibrations(&mut app, Action::Amplitude(0.6));
+    vibrations(&mut app, Action::Arrows(true));
+    let bounds = iced::Rectangle::with_size(iced::Size::new(200., 150.));
+    let mut save = |app: &App, name: &str| {
+        let viewer = app.xtb_vibration_box_viewer().unwrap();
+        let layers = viewer.draw(
+            &Default::default(),
+            &renderer,
+            &iced::Theme::Light,
+            bounds,
+            iced::mouse::Cursor::Unavailable,
+        );
+        renderer.reset(bounds);
+        for layer in layers {
+            renderer.with_layer(bounds, |renderer| renderer.draw_geometry(layer));
+        }
+        let physical = iced::Size::new(400, 300);
+        let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+        image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+            .unwrap()
+            .save(directory.join(name))
+            .unwrap();
+    };
+    vibrations(&mut app, Action::Play(true));
+    // Phase 0 is the equilibrium; 6 and 18 of 24 are the turning points.
+    for (ticks, name) in [
+        (0, "1-equilibrium.png"),
+        (6, "2-turning-point.png"),
+        (18, "3-other-turning-point.png"),
+    ] {
+        while app.xtb_vibration_phase() < ticks {
+            vibrations(&mut app, Action::Tick);
+        }
+        save(&app, name);
+    }
+    vibrations(&mut app, Action::Arrows(false));
+    save(&app, "4-no-arrows.png");
+}
+
+/// Arrows added to the drawing keep full, valid heads, even at the smallest
+/// bond length a drawing style allows.
+#[test]
+fn arrows_added_at_the_smallest_bond_length_keep_valid_heads() {
+    let mut app = opened();
+    app.tab.doc.drawing_style.set_bond_length(5.);
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::PlaceArrows);
+    assert!(!app.error, "{}", app.status);
+    let placed = &app.tab.doc.graphics;
+    assert!(!placed.is_empty(), "{}", app.status);
+    for arrow in placed {
+        let heads = arrow.heads.unwrap();
+        assert_eq!((heads.head_length_pt, heads.head_width_pt), (5., 2.));
+    }
+}
+
+/// A tick queued before the box scrolled away keeps its phase; once the
+/// box shows again, the mode plays on.
+#[test]
+fn a_tick_for_a_hidden_box_keeps_its_phase() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    vibrations(&mut app, Action::Play(true));
+    for _ in 0..3 {
+        vibrations(&mut app, Action::Tick);
+    }
+    let phase = app.xtb_vibration_phase();
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
+    for _ in 0..4 {
+        vibrations(&mut app, Action::Tick);
+    }
+    assert_eq!(app.xtb_vibration_phase(), phase, "hidden, it holds");
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(true))));
+    for _ in 0..4 {
+        vibrations(&mut app, Action::Tick);
+    }
+    assert_ne!(app.xtb_vibration_phase(), phase, "shown, it plays on");
+}
+
+/// The whole window while a mode plays and the pointer drags across the
+/// drawing: each frame applies a playback tick, sends the drag to every
+/// widget and draws the window. One frame must fit 16 ms. Run with
+/// --release.
+#[tokio::test]
+#[ignore = "Opt-in frame budget; run with --release"]
+async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
+    use iced::advanced::renderer::Headless;
+    use iced::{Event, Point, Size, mouse};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    let size = Size::new(1440., 900.);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut app = opened();
+    app.window_size = size;
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::Play(true));
+    let mut cache = Cache::new();
+    let mut frame = |app: &mut App, events: &[Event], at: Point| {
+        let cursor = mouse::Cursor::Available(at);
+        let mut ui =
+            UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
+        let mut messages = vec![];
+        ui.update(
+            events,
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.draw(
+            &mut renderer,
+            &iced::Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            cursor,
+        );
+        cache = ui.into_cache();
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    let start = Point::new(520., 180.);
+    frame(
+        &mut app,
+        &[
+            Event::Mouse(mouse::Event::CursorMoved { position: start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+        start,
+    );
+    let mut times = vec![];
+    for i in 0..70 {
+        let at = Point::new(start.x + 3. * i as f32, start.y + 2. * i as f32);
+        let started = std::time::Instant::now();
+        vibrations(&mut app, Action::Tick);
+        frame(
+            &mut app,
+            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+            at,
+        );
+        times.push(started.elapsed().as_secs_f64() * 1_000.);
+    }
+    let mut times = times.split_off(10);
+    times.sort_by(f64::total_cmp);
+    let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
+    println!(
+        "VIB_FRAME,frames={},median_ms={median:.2},p95_ms={p95:.2}",
+        times.len()
+    );
+    assert!(app.xtb_vibration_box_viewer().is_some(), "the box plays");
+    assert!(median < 16., "a frame takes {median:.2} ms");
+}
