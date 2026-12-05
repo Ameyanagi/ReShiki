@@ -588,7 +588,26 @@ async fn left_and_right_turn_the_clicked_box_and_step_the_clicked_plots() {
 /// A registered path orbital: an octahedron `half` Å out from the frame's
 /// centre of mass of its atoms, far wider than the molecule.
 fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
-    use reshiki::models3d::surface::{OrbitalRef, draw, mesh::Mesh};
+    use reshiki::models3d::surface::{OrbitalRef, draw};
+    let mesh = octahedron(frame, half);
+    let key = format!("path:viewer-diffuse-{half}");
+    draw::register_path(key.clone(), Arc::new([mesh.clone(), mesh]));
+    Figure {
+        orbital: OrbitalRef {
+            result: key,
+            spin: reshiki::qcdata::Spin::Alpha,
+            index: 0,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    }
+}
+
+/// An octahedron `half` Å out from the centre of `frame`'s atoms, its upper
+/// lobes positive and its lower ones negative.
+fn octahedron(frame: &EnergyProfileGeometry, half: f32) -> reshiki::models3d::surface::mesh::Mesh {
+    use reshiki::models3d::surface::mesh::Mesh;
     let points = &frame.frame.positions_angstrom;
     let n = points.len() as f32;
     let [x, y, z] = points.iter().fold([0_f32; 3], |[a, b, c], p| {
@@ -610,7 +629,7 @@ fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
         .iter()
         .map(|[a, b, c]| [(a - x) / half, (b - y) / half, (c - z) / half])
         .collect();
-    let mesh = Mesh {
+    Mesh {
         positions,
         normals,
         triangles: vec![
@@ -628,18 +647,6 @@ fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
         orbital: vec![],
         esp: None,
         truncated: false,
-    };
-    let key = format!("path:viewer-diffuse-{half}");
-    draw::register_path(key.clone(), Arc::new([mesh.clone(), mesh]));
-    Figure {
-        orbital: OrbitalRef {
-            result: key,
-            spin: reshiki::qcdata::Spin::Alpha,
-            index: 0,
-        },
-        iso: 0.05,
-        look: Default::default(),
-        snapshot: None,
     }
 }
 
@@ -1157,4 +1164,99 @@ async fn playing_on_the_canvas_is_a_named_node() {
         "{:?}",
         snapshot.semantics.nodes
     );
+}
+
+/// The canvas box's image now, as RGBA pixels.
+fn canvas_pixels(app: &App) -> Vec<u8> {
+    match app.xtb_canvas_preview().expect("a box on the canvas").image {
+        iced::widget::image::Handle::Rgba { pixels, .. } => pixels.to_vec(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// On the canvas, a path frame follows its orbital: a mesh arriving for a
+/// frame drawn without one, another orbital, or none, draws it again.
+#[test]
+fn the_canvas_box_follows_the_path_orbital_and_its_meshes() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::orbital_diagram::{
+        Action as Diagram,
+        tests::{HOMO, act, sample_key, surface_app},
+    };
+    use reshiki::models3d::surface::draw;
+    let (mut app, result, diagram) = surface_app();
+    app.viewport = iced::Size::new(1440., 900.);
+    // An isovalue no other test uses: the meshes registered here, process
+    // wide, are this test's alone.
+    let _ = app.update(Message::Xtb(XtbAction::Orbitals(
+        crate::app::xtb::orbitals::Action::Iso(0.0437),
+    )));
+    ts(&mut app, TsAction::PlayIn(PlayIn::Canvas));
+    act(&mut app, Diagram::Select(Some(HOMO)));
+    if !app.xtb_irc_playing() {
+        ts(&mut app, TsAction::PlayIrc);
+    }
+    let frame = app.xtb_irc_frame();
+    let path = super::super::saved(&result).unwrap();
+    let iso = app.tab.xtb.orbitals.appearance().0;
+    let geometry = app.xtb_irc_viewer().unwrap().geometry().unwrap().clone();
+    // Meshes for every sample of `orbital`, `half` Å out.
+    let build = |orbital: usize, half: f32| {
+        let mesh = octahedron(&geometry, half);
+        for k in 0..diagram.frames.len() {
+            draw::register_path(
+                sample_key(&diagram, path, orbital, k, iso),
+                Arc::new([mesh.clone(), mesh.clone()]),
+            );
+        }
+    };
+    // Any message: the box syncs after each.
+    let nudge = |app: &mut App| ts(app, TsAction::IrcView(Action::Shown(true)));
+    nudge(&mut app);
+    let without = canvas_pixels(&app);
+    build(HOMO, 3.);
+    nudge(&mut app);
+    let homo = canvas_pixels(&app);
+    assert_ne!(homo, without, "the arrived mesh is drawn");
+    build(HOMO - 1, 1.5);
+    act(&mut app, Diagram::Select(Some(HOMO - 1)));
+    assert_ne!(canvas_pixels(&app), homo, "the other orbital is drawn");
+    act(&mut app, Diagram::Select(None));
+    assert_eq!(canvas_pixels(&app), without, "no orbital");
+    assert_eq!(app.xtb_irc_frame(), frame, "one frame throughout");
+}
+
+/// A long path's frames all fit the box's budget, by drawing them softer;
+/// a short one's are one pixel per screen point. None is too large for
+/// iced to upload at once, even zoomed in.
+#[test]
+fn the_canvas_box_frames_fit_its_budget() {
+    let bytes = |width: f32, height: f32, scale: f32| {
+        4. * (width * scale).round() * (height * scale).round()
+    };
+    // 6 × 4.5 bonds of 42 units.
+    let (width, height) = (252., 189.);
+    let scale = canvas_scale(width, height, 2., 200);
+    assert!(scale < 2., "softer");
+    assert!(200. * bytes(width, height, scale) <= CANVAS_BUDGET);
+    assert_eq!(canvas_scale(width, height, 1., 24), 1.);
+    let scale = canvas_scale(width, height, 3.5, 1);
+    assert!(bytes(width, height, scale) < 2. * 1024. * 1024.);
+}
+
+/// Leaving the tab drops the canvas box and its frames.
+#[test]
+fn leaving_the_tab_drops_the_canvas_box_frames() {
+    use crate::app::animation::PlayIn;
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Show,
+    )));
+    ts(&mut app, TsAction::PlayIn(PlayIn::Canvas));
+    ts(&mut app, TsAction::PlayIrc);
+    assert!(app.xtb_canvas_preview().is_some());
+    let origin = app.tab.id;
+    app.add_tab();
+    let left = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
+    assert!(left.xtb.palette.irc_viewer.canvas.is_none());
 }
