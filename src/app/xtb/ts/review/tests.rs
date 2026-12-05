@@ -14,6 +14,260 @@ fn app(doc: Document, arrow: u64) -> App {
     app
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+async fn mechanism_plates_warn_only_for_the_arrow_that_uses_the_drawn_transition_state() {
+    let fixtures: [(&str, &[u8]); 6] = [
+        (
+            "Claisen",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
+            ),
+        ),
+        (
+            "Cope",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/cope-hexa-1-5-diene.rsk"
+            ),
+        ),
+        (
+            "Diels–Alder",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+            ),
+        ),
+        (
+            "Octatriene",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/electrocyclic-octatriene.rsk"
+            ),
+        ),
+        (
+            "Hydrogen shift",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/h-shift-penta-1-3-diene.rsk"
+            ),
+        ),
+        (
+            "SN2",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+            ),
+        ),
+    ];
+    for (name, bytes) in fixtures {
+        let doc = Document::from_json(bytes).unwrap();
+        let first = doc.arrows[0].id;
+        let second = doc.arrows[1].id;
+        let mut app = app(doc, first);
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(first))));
+        assert!(app.ts_review_open(), "{name}: {}", app.status);
+        let _ = app.update(send(Action::Cancel));
+
+        if matches!(name, "Cope" | "Hydrogen shift") {
+            assert!(!app.tab.doc.atom_labels.maps);
+            let source = with_roles(&app.tab.doc, first).unwrap();
+            let plan = ts_plan::plan_for_review(&source, first).unwrap();
+            if name == "Cope" {
+                assert_eq!(plan.form, [(1, 6)]);
+                assert_eq!(plan.break_, [(3, 4)]);
+            } else {
+                assert_eq!(plan.form, [(1, 6)]);
+                assert_eq!(plan.break_, [(5, 6)]);
+            }
+        }
+
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![second])));
+        app.tab.xtb.ts_card.barrier = false;
+        for action in [TsAction::ReviewMap(second), TsAction::Calculate(second)] {
+            let calculate = matches!(action, TsAction::Calculate(_));
+            let _ = app.update(Message::Xtb(XtbAction::Ts(action)));
+            assert!(app.ts_review_visible(), "{name}: {}", app.status);
+            assert!(!app.xtb_running(), "{name}");
+            assert!(
+                app.tab.xtb.ts_endpoint_warning.is_some() || sheet(&app).endpoint_warning,
+                "{name}"
+            );
+            if calculate
+                && matches!(name, "Claisen" | "SN2")
+                && let Some(dir) = std::env::var_os("RESHIKI_ENDPOINT_WARNING_QA")
+            {
+                use crate::appearance::Mode;
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                if sheet_finding(&app) {
+                    finish_mapping(&mut app);
+                }
+                for (theme, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+                    app.appearance.mode = mode;
+                    let size = iced::Size::new(1280., 820.);
+                    let _ = app.update(Message::WindowSize(size));
+                    let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+                    let shot = dir.join(format!("after-{}-{theme}.png", name.to_ascii_lowercase()));
+                    assert!(ui.semantics(&app).nodes.iter().any(|node| {
+                        node.id == "ts.review.accept" && node.name == "Continue" && node.enabled
+                    }));
+                    let _ = ui.capture(&app, Some(&shot));
+                }
+            }
+            if calculate && let Some(warning) = &app.tab.xtb.ts_endpoint_warning {
+                let reason = warning.reason.clone();
+                let task = app.update(send(Action::Accept));
+                assert!(first_focuses_the_drawing(task).await, "{name}");
+                assert_eq!(app.status, reason, "{name}");
+                assert!(app.error && !app.xtb_running(), "{name}");
+            } else {
+                let _ = app.update(send(Action::Cancel));
+            }
+        }
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![
+            first, second,
+        ])));
+        let _ = app.update(scheme::open_message());
+        assert!(
+            app.scheme_sheet_visible() || app.ts_review_visible(),
+            "{name}: {}",
+            app.status
+        );
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn continuing_a_drawn_transition_state_warning_starts_the_energy_job() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let second = doc.arrows[1].id;
+    let mut app = app(doc, second);
+    app.tab.xtb.ts_card.barrier = false;
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(second))));
+    assert!(app.ts_review_visible(), "{}", app.status);
+    assert!(sheet(&app).endpoint_warning);
+    if sheet_finding(&app) {
+        finish_mapping(&mut app);
+    }
+    assert!(!app.xtb_running());
+    let _ = app.update(send(Action::Accept));
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    assert!(app.xtb_running());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn sheet_finding(app: &App) -> bool {
+    app.tab
+        .xtb
+        .ts_review
+        .as_ref()
+        .is_some_and(|dialog| matches!(dialog.mapping, Mapping::Finding))
+}
+
+#[test]
+fn stable_partial_and_coordination_bonds_are_allowed_as_reaction_endpoints() {
+    for (name, elements, bonds, charge) in [
+        (
+            "delocalized benzene",
+            &["C", "C", "C", "C", "C", "C"][..],
+            &[
+                (0, 1, 7),
+                (1, 2, 7),
+                (2, 3, 7),
+                (3, 4, 7),
+                (4, 5, 7),
+                (5, 0, 7),
+            ][..],
+            None,
+        ),
+        (
+            "acetate",
+            &["C", "C", "O", "O"],
+            &[(0, 1, 1), (1, 2, 7), (1, 3, 7)],
+            Some((3, -1)),
+        ),
+        (
+            "allyl cation",
+            &["C", "C", "C"],
+            &[(0, 1, 7), (1, 2, 7)],
+            Some((0, 1)),
+        ),
+        (
+            "metal coordination",
+            &["N", "Zn"],
+            &[(0, 1, 5)],
+            Some((1, 2)),
+        ),
+        (
+            "hypervalent sulfur",
+            &["S", "O", "O", "F", "F", "F"],
+            &[(0, 1, 7), (0, 2, 1), (0, 3, 1), (0, 4, 1), (0, 5, 1)],
+            None,
+        ),
+        (
+            "hypervalent phosphorus",
+            &["P", "O", "F", "F", "F"],
+            &[(0, 1, 7), (0, 2, 1), (0, 3, 1), (0, 4, 1)],
+            None,
+        ),
+    ] {
+        let mut doc = Document::default();
+        let atoms: Vec<_> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, element)| doc.add_atom(element, Point::new(i as f32 * 25., 0.)))
+            .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "dashed");
+        }
+        if let Some((atom, charge)) = charge {
+            doc.atom_mut(atoms[atom]).unwrap().charge = charge;
+        }
+        let mut reaction = Reaction::new(0);
+        reaction.reactants.push(Participant {
+            atoms,
+            coefficient: 1,
+        });
+        assert!(
+            !species::has_drawn_transition_state(&doc, &reaction),
+            "{name} is a stable species"
+        );
+    }
+}
+
+#[test]
+fn rotated_transition_state_bracket_matches_its_interior() {
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind};
+
+    let mut doc = Document::default();
+    let nitrogen = doc.add_atom("N", Point::new(25., 5.));
+    let zinc = doc.add_atom("Zn", Point::new(30., 10.));
+    doc.add_bond(nitrogen, zinc, 5, "dashed");
+    let mut bracket = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Brackets,
+        Point::default(),
+        Point::new(40., 20.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    bracket.axis_x = Point::new(40., 40.);
+    bracket.axis_y = Point::new(-20., 20.);
+    bracket.superscript = Some("‡".into());
+    doc.graphics.push(bracket);
+
+    let mut reaction = Reaction::new(0);
+    reaction.reactants.push(Participant {
+        atoms: vec![nitrogen, zinc],
+        coefficient: 1,
+    });
+    assert!(!species::has_drawn_transition_state(&doc, &reaction));
+
+    doc.atom_mut(nitrogen).unwrap().position = Point::new(5., 25.);
+    doc.atom_mut(zinc).unwrap().position = Point::new(10., 30.);
+    assert!(species::has_drawn_transition_state(&doc, &reaction));
+}
+
 fn hydrogenation(oxygen: bool, condition: Option<&str>, drawn_hydrogen: bool) -> (Document, u64) {
     let mut doc = Document::default();
     let arrow = doc.next_id();

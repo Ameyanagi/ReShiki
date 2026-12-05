@@ -185,6 +185,7 @@ pub(crate) struct State {
     path_labels: ts::orbital_diagram::symmetry::LabelCache,
     path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
+    ts_endpoint_warning: Option<ts::review::EndpointWarning>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
     pub(super) vibrations: vibrations::State,
