@@ -505,7 +505,8 @@ fn figure_member_and_peers_keep_the_drawing_shading_budget() {
     doc.group_selection(&[1, 2]).unwrap();
     let mut moved = doc.clone();
     moved.translate(&[1], 20., 10.);
-    let plan = EditPlan::contact(&doc, &moved, 1).unwrap();
+    let mut contact = ContactPlan::new(&doc, 1).unwrap();
+    let plan = contact.plan(&doc, &moved, 1).unwrap();
     EDIT_COPIES.set(0);
     let fragment = plan.at(&doc, &moved, Camera::default()).unwrap();
     let peer = fragment
@@ -524,4 +525,121 @@ fn figure_member_and_peers_keep_the_drawing_shading_budget() {
         (fragment.scene.len(), peer.scene.len(), EDIT_COPIES.get()),
         (reference(1), reference(2), 1)
     );
+}
+
+/// Put a stationary group member in contact with other stationary ink. A
+/// disjoint member remains separable even when its entire group is not.
+#[test]
+fn changing_contact_keeps_overlapping_stationary_peers_together() {
+    use reshiki::graphics::GraphicKind;
+    let mut base = Document::default();
+    for (id, x) in [(1, -350.), (2, 200.), (3, 215.)] {
+        let at = World::new(x, 0.);
+        base.graphics.push(Graphic::dragged(
+            id,
+            GraphicKind::Ellipse,
+            at,
+            at.offset(70., 65.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+    }
+    base.group_selection(&[1, 2]).unwrap();
+    let mut draft = base.clone();
+    draft.translate(&[1], 10., 7.);
+    EDIT_COPIES.set(0);
+    let mut cache = SceneCache::default();
+    let moved = Fragment::edit(
+        &mut cache,
+        &base,
+        &draft,
+        Camera::default(),
+        1,
+        Some(World::new(10., 7.)),
+    )
+    .unwrap();
+    assert!(!moved.scene.is_empty());
+    assert_eq!(
+        EDIT_COPIES.get(),
+        1,
+        "only the disjoint group member is copied"
+    );
+}
+
+#[test]
+fn changing_contact_refreshes_the_group_and_then_returns_to_the_molecule() {
+    use reshiki::graphics::GraphicKind;
+    let mut base = Document::default();
+    let a = base.add_atom("O", World::new(0., 0.));
+    let b = base.add_atom("C", World::new(0., 30.));
+    base.add_bond(a, b, 1, "plain");
+    for y in [-220., 220.] {
+        let mut ids = Vec::new();
+        for x in [-25., 25.] {
+            let at = World::new(x, y);
+            let id = base.next_id();
+            let mut g = Graphic::dragged(
+                id,
+                GraphicKind::Rectangle,
+                at,
+                at.offset(50., 30.),
+                Default::default(),
+                Default::default(),
+                false,
+            );
+            g.style.fill = Some(reshiki::palette::Color::Custom([152, 38, 101]));
+            base.graphics.push(g);
+            ids.push(id);
+        }
+        base.group_selection(&ids).unwrap();
+    }
+    // The first contact cannot be split. A later contact with either grouped
+    // figure can, and leaving both figures should paint just the molecule.
+    base.add_atom("Cl", World::new(250., 0.));
+    for numbered in [false, true] {
+        if numbered {
+            reshiki::compound_numbers::number(&mut base, &[a, b], Default::default()).unwrap();
+        }
+        let mut cache = SceneCache::default();
+        for (delta, group) in [
+            (World::new(250., 0.), None),
+            (World::new(0., -216.), Some(true)),
+            (World::new(0., 226.), Some(true)),
+            (World::new(24., 5.), Some(false)),
+        ] {
+            let mut draft = base.clone();
+            draft.translate(&[a], delta.x, delta.y);
+            reshiki::compound_numbers::preview_layout(&mut draft, &base);
+            let result =
+                Fragment::edit(&mut cache, &base, &draft, Camera::default(), a, Some(delta));
+            if let Some(with_group) = group {
+                let ink = result.unwrap_or_else(|| {
+                    panic!("lost local repaint numbered={numbered} delta={delta:?}")
+                });
+                let rectangles = ink
+                    .scene
+                    .iter()
+                    .filter(|primitive| {
+                        let Primitive::Path {
+                            style,
+                            filled: true,
+                            ..
+                        } = primitive
+                        else {
+                            return false;
+                        };
+                        style.fill == Some(reshiki::palette::Color::Custom([152, 38, 101]))
+                    })
+                    .count();
+                assert_eq!(
+                    rectangles >= 2,
+                    with_group,
+                    "numbered={numbered} delta={delta:?} rectangles={rectangles}"
+                );
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
 }

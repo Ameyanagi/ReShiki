@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 mod edit;
-pub(in crate::canvas) use edit::EditPlan;
+pub(in crate::canvas) use edit::{ContactPlan, EditPlan};
 
 #[cfg(test)]
 mod tests;

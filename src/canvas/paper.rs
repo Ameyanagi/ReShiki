@@ -3,9 +3,9 @@
 mod bond_text;
 mod draft;
 mod fragment;
+pub(super) use fragment::{ContactPlan, EditPlan, FigurePlan, ScenePart};
 #[cfg(test)]
 pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
-pub(super) use fragment::{EditPlan, FigurePlan, ScenePart};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -345,30 +345,14 @@ impl MoleculeCanvas<'_> {
                         && self.joining.is_none()
                         && self.hidden_annotation.is_none()
                     {
-                        let grouped = self.doc.groups.iter().any(|g| g.members.contains(&id));
-                        if (grouped || cache.has_contact_plan(id))
-                            && let Some(fragment) = cache
-                                .contact_plan(self.doc, preview, id)
-                                .and_then(|plan| plan.at(self.doc, preview, self.camera))
-                        {
-                            return Some(fragment);
-                        }
-                        if let Some(plan) = cache.edit_plan(self.doc, id) {
-                            return plan.at(self.doc, preview, self.camera);
-                        }
-                        if let Some(fragment) =
-                            Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
-                        {
-                            return Some(fragment);
-                        }
-                        if !grouped && !cache.has_contact_plan(id) {
-                            return cache.contact_plan(self.doc, preview, id)?.at(
-                                self.doc,
-                                preview,
-                                self.camera,
-                            );
-                        }
-                        return None;
+                        return Fragment::edit(
+                            &mut cache,
+                            self.doc,
+                            preview,
+                            self.camera,
+                            id,
+                            *move_delta,
+                        );
                     }
                     Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
                 })
