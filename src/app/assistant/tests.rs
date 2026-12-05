@@ -1254,3 +1254,67 @@ async fn failed_layout_improvement_keeps_the_retained_draft_action() {
     assert!(app.assistant.busy);
     assert_eq!(app.assistant.preview.as_ref(), Some(&fragment));
 }
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the Assistant scroll controls"]
+async fn failed_request_offers_a_jump_when_chat_is_scrolled_up() {
+    use crate::app::drawing_polish_qa::Ui;
+
+    let (mut app, _) = App::new();
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Assistant;
+    app.assistant.connection = setup::Connection::Ready;
+    for i in 1..=18 {
+        app.assistant
+            .record("You", format!("Read earlier message {i}."));
+    }
+    app.assistant.record("You", "Draw ethanol.".into());
+    app.assistant.busy = true;
+    let _ = app.assistant_action(Action::ChatScrolled {
+        follow: false,
+        offset: 0.,
+    });
+    let _ = app.assistant_action(Action::Done {
+        serial: app.assistant.serial,
+        epoch: app.tab.file_epoch,
+        revision: app.tab.revision,
+        replace: vec![],
+        result: Box::new(Err(
+            "The connection closed before a preview was ready.".into()
+        )),
+    });
+    assert!(app.assistant.error && !app.assistant.busy && !app.assistant.follow_chat);
+    assert!(app.assistant.draft.is_none() && app.assistant.completed.is_none());
+
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    if let Some(dir) = std::env::var_os("RESHIKI_ASSISTANT_ERROR_QA") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (mode, name) in [
+            (crate::appearance::Mode::Light, "light"),
+            (crate::appearance::Mode::Dark, "dark"),
+        ] {
+            app.appearance.mode = mode;
+            ui.capture(
+                &app,
+                Some(&dir.join(format!("assistant-jump-to-error-{name}.png"))),
+            );
+        }
+    }
+    let controls = ui.semantics(&app);
+    let jump = controls
+        .nodes
+        .iter()
+        .find(|node| node.id == "assistant-jump-to-latest")
+        .expect("A failed request offers Jump to error while reading earlier messages");
+    assert_eq!(jump.name, "Jump to error");
+    assert!(jump.enabled && jump.visible_bounds.is_some());
+    ui.activate(&mut app, "assistant-jump-to-latest");
+    assert!(app.assistant.follow_chat);
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .all(|node| node.id != "assistant-jump-to-latest")
+    );
+}

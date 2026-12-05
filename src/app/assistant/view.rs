@@ -525,16 +525,22 @@ impl App {
     }
     fn assistant_result_navigation(&self) -> Element<'_, Message> {
         let state = &self.assistant;
-        if !state.follow_chat && (state.draft.is_some() || state.completed.is_some() || state.busy)
-        {
-            action(
-                if state.busy {
-                    "↓ Jump to activity"
-                } else {
-                    "↓ Jump to result"
-                },
-                Action::JumpToResult,
+        let has_result = state.draft.is_some() || state.completed.is_some();
+        if !state.follow_chat && (has_result || state.busy || state.error) {
+            let label = if state.busy {
+                "Jump to activity"
+            } else if has_result {
+                "Jump to result"
+            } else {
+                "Jump to error"
+            };
+            super::super::workspace::accessible_command(
+                "assistant-jump-to-latest",
+                label,
+                format!("↓ {label}"),
             )
+            .padding([7, 10])
+            .on_press(Message::Assistant(Action::JumpToResult))
             .width(Length::Fill)
             .into()
         } else {
