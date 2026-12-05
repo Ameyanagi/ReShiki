@@ -237,6 +237,57 @@ fn preview_with_resting_agents(
     Ok(reaction)
 }
 
+/// Older reaction drawings recorded both molecule captions and conditions in
+/// the same annotation list. A caption sits just below its own species,
+/// outside the arrow's condition slots.
+pub fn legacy_species_caption<'a>(
+    doc: &'a Document,
+    reaction: &Reaction,
+    atoms: &[u64],
+) -> Option<&'a crate::document::Annotation> {
+    if reaction.annotations.is_empty() {
+        return None;
+    }
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow)?;
+    let mut points = atoms
+        .iter()
+        .filter_map(|&id| doc.atom(id).map(|atom| atom.position));
+    let first = points.next()?;
+    let (left, right, bottom) = points.fold(
+        (first.x, first.x, first.y),
+        |(left, right, bottom), point| (left.min(point.x), right.max(point.x), bottom.max(point.y)),
+    );
+    let centre = (left + right) / 2.;
+    let bond = doc.drawing_style.bond_length_world;
+    doc.annotations
+        .iter()
+        .filter_map(|text| {
+            let label = text.text.trim();
+            if !reaction.annotations.contains(&text.id)
+                || label.is_empty()
+                || label == "+"
+                || crate::molecule_names::is_caption(doc, text.id)
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|link| link.annotation == text.id)
+                || crate::arrow_labels::slot(doc, arrow, text).is_some()
+            {
+                return None;
+            }
+            let gap = text.position.y - bottom;
+            let horizontal = (text.centre().x - centre).abs();
+            ((0.0..=2. * bond).contains(&gap) && horizontal <= bond)
+                .then_some((horizontal, gap, text))
+        })
+        .min_by(|(left_x, left_y, _), (right_x, right_y, _)| {
+            left_x
+                .total_cmp(right_x)
+                .then_with(|| left_y.total_cmp(right_y))
+        })
+        .map(|(_, _, text)| text)
+}
+
 /// Condition annotations assigned to the reaction or placed directly above
 /// its arrow. Unlinked text is inferred only on a single-arrow drawing.
 pub fn condition_text<'a>(
@@ -251,8 +302,16 @@ pub fn condition_text<'a>(
         .next()
         .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
     let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
+    let captions: HashSet<_> = reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .flat_map(|species| molecules(doc, &species.atoms))
+        .filter_map(|atoms| legacy_species_caption(doc, reaction, &atoms).map(|text| text.id))
+        .collect();
     doc.annotations.iter().filter_map(move |text| {
         (Some(text.id) != legend
+            && !captions.contains(&text.id)
             && !crate::molecule_names::is_caption(doc, text.id)
             && !doc
                 .compound_numbers

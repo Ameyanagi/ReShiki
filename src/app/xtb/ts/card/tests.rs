@@ -897,3 +897,17 @@ fn wave_one_reaction_title_subscripts_formula_counts() {
     let app = app(doc, arrow);
     assert_eq!(app.xtb_reaction_label(arrow).title(), "C₅H₈O → C₅H₈O");
 }
+
+#[test]
+fn wave_one_legacy_esterification_uses_drawn_species_captions() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    let arrow = doc.reactions.first().unwrap().arrow;
+    let app = app(doc, arrow);
+    assert_eq!(
+        app.xtb_reaction_label(arrow).title(),
+        "Acetic acid + Ethanol → Ethyl acetate + Water"
+    );
+}

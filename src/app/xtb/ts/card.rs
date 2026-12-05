@@ -610,12 +610,16 @@ impl App {
             .flat_map(|participant| {
                 reshiki::reactions::molecules(&self.tab.doc, &participant.atoms)
             })
+            .filter(|atoms| {
+                reshiki::reactions::legacy_species_caption(&self.tab.doc, &reaction, atoms)
+                    .is_none()
+            })
             .find_map(|atoms| self.xtb_species_name_request(&atoms))
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_label(&self, arrow: u64) -> ReactionLabel {
         let doc = &self.tab.doc;
-        let names = |participants: &[reshiki::reactions::Participant]| {
+        let names = |reaction: &Reaction, participants: &[reshiki::reactions::Participant]| {
             participants
                 .iter()
                 .flat_map(|participant| {
@@ -624,7 +628,15 @@ impl App {
                         .map(|atoms| {
                             let formula = review::species_formula(doc, &atoms)
                                 .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = self.xtb_reaction_species_name(&atoms).map(str::to_owned);
+                            let name = drawn_name(doc, &atoms)
+                                .or_else(|| {
+                                    reshiki::reactions::legacy_species_caption(
+                                        doc, reaction, &atoms,
+                                    )
+                                    .and_then(|caption| nonempty(&caption.text))
+                                })
+                                .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                                .map(str::to_owned);
                             SpeciesLabel {
                                 coefficient: participant.coefficient,
                                 name,
@@ -641,8 +653,8 @@ impl App {
                 target_stereo_note: None,
             },
             |reaction| {
-                let reactants: Vec<_> = names(&reaction.reactants);
-                let products: Vec<_> = names(&reaction.products);
+                let reactants: Vec<_> = names(&reaction, &reaction.reactants);
+                let products: Vec<_> = names(&reaction, &reaction.products);
                 let target_stereo_note =
                     self.xtb_target_stereo_note(&reaction, (reactants.len(), products.len()));
                 ReactionLabel {

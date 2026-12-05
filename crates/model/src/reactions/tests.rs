@@ -193,3 +193,18 @@ fn linked_species_captions_are_not_reaction_conditions() {
         ["heat"]
     );
 }
+
+#[test]
+fn legacy_esterification_only_lists_the_actual_conditions() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    let reaction = doc.reactions.first().unwrap();
+    assert_eq!(
+        condition_text(&doc, reaction)
+            .filter(|text| *text != "+")
+            .collect::<Vec<_>>(),
+        ["H₂SO₄, heat"]
+    );
+}
