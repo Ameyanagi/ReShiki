@@ -1539,12 +1539,12 @@ impl App {
         if bytes <= science::LIGHTER_BYTES {
             return false;
         }
-        let mut lighter = self.tab.doc.clone();
-        let results = science::make_lighter(&mut lighter);
+        let mut lighter = self.tab.doc.science.clone();
+        let results = lighter.make_lighter_with_pins(&pins);
         if results == 0 {
             return false;
         }
-        let after = lighter.science.file_bytes_with_pins(&pins);
+        let after = lighter.file_bytes_with_pins(&pins);
         if after >= bytes {
             return false;
         }
