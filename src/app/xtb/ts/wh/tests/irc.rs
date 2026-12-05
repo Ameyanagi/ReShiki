@@ -1726,6 +1726,177 @@ fn the_export_command_writes_the_wh_view() {
     );
 }
 
+/// `reshiki --cli path-orbitals` reports and exports what the Path tab shows: on the
+/// real GFN2-xTB Diels–Alder path, its plot, labels, verdict, JSON and SVG file are
+/// the app's.
+#[test]
+fn the_cli_reports_and_exports_what_the_path_tab_shows() {
+    use iced::futures::StreamExt;
+    use reshiki::path_orbitals::report::{self, View};
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    let gui = chart(&app, &result).plot;
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let forming = &search.forming_bonds;
+    let (cli, off) = report::plot(path, forming, View::Wh).unwrap();
+    assert_eq!(off, None);
+    assert_eq!(cli.mirrors, gui.mirrors);
+    assert_eq!(cli.path_labels, gui.path_labels);
+    let c = cli.correlation(false).unwrap();
+    assert_eq!(Some(&c), gui.correlation(false).as_ref());
+    assert_eq!(
+        cli.correlation_text(&c, false),
+        "Symmetry-allowed · every filled level correlates with a filled level"
+    );
+    // Headless S/A colouring: every correlated level has a label of S and A letters.
+    for level in &c.levels {
+        let label = level.label.as_deref().unwrap();
+        assert!(label.chars().all(|l| matches!(l, 'S' | 'A')), "{label}");
+    }
+    let json = |plot| {
+        report::json(
+            plot,
+            path,
+            (forming, &search.breaking_bonds),
+            (View::Wh, false, None),
+            true,
+        )
+    };
+    assert_eq!(json(&cli), json(&gui));
+    let value = json(&cli);
+    assert_eq!(value["symmetry"]["status"], "labelled");
+    assert_eq!(
+        value["symmetry"]["correlation"]["verdict"]["kind"],
+        "allowed"
+    );
+
+    // The app's Export, with the default appearance, against the CLI's figure. The
+    // example opens with its saved (legacy) style; the CLI draws in a new document's.
+    app.tab.doc.drawing_style = reshiki::document::Document::default().drawing_style;
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Export("svg"),
+    ))));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut exported = None;
+    while let Some(action) = runtime.block_on(stream.next()) {
+        if let iced_runtime::Action::Output(Message::Tab(_, message)) = action
+            && let Message::ExportReady(export) = *message
+        {
+            exported = Some(export.bytes);
+        }
+    }
+    let doc = report::document(
+        &cli,
+        report::shown(View::Wh, false),
+        reshiki::science::result_key(&result),
+    );
+    let svg = runtime
+        .block_on(reshiki::export::publication(
+            &reshiki::engine::LocalEngine::in_process(),
+            doc,
+            "svg-office",
+            false,
+            true,
+            reshiki::export::Background::Canvas,
+            1200,
+            reshiki::export::FILE_PIXELS,
+        ))
+        .unwrap();
+    let exported = exported.expect("the export finishes");
+    assert!(exported == svg.bytes, "the CLI's SVG is the app's export");
+}
+
+/// A path off the mirror reports why it has no labels; the energy view never asks.
+#[test]
+fn the_cli_reports_why_a_path_has_no_symmetry_labels() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, _| twist(p));
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let bonds = (&search.forming_bonds[..], &search.breaking_bonds[..]);
+    let status = |view| {
+        let (plot, off) = report::plot(path, bonds.0, view).unwrap();
+        let value = report::json(&plot, path, bonds, (view, false, off.as_deref()), false);
+        (value["symmetry"]["status"].clone(), off)
+    };
+    let (wh, off) = status(View::Wh);
+    assert_eq!(wh, "unavailable");
+    assert!(off.is_some());
+    assert_eq!(
+        status(View::Energy),
+        (serde_json::json!("not_requested"), None)
+    );
+}
+
+/// The localized orbitals headlessly, as the Path tab lists them: along the Diels–Alder
+/// IRC two π bonds become the two new σ bonds and the third moves to the middle.
+#[test]
+fn the_cli_reports_the_diels_alder_localized_orbitals() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, d| {
+        let symbols: Vec<_> = p
+            .trajectory
+            .numbers
+            .iter()
+            .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+            .collect();
+        let geometry = |i| p.orbital_frame(i).map(|frame| frame.positions_angstrom);
+        d.localize(geometry, &symbols, || false).unwrap();
+    });
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let forming = &search.forming_bonds;
+    let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
+    let json = report::json(
+        &plot,
+        path,
+        (forming, &search.breaking_bonds),
+        (View::Energy, false, None),
+        true,
+    );
+    let ibos = &json["ibos"];
+    assert_eq!(ibos["status"], "complete");
+    let tracks = ibos["tracks"].as_array().unwrap();
+    let kinds = |t: &serde_json::Value| {
+        let changes = t["changes"].as_array().unwrap();
+        [&changes[0], changes.last().unwrap()].map(|c| c["kind"].as_str().unwrap().to_owned())
+    };
+    let top: Vec<_> = tracks.iter().take(3).collect();
+    let mut found: Vec<_> = top.iter().map(|t| kinds(t)).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [["pi", "pi"], ["pi", "sigma"], ["pi", "sigma"]].map(|k| k.map(str::to_owned)),
+        "{:#}",
+        serde_json::Value::from(top.into_iter().cloned().collect::<Vec<_>>())
+    );
+    let samples = plot.samples();
+    for t in tracks.iter().take(3) {
+        // Each moves about one electron pair: the change table ends near its maximum.
+        let change = t["population_change"].as_array().unwrap();
+        assert_eq!(change.len(), samples);
+        assert_eq!(change[0], 0.);
+        assert!(
+            change.last().unwrap().as_f64().unwrap() > 0.5,
+            "{}",
+            t["label"]
+        );
+        assert_eq!(t["populations"].as_array().unwrap().len(), samples);
+        assert!(t["arrow"].is_object(), "{}", t["label"]);
+        let rows = t["coefficients"].as_array().unwrap();
+        assert_eq!(rows.len(), samples);
+        assert!(
+            rows.iter()
+                .all(|row| row.as_array().is_some_and(|r| !r.is_empty()))
+        );
+    }
+    assert!(ibos["listed"].as_u64().unwrap() >= 3);
+}
+
 #[test]
 fn placed_product_bars_take_their_own_labels_color() {
     // Two deep filled levels mix in the last frame: their product bars lose the

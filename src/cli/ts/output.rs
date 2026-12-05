@@ -94,7 +94,7 @@ mod report {
 
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
 
-    const OUTPUTS: [&str; 7] = [
+    const OUTPUTS: [&str; 8] = [
         "reactant.xyz",
         "product.xyz",
         "ts.xyz",
@@ -102,6 +102,7 @@ mod report {
         "irc.xyz",
         "ts.hess",
         "report.json",
+        "irc-path.json",
     ];
 
     fn resolve_destination(path: &Path) -> std::io::Result<PathBuf> {
@@ -556,7 +557,72 @@ Work          {} gradients · {} Hessians · {:.1} s",
             for (name, text) in OUTPUTS.into_iter().zip(outputs) {
                 io::write_output(&dir.join(name), text.as_bytes(), false)?;
             }
+            if let Some(text) = self.irc_path(&frame)? {
+                io::write_output(&dir.join("irc-path.json"), text.as_bytes(), false)?;
+            }
             Ok(())
+        }
+
+        /// The IRC as the app keeps it for its Path tab, with the level and bond
+        /// changes `path-orbitals` needs: the same path, settings and pairs.
+        fn irc_path(&self, frame: &Frame) -> Result<Option<String>, String> {
+            let report = &self.report;
+            // A refinement's band is the source's GFN2-xTB band, as the app's g-xTB retry.
+            let has_neb_band = self.command.refine.is_none()
+                && report.path.first() == Some(&report.reactant)
+                && report.path.last() == Some(&report.product);
+            let Some(path) = crate::path_orbitals::irc::ordered_irc(report, frame, has_neb_band)?
+            else {
+                return Ok(None);
+            };
+            let (form, break_) = if self.command.form.is_empty() && self.command.break_.is_empty() {
+                let bonds = |positions: &[f64]| {
+                    reshiki_optimize::ts::bonds(self.numbers, positions)
+                        .map(std::collections::BTreeSet::from_iter)
+                        .map_err(|error| error.to_string())
+                };
+                let (reactant, product) = (
+                    bonds(&report.reactant.positions)?,
+                    bonds(&report.product.positions)?,
+                );
+                let one_based =
+                    |pairs: std::collections::btree_set::Difference<'_, (usize, usize)>| {
+                        pairs.map(|&(i, j)| (i + 1, j + 1)).collect()
+                    };
+                (
+                    one_based(product.difference(&reactant)),
+                    one_based(reactant.difference(&product)),
+                )
+            } else {
+                (self.command.form.clone(), self.command.break_.clone())
+            };
+            let settings = reshiki_io::qcdata::XtbSettings {
+                method: self.command.target_method().xtb_method(),
+                conventions: reshiki_io::qcdata::XtbConventions::Axtb,
+                solvent: None,
+                electronic_temperature_k: None,
+                accuracy: None,
+                max_iterations: None,
+                scf_retries: Vec::new(),
+                gfnff: None,
+                threads: Some(1),
+                convergence: None,
+                fixed_atoms: Vec::new(),
+            };
+            let pairs = |pairs: Vec<(usize, usize)>| -> Vec<[usize; 2]> {
+                pairs.into_iter().map(|(i, j)| [i, j]).collect()
+            };
+            let mut text = json!({
+                "schema_version": 1,
+                "verified": self.failure_reason().is_none(),
+                "settings": settings,
+                "form": pairs(form),
+                "break": pairs(break_),
+                "path": path,
+            })
+            .to_string();
+            text.push('\n');
+            Ok(Some(text))
         }
 
         fn json(&self) -> serde_json::Value {

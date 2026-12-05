@@ -16,7 +16,7 @@ pub(super) use reshiki::path_orbitals::localized::*;
 use reshiki::qcdata::CalcResult;
 use reshiki::qcdata::walsh::{IboCharacter, IboKind, IboStatus, IboTrack, WalshDiagram};
 // The tests name it through `use super::*`.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::qcdata::Spin;
 use std::sync::Arc;
 
@@ -25,21 +25,7 @@ mod tests;
 
 pub(super) const NOTE: &str = "IBO-style localized xTB orbitals (Pipek–Mezey on Löwdin populations of the xTB valence basis). Values are xTB-specific.";
 const CAPTION: &str = "Ranked by the largest change in this orbital’s atomic population.";
-/// Rows listed before "Show more".
-const TOP: usize = 5;
-/// Smaller changes, in e, stay collapsed.
-const LISTED_CHANGE: f32 = 0.1;
 const SPARK_HEIGHT: f32 = 16.;
-
-/// Tracks listed before "Show more": the top few that change by at least 0.1 e.
-pub(super) fn listed(diagram: &WalshDiagram) -> usize {
-    diagram
-        .ibos
-        .iter()
-        .take(TOP)
-        .take_while(|t| t.transferred_charge >= LISTED_CHANGE)
-        .count()
-}
 
 /// One track's population change along the path, drawn on the diagram's x axis.
 pub(super) struct Spark {
@@ -72,22 +58,7 @@ struct SparkKey {
 impl Spark {
     /// Each sample's coordinate and its change from the first sample's populations, in e.
     pub(super) fn values(&self) -> Vec<(f64, f32)> {
-        let d = &self.diagram;
-        let Some(track) = d.ibos.get(self.rank) else {
-            return vec![];
-        };
-        let atoms = track.charges.len().checked_div(d.frames.len()).unwrap_or(0);
-        let Some(first) = track.charges.get(..atoms).filter(|_| atoms > 0) else {
-            return vec![];
-        };
-        d.frames
-            .iter()
-            .zip(track.charges.chunks_exact(atoms))
-            .map(|(frame, charges)| {
-                let change = first.iter().zip(charges).map(|(a, b)| (a - b).abs());
-                (frame.coordinate, 0.5 * change.sum::<f32>())
-            })
-            .collect()
+        population_change(&self.diagram, self.rank)
     }
 }
 

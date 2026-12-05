@@ -403,6 +403,7 @@ explains how the crates and modules fit together.
 - `src/cli/io.rs`: The CLI's file and standard-input access
 - `src/cli/mcp_usage.rs`: Shared MCP help and heap limits for headless entry points.
 - `src/cli/name.rs`: `reshiki --cli name`
+- `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
 - `src/cli/predict_nmr.rs`: `reshiki --cli predict-nmr`
 - `src/cli/read_output.rs`: `reshiki --cli read-output`
@@ -484,6 +485,7 @@ explains how the crates and modules fit together.
 - `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
 - `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
+- `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
 - `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
 - `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.

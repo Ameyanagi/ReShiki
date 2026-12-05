@@ -29,6 +29,7 @@ pub(crate) enum Command {
     Version,
     Calc(Calc),
     Ts(Ts),
+    PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
     Tools,
@@ -43,6 +44,18 @@ pub(crate) enum Command {
     Name(Name),
     PiecesCheck(Vec<PathBuf>),
     PiecesRender(PieceRender),
+}
+
+/// `path-orbitals`: a `ts --out-dir` and what to write of its path's orbitals.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PathOrbitals {
+    pub(crate) from: PathBuf,
+    pub(crate) json: Option<PathBuf>,
+    pub(crate) svg: Option<PathBuf>,
+    /// None picks the Path tab's: the correlation diagram when the path is labelled.
+    pub(crate) view: Option<crate::path_orbitals::report::View>,
+    pub(crate) light: bool,
+    pub(crate) coefficients: bool,
 }
 
 /// `calc`: the first XYZ frame and one xTB calculation.
@@ -310,6 +323,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
         "convert" => convert(&options(spec, rest)?),
@@ -647,6 +661,35 @@ fn ts(options: &Options) -> Result<Command, String> {
     }))
 }
 
+fn path_orbitals(options: &Options) -> Result<Command, String> {
+    use crate::path_orbitals::report::View;
+    if options.input.is_some() {
+        return Err("path-orbitals takes no positional input; use --from DIR".into());
+    }
+    let path = |flag: &str, value: Option<&OsStr>| match value {
+        Some(value) if value.is_empty() || value == "-" => {
+            Err(format!("{flag} needs a file or directory path"))
+        }
+        value => Ok(value.map(PathBuf::from)),
+    };
+    let view = match option_text("--diagram", options.diagram.as_deref())? {
+        None => None,
+        Some("energy") => Some(View::Energy),
+        Some("symmetry") => Some(View::Symmetry),
+        Some("wh") => Some(View::Wh),
+        _ => return Err("--diagram must be energy, symmetry or wh".into()),
+    };
+    Ok(Command::PathOrbitals(PathOrbitals {
+        from: path("--from", options.from.as_deref())?
+            .ok_or("path-orbitals needs --from DIR, a ts --out-dir")?,
+        json: path("--json", options.json_file.as_deref())?,
+        svg: path("--svg", options.svg.as_deref())?,
+        view,
+        light: options.light,
+        coefficients: options.coefficients,
+    }))
+}
+
 fn ts_pairs(flag: &str, values: &[OsString]) -> Result<Vec<(usize, usize)>, String> {
     fn atom(text: &str) -> Option<usize> {
         if !text.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -977,6 +1020,8 @@ struct Options {
     solvent: Option<OsString>,
     convergence: Option<OsString>,
     fix: Option<OsString>,
+    svg: Option<OsString>,
+    diagram: Option<OsString>,
     svg_text: SvgText,
     pages: bool,
     dark: bool,
@@ -986,6 +1031,8 @@ struct Options {
     locants: bool,
     gradient: bool,
     wbo: bool,
+    light: bool,
+    coefficients: bool,
 }
 
 /// Splits `tokens` into the command's options and one positional input.
@@ -1082,6 +1129,8 @@ fn parse_options(
                 "--solvent" => options.solvent = Some(value),
                 "--convergence" => options.convergence = Some(value),
                 "--fix" => options.fix = Some(value),
+                "--svg" => options.svg = Some(value),
+                "--diagram" => options.diagram = Some(value),
                 "--svg-text" => {
                     options.svg_text = match value.to_str() {
                         Some("live") => SvgText::Live,
@@ -1103,6 +1152,8 @@ fn parse_options(
                 "--wbo" => options.wbo = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
+                "--light" => options.light = true,
+                "--coefficients" => options.coefficients = true,
                 _ => {}
             }
         }

@@ -1,7 +1,42 @@
 //! IBO track names in the calculation's format, with the path's atom names.
 use crate::qcdata::Spin;
-use crate::qcdata::walsh::{IboCharacter, IboKind, IboTrack};
+use crate::qcdata::walsh::{IboCharacter, IboKind, IboTrack, WalshDiagram};
 use std::sync::Arc;
+
+/// Rows listed before "Show more".
+pub const TOP: usize = 5;
+/// Smaller changes, in e, stay collapsed.
+pub const LISTED_CHANGE: f32 = 0.1;
+
+/// Tracks listed before "Show more": the top few that change by at least 0.1 e.
+pub fn listed(diagram: &WalshDiagram) -> usize {
+    diagram
+        .ibos
+        .iter()
+        .take(TOP)
+        .take_while(|t| t.transferred_charge >= LISTED_CHANGE)
+        .count()
+}
+
+/// Each sample's coordinate and the track's change from the first sample's
+/// populations, in e: half the summed absolute change over the atoms.
+pub fn population_change(d: &WalshDiagram, rank: usize) -> Vec<(f64, f32)> {
+    let Some(track) = d.ibos.get(rank) else {
+        return vec![];
+    };
+    let atoms = track.charges.len().checked_div(d.frames.len()).unwrap_or(0);
+    let Some(first) = track.charges.get(..atoms).filter(|_| atoms > 0) else {
+        return vec![];
+    };
+    d.frames
+        .iter()
+        .zip(track.charges.chunks_exact(atoms))
+        .map(|(frame, charges)| {
+            let change = first.iter().zip(charges).map(|(a, b)| (a - b).abs());
+            (frame.coordinate, 0.5 * change.sum::<f32>())
+        })
+        .collect()
+}
 
 /// One path atom's name: its drawn map number, or, marked with "#", its
 /// calculation index when no drawn map number identifies it.

@@ -1,0 +1,322 @@
+//! What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed:
+//! the Path tab's plot in one of its views, as JSON and as the figure its Export makes.
+use super::{Plot, figure, localized, symmetry};
+use crate::document::{Document, Point};
+use crate::qcdata::walsh::{CrossingKind, IboStatus, OrbitalLabel, symmetry::Verdict};
+use crate::qcdata::{HARTREE_TO_EV, IrcPath};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// The Path tab's views: Energy, Symmetry, and Symmetry with the correlation diagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Energy,
+    Symmetry,
+    Wh,
+}
+
+impl View {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Energy => "energy",
+            Self::Symmetry => "symmetry",
+            Self::Wh => "wh",
+        }
+    }
+}
+
+/// The plot the Path tab shows in `view`, and why it has no mirror labels when the
+/// view asks for them. The Symmetry and WH views label the path as the Symmetry view
+/// does: on the mirrors through its forming bonds at the saddle.
+pub fn plot(path: &IrcPath, forming: &[[usize; 2]], view: View) -> Option<(Plot, Option<String>)> {
+    let mut plot = Plot::new(path)?;
+    if view == View::Energy {
+        return Some((plot, None));
+    }
+    let diagram = &plot.diagram;
+    let labels = symmetry::reacting_mirrors(path, diagram, forming)
+        .map_err(str::to_owned)
+        .and_then(|mirrors| {
+            diagram
+                .label_path(path, &mirrors, forming, || false)
+                .map_err(|e| e.to_string())
+        });
+    let off = match labels {
+        Ok(labels) => {
+            plot.mirrors = symmetry::named_mirrors(&labels.mirrors, forming);
+            plot.path_labels = Some(Arc::new(labels));
+            None
+        }
+        Err(reason) => Some(reason),
+    };
+    Some((plot, off))
+}
+
+/// The figure the Path tab exports for `shown`, on a new drawing in the default style.
+pub fn document(plot: &Plot, shown: figure::Shown, key: String) -> Document {
+    let mut doc = Document::default();
+    figure::build(&doc, plot, shown, (key, 0), Point::default()).add_to(&mut doc);
+    doc
+}
+
+/// What the view shows: the WH view draws the correlation diagram; `light` promotes
+/// one electron where the view shows a configuration.
+pub fn shown(view: View, light: bool) -> figure::Shown {
+    figure::Shown {
+        light,
+        correlation: view == View::Wh,
+        ..Default::default()
+    }
+}
+
+/// The path, its frames, tracks, crossings, labels, verdict and localized orbitals,
+/// with phase-aligned coefficients when asked.
+pub fn json(
+    plot: &Plot,
+    path: &IrcPath,
+    (forming, breaking): (&[[usize; 2]], &[[usize; 2]]),
+    (view, light, off): (View, bool, Option<&str>),
+    coefficients: bool,
+) -> Value {
+    let d = &plot.diagram;
+    let ev = |hartree: f64| hartree * HARTREE_TO_EV;
+    let one_based = |pairs: &[[usize; 2]]| -> Vec<[usize; 2]> {
+        pairs.iter().map(|&[a, b]| [a + 1, b + 1]).collect()
+    };
+    let frames: Vec<Value> = d
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(k, f)| {
+            let spins: &[&str] = if f.channels.len() == 2 {
+                &["alpha", "beta"]
+            } else {
+                &["restricted"]
+            };
+            let mut frame = json!({
+                "sample": k,
+                "path_index": f.path_index,
+                "coordinate": f.coordinate,
+                "energy_hartree": path.trajectory.energies_hartree.get(f.path_index),
+                "homo": plot.homo(k),
+                "lumo": plot.lumo(k),
+                "channels": f.channels.iter().zip(spins).map(|(s, spin)| json!({
+                    "spin": spin,
+                    "energies_ev": s.energies_hartree.iter().map(|&e| ev(e)).collect::<Vec<_>>(),
+                    "occupations": s.occupations.iter().enumerate()
+                        .map(|(i, &q)| q + s.shared_beta.get(i).copied().unwrap_or(0.))
+                        .collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            });
+            if coefficients && let Some(map) = frame.as_object_mut() {
+                map.insert("basis".into(), json!(f.basis));
+                map.insert(
+                    "coefficients".into(),
+                    d.tracks
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(id, t)| {
+                            Some((id.to_string(), json!(d.point(t, k)?.coefficients?)))
+                        })
+                        .collect::<serde_json::Map<_, _>>()
+                        .into(),
+                );
+            }
+            frame
+        })
+        .collect();
+    let mut ranked: Vec<_> = d
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(id, t)| Some((id, t.character.as_ref()?.score_hartree)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let rank = |id: usize| ranked.iter().position(|&(t, _)| t == id).map(|r| r + 1);
+    let character = |label: &Option<OrbitalLabel>| label.as_ref().map(|l| json!(l));
+    let tracks: Vec<Value> = d
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(id, t)| {
+            let shown = t.channel == 0;
+            let energies: Vec<_> = (0..plot.samples())
+                .map(|k| d.point(t, k).map(|p| ev(p.energy_hartree)))
+                .collect();
+            let occupations: Vec<_> = (0..plot.samples())
+                .map(|k| d.point(t, k).map(|p| p.occupation))
+                .collect();
+            json!({
+                "id": id,
+                "channel": t.channel,
+                "name": shown.then(|| plot.spin_label(plot.track_name(id))),
+                "summary": shown.then(|| plot.describe(id, light)),
+                "rank": rank(id),
+                "score_hartree": t.character.as_ref().map(|c| c.score_hartree),
+                "reacting_weight": t.character.as_ref().map(|c| c.reacting_weight),
+                "energy_span_hartree": t.character.as_ref().map(|c| c.energy_span_hartree),
+                "start": shown.then(|| plot.frontier_name(0, plot.level(t, 0))),
+                "end": shown.then(|| plot.frontier_name(plot.samples() - 1, plot.level(t, plot.samples() - 1))),
+                "levels": t.levels,
+                "energies_ev": energies,
+                "occupations": occupations,
+                "overlaps": t.steps,
+                "character": t.character.as_ref().map(|c| json!(c)),
+                "start_character": character(&t.start_character),
+                "end_character": character(&t.end_character),
+                "labels": (shown && !plot.mirrors.is_empty())
+                    .then(|| (0..plot.samples()).map(|k| plot.label(id, k)).collect::<Vec<_>>()),
+            })
+        })
+        .collect();
+    let crossings: Vec<Value> = d
+        .crossings
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            json!({
+                "tracks": c.tracks,
+                "channel": c.channel,
+                "sample": c.sample,
+                "path_index": c.frame_index,
+                "coordinate": d.frames.get(c.sample).map(|f| f.coordinate),
+                "kind": match c.kind {
+                    CrossingKind::AvoidedCandidate => "avoided_candidate",
+                    CrossingKind::UnresolvedExchange => "unresolved_exchange",
+                    CrossingKind::Degenerate => "degenerate",
+                },
+                "gap_ev": ev(c.gap_hartree),
+                "circled": plot.crossings().any(|j| j == i),
+                "text": (c.channel == 0).then(|| plot.crossing_text(i)),
+            })
+        })
+        .collect();
+    let correlation = (view == View::Wh)
+        .then(|| plot.correlation(light))
+        .flatten();
+    let symmetry = json!({
+        "status": if plot.path_labels.is_some() { "labelled" } else if off.is_some() { "unavailable" } else { "not_requested" },
+        "reason": off,
+        "mirrors": plot.mirrors.iter().map(|&(index, name)| json!({"index": index, "name": name})).collect::<Vec<_>>(),
+        "legend": plot.legend().map(|(labels, meaning)| json!({"labels": labels, "meaning": meaning})),
+        "note": plot.path_labels.as_ref().and_then(|_| plot.symmetry_note(plot.default_range())),
+        "correlation": correlation.as_ref().map(|c| json!({
+            "verdict": verdict(&c.verdict),
+            "text": plot.correlation_text(c, light),
+            "summary": super::correlation::describe(plot, c, light),
+            "columns": c.columns(plot),
+            "samples": [c.range.start(), c.range.end()],
+            "rigid": c.rigid,
+            "levels": c.levels.iter().map(|l| json!({
+                "track": l.track,
+                "reactant_ev": l.reactant,
+                "product_ev": l.product,
+                "label": l.label,
+                "product_label": l.product_label,
+                "electrons": l.electrons,
+            })).collect::<Vec<_>>(),
+        })),
+    });
+    let names = names(&path.trajectory.numbers);
+    let ibos = json!({
+        "status": match d.ibo_status() {
+            IboStatus::Complete => "complete",
+            IboStatus::Unavailable => "unavailable",
+            IboStatus::NotRun => "not_run",
+        },
+        "warning": d.ibo_warning.as_deref().map(localized::plain),
+        "listed": localized::listed(d),
+        "tracks": d.ibos.iter().enumerate().map(|(rank, t)| json!({
+            "rank": rank + 1,
+            "label": plot.spin_label(localized::label(t, &names)),
+            "spin": t.spin,
+            "transferred_electrons": t.transferred_charge,
+            "transfer_path_indices": t.transfer_frames,
+            "population_change": localized::population_change(d, rank)
+                .into_iter().map(|(_, change)| change).collect::<Vec<_>>(),
+            "populations": t.charges.chunks_exact(path.trajectory.numbers.len().max(1))
+                .collect::<Vec<_>>(),
+            "arrow": d.curly_arrow(rank).map(|(from, to)| json!({
+                "from": localized::named(from, &names),
+                "to": localized::named(to, &names),
+            })),
+            "changes": t.changes.iter().map(|c| json!({
+                "path_index": c.frame,
+                "kind": c.character.kind,
+                "atoms": c.character.atoms.iter().map(|a| a + 1).collect::<Vec<_>>(),
+                "name": localized::named(&c.character, &names),
+            })).collect::<Vec<_>>(),
+            "coefficients": coefficients.then(|| (0..plot.samples())
+                .map(|k| d.ibo_point(rank, k).and_then(|p| p.coefficients))
+                .collect::<Vec<_>>()),
+        })).collect::<Vec<_>>(),
+    });
+    json!({
+        "schema_version": 1,
+        "view": view.key(),
+        "light": light,
+        "path": {
+            "samples": plot.samples(),
+            "ts_sample": plot.ts,
+            "ends": plot.ends,
+            "coordinate_units": "sqrt(amu)*bohr",
+            "span": [plot.span.0, plot.span.1],
+            "atoms": path.trajectory.numbers.len(),
+            "forming": one_based(forming),
+            "breaking": one_based(breaking),
+            "unrestricted": plot.unrestricted(),
+        },
+        "frames": frames,
+        "tracks": tracks,
+        "crossings": crossings,
+        "symmetry": symmetry,
+        "ibos": ibos,
+    })
+}
+
+/// Atoms named by element and XYZ number, "C1", as the drawing's map numbers name them.
+pub fn names(numbers: &[u8]) -> Vec<localized::Name> {
+    numbers
+        .iter()
+        .zip(1..)
+        .map(|(&z, number)| localized::Name {
+            symbol: crate::chemistry::ELEMENTS
+                .get(usize::from(z))
+                .map_or("?", |e| e.symbol),
+            number,
+            drawn: true,
+        })
+        .collect()
+}
+
+fn verdict(verdict: &Verdict) -> Value {
+    match verdict {
+        Verdict::Forbidden {
+            occupations,
+            occupied_track,
+            virtual_track,
+            occupied_label,
+            virtual_label,
+            product_character,
+            ..
+        } => json!({
+            "kind": "forbidden",
+            "occupations": occupations,
+            "occupied_track": occupied_track,
+            "virtual_track": virtual_track,
+            "occupied_label": occupied_label,
+            "virtual_label": virtual_label,
+            "product_character": product_character,
+        }),
+        Verdict::Allowed {
+            all_occupied_stay_occupied,
+            smallest_gap_ev,
+            ..
+        } => json!({
+            "kind": "allowed",
+            "all_occupied_stay_occupied": all_occupied_stay_occupied,
+            "smallest_gap_ev": smallest_gap_ev,
+        }),
+        Verdict::Unknown { reason } => json!({"kind": "unknown", "reason": reason}),
+    }
+}

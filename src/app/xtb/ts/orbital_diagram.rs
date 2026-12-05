@@ -14,7 +14,7 @@ use iced::widget::{column, rich_text, row, text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use reshiki::qcdata::walsh::{CrossingKind, WalshDiagram};
 // The tests name these through `use super::*`.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::qcdata::walsh::{CharacterTrack, OrbitalKind};
 use reshiki::qcdata::{CalcResult, IrcPath};
 use std::sync::Arc;

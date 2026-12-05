@@ -9,6 +9,7 @@ pub mod correlation;
 pub mod figure;
 pub mod irc;
 pub mod localized;
+pub mod report;
 pub mod scale;
 pub mod symmetry;
 
