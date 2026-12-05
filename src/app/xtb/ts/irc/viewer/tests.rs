@@ -1125,12 +1125,36 @@ fn animate_irc_on_the_canvas_sits_under_the_arrow_and_the_export_uses_the_view()
         "under the arrow"
     );
     assert!(app.xtb_plays_on_canvas());
-    // The GIF draws the path as the box shows it.
+    // The GIF draws the path as the box shows it, turned or reset.
+    let opened = app.xtb_irc_view().unwrap();
     ts(&mut app, TsAction::IrcView(Action::Turn(-40., 30.)));
     let view = app.xtb_irc_view().unwrap();
+    assert_ne!(view.rotation, opened.rotation, "the turn turned the box");
     let source = app.xtb_irc_gif_source().unwrap();
-    assert_eq!(source.doc.models[source.model].rotation, view.rotation);
+    let model = &source.doc.models[source.model];
+    assert_eq!(model.rotation, view.rotation);
+    assert_eq!(model.perspective, 0., "without perspective, as the box");
+    ts(&mut app, TsAction::IrcView(Action::Reset));
+    let source = app.xtb_irc_gif_source().unwrap();
+    assert_eq!(source.doc.models[source.model].rotation, opened.rotation);
     // Pausing ends the preview.
     ts(&mut app, TsAction::PlayIrc);
     assert!(app.xtb_canvas_preview().is_none());
+}
+
+/// "Playing on the canvas" is a node screen readers hear, not bare text.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn playing_on_the_canvas_is_a_named_node() {
+    let ui = crate::app::xtb::ts::card::tests::ViewHarness::new().await;
+    let snapshot = ui.inspect(on_canvas());
+    assert!(
+        snapshot
+            .semantics
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-plays-on-canvas" && node.name == ON_CANVAS),
+        "{:?}",
+        snapshot.semantics.nodes
+    );
 }

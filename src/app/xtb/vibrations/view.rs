@@ -98,7 +98,7 @@ impl App {
         // window too narrow to add it beside the chart puts it under the chart,
         // so the animation sliders keep their width.
         let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
-        let on_canvas = self.xtb_plays_on_canvas();
+        let (on_canvas, blocked) = (self.xtb_plays_on_canvas(), self.xtb_canvas_blocked());
         let model = self.xtb_vibration_box_viewer().map(|viewer| {
             let owner = self.xtb_box_owner(1);
             let (width, height) = if inspector || !beside {
@@ -106,11 +106,9 @@ impl App {
             } else {
                 (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
             };
-            if on_canvas {
-                crate::app::xtb::ts::irc::viewer::on_canvas()
-            } else {
+            crate::app::xtb::ts::irc::viewer::in_dock(on_canvas, blocked, || {
                 crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
-            }
+            })
         });
         if inspector {
             body = body

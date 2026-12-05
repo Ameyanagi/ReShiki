@@ -2525,3 +2525,144 @@ async fn manual_path_animation_playback() {
     );
     assert!(matches!(edit, Some(Edit::Move(..))), "{edit:?}");
 }
+
+/// Moving a placed figure in the busy drawing while a path plays on the
+/// canvas in its temporary box (Play in: Canvas). Times no box, the same
+/// frame on every move, and the worst case: the next frame on every move,
+/// first while each frame is rasterized (the first loop) and then once the
+/// loop is cached. Asserts the cached worst case's p95 is under 8 ms, half
+/// a 16 ms frame. Run with --release.
+#[tokio::test]
+#[ignore = "Release timing of a drag while a path plays on the canvas"]
+async fn manual_play_preview_drag() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let before = placed_figures();
+    let center = World::new(700., 1500.);
+    let (after, id) = with_path_animation(&before, center);
+    let g = after.graphics.iter().find(|g| g.id == id).unwrap();
+    let animation = g.path_animation.as_deref().unwrap();
+    let bond = after.drawing_style.bond_length_world;
+    // The temporary box, 6 × 4.5 bonds, beside the placed figure.
+    let (lo, hi) = (
+        center.offset(4. * bond, -3. * bond),
+        center.offset(10. * bond, 1.5 * bond),
+    );
+    let mut boxed = g.clone();
+    boxed.origin = lo;
+    boxed.axis_x = World::new(hi.x - lo.x, 0.);
+    boxed.axis_y = World::new(0., hi.y - lo.y);
+    // Each frame's image, as the app keeps them while the box plays.
+    let images: Vec<ModelImage> = path_animation_frames()
+        .iter()
+        .map(|frame| {
+            let ink = reshiki::graphics::path_animation::frame_primitives(
+                &boxed,
+                animation,
+                frame,
+                animation.rotation,
+                None,
+                true,
+                &after,
+            );
+            ModelImage::new(ink, lo, hi).turning()
+        })
+        .collect();
+    let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
+    let mut canvas = tests::chain_canvas(&after, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera = Camera { center, zoom: 1. };
+    let preview = |frame: usize| PlayPreview {
+        lo,
+        hi,
+        image: &images[frame % images.len()],
+    };
+    canvas.graphics.play_preview = Some(preview(0));
+    let mut state = State::default();
+    black_box(canvas.draw(
+        &state,
+        &renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    // Press on the placed figure's edge: a move drag, as any placed figure.
+    let (frame_lo, frame_hi) = g.frame_box();
+    let edge = canvas.camera.screen(
+        World::new(frame_lo.x + 1., (frame_lo.y + frame_hi.y) / 2.),
+        bounds,
+    );
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::CursorMoved { position: edge },
+        edge,
+    );
+    figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        edge,
+    );
+    assert!(
+        matches!(state.gesture, Some(Gesture::Move { .. })),
+        "{:?}",
+        state.gesture
+    );
+    // Each run drags 80 moves on from where the last stopped; `frame` picks
+    // the box's frame for a move, or None for no box.
+    let mut moved = 0.;
+    let mut run = |name: &str, frame: &dyn Fn(usize) -> Option<usize>| {
+        let mut times = vec![];
+        for i in 0..80 {
+            moved += 1.;
+            let at = edge + Vector::new(12. + moved, 8.);
+            let started = Instant::now();
+            canvas.graphics.play_preview = frame(i).map(preview);
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: at },
+                at,
+            );
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+            times.push(started.elapsed().as_secs_f64() * 1_000.);
+        }
+        assert!(
+            matches!(state.gesture, Some(Gesture::Move { .. })),
+            "still dragging"
+        );
+        let mut times = times.split_off(10);
+        times.sort_by(f64::total_cmp);
+        let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
+        let worst = times[times.len() - 1];
+        println!(
+            "PLAY_PREVIEW_DRAG,run={name},moves={},median_ms={median:.2},p95_ms={p95:.2},worst_ms={worst:.2}",
+            times.len()
+        );
+        p95
+    };
+    run("no-box", &|_| None);
+    run("same-frame", &|_| Some(0));
+    // The worst case, a new frame on every move: the first loop rasterizes
+    // each frame once (from frame 1, as frame 0 shows above); later loops
+    // only pick a cached image.
+    let frames = images.len();
+    run("every-move-first-loop", &|i| Some(1 + i % (frames - 1)));
+    let p95 = run("every-move", &|i| Some(i));
+    assert!(p95 < 8., "p95 {p95:.2} ms");
+}

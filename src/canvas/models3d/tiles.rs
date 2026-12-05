@@ -190,6 +190,12 @@ impl ModelImage {
         self
     }
 
+    /// What the image shows and where: its primitives and corners.
+    #[cfg(test)]
+    pub(crate) fn content(&self) -> (&[Primitive], World, World) {
+        (&self.run, self.lo, self.hi)
+    }
+
     /// Draw at `origin`, with `scale` logical pixels per drawing unit.
     pub(crate) fn draw(
         &self,

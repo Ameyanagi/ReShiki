@@ -173,6 +173,20 @@ pub(in crate::app::xtb) struct State {
     pub(in crate::app::xtb) shown: bool,
     /// What plays on the canvas instead, in Play in: Canvas.
     canvas: Option<CanvasPreview>,
+    /// Play in: Canvas found no room on the canvas, so the dock plays.
+    canvas_blocked: bool,
+}
+
+/// Where the canvas's box was placed for: the tab and file, revision,
+/// attachment and arrow, the camera and the canvas's size.
+#[derive(Clone, PartialEq)]
+pub(in crate::app::xtb) struct CanvasPlace {
+    owner: u64,
+    revision: u64,
+    attachment: u64,
+    arrow: Option<u64>,
+    camera: [u32; 3],
+    viewport: [u32; 2],
 }
 
 /// The canvas's temporary box: the playing frame beside the reaction
@@ -180,7 +194,13 @@ pub(in crate::app::xtb) struct State {
 pub(in crate::app::xtb) struct CanvasPreview {
     lo: reshiki::document::Point,
     hi: reshiki::document::Point,
-    ink: Vec<reshiki::scene::Primitive>,
+    /// Each frame's image, made the first time the frame shows, so a frame
+    /// change only picks one. One slot per frame of the path or period.
+    images: Vec<Option<crate::canvas::ModelImage>>,
+    frame: usize,
+    /// What it was placed and drawn for: drawn again only when they change.
+    place: CanvasPlace,
+    drawn: (View, reshiki::canvas_theme::CanvasTheme),
 }
 
 impl State {
@@ -233,6 +253,7 @@ impl Default for State {
             views: vec![],
             shown: true,
             canvas: None,
+            canvas_blocked: false,
         }
     }
 }
@@ -242,6 +263,8 @@ impl Default for State {
 pub(in crate::app::xtb) fn apply(view: View, model: &mut reshiki::models3d::Model3d) {
     model.rotation = view.rotation;
     model.style = view.style;
+    // The box draws without perspective.
+    model.perspective = 0.;
     model.background = if view.card {
         Background::Card
     } else {
@@ -422,55 +445,146 @@ impl App {
         hasher.finish()
     }
 
-    /// The box that plays on the canvas, in Play in: Canvas while a path or
-    /// a mode plays: the shown tab's viewer and where it goes, beside the
-    /// reaction arrow, else beside the molecule.
-    fn xtb_canvas_viewer(
-        &self,
-    ) -> Option<(Viewer, reshiki::document::Point, reshiki::document::Point)> {
+    /// What plays on the canvas now, in Play in: Canvas while a path or a
+    /// mode plays: which box, its frame and view, and what it sits beside.
+    fn xtb_canvas_target(&self) -> Option<(CanvasPlace, usize, View)> {
         use crate::app::xtb::results::View as Tab;
         if self.appearance.play_in != crate::app::animation::PlayIn::Canvas {
             return None;
         }
         let tab = self.tab.xtb.palette.view;
-        let viewer = if tab == Tab::Vibrations && self.tab.xtb.vibrations.playing {
-            self.xtb_vibration_box_viewer()?
+        let shown = self.xtb_shown()?;
+        let (kind, frame, view) = if tab == Tab::Vibrations
+            && self.tab.xtb.vibrations.playing
+            && self.xtb_vibration_preview().is_some()
+        {
+            let vibration = self.xtb_vibration_box()?;
+            let view = self.xtb_box_view(vibration.key, vibration.initial);
+            (1, self.xtb_vibration_phase(), view)
         } else if tab == Tab::Path && self.xtb_irc_playing() {
-            self.xtb_irc_viewer()?
+            (0, self.xtb_irc_shown_frame()?, self.xtb_irc_view()?)
         } else {
             return None;
         };
-        let shown = self.xtb_shown()?;
+        let camera = self.tab.camera;
+        let place = CanvasPlace {
+            owner: self.xtb_box_owner(kind),
+            revision: self.tab.revision,
+            attachment: shown.stored.attachment,
+            arrow: shown.arrow.filter(|_| kind == 0),
+            camera: [camera.center.x, camera.center.y, camera.zoom].map(f32::to_bits),
+            viewport: [self.viewport.width, self.viewport.height].map(f32::to_bits),
+        };
+        Some((place, frame, view))
+    }
+
+    /// Where the canvas's box goes: under or over the reaction arrow, else
+    /// right of, left of, under or over the molecule; the first spot inside
+    /// the visible canvas. `None` when none fits.
+    fn xtb_canvas_spot(
+        &self,
+        place: &CanvasPlace,
+    ) -> Option<(reshiki::document::Point, reshiki::document::Point)> {
+        use reshiki::document::Point;
         let doc = &self.tab.doc;
         let bond = doc.drawing_style.bond_length_world;
         let (width, height) = (CANVAS_BOX.0 * bond, CANVAS_BOX.1 * bond);
-        let arrow = shown
+        let gap = bond * 0.75;
+        let corners = if let Some(arrow) = place
             .arrow
-            .filter(|_| tab == Tab::Path)
-            .and_then(|id| doc.arrows.iter().find(|a| a.id == id));
-        let lo = if let Some(arrow) = arrow {
-            // Under the arrow, centred on it.
+            .and_then(|id| doc.arrows.iter().find(|a| a.id == id))
+        {
             let x = (arrow.start.x + arrow.end.x) / 2. - width / 2.;
-            let y = arrow.start.y.max(arrow.end.y) + bond * 0.75;
-            reshiki::document::Point::new(x, y)
+            let (top, bottom) = (
+                arrow.start.y.min(arrow.end.y),
+                arrow.start.y.max(arrow.end.y),
+            );
+            vec![
+                Point::new(x, bottom + gap),
+                Point::new(x, top - gap - height),
+            ]
         } else {
-            let atoms: Vec<u64> = shown.atoms.iter().flatten().copied().collect();
+            let atoms: Vec<u64> = self.xtb_shown()?.atoms.iter().flatten().copied().collect();
             let (lo, hi) = reshiki::scene::selection_bounds(doc, &atoms)?;
-            reshiki::document::Point::new(hi.x + bond, lo.y)
+            let middle = (lo.x + hi.x) / 2. - width / 2.;
+            vec![
+                Point::new(hi.x + bond, lo.y),
+                Point::new(lo.x - bond - width, lo.y),
+                Point::new(middle, hi.y + gap),
+                Point::new(middle, lo.y - gap - height),
+            ]
         };
-        let hi = lo.offset(width, height);
-        Some((viewer, lo, hi))
+        let camera = self.tab.camera;
+        let (half_w, half_h) = (
+            self.viewport.width / 2. / camera.zoom,
+            self.viewport.height / 2. / camera.zoom,
+        );
+        let fits = |lo: Point| {
+            lo.x >= camera.center.x - half_w
+                && lo.y >= camera.center.y - half_h
+                && lo.x + width <= camera.center.x + half_w
+                && lo.y + height <= camera.center.y + half_h
+        };
+        let lo = corners.into_iter().find(|&lo| fits(lo))?;
+        Some((lo, lo.offset(width, height)))
     }
 
-    /// After every message: draw the canvas's temporary box, or drop it
-    /// when nothing plays there.
+    /// After every message, last: draw the canvas's temporary box again
+    /// only when its spot, frame or view changed, or drop it when nothing
+    /// plays there. With no room on the canvas, the dock keeps playing.
     pub(in crate::app) fn xtb_canvas_preview_sync(&mut self) {
-        let preview = self.xtb_canvas_viewer().map(|(viewer, lo, hi)| {
-            let center = reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-            let ink = viewer.ink_at(center, hi.x - lo.x, hi.y - lo.y, false);
-            CanvasPreview { lo, hi, ink }
-        });
-        self.tab.xtb.palette.irc_viewer.canvas = preview;
+        let target = self.xtb_canvas_target();
+        let previous = self.tab.xtb.palette.irc_viewer.canvas.take();
+        self.tab.xtb.palette.irc_viewer.canvas_blocked = false;
+        let Some((place, frame, view)) = target else {
+            return;
+        };
+        let spot = match previous.as_ref().filter(|p| p.place == place) {
+            Some(previous) => Some((previous.lo, previous.hi)),
+            None => self.xtb_canvas_spot(&place),
+        };
+        let Some((lo, hi)) = spot else {
+            self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
+            return;
+        };
+        let drawn = (view, self.tab.doc.canvas_theme);
+        let mut preview = previous
+            .filter(|p| p.place == place && p.drawn == drawn)
+            .unwrap_or(CanvasPreview {
+                lo,
+                hi,
+                images: vec![],
+                frame,
+                place,
+                drawn,
+            });
+        preview.frame = frame;
+        if preview.images.get(frame).is_some_and(Option::is_some) {
+            self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
+            return;
+        }
+        let viewer = if preview.place.arrow.is_some()
+            || self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
+        {
+            self.xtb_irc_viewer()
+        } else {
+            self.xtb_vibration_box_viewer()
+        };
+        let Some(viewer) = viewer else {
+            return;
+        };
+        let center = reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        let ink = viewer.ink_at(center, hi.x - lo.x, hi.y - lo.y, false);
+        // The image holds only the box, so a zoomed view never paints past
+        // it; drawn at the turning resolution so a loop stays cached.
+        let image = crate::canvas::ModelImage::new(ink, lo, hi).turning();
+        preview
+            .images
+            .resize(viewer.geometries.len().max(frame + 1), None);
+        if let Some(slot) = preview.images.get_mut(frame) {
+            *slot = Some(image);
+        }
+        self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
     }
 
     /// The canvas's temporary box, while a path or a mode plays there.
@@ -479,8 +593,13 @@ impl App {
         Some(crate::canvas::PlayPreview {
             lo: preview.lo,
             hi: preview.hi,
-            ink: &preview.ink,
+            image: preview.images.get(preview.frame)?.as_ref()?,
         })
+    }
+
+    /// Whether Play in: Canvas found no room on the canvas, so the dock plays.
+    pub(in crate::app::xtb) fn xtb_canvas_blocked(&self) -> bool {
+        self.tab.xtb.palette.irc_viewer.canvas_blocked
     }
 
     /// Whether the dock shows "Playing on the canvas" in place of its box.
@@ -906,11 +1025,42 @@ impl Viewer {
 /// What the dock shows in place of its box while the path or the mode
 /// plays on the canvas.
 pub(crate) fn on_canvas() -> iced::Element<'static, Message> {
-    iced::widget::text("Playing on the canvas")
-        .size(12)
-        .style(crate::app::workspace::muted_text)
-        .into()
+    reshiki::accessibility::image(
+        "xtb-plays-on-canvas",
+        ON_CANVAS,
+        iced::widget::text(ON_CANVAS)
+            .size(12)
+            .style(crate::app::workspace::muted_text),
+    )
 }
+
+/// The dock's box where the path or the mode plays: "Playing on the canvas"
+/// in its place, or the box itself, noting when the canvas had no room.
+pub(crate) fn in_dock(
+    on_canvas: bool,
+    blocked: bool,
+    element: impl FnOnce() -> iced::Element<'static, Message>,
+) -> iced::Element<'static, Message> {
+    if on_canvas {
+        return self::on_canvas();
+    }
+    if blocked {
+        return iced::widget::column![
+            iced::widget::text(NO_ROOM)
+                .size(11)
+                .style(crate::app::workspace::muted_text),
+            element()
+        ]
+        .spacing(4)
+        .into();
+    }
+    element()
+}
+
+/// What the dock says while the path or the mode plays on the canvas.
+pub(crate) const ON_CANVAS: &str = "Playing on the canvas";
+/// What the dock says when the canvas has no room in view for the box.
+pub(crate) const NO_ROOM: &str = "No room on the canvas in view · playing here";
 
 /// The box as the dock shows it, `width` wide and `height` tall: focusable,
 /// named for screen readers, with how to turn it under it.
