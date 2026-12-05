@@ -100,42 +100,37 @@ pub(super) fn keep_format_text(
                 _ => lost.push(format!("{count} {many}")),
             }
         }
-        if reshiki::exchange::drawing::has_unwritten_reactions(doc) {
-            lost.push("reaction roles".into());
-        }
-        if reshiki::arrow_anchors::export_notice(doc).is_some()
-            || reshiki::arrow_labels::export_notice(doc).is_some()
-        {
-            lost.push("arrow links".into());
-        }
-        if reshiki::arrows::shapes_notice(doc).is_some() {
-            lost.push("editable arrow looks and callouts".into());
-        }
         lost.extend(figure_settings_lost(format, doc).map(String::from));
     }
-    // ReShiki reads panels and purpose back from its own CDXML only.
-    if format == "cdx" && doc.graphics.iter().any(|g| g.panel.is_some()) {
-        lost.push("panels".into());
-    }
-    if format != "cdxml" && reshiki::purpose::used(doc) {
+    if format == "mol" && reshiki::purpose::used(doc) {
         lost.push("object purpose".into());
     }
-    let Some(last) = lost.pop() else {
+    let notices = if format == "mol" {
+        Vec::new()
+    } else {
+        reshiki::formats::chemdraw_save_notices(doc, format).unwrap_or_else(|error| vec![error])
+    };
+    if lost.is_empty() && notices.is_empty() {
         return if format == "mol" {
             format_keeps(format).into()
         } else {
             format!("This drawing fits in {}.", format.to_uppercase())
         };
-    };
-    let lost = if lost.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", lost.join(", "))
-    };
-    format!(
-        "Keep as {} loses {lost}. Save as ReShiki leaves the ChemDraw file unchanged.",
-        format.to_uppercase()
-    )
+    }
+    let import_losses = lost.pop().map(|last| {
+        let lost = if lost.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", lost.join(", "))
+        };
+        format!("Keep as {} loses {lost}.", format.to_uppercase())
+    });
+    import_losses
+        .into_iter()
+        .chain(notices)
+        .chain(["Save as ReShiki leaves the ChemDraw file unchanged.".into()])
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 #[cfg(not(target_arch = "wasm32"))]
 const SAVE: &str = "Save";
@@ -658,6 +653,8 @@ pub struct Saved {
     pub path: PathBuf,
     #[cfg(not(target_arch = "wasm32"))]
     history: Option<Result<Vec<u8>, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warnings: Vec<String>,
     /// None means a download handoff, which does not establish a saved file.
     #[cfg(target_arch = "wasm32")]
     pub handle: Option<wasm_bindgen::JsValue>,
@@ -669,6 +666,7 @@ impl<T: Into<PathBuf>> From<T> for Saved {
         Self {
             path: path.into(),
             history: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -1250,6 +1248,11 @@ impl super::App {
                     self.status
                         .push_str(&format!(" · ChemDraw keeps no {}", lost.join(" or ")));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if !saved.warnings.is_empty() {
+                    self.status.push_str(" · Check format details\n");
+                    self.status.push_str(&saved.warnings.join("\n"));
+                }
                 self.error = false;
                 if rebound_export.is_err() {
                     self.status
@@ -1824,19 +1827,20 @@ impl super::App {
                     });
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
-                    let (exported, export_history) = match kept_format(&path) {
+                    let (exported, export_history, warnings) = match kept_format(&path) {
                         Some(format) => {
                             // History opens native drawings, including for working copies saved in other formats.
                             let history = github.then(|| std::sync::Arc::clone(&export_snapshot));
-                            let bytes = reshiki::formats::write_with_engine(
+                            let (bytes, warnings) = reshiki::formats::write_with_details(
                                 std::sync::Arc::unwrap_or_clone(export_snapshot),
                                 format,
                                 &engine,
+                                reshiki::formats::SvgText::Live,
                             )
                             .await?;
-                            (Some(bytes), history)
+                            (Some(bytes), history, warnings)
                         }
-                        None => (None, None),
+                        None => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
                         let bytes = match exported {
@@ -1873,7 +1877,11 @@ impl super::App {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Saved { path, history })
+                        Ok(Saved {
+                            path,
+                            history,
+                            warnings,
+                        })
                     })
                     .await
                     .map_err(|error| error.to_string())??;

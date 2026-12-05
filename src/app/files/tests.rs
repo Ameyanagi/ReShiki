@@ -1062,7 +1062,7 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
     let unchanged = "Save as ReShiki leaves the ChemDraw file unchanged.";
     assert_eq!(
         opened("075-multischeme-4-schemes-3-steps-3.cdxml"),
-        "ChemDraw keeps most of the drawing."
+        "This drawing fits in CDXML."
     );
     assert_eq!(
         opened("105-freshmix-seeded-mixed-001.cdxml"),
@@ -1072,14 +1072,14 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
         opened("105-freshmix-seeded-mixed-001.cdx"),
         format!("Keep as CDX loses 2 pages. {unchanged}")
     );
-    // A file the format keeps whole, and MOL, say what they said before.
+    // Lossless drawing formats get an explicit fit message.
     assert_eq!(
         opened("001-molecule-chain.cdxml"),
-        "ChemDraw keeps most of the drawing."
+        "This drawing fits in CDXML."
     );
     assert_eq!(
         opened("001-molecule-chain.cdx"),
-        "ChemDraw keeps most of the drawing."
+        "This drawing fits in CDX."
     );
     let one = ChemdrawLoss {
         schemes: 1,
@@ -1122,7 +1122,7 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
     });
     assert_eq!(
         keep_format_text("cdx", ChemdrawLoss::default(), &doc),
-        format!("Keep as CDX loses arrow links. {unchanged}")
+        format!("{} {unchanged}", reshiki::arrow_labels::EXPORT_NOTICE)
     );
     doc.reactions.push(reshiki::reactions::Reaction {
         colors: None,
@@ -1132,21 +1132,20 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
         agents: vec![],
         annotations: vec![],
     });
-    assert_eq!(
-        keep_format_text(
-            "cdxml",
-            ChemdrawLoss {
-                schemes: 4,
-                steps: 12,
-                pages: 0,
-                unsupported: 3,
-            },
-            &doc
-        ),
-        format!(
-            "Keep as CDXML loses 4 reaction schemes, 12 steps, 3 objects ReShiki draws differently or leaves out, reaction roles and arrow links. {unchanged}"
-        )
+    let message = keep_format_text(
+        "cdxml",
+        ChemdrawLoss {
+            schemes: 4,
+            steps: 12,
+            pages: 0,
+            unsupported: 3,
+        },
+        &doc,
     );
+    assert!(message.starts_with("Keep as CDXML loses 4 reaction schemes, 12 steps and 3 objects ReShiki draws differently or leaves out."));
+    assert!(message.contains("does not retain reaction roles"));
+    assert!(message.contains(reshiki::arrow_labels::EXPORT_NOTICE));
+    assert!(message.ends_with(unchanged));
     let reactant = doc.add_atom("C", Point::new(-40., 0.));
     let product = doc.add_atom("O", Point::new(160., 0.));
     doc.reactions[0]
@@ -1163,16 +1162,67 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
         });
     assert_eq!(
         keep_format_text("cdx", ChemdrawLoss::default(), &doc),
-        format!("Keep as CDX loses arrow links. {unchanged}")
+        format!("{} {unchanged}", reshiki::arrow_labels::EXPORT_NOTICE)
     );
     let hydrogen = doc.add_atom("H", Point::new(-20., 0.));
     doc.add_bond(reactant, hydrogen, 1, "plain");
     doc.add_bond(hydrogen, product, 0, "dotted");
     doc.reactions[0].reactants[0].atoms.push(hydrogen);
-    assert_eq!(
-        keep_format_text("cdx", ChemdrawLoss::default(), &doc),
-        format!("Keep as CDX loses reaction roles and arrow links. {unchanged}")
-    );
+    let message = keep_format_text("cdx", ChemdrawLoss::default(), &doc);
+    assert!(message.contains("does not retain reaction roles"));
+    assert!(message.contains(reshiki::arrow_labels::EXPORT_NOTICE));
+}
+
+#[tokio::test]
+async fn keeping_chemdraw_reports_a_gradient_that_the_writer_flattens() {
+    use iced::futures::StreamExt;
+    use reshiki::graphics::{Effects, Gradient, GradientKind, Graphic, GraphicKind, GraphicStyle};
+    let mut doc = Document::default();
+    doc.graphics.push(Graphic::dragged(
+        1,
+        GraphicKind::Rectangle,
+        Point::default(),
+        Point::new(100., 60.),
+        GraphicStyle {
+            fill: Some(reshiki::palette::Color::Custom([0, 45, 180])),
+            effects: Effects {
+                gradient: Some(Gradient {
+                    from: Gradient::PAPER,
+                    kind: GradientKind::Radial,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Default::default(),
+        false,
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    for format in ["cdxml", "cdx"] {
+        let message = keep_format_text(format, Default::default(), &doc);
+        assert!(
+            message.contains(reshiki::graphics::EXPORT_NOTICE),
+            "{message}"
+        );
+        let (mut app, _) = App::new();
+        app.tab.doc = doc.clone();
+        let path = directory.path().join(format!("Gradient.{format}"));
+        app.tab.path = Some(path.clone());
+        app.tab.keep_format = true;
+        let task = app.update(Message::Save);
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        assert!(path.is_file(), "{}", app.status);
+        assert!(
+            app.status.contains(reshiki::graphics::EXPORT_NOTICE),
+            "{}",
+            app.status
+        );
+    }
 }
 
 #[test]
@@ -1236,14 +1286,14 @@ fn keeping_cdxml_keeps_panels_and_purpose_for_reshiki() {
     );
     panel.panel = Some(Default::default());
     doc.graphics.push(panel);
-    assert_eq!(
-        keep_format_text("cdxml", ChemdrawLoss::default(), &doc),
-        "ChemDraw keeps most of the drawing."
-    );
-    assert_eq!(
-        keep_format_text("cdx", ChemdrawLoss::default(), &doc),
-        format!("Keep as CDX loses panels and object purpose. {unchanged}")
-    );
+    let cdxml = keep_format_text("cdxml", ChemdrawLoss::default(), &doc);
+    let cdx = keep_format_text("cdx", ChemdrawLoss::default(), &doc);
+    for message in [&cdxml, &cdx] {
+        assert!(message.contains("ChemDraw has no panels or object purpose"));
+        assert!(message.ends_with(unchanged));
+    }
+    assert!(cdxml.contains("ReShiki reads them back from this CDXML file."));
+    assert!(cdx.contains("Save a .rsk file to keep them."));
 }
 
 #[tokio::test]
