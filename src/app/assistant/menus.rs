@@ -60,49 +60,16 @@ impl App {
                             .style(super::super::workspace::muted_text),
                     );
                 }
-                options = options
-                    .push(
+                options = options.push(
+                    row![
+                        text("Scope").size(12),
                         checkbox(state.replace)
                             .label("Replace selection")
                             .text_size(12)
                             .on_toggle(|v| Message::Assistant(Action::Replace(v))),
-                    )
-                    .push(iced::widget::rule::horizontal(1));
-                options = options.push(
-                    text("Assistant edits")
-                        .size(12)
-                        .style(super::super::workspace::muted_text),
+                    ]
+                    .spacing(8),
                 );
-                for (label, description, auto) in [
-                    (
-                        "Review edits",
-                        "Preview each proposal, then apply or discard.",
-                        false,
-                    ),
-                    (
-                        "Accept all edits",
-                        "Apply valid changes to the canvas automatically. Every change can be undone.",
-                        true,
-                    ),
-                ] {
-                    options = options.push(
-                        button(
-                            column![
-                                text(label).size(13),
-                                text(description)
-                                    .size(11)
-                                    .style(super::super::workspace::muted_text)
-                            ]
-                            .spacing(4),
-                        )
-                        .width(Length::Fill)
-                        .padding([9, 10])
-                        .style(super::super::workspace::control(
-                            state.preferences.auto_apply == auto,
-                        ))
-                        .on_press(Message::Assistant(Action::AutoApply(auto))),
-                    );
-                }
             }
             Menu::Models => {
                 options = options.push(

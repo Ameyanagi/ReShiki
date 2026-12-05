@@ -104,8 +104,8 @@ fn search_filters_settings_by_name_across_sections() {
         ]
     );
     assert_eq!(
-        count(&app, "editable pictures"),
-        ["Put the editable drawing in pictures"]
+        count(&app, "editable drawing"),
+        ["Include editable drawing"]
     );
     assert!(!count(&app, "is").contains(&"Energy unit"));
     assert!(count(&app, "no such setting").is_empty());

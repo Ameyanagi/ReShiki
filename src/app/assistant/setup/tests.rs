@@ -16,7 +16,9 @@ async fn setup_controls_expose_live_state_and_next_actions() {
     for state in [
         Connection::Ready,
         Connection::SignInRequired,
+        Connection::SignInCommandCopied,
         Connection::Failed(codex::ConnectionError::HandshakeFailed),
+        Connection::Failed(codex::ConnectionError::MissingInstallation),
         Connection::Checking,
     ] {
         app.assistant.connection = state;
@@ -26,50 +28,30 @@ async fn setup_controls_expose_live_state_and_next_actions() {
         ui.operate(&renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot();
         assert!(snapshot.duplicate_ids.is_empty());
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == "assistant.setup.help" && node.enabled)
-        );
-        // The header ‹ returns to the inspector; the card has no second way.
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .all(|node| node.id != "assistant.setup.drawing")
-        );
-        let next = if state == Connection::Checking {
-            "assistant.setup.cancel"
-        } else {
-            "assistant.setup.test"
+        let expected = match state {
+            Connection::Ready => None,
+            Connection::SignInRequired => Some("assistant.setup.sign-in"),
+            Connection::Checking => Some("assistant.setup.cancel"),
+            Connection::Failed(codex::ConnectionError::MissingInstallation) => {
+                Some("assistant.setup.help")
+            }
+            _ => Some("assistant.setup.test"),
         };
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == next && node.enabled)
-        );
+        let next: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.id.starts_with("assistant.setup.") && node.id != "assistant.setup.example"
+            })
+            .map(|node| (node.id.as_str(), node.enabled))
+            .collect();
         assert_eq!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == "assistant.setup.example"),
-            state == Connection::Ready
+            next,
+            expected
+                .map(|id| (id, true))
+                .into_iter()
+                .collect::<Vec<_>>()
         );
-        if state != Connection::Checking {
-            assert!(
-                snapshot
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == next)
-                    .unwrap()
-                    .value
-                    .as_ref()
-                    .unwrap()
-                    .contains("through Codex")
-            );
-        }
     }
 }
 
@@ -189,4 +171,24 @@ fn status_repeats_only_the_failure_the_card_shows() {
         assert!(!state.repeats(SIGN_IN_STATUS));
         assert!(!state.repeats(&MissingInstallation.to_string()));
     }
+}
+
+#[tokio::test]
+async fn wave_one_connected_assistant_puts_edit_mode_in_the_composer() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (mut app, _) = App::new();
+    app.assistant.connection = Connection::Ready;
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let _ = app.update(Message::Inspector(crate::app::InspectorTab::Assistant));
+    let nodes = ui.semantics(&app).nodes;
+    let review = nodes
+        .iter()
+        .find(|node| node.id == "assistant-edit-mode-review-first")
+        .unwrap();
+    let send = nodes
+        .iter()
+        .find(|node| node.id == "assistant-send")
+        .unwrap();
+    assert!((review.bounds.center_y() - send.bounds.center_y()).abs() <= 1.);
+    assert!(nodes.iter().all(|node| node.id != "assistant.setup.test"));
 }

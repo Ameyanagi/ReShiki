@@ -114,12 +114,14 @@ impl App {
             && state.connection == super::setup::Connection::Ready
             && !state.guided_example
         {
-            chat = chat.push(Space::new().height(20))
-                .push(text("What would you like to draw?").size(19))
-                .push(text("Molecules, reactions, or a starting point for your next scheme.").size(13).style(super::super::workspace::muted_text))
-                .push(action("Draw a molecule", Action::Example("Draw caffeine.")))
-                .push(action("Build a reaction", Action::Example("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.")))
-                .push(text("Review each proposal before applying. Changes stay editable and can be undone.").size(11).style(super::super::workspace::muted_text));
+            if self.tab.doc.all_ids().is_empty() {
+                chat = chat.push(text("What would you like to draw?").size(19))
+                    .push(action("Draw a molecule", Action::Example("Draw caffeine.")))
+                    .push(action("Build a reaction", Action::Example("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.")))
+                    .push(action("Try example image · ethanol", Action::ImageExample));
+            } else {
+                chat = chat.push(text("What should change?").size(19));
+            }
         }
         for message in &state.messages {
             chat = chat.push(chat_message(message));
@@ -157,7 +159,7 @@ impl App {
     }
     fn assistant_setup_shown(&self) -> bool {
         let state = &self.assistant;
-        state.messages.is_empty() || state.connection != super::setup::Connection::Ready
+        state.connection != super::setup::Connection::Ready
     }
     fn assistant_activity_card(&self) -> Element<'_, Message> {
         let state = &self.assistant;
@@ -327,49 +329,28 @@ impl App {
     }
     fn assistant_footer(&self) -> Element<'_, Message> {
         let state = &self.assistant;
-        let connected = state.account.as_ref().is_some_and(|a| a.connected);
+        let connected = state.connection == super::setup::Connection::Ready;
         let activity = self.assistant_status_line();
         let effort = state
             .model()
             .map(|m| effort_label(state.preferences.effort(m)))
             .unwrap_or("Reasoning");
         let composer = self.assistant_composer();
-        let connection = super::super::workspace::hover_hint(
-            action(
-                if connected {
-                    "● Codex"
-                } else {
-                    "Connect Codex"
-                },
-                Action::Connect,
+        let connection = connected.then(|| {
+            super::super::workspace::hover_hint(
+                action("● Codex", Action::Connect)
+                    .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Connect))),
+                "Connected · Click to refresh models",
+                tooltip::Position::Top,
             )
-            .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Connect))),
-            if connected {
-                "Connected · Click to refresh models"
-            } else {
-                "Connect using your Codex sign-in"
-            },
-            tooltip::Position::Top,
-        );
+        });
         column![
             activity,
             composer,
-            self.assistant_transfer_note(),
             row![
                 connection,
                 Space::new().width(Length::Fill),
                 action(format!("{effort} ⌄"), Action::Menu(Some(Menu::Effort))).padding([3, 4]),
-                action(
-                    if state.guided_example || state.requires_apply {
-                        "Review example ⌄"
-                    } else if state.preferences.auto_apply {
-                        "Auto apply ⌄"
-                    } else {
-                        "Review ⌄"
-                    },
-                    Action::Menu(Some(Menu::Edits))
-                )
-                .padding([3, 4])
             ]
             .spacing(4)
             .align_y(Alignment::Center)
@@ -487,9 +468,10 @@ impl App {
             ));
         }
         let submit = if state.busy {
-            action("■ Stop", Action::Stop)
+            super::super::workspace::accessible_command("assistant-stop", "Stop", "■ Stop")
+                .on_press(Message::Assistant(Action::Stop))
         } else {
-            action("↑ Send", Action::Send)
+            super::super::workspace::accessible_command("assistant-send", "Send", "Send")
                 .style(crate::appearance::primary)
                 .on_press_maybe(
                     ((state.account.as_ref().is_some_and(|a| a.connected)
@@ -512,10 +494,18 @@ impl App {
                     action(format!("{model_label} ⌄"), Action::Menu(Some(Menu::Models)))
                         .padding([5, 3]),
                     Space::new().width(Length::Fill),
-                    submit.padding([6, 10])
+                    action("Scope ⌄", Action::Menu(Some(Menu::Edits))).padding([5, 3]),
                 ]
                 .spacing(4)
+                .align_y(Alignment::Center),
+                row![
+                    super::edit_mode("assistant-edit-mode", state.preferences.auto_apply),
+                    self.assistant_transfer_note(),
+                    submit.padding([6, 4]),
+                ]
+                .spacing(3)
                 .align_y(Alignment::Center)
+                .wrap(),
             ]
             .spacing(4),
         )

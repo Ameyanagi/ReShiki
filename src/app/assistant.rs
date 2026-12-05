@@ -28,6 +28,7 @@ pub enum Action {
     Connect,
     Connected(u64, Result<codex::Account, codex::ConnectionError>),
     SetupHelp(Help),
+    CopySignInCommand,
     SetupHelpOpened(Help, Result<(), String>),
     ImageExample,
     Input(text_editor::Action),
@@ -240,6 +241,18 @@ impl State {
             .collect()
     }
 }
+pub(super) fn edit_mode(id: &str, automatic: bool) -> iced::Element<'static, Message> {
+    super::settings_page::choices(
+        id,
+        &[
+            (false, "Review first".into()),
+            (true, "Apply automatically".into()),
+        ],
+        automatic,
+        |value| Message::Assistant(Action::AutoApply(value)),
+    )
+}
+
 impl App {
     pub(super) fn retire_assistant(&mut self, id: TabId) {
         if self.assistant.tab == Some(id) {
@@ -275,6 +288,12 @@ impl App {
             }
             Action::Open => return self.assistant_open(),
             Action::SetupHelp(help) => return self.assistant_setup_help(help),
+            Action::CopySignInCommand => {
+                self.assistant.connection = setup::Connection::SignInCommandCopied;
+                self.status = "Sign-in command copied".into();
+                self.error = false;
+                return iced::clipboard::write("codex login".to_owned());
+            }
             Action::SetupHelpOpened(help, result) => {
                 self.assistant_setup_help_opened(help, result);
             }

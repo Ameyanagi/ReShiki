@@ -1336,3 +1336,12 @@ async fn symbol_previews_keep_the_read_as_interpretation_and_default_warnings() 
     }
     Ok(())
 }
+
+#[test]
+fn wave_one_opening_names_starts_naming_a_selection() {
+    let (mut app, _) = App::new();
+    let atom = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![atom];
+    let _ = app.update(Message::Inspector(InspectorTab::Names));
+    assert!(!app.naming_idle());
+}

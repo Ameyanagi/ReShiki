@@ -377,11 +377,11 @@ impl App {
             if let Some(name) = preview.record.interpreted_name() {
                 content = content.push(text(format!("Read as {name}")).size(11).style(muted_text));
             }
-            content = content.push(
-                text(preview.record.provenance.label())
-                    .size(11)
-                    .style(muted_text),
-            );
+            content = content.push(hover_hint(
+                text("Name parsed").size(11).style(muted_text),
+                preview.record.provenance.label(),
+                iced::widget::tooltip::Position::Top,
+            ));
             for warning in preview.record.warnings.iter().chain(&preview.warnings) {
                 content = content.push(text(warning).size(11));
             }

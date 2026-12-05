@@ -138,14 +138,10 @@ impl App {
             AliasTarget::Import => "import-name",
             AliasTarget::Structure => "naming",
         };
-        let mut content = column![section("Curated aliases · offline")].spacing(6);
         if record.synonyms.is_empty() {
-            content = content.push(
-                text("No curated aliases available in the bundled catalog.")
-                    .size(11)
-                    .style(muted_text),
-            );
+            return column![].into();
         }
+        let mut content = column![section("Aliases")].spacing(6);
         for (index, alias) in record.synonyms.iter().enumerate() {
             let selected =
                 target == AliasTarget::Import && self.tab.naming.import_alias == Some(index);
@@ -250,7 +246,13 @@ impl App {
                         .style(container::rounded_box),
                 );
             }
-            content = content.push(text(record.provenance.label()).size(11).style(muted_text));
+            content = content.push(hover_hint(
+                text("Checked by parsing it back")
+                    .size(11)
+                    .style(muted_text),
+                record.provenance.label(),
+                iced::widget::tooltip::Position::Top,
+            ));
             for warning in &record.warnings {
                 content = content.push(text(warning).size(11));
             }
