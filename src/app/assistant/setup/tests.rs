@@ -28,14 +28,14 @@ async fn setup_controls_expose_live_state_and_next_actions() {
         ui.operate(&renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot();
         assert!(snapshot.duplicate_ids.is_empty());
-        let expected = match state {
-            Connection::Ready => None,
-            Connection::SignInRequired => Some("assistant.setup.sign-in"),
-            Connection::Checking => Some("assistant.setup.cancel"),
+        let expected: &[&str] = match state {
+            Connection::Ready => &[],
+            Connection::SignInRequired => &["assistant.setup.sign-in"],
+            Connection::Checking => &["assistant.setup.cancel"],
             Connection::Failed(codex::ConnectionError::MissingInstallation) => {
-                Some("assistant.setup.help")
+                &["assistant.setup.test", "assistant.setup.help"]
             }
-            _ => Some("assistant.setup.test"),
+            _ => &["assistant.setup.test"],
         };
         let next: Vec<_> = snapshot
             .nodes
@@ -47,10 +47,7 @@ async fn setup_controls_expose_live_state_and_next_actions() {
             .collect();
         assert_eq!(
             next,
-            expected
-                .map(|id| (id, true))
-                .into_iter()
-                .collect::<Vec<_>>()
+            expected.iter().map(|&id| (id, true)).collect::<Vec<_>>()
         );
     }
 }
@@ -202,4 +199,21 @@ async fn wave_one_connected_assistant_puts_edit_mode_in_the_composer() {
         .all(|item| detail.contains(item))
     }));
     assert!(nodes.iter().all(|node| node.id != "assistant.setup.test"));
+}
+
+#[tokio::test]
+async fn wave_one_missing_codex_can_retry_after_installing() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    let (mut app, _) = App::new();
+    app.assistant.connection = Connection::Failed(codex::ConnectionError::MissingInstallation);
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| { node.id == "assistant.setup.help" && node.enabled })
+    );
+    ui.activate(&mut app, "assistant.setup.test");
+    assert_eq!(app.assistant.connection, Connection::Checking);
 }

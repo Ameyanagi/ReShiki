@@ -1211,3 +1211,16 @@ async fn wave_zero_plural_search_and_clear() {
     assert!(app.settings.query.is_empty());
     assert_eq!(app.settings.section, Section::Appearance);
 }
+
+#[test]
+fn wave_one_exact_mass_hint_distinguishes_properties_and_captions() {
+    let app = app();
+    let hint = app
+        .settings_groups(Section::Names)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .find(|item| item.name == "Molecular weight decimals")
+        .unwrap()
+        .detail;
+    assert!(hint.contains("5 in Properties") && hint.contains("defaults to 4 in captions"));
+}

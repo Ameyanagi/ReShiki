@@ -976,7 +976,7 @@ impl App {
                     ),
                     Item::choice(
                         "Molecular weight decimals",
-                        "In Properties and new captions. Exact mass always shows 5.",
+                        "In Properties and new captions. Exact mass uses 5 in Properties and defaults to 4 in captions.",
                         row![
                             choices(
                                 "settings-weight",

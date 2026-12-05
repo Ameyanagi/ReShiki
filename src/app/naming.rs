@@ -1300,6 +1300,7 @@ impl App {
                     "Insert editable structure",
                     text("Insert").size(12)
                 )
+                .value(preview.record.provenance.label())
                 .padding([6, 12])
                 .style(crate::appearance::primary)
                 .on_press_maybe(ready.then_some(Message::Naming(Action::Insert))),

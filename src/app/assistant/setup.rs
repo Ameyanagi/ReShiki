@@ -230,19 +230,31 @@ impl App {
                 "Copy sign-in command",
                 Action::CopySignInCommand,
             ),
-            Connection::Failed(codex::ConnectionError::MissingInstallation) => (
-                "assistant.setup.help",
-                "Install instructions",
-                Action::SetupHelp(copy.help),
-            ),
             _ => ("assistant.setup.test", "Test connection", Action::Connect),
         };
-        row![setup_action(
+        let mut actions = row![setup_action(
             id,
             label,
             action,
             self.assistant.connection != Connection::Checking
         )]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if self.assistant.connection
+            == Connection::Failed(codex::ConnectionError::MissingInstallation)
+        {
+            actions = actions.push(
+                setup_action(
+                    "assistant.setup.help",
+                    "Install instructions",
+                    Action::SetupHelp(copy.help),
+                    false,
+                )
+                .style(iced::widget::button::text)
+                .padding(0),
+            );
+        }
+        actions
     }
 
     pub(super) fn assistant_example_card(&self) -> Element<'_, Message> {

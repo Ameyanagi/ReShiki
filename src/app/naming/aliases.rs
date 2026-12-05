@@ -259,6 +259,7 @@ impl App {
             content = content.push(
                 row![
                     accessible_command("naming.copy-name", "Copy systematic name", "Copy name")
+                        .value(record.provenance.label())
                         .on_press(Message::Naming(Action::CopyName)),
                     accessible_command(
                         "naming.copy-formatted-name",

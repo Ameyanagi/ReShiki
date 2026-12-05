@@ -287,6 +287,12 @@ impl App {
                     "Insert chemical name as structure",
                     text("Insert").size(12)
                 )
+                .value(
+                    state
+                        .preview
+                        .as_ref()
+                        .map_or_else(String::new, |preview| preview.record.provenance.label())
+                )
                 .padding([6, 12])
                 .style(crate::appearance::primary)
                 .on_press_maybe(ready.then_some(Message::InsertInput)),
