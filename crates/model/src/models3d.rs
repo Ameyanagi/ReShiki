@@ -2232,7 +2232,8 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             let old = before.models.iter().find(|old| same_geometry(old, &model));
             if model.is_file_derived() {
                 return (whole(doc, &model)
-                    && (old.is_none() || crystal_substitution(before, doc, &model.ids())))
+                    && (old.is_none()
+                        || crystal_substitution(before, doc, &model.ids(), model.file_geometry)))
                 .then_some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
@@ -2320,7 +2321,15 @@ fn prune_sources(model: &mut Model3d, present: &HashSet<u64>) {
 /// editable stereo sources directly instead, allowing only element and charge
 /// differences in the chemical fields. A wildcard or free text is not an
 /// element substitution, and changing a bond's stereo source is not exempt.
-fn crystal_substitution(before: &Document, doc: &Document, ids: &HashSet<u64>) -> bool {
+/// A `molecular` file without a cell (XYZ) also keeps its geometry through
+/// bonds drawn, removed or re-ordered between its atoms, since none moves;
+/// only bonds carrying a stereo source are compared.
+fn crystal_substitution(
+    before: &Document,
+    doc: &Document,
+    ids: &HashSet<u64>,
+    molecular: bool,
+) -> bool {
     if doc.atoms.iter().filter(|a| ids.contains(&a.id)).any(|a| {
         !crate::editing::ELEMENTS.contains(&a.element.as_str())
             && a.attachment != Some(crate::attachments::Kind::MultiCenter)
@@ -2357,6 +2366,14 @@ fn crystal_substitution(before: &Document, doc: &Document, ids: &HashSet<u64>) -
             bond.stereo = source.stereo.clone();
             bond.stereo_atoms = source.stereo_atoms.clone();
             bond.stereo_authoritative = source.stereo_authoritative;
+        }
+        if molecular {
+            bonds.retain(|b| {
+                !b.display.is_empty()
+                    || b.stereo.is_some()
+                    || !b.stereo_atoms.is_empty()
+                    || b.stereo_authoritative
+            });
         }
         (atoms, bonds)
     };

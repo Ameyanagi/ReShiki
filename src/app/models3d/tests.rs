@@ -2825,3 +2825,53 @@ fn a_model_built_in_uff_because_mmff_has_no_types_says_so() {
             .starts_with("Shown as 3D model · UFF used: no MMFF94s parameters for this molecule")
     );
 }
+
+/// A partial bond drawn from C to the unbonded Cl of an opened SN2 saddle
+/// XYZ, as the bond tool draws it, keeps the file's 3D model and coordinates.
+#[test]
+fn a_partial_bond_on_an_opened_xyz_keeps_its_model() {
+    use crate::app::{Edit, Tool};
+    use reshiki::bonds::BondPreset;
+    let xyz = "6\nSN2 saddle\n\
+        C -0.0001528355 -0.0000124957 -0.5017472903\n\
+        Br -0.0002717584 -0.0000221615 1.9004405168\n\
+        H 1.0762178742 -0.0000123123 -0.5529368680\n\
+        H -0.5383344415 0.9321499047 -0.5530132307\n\
+        H -0.5383344450 -0.9321745357 -0.5530209539\n\
+        Cl -0.0000345446 -0.0000028860 -2.8908651094\n";
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    let _ = app.update(Message::Models3d(Action::Show(Display::Both)));
+    assert!(!app.error, "{}", app.status);
+    app.tab.selected.clear();
+    let model = app.tab.doc.models[0].clone();
+    let at = |element: &str| {
+        let atom = app
+            .tab
+            .doc
+            .atoms
+            .iter()
+            .find(|a| a.element == element)
+            .unwrap();
+        (atom.id, atom.position)
+    };
+    let ((c, from), (cl, to)) = (at("C"), at("Cl"));
+    app.tool = Tool::StyledBond(BondPreset::DoubleDashed);
+    app.edit(Edit::Bond(from, to, Some(c), Some(cl)));
+    assert!(
+        app.tab
+            .doc
+            .bonds
+            .iter()
+            .any(|b| [b.a, b.b] == [c, cl] && b.order == 7),
+        "the partial C···Cl bond is drawn"
+    );
+    assert_eq!(app.tab.doc.models.len(), 1, "the 3D model stays");
+    assert_eq!(
+        app.tab.doc.models[0].atoms, model.atoms,
+        "at the file's coordinates"
+    );
+    assert_eq!(app.tab.doc.models[0].display, Display::Both);
+}
