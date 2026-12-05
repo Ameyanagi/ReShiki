@@ -22,6 +22,7 @@ pub struct Popover<'a> {
     fit_anchor: bool,
     align_end: bool,
     capture_plain_keys: bool,
+    passive: bool,
 }
 
 /// `popup` is shown while it is Some; `close` is sent for a click outside it.
@@ -41,9 +42,16 @@ pub fn popover<'a>(
         fit_anchor: false,
         align_end: false,
         capture_plain_keys: false,
+        passive: false,
     }
 }
 impl Popover<'_> {
+    /// An inline hint may extend beyond its row without owning the pointer or keys.
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
+        self
+    }
+
     pub fn on_escape(mut self, message: Message) -> Self {
         self.escape = message;
         self
@@ -193,6 +201,7 @@ impl Widget<Message, Theme, Renderer> for Popover<'_> {
             fit_anchor: self.fit_anchor,
             align_end: self.align_end,
             capture_plain_keys: self.capture_plain_keys,
+            passive: self.passive,
         })))
     }
 }
@@ -207,6 +216,7 @@ struct Popup<'a, 'b> {
     fit_anchor: bool,
     align_end: bool,
     capture_plain_keys: bool,
+    passive: bool,
 }
 
 impl overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_> {
@@ -283,6 +293,9 @@ impl overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
+        if self.passive {
+            return;
+        }
         // Escape closes even while a field inside has focus.
         if let Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -332,7 +345,7 @@ impl overlay::Overlay<Message, Theme, Renderer> for Popup<'_, '_> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !cursor.is_over(layout.bounds()) {
+        if self.passive || !cursor.is_over(layout.bounds()) {
             return mouse::Interaction::None;
         }
         // Anything but None hides the pointer from the widgets below.
@@ -405,7 +418,7 @@ pub(super) fn choice_anchor(
         iced::widget::button::Style {
             background: Some(field.background),
             text_color: if status == iced::widget::button::Status::Disabled {
-                field.text_color.scale_alpha(0.4)
+                crate::appearance::panel_colors(theme).disabled
             } else {
                 field.text_color
             },

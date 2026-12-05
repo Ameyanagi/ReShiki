@@ -526,10 +526,10 @@ async fn identity_controls_are_accessible_and_descriptors_stay_collapsed() -> Re
             .any(|node| node.id == "identity-name-it" && node.enabled)
     );
     assert!(
-        initial
+        !initial
             .nodes
             .iter()
-            .any(|node| node.id == "identity-add-name" && !node.enabled)
+            .any(|node| node.id == "identity-add-name")
     );
     assert!(
         initial
@@ -540,6 +540,12 @@ async fn identity_controls_are_accessible_and_descriptors_stay_collapsed() -> Re
     assert!(!initial.nodes.iter().any(|node| node.id == "molecule-name"));
     generated(&mut app);
     let named = snapshot(&app, &mut renderer);
+    assert!(
+        named
+            .nodes
+            .iter()
+            .any(|node| node.id == "identity-add-name" && node.enabled)
+    );
     for field in [
         IdentityField::Name,
         IdentityField::SystematicName,

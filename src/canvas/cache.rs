@@ -1,6 +1,8 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{EditPlan, FigurePlan, SceneGeometryCache, ScenePart};
+use super::paper::{
+    CellPlan, ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation,
+};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -15,6 +17,8 @@ pub(super) struct SceneCache {
     document: Option<Document>,
     scene: Option<Rc<[Primitive]>>,
     model_scene: Option<scene::ModelScene>,
+    pub(super) plots: scene::PlotLayouts,
+    table_ranges: scene::table::PaintRanges,
     profile_scene: Option<ProfileScene>,
     stretch: Option<Rc<reshiki::editing::reference::Stretch>>,
     stretch_key: Option<(u64, u64)>,
@@ -42,6 +46,10 @@ pub(super) struct SceneCache {
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
     edit: Option<(u64, Option<EditPlan>)>,
+    translation: Option<(Vec<u64>, Option<Rc<Translation>>)>,
+    cell_members: Option<HashSet<u64>>,
+    cell: Option<(u64, f32, Option<CellPlan>)>,
+    contact: Option<(u64, Option<ContactPlan>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
     /// Orbital meshes registered when the scene was made: a new mesh
@@ -185,6 +193,8 @@ impl SceneCache {
             self.caption_sizes = None;
             self.bond_target = Default::default();
             self.remainder = None;
+            self.cell_members = None;
+            self.table_ranges.clear();
             self.release_move();
         }
     }
@@ -351,6 +361,10 @@ impl SceneCache {
     pub(super) fn release_move(&mut self) {
         self.figure = None;
         self.edit = None;
+        self.plots = Default::default();
+        self.contact = None;
+        self.cell = None;
+        self.translation = None;
         self.moved_part = None;
         self.moved_geometry = None;
         self.preview = None;
@@ -379,16 +393,19 @@ impl SceneCache {
             .clone()
     }
 
+    pub fn markers(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
+        self.selected(doc, ids);
+        self.markers
+            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
+            .clone()
+    }
+
     pub fn render(
         &mut self,
         doc: &Document,
         ids: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        self.selected(doc, ids);
-        let markers = self
-            .markers
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
-            .clone();
+        let markers = self.markers(doc, ids);
         (markers, self.scene(doc))
     }
 
@@ -398,11 +415,7 @@ impl SceneCache {
         ids: &[u64],
         hidden: (u64, usize),
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        self.selected(doc, ids);
-        let markers = self
-            .markers
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
-            .clone();
+        let markers = self.markers(doc, ids);
         if let Some(scene) = &self.profile_scene
             && scene.hidden == hidden
         {
@@ -422,6 +435,11 @@ impl SceneCache {
         let model_scene = &mut self.model_scene;
         self.scene
             .get_or_insert_with(|| {
+                if doc.graphics.iter().any(|g| g.table.is_some()) {
+                    let (ink, ranges) = scene::table::scene_with_ranges(doc);
+                    self.table_ranges = ranges;
+                    return ink.into();
+                }
                 let flat = reshiki::models3d::drawn(doc);
                 let paint = opacity.get_or_insert_with(|| Rc::new(Paint::new(&flat)));
                 if let Some((retained, primitives)) = scene::ModelScene::new(doc, &flat, paint) {
@@ -457,7 +475,7 @@ impl SceneCache {
         {
             return plan.clone();
         }
-        let plan = FigurePlan::new(doc, target, camera, bounds).map(Rc::new);
+        let plan = FigurePlan::new(doc, target, camera, bounds, self).map(Rc::new);
         self.moved_geometry = plan
             .as_ref()
             .map(|plan| SceneGeometryCache::for_figure(plan.selection));
@@ -471,6 +489,62 @@ impl SceneCache {
             self.edit = Some((id, EditPlan::new(doc, id)));
         }
         self.edit.as_ref()?.1.as_ref()
+    }
+
+    pub fn cell_member(&mut self, doc: &Document, id: u64) -> bool {
+        self.document(doc);
+        self.cell_members
+            .get_or_insert_with(|| {
+                doc.graphics
+                    .iter()
+                    .filter_map(|g| g.table.as_deref())
+                    .flat_map(|t| &t.cells)
+                    .flat_map(|c| c.members.iter().copied())
+                    .collect()
+            })
+            .contains(&id)
+    }
+
+    pub fn cell_plan(&mut self, doc: &Document, id: u64, camera: Camera) -> Option<&CellPlan> {
+        if !self.cell_member(doc, id) {
+            return None;
+        }
+        if !matches!(&self.cell, Some((old, zoom, _)) if *old == id && *zoom == camera.zoom) {
+            let scene = self.scene(doc);
+            let plan = CellPlan::new(doc, id, camera, &scene, &self.table_ranges);
+            self.cell = Some((id, camera.zoom, plan));
+        }
+        self.cell.as_ref()?.2.as_ref()
+    }
+
+    pub fn contact_plan(
+        &mut self,
+        base: &Document,
+        draft: &Document,
+        id: u64,
+        camera: Camera,
+    ) -> Option<&EditPlan> {
+        self.document(base);
+        if !matches!(&self.contact, Some((key, _)) if *key == id) {
+            self.contact = Some((id, ContactPlan::new(base, id)));
+        }
+        self.contact
+            .as_mut()?
+            .1
+            .as_mut()?
+            .plan(base, draft, id, camera)
+    }
+
+    pub fn translation(&mut self, doc: &Document, ids: &[u64]) -> Option<Rc<Translation>> {
+        self.document(doc);
+        if let Some((old, plan)) = &self.translation
+            && old == ids
+        {
+            return plan.clone();
+        }
+        let plan = Translation::new(doc, ids).map(Rc::new);
+        self.translation = Some((ids.to_vec(), plan.clone()));
+        plan
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {

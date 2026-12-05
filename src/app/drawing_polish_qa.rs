@@ -559,3 +559,123 @@ async fn manual_prepare_rotation_polish_fixture() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[tokio::test]
+async fn wave_zero_arrow_palette_fits_at_1024_by_700() {
+    let (mut app, _) = App::new();
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Palette(palettes::Action::Open(Tool::Arrow)));
+    let mut ui = Ui::new(size, false).await;
+    let tiles: Vec<_> = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .filter(|node| node.id.starts_with("arrow-preset-"))
+        .collect();
+    assert_eq!(tiles.len(), 12);
+    for tile in tiles {
+        let visible = tile.visible_bounds.expect("Arrow tile should be visible");
+        assert!(
+            (visible.width - tile.bounds.width).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+        assert!(
+            (visible.height - tile.bounds.height).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn xtb_tab_retires_nmr_status_and_keeps_a_narrow_canvas_visible() {
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let output = std::env::var_os("RESHIKI_INSPECTOR_FEEDBACK_QA").map(PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    let mut failures = Vec::new();
+    for size in [
+        Size::new(1280., 820.),
+        Size::new(1024., 700.),
+        Size::new(620., 700.),
+    ] {
+        let mut ui = Ui::new(size, false).await;
+        for (scheme, mode, paper) in [
+            ("light", Mode::Light, CanvasTheme::Light),
+            ("dark", Mode::Dark, CanvasTheme::Dark),
+        ] {
+            let (mut app, _) = App::new();
+            app.appearance.mode = mode;
+            app.tab.doc.canvas_theme = paper;
+            app.tab.busy = false;
+            app.recovered.clear();
+            let _ = app.update(Message::WindowSize(size));
+            let _ = app.update(Message::Nmr(nmr::Action::Dock));
+            assert!(!app.status.is_empty());
+            ui.activate(&mut app, "predict-page-xtb");
+            assert_eq!(ui.node(&app, "predict-page-xtb").checked, Some(true));
+            let _ = app.update(Message::ResizeInspector(10_000.));
+            ui.tree = Tree::empty();
+            ui.event(
+                &mut app,
+                Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                &mut iced::advanced::clipboard::Null,
+            );
+            if let Some(output) = &output {
+                ui.capture(
+                    &app,
+                    Some(&output.join(format!(
+                        "xtb-status-{scheme}-{}x{}.png",
+                        size.width, size.height
+                    ))),
+                );
+            }
+            if !app.status.is_empty() || app.viewport.width < 160. {
+                failures.push((size, scheme, app.status, app.viewport.width));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+async fn wave_zero_vibrations_omit_thermochemistry_without_data() {
+    let (mut app, _) = App::new();
+    let filename = "CH2O_CO2.log";
+    let file = reshiki::qcread::read(
+        filename,
+        include_bytes!("../../tests/fixtures/qc/pymatgen/CH2O_CO2.log"),
+    )
+    .unwrap();
+    let drawing = files::prepare_qc_drawing(file, 0, None, true).unwrap();
+    let _ = app.update(Message::FilePrepared(Some((filename.into(), Ok(drawing)))));
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(result.thermo.is_none());
+    app.xtb_show_result(&result);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    let _ = app.update(Message::Xtb(xtb::Action::Page(xtb::Page::Xtb)));
+    let _ = app.update(Message::Xtb(xtb::Action::Palette(
+        xtb::palette::Action::View(xtb::View::Vibrations),
+    )));
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-ir-transmittance")
+    );
+    assert!(
+        !snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-thermochemistry")
+    );
+}

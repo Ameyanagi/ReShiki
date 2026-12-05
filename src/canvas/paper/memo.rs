@@ -163,6 +163,14 @@ impl Preview {
         })
     }
 
+    pub(super) fn into_translation(self, ids: &[u64]) -> Option<reshiki::document::Document> {
+        let GestureKey::Move(_, previous) = self.inputs.gesture else {
+            return None;
+        };
+        (self.draft.direct_translation && previous.as_ref() == ids)
+            .then(|| self.draft.preview.into_owned())
+    }
+
     pub(super) fn markers(&self, selected: &[u64]) -> &Rc<Markers> {
         self.markers
             .get_or_init(|| Rc::new(Markers::new(&self.draft.preview, selected)))

@@ -551,6 +551,7 @@ impl App {
         let input = color_box(
             (INPUT, "Custom color: hexadecimal, RGB or OKLCH"),
             &self.tab.text_color_input,
+            invalid,
             Message::TextColor,
             Message::ApplyTextColor,
             ("style-color-apply", "Apply custom color", "Apply"),
@@ -602,9 +603,7 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        if invalid {
-            body = body.push(text(HINT).size(11).style(text::danger));
-        } else if let Some(Paint::Custom(rgb)) = current {
+        if !invalid && let Some(Paint::Custom(rgb)) = current {
             let (near, distance) = palette.closest(rgb);
             body = body.push(
                 row![
@@ -878,14 +877,21 @@ pub(super) fn palette_swatches<'a>(
 pub(super) fn color_box<'a>(
     (id, name): (&'static str, &'static str),
     value: &'a str,
+    invalid: bool,
     on_input: impl Fn(String) -> Message + 'a,
     submit: Message,
     (button_id, button_name, label): (&'static str, &'static str, &'static str),
 ) -> Element<'a, Message> {
-    row![
+    let input = row![
         text("Color").size(12).style(muted_text),
         reshiki::accessibility::text_input(id, name, "#1F4E79 · 31, 78, 121 · oklch(…)", value)
-            .style(crate::appearance::input_style)
+            .style(move |theme, status| {
+                let mut style = crate::appearance::input_style(theme, status);
+                if invalid {
+                    style.border.color = theme.palette().danger;
+                }
+                style
+            })
             .on_input(on_input)
             .on_submit(submit.clone())
             .size(12)
@@ -897,8 +903,11 @@ pub(super) fn color_box<'a>(
             .on_press(submit),
     ]
     .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    column![input]
+        .push(invalid.then(|| text(HINT).size(11).style(text::danger)))
+        .spacing(4)
+        .into()
 }
 
 /// A color popover's card.
@@ -968,7 +977,7 @@ pub(super) fn paper<'a>(
         .style(move |theme| container::Style {
             background: Some(background.into()),
             border: Border {
-                color: crate::appearance::themed(theme, Color::from_rgb8(214, 220, 226)),
+                color: crate::appearance::panel_colors(theme).border,
                 width: 1.,
                 radius: 8.into(),
             },
@@ -1072,21 +1081,13 @@ fn link(label: &str, message: Message) -> button::Button<'_, Message> {
 }
 
 pub(super) fn surface(theme: &Theme) -> container::Style {
-    crate::appearance::container(
+    crate::appearance::panel_surface(
         theme,
-        container::Style {
-            background: Some(Color::WHITE.into()),
-            border: Border {
-                color: Color::from_rgb8(192, 204, 201),
-                width: 1.,
-                radius: 10.into(),
-            },
-            shadow: crate::appearance::surface_shadow(iced::Shadow {
-                color: Color::from_rgba8(20, 40, 35, 0.18),
-                offset: iced::Vector::new(0., 5.),
-                blur_radius: 18.,
-            }),
-            ..Default::default()
+        10.,
+        iced::Shadow {
+            color: Color::BLACK.scale_alpha(0.18),
+            offset: iced::Vector::new(0., 5.),
+            blur_radius: 18.,
         },
     )
 }

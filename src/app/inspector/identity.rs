@@ -459,6 +459,14 @@ impl App {
                 line = line.push(places);
             }
             line = line.push(self.property_pin(property));
+            if self.property_target(&[]).is_some() {
+                return hover(
+                    line,
+                    container(canvas(Glyph(Icon::Pin, true)).width(PIN).height(PIN))
+                        .align_right(Length::Fill)
+                        .center_y(Length::Fill),
+                );
+            }
         }
         line.into()
     }
@@ -474,20 +482,27 @@ impl App {
             }
         } else {
             body = body.push(
-                reshiki::accessibility::button(
-                    "identity-name-it",
-                    "Name it",
-                    if self.identity_naming_idle() {
-                        "Name it"
-                    } else {
-                        "Naming…"
-                    },
-                )
-                .style(button::text)
-                .on_press_maybe(
-                    (target.is_some() && !self.tab.busy && self.identity_naming_idle())
-                        .then_some(Message::InspectorAction(Action::NameIdentity)),
-                ),
+                row![
+                    text("Name").size(12).width(Length::Fill),
+                    reshiki::accessibility::button(
+                        "identity-name-it",
+                        "Generate name",
+                        text(if self.identity_naming_idle() {
+                            "Generate"
+                        } else {
+                            "Naming…"
+                        })
+                        .size(12),
+                    )
+                    .padding([5, 8])
+                    .style(crate::appearance::secondary)
+                    .on_press_maybe(
+                        (target.is_some() && !self.tab.busy && self.identity_naming_idle())
+                            .then_some(Message::InspectorAction(Action::NameIdentity)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
         }
         if let Some(atoms) = &target {
@@ -551,15 +566,19 @@ impl App {
         if self.elemental_analysis(analysis).is_some() {
             body = body.push(self.identity_row(IdentityField::Analysis, Some(Property::Analysis)));
         }
-        body.push(
-            reshiki::accessibility::button("identity-add-name", "Add name below", "Add name below")
-                .padding([7, 9])
-                .width(Length::Fill)
-                .on_press_maybe(
-                    self.identity_caption_action()
-                        .map(|_| Message::InspectorAction(Action::AddIdentityName)),
-                ),
-        )
+        body.push(self.identity_names().map(|_| {
+            reshiki::accessibility::button(
+                "identity-add-name",
+                "Add name below",
+                text("Add name below").size(12),
+            )
+            .padding([6, 8])
+            .style(crate::appearance::secondary)
+            .on_press_maybe(
+                self.identity_caption_action()
+                    .map(|_| Message::InspectorAction(Action::AddIdentityName)),
+            )
+        }))
         .push(self.identity_name_options())
         .into()
     }
@@ -578,10 +597,10 @@ impl App {
                     self.molecule_name(atoms, automatic),
                     name_details.then(|| reshiki::accessibility::button(
                         "identity-name-details",
-                        "Name it",
-                        "Name it"
+                        "Generate name",
+                        text("Generate").size(12),
                     )
-                    .style(button::text)
+                    .style(crate::appearance::secondary)
                     .on_press_maybe(
                         (!self.tab.busy && self.identity_naming_idle())
                             .then_some(Message::InspectorAction(Action::NameIdentity))

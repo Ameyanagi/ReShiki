@@ -91,6 +91,7 @@ explains how the crates and modules fit together.
 - `src/app/figure_panels.rs`: Figure panels (Wrap in panel, titles, dividers) and lasting row, column and grid layouts.
 - `src/app/file_shortcuts.rs`
 - `src/app/files.rs`
+- `src/app/files/feedback.rs`: File results close to the drawing, with an action when the result can be used or retried.
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
@@ -278,6 +279,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
+- `src/app/xtb/ts/orbital_diagram/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
 - `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
@@ -363,11 +365,14 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
 - `src/canvas/paper/draft.rs`: Previews of drags that edit the draft document directly (tilts, pointer edits, transforms and moves) or select a region.
 - `src/canvas/paper/fragment.rs`: Render independent preview ink over the cached rest of the drawing.
+- `src/canvas/paper/fragment/cell.rs`: Repaint one cell at its original position between two retained paint bands.
 - `src/canvas/paper/fragment/edit.rs`: Keep the stationary drawing while a handle, member or attachment changes shape.
+- `src/canvas/paper/fragment/plots.rs`: Inputs that a stationary scientific diagram reads from a moving molecule.
 - `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
 - `src/canvas/paper/placement.rs`: Previews that place new structure onto the draft, stroking the conflict when a placement fails.
+- `src/canvas/paper/translation.rs`: Reuse a move candidate when only the selected objects' coordinates can change.
 - `src/canvas/path_animation.rs`: Placed reaction-path animations on the paper
 - `src/canvas/pen.rs`: One shared plan for pen previews and completed segments.
 - `src/canvas/performance.rs`: Opt-in release-mode measurements of the actual canvas Program path.

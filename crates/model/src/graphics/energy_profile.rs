@@ -566,6 +566,17 @@ impl EnergyProfile {
         skip: Option<usize>,
     ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let mut layout = Layout::with_frame(self, style, Some(g), Some(source));
+        let pictures = std::mem::take(&mut layout.pictures);
+        Self::place_layout(g, source, &layout, pictures.into_iter(), skip)
+    }
+
+    fn place_layout(
+        g: &Graphic,
+        source: &Document,
+        layout: &Layout,
+        slots: impl Iterator<Item = PictureSlot>,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let (parts, labels) = layout.ink(g);
         let side = layout.picture_world_side(g);
         let scale = side / layout.picture_side;
@@ -574,8 +585,7 @@ impl EnergyProfile {
         }
         let change_bond_width = source.drawing_style.line_width_pt * 0.85;
         let outline_width = (side / 400.).clamp(0.6, 1.1);
-        let pictures = std::mem::take(&mut layout.pictures)
-            .into_iter()
+        let pictures = slots
             .filter(|slot| Some(slot.state) != skip)
             .flat_map(|slot| {
                 let centre = layout.world(g, slot.centre);
@@ -593,6 +603,66 @@ impl EnergyProfile {
             })
             .collect();
         (parts, labels, pictures)
+    }
+}
+/// The prepared state pictures are local to the saved profile and its frame
+/// axes. Moving the frame only places these primitives at their new slots.
+pub(crate) struct CachedLayout {
+    profile: EnergyProfile,
+    style: DrawingStyle,
+    axes: [Point; 2],
+    width: f32,
+    source_style: DrawingStyle,
+    canvas: crate::canvas_theme::CanvasTheme,
+    colors: crate::canvas_theme::ColorTheme,
+    theme: Option<Box<crate::theme_files::ThemeFile>>,
+    fonts: usize,
+    layout: Layout,
+}
+
+impl CachedLayout {
+    pub(crate) fn draw(
+        entries: &mut std::collections::HashMap<u64, Self>,
+        profile: &EnergyProfile,
+        g: &Graphic,
+        style: &DrawingStyle,
+        source: &Document,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
+        let axes = [g.axis_x, g.axis_y];
+        let fonts = style::font_generation();
+        let build = || Self {
+            profile: profile.clone(),
+            style: style.clone(),
+            axes,
+            width: g.style.width_pt,
+            source_style: source.drawing_style.clone(),
+            canvas: source.canvas_theme,
+            colors: source.color_theme,
+            theme: source.custom_theme.clone(),
+            fonts,
+            layout: Layout::with_frame(profile, style, Some(g), Some(source)),
+        };
+        let cached = entries.entry(g.id).or_insert_with(build);
+        if cached.profile != *profile
+            || cached.style != *style
+            || cached.axes != axes
+            || cached.width != g.style.width_pt
+            || cached.source_style != source.drawing_style
+            || cached.canvas != source.canvas_theme
+            || cached.colors != source.color_theme
+            || cached.theme != source.custom_theme
+            || cached.fonts != fonts
+        {
+            *cached = build();
+        }
+        EnergyProfile::place_layout(
+            g,
+            source,
+            &cached.layout,
+            cached.layout.pictures.iter().cloned(),
+            skip,
+        )
     }
 }
 fn valid_energy(v: f64) -> bool {
@@ -684,6 +754,7 @@ impl Label {
         (self.centre.offset(-w, -h), self.centre.offset(w, h))
     }
 }
+#[derive(Clone)]
 struct PictureSlot {
     state: usize,
     centre: Point,

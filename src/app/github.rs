@@ -46,14 +46,7 @@ const NOT_SET_UP: &str = "Not set up in this build";
 const SAVE_COPY: &str = "Save a copy…";
 /// Both compare dialogs: two drawings and the list of what changed.
 const COMPARE_WIDTH: f32 = 1060.;
-/// Shows a drawing's working copy in the system's file manager.
-const SHOW_FILE: &str = if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else if cfg!(windows) {
-    "Show in Explorer"
-} else {
-    "Open containing folder"
-};
+use super::files::SHOW_FILE;
 /// The open drawings' repositories are asked again on window focus, at
 /// most this often.
 const RECHECK: Duration = Duration::from_secs(5 * 60);
@@ -568,48 +561,6 @@ fn perform<T: Send + 'static>(
 
 fn open_url(url: String) -> Task<Message> {
     perform(reshiki::updates::open_url(url), Action::Browser)
-}
-
-/// Selects `path` in Finder or File Explorer; elsewhere opens the folder that
-/// holds it, as no file manager standard selects a file.
-fn show_file(path: PathBuf) -> Task<Message> {
-    let show = move || -> std::io::Result<()> {
-        #[cfg(target_os = "macos")]
-        {
-            let status = std::process::Command::new("/usr/bin/open")
-                .arg("-R")
-                .arg(&path)
-                .status()?;
-            if !status.success() {
-                return Err(std::io::Error::other(format!(
-                    "open -R exited with {status}"
-                )));
-            }
-            Ok(())
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // Explorer exits 1 even when it shows the file, so it is not awaited.
-            std::process::Command::new("explorer")
-                .raw_arg(format!("/select,\"{}\"", path.display()))
-                .spawn()
-                .map(drop)
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            open::that(path.parent().unwrap_or(&path))
-        }
-    };
-    perform(
-        async move {
-            reshiki::task::spawn_blocking(show)
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| format!("Could not show the file: {error}"))
-        },
-        Action::Browser,
-    )
 }
 
 /// `Send “a.rsk” to GitHub?` with Send and Later.
@@ -1179,7 +1130,7 @@ impl App {
                     .find(|tab| tab.id == id)
                     .and_then(|tab| tab.path.clone())
                 {
-                    return show_file(path);
+                    return perform(super::files::reveal_file(path), Action::Browser);
                 }
             }
             Action::CopyTabLink(id) => {

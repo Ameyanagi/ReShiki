@@ -143,6 +143,7 @@ pub enum Choice {
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Journal(Preset::Jacs) => f.write_str("JACS"),
             Self::Journal(preset) => preset.fmt(f),
             Self::Custom => f.write_str("Custom"),
             Self::Details => f.write_str("Manage styles…"),
@@ -383,9 +384,6 @@ impl Editor {
 
     fn mark_custom(&mut self) {
         self.apply_semantics_requested = true;
-        if Preset::ALL.iter().any(|p| self.name == p.to_string()) || self.name == "Presentation" {
-            self.name = "Custom".into();
-        }
     }
 }
 

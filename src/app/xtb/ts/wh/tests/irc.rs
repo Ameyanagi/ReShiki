@@ -1,9 +1,11 @@
 //! Mirror labels on a transition-state path. The scan fixtures stand in for an IRC:
 //! the same frames and orbitals, saved as a path search without scan labels.
 use super::*;
+use crate::app::xtb::ts::orbital_diagram::correlation;
 use crate::app::xtb::ts::orbital_diagram::symmetry::{
     Labels, NO_FORMING, NO_MIRROR, NO_ORBITALS, OUTDATED,
 };
+use reshiki::graphics::PathCommand;
 use reshiki::qcdata::walsh::WalshDiagram;
 use reshiki::qcdata::{CalcResult, Task as CalcTask};
 
@@ -108,10 +110,15 @@ fn finish(app: &mut App, task: iced::Task<Message>) {
 
 /// [`symmetry`] inside an async test, which already runs a runtime.
 async fn symmetry_async(app: &mut App, on: bool) {
+    view_async(app, DiagramAction::Symmetry(on)).await;
+}
+
+/// Any view switch inside an async test, letting its label job finish.
+async fn view_async(app: &mut App, action: DiagramAction) {
     use iced::futures::StreamExt;
     let mut pending = vec![
         app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
-            DiagramAction::Symmetry(on),
+            action,
         )))),
     ];
     while let Some(task) = pending.pop() {
@@ -136,7 +143,9 @@ fn labelled(example: ScanExample, edit: impl FnOnce(&mut IrcPath, &mut WalshDiag
     let path = search.irc.as_ref().unwrap();
     let diagram = path.orbitals.get().unwrap();
     let mirrors = diagram.path_mirrors(path, &search.forming_bonds, 0.25);
-    let labels = diagram.label_path(path, &mirrors, || false).unwrap();
+    let labels = diagram
+        .label_path(path, &mirrors, &search.forming_bonds, || false)
+        .unwrap();
     let mut plot = Plot::new(path).unwrap();
     plot.mirrors = symmetry::named_mirrors(&mirrors, &search.forming_bonds);
     plot.path_labels = Some(Arc::new(labels));
@@ -531,8 +540,9 @@ fn place_and_export_follow_the_shown_view() {
 }
 
 /// A real GFN2-xTB path from `reshiki --cli ts`: the frames of an XYZ file in fixture
-/// atom order, the saddle at the frame marked TS or else the highest image.
-fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
+/// atom order, the saddle at the frame marked TS or else the highest image. An IRC
+/// file starts and ends on the relaxed minima, which the app keeps out of the trace.
+fn real_path(file: &std::path::Path, numbers: &[u8], irc: bool) -> IrcPath {
     let text = std::fs::read_to_string(file).unwrap();
     let mut lines = text.lines();
     let (mut positions, mut energies, mut ts) = (vec![], vec![], None);
@@ -571,6 +581,16 @@ fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
         .iter()
         .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].average_mass_amu())
         .collect();
+    let mut ends = [(0., vec![]), (0., vec![])];
+    let ts = if irc {
+        let width = 3 * numbers.len();
+        let last = positions.split_off(positions.len() - width);
+        let first = positions.drain(..width).collect();
+        ends = [(energies.remove(0), first), (energies.pop().unwrap(), last)];
+        ts - 1
+    } else {
+        ts
+    };
     let trajectory = Trajectory {
         numbers: numbers.to_vec(),
         isotopes: vec![],
@@ -589,10 +609,12 @@ fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
         ts,
         [IrcEndpoint::Reactant, IrcEndpoint::Product],
         [true; 2],
-        std::array::from_fn(|_| reshiki::qcdata::IrcRelaxedEnd {
-            energy_hartree: 0.,
-            positions_angstrom: vec![],
-        }),
+        ends.map(
+            |(energy_hartree, positions_angstrom)| reshiki::qcdata::IrcRelaxedEnd {
+                energy_hartree,
+                positions_angstrom,
+            },
+        ),
     )
     .unwrap()
 }
@@ -635,7 +657,7 @@ async fn real_paths_in_both_views() {
         ),
     ] {
         let f = fixture(example);
-        let path = real_path(&runs.join(file), &f.numbers);
+        let path = real_path(&runs.join(file), &f.numbers, name == "4+2");
         let settings: reshiki::qcdata::XtbSettings =
             serde_json::from_value(serde_json::json!({"method":"gfn2_xtb"})).unwrap();
         let started = std::time::Instant::now();
@@ -661,18 +683,22 @@ async fn real_paths_in_both_views() {
             Labels::Ready(_)
         ));
         eprintln!("{name}: mirror labels {:?}", labels.elapsed());
-        for symmetric in [false, true] {
-            symmetry_async(&mut app, symmetric).await;
+        for (view_name, action) in [
+            ("energy", DiagramAction::Symmetry(false)),
+            ("symmetry", DiagramAction::Symmetry(true)),
+            ("wh", DiagramAction::Correlation(true)),
+        ] {
+            view_async(&mut app, action).await;
             let chart = chart(&app, &result);
             let plot = chart.plot;
             eprintln!(
-                "{name} {}: {:?} · {} tracker crossings, {} symmetry crossings circled",
-                if symmetric { "symmetry" } else { "energy" },
+                "{name} {view_name}: {:?} · {} tracker crossings, {} symmetry crossings circled · WH {:?}",
                 plot.symmetry_note(chart.range),
                 plot.crossings().count(),
-                plot.symmetry_crossings().len()
+                plot.symmetry_crossings().len(),
+                plot.correlation(false)
+                    .map(|c| plot.correlation_text(&c, false))
             );
-            let view_name = if symmetric { "symmetry" } else { "energy" };
             // The figure as Place and Export write it.
             let before = app.tab.doc.clone();
             send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
@@ -770,7 +796,12 @@ fn the_last_four_paths_keep_their_labels() {
     let cache = symmetry::LabelCache::default();
     let labels = Arc::new(
         shown
-            .label_path(path, &shown.path_mirrors(path, forming, 0.25), || false)
+            .label_path(
+                path,
+                &shown.path_mirrors(path, forming, 0.25),
+                forming,
+                || false,
+            )
             .unwrap(),
     );
     // A's labels arrive; B, C and D are shown; A again finds its labels.
@@ -808,7 +839,9 @@ fn diels_alder_irc() -> Plot {
     let (diagram, path) = diels_alder_fixture();
     let forming = [[0, 5], [3, 4]];
     let mirrors = diagram.path_mirrors(&path, &forming, 0.25);
-    let labels = diagram.label_path(&path, &mirrors, || false).unwrap();
+    let labels = diagram
+        .label_path(&path, &mirrors, &forming, || false)
+        .unwrap();
     path.orbitals.publish(Arc::new(diagram));
     let mut plot = Plot::new(&path).unwrap();
     plot.mirrors = symmetry::named_mirrors(&mirrors, &forming);
@@ -923,7 +956,11 @@ async fn manual_symmetry_toggle_redraw() {
     let mut label_times = vec![];
     for _ in 0..5 {
         let started = std::time::Instant::now();
-        std::hint::black_box(diagram.label_path(&path, &mirrors, || false).unwrap());
+        std::hint::black_box(
+            diagram
+                .label_path(&path, &mirrors, &[[0, 5], [3, 4]], || false)
+                .unwrap(),
+        );
         label_times.push(started.elapsed().as_secs_f64() * 1e3);
     }
     label_times.sort_by(f64::total_cmp);
@@ -1395,4 +1432,376 @@ fn each_path_keeps_its_own_view() {
     let (chart, view) = app.xtb_orbital_chart(&a, None, true, false).unwrap();
     assert!(!view.symmetry, "A's controls show Energy");
     assert!(chart.plot.path_labels.is_none(), "and so do its lines");
+}
+
+/// Switch to the Woodward–Hoffmann view, letting the label job finish.
+fn correlation(app: &mut App) {
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Correlation(true),
+    ))));
+    finish(app, task);
+}
+
+#[test]
+fn the_wh_view_finds_the_2_2_forbidden_and_light_allowed() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let chart = chart(&app, &result);
+    assert!(chart.correlation && chart.plot.path_labels.is_some());
+    let c = chart.plot.correlation(false).unwrap();
+    let thermal = chart.plot.correlation_text(&c, false);
+    assert!(
+        thermal.starts_with("Symmetry-forbidden (thermal) · filled"),
+        "{thermal}"
+    );
+    assert!(
+        !thermal.contains('Å'),
+        "a path verdict names no distance: {thermal}"
+    );
+    assert!(
+        chart.plot.correlation_ring(&c).is_some(),
+        "the forbidden crossing is circled"
+    );
+    // Filled lines start filled, empty lines empty: two electrons each on the filled.
+    assert!(c.levels.iter().any(|l| l.electrons == 2) && c.levels.iter().any(|l| l.electrons == 0));
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+    );
+    let chart = super::chart(&app, &result);
+    assert!(chart.light && chart.correlation);
+    let c = chart.plot.correlation(true).unwrap();
+    let light = chart.plot.correlation_text(&c, true);
+    assert!(light.starts_with("Symmetry-allowed"), "{light}");
+    assert_eq!(c.levels.iter().filter(|l| l.electrons == 1).count(), 2);
+}
+
+#[test]
+fn the_wh_view_finds_the_4_2_allowed_and_light_forbidden() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    assert!(
+        plot.correlation_text(&c, false)
+            .starts_with("Symmetry-allowed")
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+    let c = plot.correlation(true).unwrap();
+    assert!(
+        plot.correlation_text(&c, true)
+            .starts_with("Symmetry-forbidden (qualitative promotion)")
+    );
+}
+
+#[test]
+fn a_saddle_without_its_mirror_gets_no_wh_verdict() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| {
+        let saddle = d.frames.len() / 2;
+        mix_frontier(d, saddle..saddle + 1);
+    });
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "Symmetry is lost at the saddle"
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+}
+
+#[test]
+fn the_switch_moves_between_three_views() {
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    assert!(chart(&app, &result).correlation);
+    symmetry(&mut app, true);
+    let shown = chart(&app, &result);
+    assert!(!shown.correlation && shown.plot.path_labels.is_some());
+    symmetry(&mut app, false);
+    let shown = chart(&app, &result);
+    assert!(!shown.correlation && shown.plot.path_labels.is_none());
+}
+
+#[test]
+fn place_and_export_draw_the_wh_view() {
+    let (mut app, _) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let before = app.tab.doc.annotations.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let texts: Vec<_> = app.tab.doc.annotations[before..]
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(texts.contains(&"Symmetry-forbidden (thermal)"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.ends_with("↑↓")), "{texts:?}");
+    assert!(texts.contains(&"R") && texts.contains(&"P"), "{texts:?}");
+    let svg = reshiki::scene::svg(&app.tab.doc);
+    assert!(svg.contains("Symmetry-forbidden (thermal)"));
+}
+
+#[test]
+fn a_path_that_misses_the_product_gets_no_wh_verdict() {
+    let plot = labelled(ScanExample::Cycloaddition, |path, _| {
+        path.reached[1] = reshiki::qcdata::IrcEndpoint::Other;
+    });
+    let c = plot.correlation(false).unwrap();
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "The path does not join the drawn reactants and product"
+    );
+    assert_eq!(plot.correlation_ring(&c), None);
+    assert!(c.levels.is_empty() && !c.rigid);
+    // A path that returns to the reactant at both ends is no reaction either.
+    let plot = labelled(ScanExample::Cycloaddition, |path, _| {
+        path.reached = [reshiki::qcdata::IrcEndpoint::Reactant; 2];
+    });
+    let c = plot.correlation(false).unwrap();
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "The path does not join the drawn reactants and product"
+    );
+}
+
+#[test]
+fn an_open_shell_path_gets_no_invented_pairs() {
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        for f in &mut d.frames {
+            let mut beta = f.channels[0].clone();
+            for q in &mut beta.occupations {
+                *q /= 2.;
+            }
+            for q in &mut f.channels[0].occupations {
+                *q /= 2.;
+            }
+            f.channels.push(beta);
+        }
+        let beta: Vec<_> = d
+            .tracks
+            .iter()
+            .cloned()
+            .map(|mut t| {
+                t.channel = 1;
+                t
+            })
+            .collect();
+        d.tracks.extend(beta);
+    });
+    let c = plot.correlation(false).unwrap();
+    assert!(
+        c.levels.is_empty(),
+        "no bars drawn for occupations it cannot read"
+    );
+    assert_eq!(
+        plot.correlation_text(&c, false),
+        "The WH diagram needs a closed-shell path"
+    );
+}
+
+#[test]
+fn light_stays_with_the_wh_view() {
+    // WH with Light, then Symmetry: the placed Symmetry figure is the ground state.
+    let place = |light_first: bool| {
+        let (mut app, _) = path_of(ScanExample::Cycloaddition, |_, _| {});
+        if light_first {
+            correlation(&mut app);
+            send(
+                &mut app,
+                TsAction::OrbitalDiagram(DiagramAction::Light(true)),
+            );
+        }
+        symmetry(&mut app, true);
+        let before = app.tab.doc.graphics.len();
+        send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+        app.tab.doc.graphics[before..]
+            .iter()
+            .map(|g| (g.style.stroke, g.style.pattern, g.style.width_pt.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(place(true), place(false));
+}
+
+#[test]
+fn the_wh_view_opens_on_its_own_levels() {
+    // A zoom into the deep occupied band in Energy does not leave WH blank.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Range(Some((-40., -30.)))),
+    );
+    correlation(&mut app);
+    let chart = chart(&app, &result);
+    assert_eq!(Some(chart.range), chart.plot.correlation_range(false));
+}
+
+#[test]
+fn an_undecided_path_draws_no_columns_and_offers_the_rigid_path() {
+    let plot = labelled(ScanExample::Cycloaddition, |_, d| {
+        let saddle = d.frames.len() / 2;
+        mix_frontier(d, saddle..saddle + 1);
+    });
+    let c = plot.correlation(false).unwrap();
+    assert!(matches!(
+        c.verdict,
+        reshiki::qcdata::walsh::symmetry::Verdict::Unknown { .. }
+    ));
+    assert!(
+        c.levels.is_empty(),
+        "no bars at the saddle labelled R and P"
+    );
+    assert!(c.rigid);
+}
+
+#[test]
+fn the_columns_name_the_frames_they_read() {
+    let full = labelled(ScanExample::Cycloaddition, |_, _| {});
+    let c = full.correlation(false).unwrap();
+    assert_eq!(c.columns(&full), ["R".to_owned(), "P".to_owned()]);
+    // The first two frames lose the mirror: the left column is frame 3.
+    let partial = labelled(ScanExample::Cycloaddition, |_, d| mix_frontier(d, 0..2));
+    let c = partial.correlation(false).unwrap();
+    assert_eq!(*c.range.start(), 2, "{:?}", c.verdict);
+    assert_eq!(c.columns(&partial)[0], "Frame 3");
+}
+
+#[test]
+fn the_descriptions_name_each_orbitals_part_in_the_forming_bonds() {
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    let level = &c.levels[0];
+    assert!(
+        plot.describe(level.track, false)
+            .contains("% on the forming bonds at TS‡")
+    );
+    assert!(correlation::describe(&plot, &c, false).contains("% on the forming bonds"));
+}
+
+#[test]
+fn recomputed_orbitals_are_labelled_again() {
+    // Symmetry on, then the path orbitals are recomputed (a new diagram on the same
+    // path): the labels are worked out again instead of staying idle.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    let path = super::super::super::irc::saved(&result).unwrap();
+    let again = (*path.orbitals.get().unwrap()).clone();
+    path.orbitals.publish(Arc::new(again));
+    assert_eq!(app.xtb_path_labels(&result, false), Labels::Idle);
+    let task = app.xtb_relabel_shown();
+    finish(&mut app, task);
+    assert!(matches!(
+        app.xtb_path_labels(&result, false),
+        Labels::Ready(_)
+    ));
+}
+
+#[test]
+fn the_export_command_writes_the_wh_view() {
+    use iced::futures::StreamExt;
+    let (mut app, _) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    correlation(&mut app);
+    // Live text, so the file's words can be read back.
+    app.appearance.export_svg_live_text = true;
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Export("svg"),
+    ))));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut svg = None;
+    while let Some(action) = runtime.block_on(stream.next()) {
+        // The tab's export: the file's bytes, before the save dialog.
+        if let iced_runtime::Action::Output(Message::Tab(_, message)) = action
+            && let Message::ExportReady(export) = *message
+        {
+            svg = Some(String::from_utf8(export.bytes).unwrap());
+        }
+    }
+    let svg = svg.expect("the export finishes");
+    assert!(
+        svg.contains("Symmetry-forbidden (thermal)"),
+        "the verdict is in the file"
+    );
+}
+
+#[test]
+fn placed_product_bars_take_their_own_labels_color() {
+    // Two deep filled levels mix in the last frame: their product bars lose the
+    // mirror label, as the panel draws them.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, d| {
+        let last = d.frames.len() - 1;
+        let s = &mut d.frames[last].channels[0];
+        let n = s.energies_hartree.len();
+        let homo = s.occupations.iter().filter(|&&q| q > 1.).count() - 1;
+        let (head, tail) = s.coefficients.split_at_mut((homo - 1) * n);
+        for (a, b) in head[(homo - 2) * n..].iter_mut().zip(&tail[..n]) {
+            *a = (*a + *b) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+    });
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let c = plot.correlation(false).unwrap();
+    let changed: Vec<_> = c
+        .levels
+        .iter()
+        .filter(|l| l.label != l.product_label)
+        .collect();
+    assert!(!changed.is_empty(), "{:?}", c.levels);
+    let before = app.tab.doc.graphics.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    // The bars are the thickest pens: their horizontal segments, by column.
+    let placed = &app.tab.doc.graphics[before..];
+    let bar = placed.iter().map(|g| g.style.width_pt).fold(0., f32::max);
+    let mut starts = vec![];
+    for g in placed.iter().filter(|g| g.style.width_pt == bar) {
+        for pair in g.path.windows(2) {
+            if let [PathCommand::Move(a), PathCommand::Line(b)] = pair
+                && a.y == b.y
+            {
+                starts.push((a.x, g.style.stroke));
+            }
+        }
+    }
+    let middle = starts.iter().map(|s| s.0).sum::<f32>() / starts.len() as f32;
+    let mut columns = [vec![], vec![]];
+    for (x, color) in starts {
+        columns[usize::from(x > middle)].push(color);
+    }
+    let [left, right] = columns;
+    assert!(
+        right.iter().any(|c| !left.contains(c)),
+        "a product bar keeps the reactant color: {left:?} {right:?}"
+    );
+}
+
+#[test]
+fn the_wh_figure_keys_no_highlights() {
+    // An orbital selected and pinned in Energy is not drawn in WH: its figure keys
+    // neither.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    let tracks = frontier(&chart(&app, &result).plot);
+    for action in [
+        DiagramAction::Select(Some(tracks[0])),
+        DiagramAction::Pin,
+        DiagramAction::Select(Some(tracks[1])),
+    ] {
+        send(&mut app, TsAction::OrbitalDiagram(action));
+    }
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let names = [tracks[0], tracks[1]].map(|t| plot.track_name(t));
+    let before = app.tab.doc.annotations.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let texts: Vec<_> = app.tab.doc.annotations[before..]
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| !texts.iter().any(|t| t.starts_with(&format!("{n} · ")))),
+        "{names:?} in {texts:?}"
+    );
 }

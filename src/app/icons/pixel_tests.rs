@@ -457,7 +457,7 @@ async fn manual_icon_glyphs_match_captured_baseline() {
                                 crate::canvas::layered::Frame::new(r, Size::new(36., 36.))
                                     .with_theme(&theme);
                             frame.translate(Vector::new(6., 6.));
-                            glyph.paint(&mut frame);
+                            glyph.paint(&mut frame, &theme);
                             frame.finish()
                         } else {
                             <Glyph as Program<()>>::draw(

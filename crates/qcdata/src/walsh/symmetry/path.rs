@@ -13,7 +13,7 @@ use glam::DVec3;
 /// |⟨ψ|σ|ψ⟩| at or above this keeps an S or A label on a relaxed path.
 pub const KEPT: f32 = 0.8;
 /// Orbitals of one channel within this many hartree form a degenerate block.
-const DEGENERATE_HARTREE: f64 = 1e-4;
+pub(super) const DEGENERATE_HARTREE: f64 = 1e-4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathSymmetry {
@@ -23,6 +23,9 @@ pub struct PathSymmetry {
     expectations: Vec<f32>,
     /// Track-major |⟨ψ(k−1)|ψ(k)⟩| per sample, 1 at the first.
     steps: Vec<f32>,
+    /// Track-major AO population directed along the forming bonds, per sample: how
+    /// much an orbital takes part in the reaction there.
+    forming: Vec<f32>,
     samples: usize,
 }
 
@@ -46,6 +49,16 @@ impl PathSymmetry {
             .copied()
     }
 
+    /// How much of a track's orbital points along the forming bonds at a sample.
+    pub fn forming(&self, track: usize, sample: usize) -> Option<f32> {
+        if sample >= self.samples {
+            return None;
+        }
+        self.forming
+            .get(track.checked_mul(self.samples)? + sample)
+            .copied()
+    }
+
     /// 'S' or 'A', or '?' where the orbital no longer has the plane's symmetry.
     pub fn symbol(&self, track: usize, sample: usize, mirror: usize) -> Option<char> {
         let x = self.expectation(track, sample, mirror)?;
@@ -59,7 +72,7 @@ impl PathSymmetry {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        (self.expectations.len() + self.steps.len()) * 4
+        (self.expectations.len() + self.steps.len() + self.forming.len()) * 4
             + self
                 .mirrors
                 .iter()
@@ -136,6 +149,8 @@ pub(super) struct Reflection {
     map: Vec<ao::ShellMap>,
     /// ⟨χ'_k|ψ_b⟩ for the AOs χ' at the reflected centres.
     images: Vec<Vec<f64>>,
+    /// S·ψ on the geometry itself, and ⟨ψ|ψ⟩.
+    metric: Vec<Vec<f64>>,
     norms: Vec<f64>,
 }
 
@@ -158,6 +173,7 @@ impl Reflection {
         };
         let mut norms = Vec::with_capacity(orbitals.len());
         let mut images = Vec::with_capacity(orbitals.len());
+        let mut metric_rows = Vec::with_capacity(orbitals.len());
         for &c in orbitals {
             if c.is_empty() || metric.len() != c.len() * c.len() {
                 return Err(missing());
@@ -169,10 +185,12 @@ impl Reflection {
             }
             norms.push(norm);
             images.push(times(&crossed, c));
+            metric_rows.push(sc);
         }
         Ok(Self {
             map: ao::reflection_map(basis, plane.normal)?,
             images,
+            metric: metric_rows,
             norms,
         })
     }
@@ -187,16 +205,21 @@ impl Reflection {
     }
 }
 
+/// One orbital's state in a degenerate block: its value under each mirror, and its
+/// coefficients over the block's orbitals.
+pub(super) type BlockState = (Vec<f64>, Vec<f64>);
+
 /// The mirrors diagonalized together inside a degenerate block: they commute, so a
 /// generic combination Σ cₘσₘ has one eigenbasis whose states carry every mirror's
 /// label at once. Diagonalizing each mirror alone could pair signs no state has.
 /// `matrices` holds ⟨ψ_a|σₘψ_b⟩ per mirror, `previous` each orbital's values at the
-/// previous sample per mirror; the result is per orbital, per mirror. Each orbital
-/// takes the eigenstate it carries most, ties going to the signs it had before.
+/// previous sample per mirror. Each orbital takes the eigenstate it carries most, ties
+/// going to the signs it had before; the result is, per orbital, that state's value
+/// under each mirror and its coefficients over the block.
 pub(super) fn block_values(
     matrices: &[Vec<Vec<f64>>],
     previous: &[Vec<Option<f32>>],
-) -> Result<Vec<Vec<f64>>, Error> {
+) -> Result<Vec<BlockState>, Error> {
     let n = matrices.first().map_or(0, Vec::len);
     let element = |m: &[Vec<f64>], i: usize, j: usize| (m[i][j] + m[j][i]) / 2.;
     // Irrational weights keep distinct label combinations apart.
@@ -241,13 +264,19 @@ pub(super) fn block_values(
     let mut taken = vec![false; n];
     for (_, i, j) in pairs {
         if values[i].is_none() && !taken[j] {
-            values[i] = Some(labels[j].clone());
+            values[i] = Some((labels[j].clone(), eigen.vectors.col(j).to_vec()));
             taken[j] = true;
         }
     }
     Ok(values
         .into_iter()
-        .map(|v| v.unwrap_or_else(|| vec![0.; matrices.len()]))
+        .enumerate()
+        .map(|(i, v)| {
+            v.unwrap_or_else(|| {
+                let own = (0..n).map(|a| f64::from(u8::from(a == i))).collect();
+                (vec![0.; matrices.len()], own)
+            })
+        })
         .collect())
 }
 
@@ -282,6 +311,7 @@ impl WalshDiagram {
         &self,
         path: &IrcPath,
         mirrors: &[Mirror],
+        forming: &[[usize; 2]],
         canceled: impl Fn() -> bool,
     ) -> Result<PathSymmetry, Error> {
         let missing = || Error::Invalid("Missing path geometry or orbital coefficients".into());
@@ -297,6 +327,7 @@ impl WalshDiagram {
             return Err(missing());
         }
         let mut expectations = vec![0_f32; count];
+        let mut participation = vec![0_f32; self.tracks.len() * samples];
         let index = |t: usize, k: usize, m: usize| (t * samples + k) * mirrors.len() + m;
         for (k, f) in self.frames.iter().enumerate() {
             if canceled() {
@@ -322,6 +353,15 @@ impl WalshDiagram {
                     expectations[index(t, k, m)] = reflection.value(&orbitals, t, t) as f32;
                 }
             }
+            let approach = (!forming.is_empty())
+                .then(|| ao::Approach::new(b, &xyz, forming))
+                .transpose()?;
+            if let (Some(reflection), Some(approach)) = (reflections.first(), &approach) {
+                for (t, c) in orbitals.iter().enumerate() {
+                    participation[t * samples + k] =
+                        approach.population(c, &reflection.metric[t], reflection.norms[t]);
+                }
+            }
             for block in self.degenerate_blocks(k) {
                 let matrices: Vec<Vec<Vec<f64>>> = reflections
                     .iter()
@@ -345,9 +385,27 @@ impl WalshDiagram {
                             .collect()
                     })
                     .collect();
-                for (&t, values) in block.iter().zip(block_values(&matrices, &previous)?) {
+                for (&t, (values, state)) in block.iter().zip(block_values(&matrices, &previous)?) {
                     for (m, value) in values.into_iter().enumerate() {
                         expectations[index(t, k, m)] = value as f32;
+                    }
+                    // Participation in the same symmetry-adapted state as the labels.
+                    if let (Some(reflection), Some(approach)) = (reflections.first(), &approach) {
+                        let nao = orbitals.first().map_or(0, |c| c.len());
+                        let mut c = vec![0_f32; nao];
+                        let mut sc = vec![0_f64; nao];
+                        for (&member, &weight) in block.iter().zip(&state) {
+                            for (x, &y) in c.iter_mut().zip(orbitals[member]) {
+                                *x += (weight * f64::from(y)) as f32;
+                            }
+                            for (x, &y) in sc.iter_mut().zip(&reflection.metric[member]) {
+                                *x += weight * y;
+                            }
+                        }
+                        let norm: f64 = sc.iter().zip(&c).map(|(s, &c)| s * f64::from(c)).sum();
+                        if norm > 0. {
+                            participation[t * samples + k] = approach.population(&c, &sc, norm);
+                        }
                     }
                 }
             }
@@ -360,13 +418,14 @@ impl WalshDiagram {
             mirrors: mirrors.to_vec(),
             expectations,
             steps,
+            forming: participation,
             samples,
         })
     }
 
     /// Tracks of one channel whose energies at a sample lie within
     /// [`DEGENERATE_HARTREE`] of their neighbours, in blocks of two or more.
-    fn degenerate_blocks(&self, sample: usize) -> Vec<Vec<usize>> {
+    pub(super) fn degenerate_blocks(&self, sample: usize) -> Vec<Vec<usize>> {
         let mut tracks: Vec<(usize, f64, usize)> = self
             .tracks
             .iter()

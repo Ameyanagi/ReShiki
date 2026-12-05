@@ -6,7 +6,10 @@
 //! the list; lined up, each moved object of the right side is shown where the
 //! left side has it. The marks are a layer of their own over copies of
 //! nothing: both drawings, and their own highlights, are drawn as they are.
-use crate::app::{App, Message, workspace::muted_text};
+use crate::app::{
+    App, Message,
+    workspace::{muted_text, segment_detail},
+};
 use crate::canvas::{
     CompareFrame, CompareMark, ComparePaint, ComparePlace, ComparePreview, CompareSwatch,
     compare_zoom,
@@ -894,7 +897,7 @@ impl Compare {
         for (mode, name) in Mode::ALL {
             let count = self.count(mode);
             let label = row![text(name).size(12)]
-                .push(count.map(|n| text(n.to_string()).size(12).style(muted_text)))
+                .push(count.map(|n| text(n.to_string()).size(12).style(segment_detail)))
                 .spacing(5);
             let spoken = count.map_or_else(|| name.to_owned(), |n| format!("{name}, {n}"));
             modes = modes.push(
@@ -1409,7 +1412,7 @@ fn line<'a>(
         .style(move |theme: &Theme| pill(theme, tag, 4.));
     let mut words = column![text(title.to_owned()).size(12).font(bold())].spacing(2);
     if !detail.is_empty() {
-        words = words.push(text(detail.to_owned()).size(11).style(muted_text));
+        words = words.push(text(detail.to_owned()).size(11).style(segment_detail));
     }
     // Before, then `→ after` under it.
     let (before, after) = smiles.map_or((None, None), |smiles| match smiles.split_once(" → ") {

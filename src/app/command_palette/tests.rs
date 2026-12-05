@@ -1707,7 +1707,7 @@ fn palette_partial_redraws_preserve_unchanged_pixels() {
         let mut app = app();
         app.appearance.mode = mode;
         search(&mut app, "benzene");
-        let size = iced::Size::new(1040., 680.);
+        let size = crate::MIN_DESKTOP_SIZE;
         let bounds = iced::Rectangle::with_size(size);
         let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
             iced::Font::default(),
@@ -2916,7 +2916,7 @@ fn header_analyze_retains_its_structure_check_status() {
     app.inspector_tab = InspectorTab::Reactions;
     let _ = app.update(Message::Analyze);
     assert!(app.tab.busy);
-    assert_eq!(app.status, "Working…");
+    assert_eq!(app.status, "Checking drawing…");
     let _ = app.update(Message::EngineDone {
         revision: app.tab.revision,
         kind: Job::Analyze,

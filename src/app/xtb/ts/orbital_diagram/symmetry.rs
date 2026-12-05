@@ -858,36 +858,55 @@ pub(crate) fn finish(
     }
 }
 
-/// "Energy | Symmetry" over a path's canonical diagram. Symmetry waits while its
-/// labels are worked out, and stays off with its reason where the path has none.
-pub(super) fn symmetry_switch(on: bool, labels: &Labels) -> Element<'static, Message> {
+/// How a path's canonical diagram is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Coloring {
+    Energy,
+    Symmetry,
+    /// The Woodward–Hoffmann correlation diagram.
+    Correlation,
+}
+
+/// "Energy | Symmetry | WH" over a path's canonical diagram. Symmetry and WH wait
+/// while the labels are worked out, and stay off with the reason where the path has
+/// none.
+pub(super) fn symmetry_switch(shown: Coloring, labels: &Labels) -> Element<'static, Message> {
     let (available, note) = match labels {
         Labels::Off(reason) => (false, Some(reason.clone())),
         Labels::Working => (false, Some(WORKING.to_owned())),
         Labels::Idle | Labels::Ready(_) => (true, None),
     };
-    let mode = |id: &'static str, name: &'static str, label: &'static str, value: bool| {
-        let active = on == value;
+    let mode = |id: &'static str, name: &'static str, label: &'static str, value: Coloring| {
+        let active = shown == value;
+        let action = match value {
+            Coloring::Energy => super::Action::Symmetry(false),
+            Coloring::Symmetry => super::Action::Symmetry(true),
+            Coloring::Correlation => super::Action::Correlation(true),
+        };
         accessible_command(id, name, label)
             .padding([2, 6])
             .checked(active)
             .style(crate::app::workspace::control(active))
-            .on_press_maybe(
-                (available || !value).then(|| super::send(super::Action::Symmetry(value))),
-            )
+            .on_press_maybe((available || value == Coloring::Energy).then(|| super::send(action)))
     };
     let mut switch = row![
         mode(
             "xtb-orbitals-energy",
             "Draw the lines by energy and filling",
             "Energy",
-            false
+            Coloring::Energy
         ),
         mode(
             "xtb-orbitals-symmetry",
             "Color the lines by mirror symmetry",
             "Symmetry",
-            true
+            Coloring::Symmetry
+        ),
+        mode(
+            "xtb-orbitals-correlation",
+            "Show the Woodward–Hoffmann correlation diagram",
+            "WH",
+            Coloring::Correlation
         ),
     ]
     .spacing(4)

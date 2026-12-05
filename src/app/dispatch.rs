@@ -123,9 +123,7 @@ impl App {
             Message::AtomSinglet(value) => self.set_singlet(value),
             Message::ToggleInspector => return Some(self.toggle_inspector()),
             Message::Inspector(tab) => {
-                if tab == InspectorTab::Predict
-                    && !(super::xtb::available() && self.xtb.page == super::xtb::Page::Xtb)
-                {
+                if tab == InspectorTab::Predict && self.xtb.page == super::xtb::Page::Nmr {
                     return Some(self.nmr_action(super::nmr::Action::Dock));
                 }
                 if let Some(task) = self.show_inspector_tab(tab) {
@@ -176,7 +174,10 @@ impl App {
             Message::ArrowStyle(style) => self.set_arrow_style(style),
             Message::ArrowAction(action) => self.arrow_action(action),
             Message::ArrowLabelGap(action) => self.arrow_label_gap_action(action),
-            Message::CustomElement(s) => self.custom_element = s,
+            Message::CustomElement(s) => {
+                self.custom_element = s;
+                self.custom_element_invalid = false;
+            }
             Message::ApplyElement => self.apply_custom_element(),
             Message::CopyImage => return Some(self.copy_native(false, true, None)),
             Message::CopyForOffice => return Some(self.copy_for_office()),
@@ -217,6 +218,7 @@ impl App {
             Message::CenterRingCharge => self.center_ring_charge(),
             Message::InsertTemplate(index) => self.insert_template(index),
             Message::Tick => self.request_drafts(),
+            Message::FileFeedback(action) => return Some(self.file_feedback_action(action)),
             Message::Restore if self.pending.is_some() => {}
             Message::Restore => return Some(self.restore_recovered()),
             Message::DismissRecovery => self.dismiss_recovery(),
@@ -346,6 +348,7 @@ impl App {
             Message::LabelsReady(key, result) => self.labels_ready(key, result),
             Message::Mapping(action) => return self.mapping_action(action),
             Message::FigureExported(result) => self.figure_exported(result),
+            Message::FileFeedback(action) => return self.file_feedback_action(action),
             Message::ExportReady(export) => {
                 return self.export_ready(export, cfg!(target_arch = "wasm32"));
             }

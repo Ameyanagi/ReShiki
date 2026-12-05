@@ -159,13 +159,17 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
     let camera = Camera::default();
     let bounds = Rectangle::with_size(iced::Size::new(1480., 980.));
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     let delta = World::new(42., 8.);
     let mut preview = doc.clone();
     preview.translate(&ids, delta.x, delta.y);
     assert!(plan.at(&target, &doc, &preview, camera, delta).is_some());
     preview.annotations[0].position.x += 1.;
-    let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let fresh = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     assert!(fresh.at(&target, &doc, &preview, camera, delta).is_none());
     let mut overlapping = doc.clone();
     let delta = World::new(-740., 100.);
@@ -179,7 +183,11 @@ fn free_figure_plan_requires_rigid_disjoint_ink() {
     assert!(independent_artwork(&doc, members).is_some());
     assert!(independent_artwork(&doc, &members[..members.len() - 1]).is_none());
     doc.page_layout = Some(Default::default());
-    assert!(FigurePlan::new(&doc, &target, camera, bounds).is_none());
+    assert!(
+        SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .is_none()
+    );
 }
 
 #[test]
@@ -212,13 +220,17 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
     for (id, source) in plots {
         let selection = [id];
         let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
-        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let plan = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         let delta = World::new(24., 8.);
         let mut moved = doc.clone();
         moved.translate(&selection, delta.x, delta.y);
         assert!(plan.at(&target, &doc, &moved, camera, delta).is_some());
         moved.translate(&[source], delta.x, delta.y);
-        let fresh = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let fresh = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         assert!(fresh.at(&target, &doc, &moved, camera, delta).is_none());
         assert!(independent_artwork(&doc, &[id, source]).is_none());
         let mut connected = doc.clone();
@@ -248,11 +260,39 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
             shifted.graphics.last(),
             "leader endpoint follows the moving plot"
         );
-        assert!(FigurePlan::new(&connected, &target, camera, bounds).is_none());
+        assert!(
+            SceneCache::default()
+                .figure_plan(&connected, &target, camera, bounds)
+                .is_none()
+        );
     }
     let reactant = &doc.reactions[0].reactants[0].atoms;
-    assert!(EditPlan::new(&doc, reactant[0]).is_none());
-    assert!(EditPlan::new(&doc, doc.models[0].linked_atoms[0]).is_none());
+    for id in [reactant[0], doc.models[0].linked_atoms[0]] {
+        let plan = EditPlan::new(&doc, id).expect("linked 2D source edit");
+        let mut draft = doc.clone();
+        draft.atom_mut(id).unwrap().position.x += 1.;
+        assert!(plan.at(&doc, &draft, camera).is_some());
+        draft.atom_mut(id).unwrap().element = "Xe".into();
+        assert!(plan.at(&doc, &draft, camera).is_none());
+    }
+    let mut surface = doc.clone();
+    surface.models[0].surface = Some(
+        doc.graphics
+            .iter()
+            .filter_map(|g| g.mo.as_ref())
+            .flat_map(|mo| &mo.pictures)
+            .next()
+            .unwrap()
+            .figure
+            .clone(),
+    );
+    let atom = surface.models[0].linked_atoms[0];
+    assert!(
+        EditPlan::new(&surface, atom).is_none(),
+        "visible calculated surface stays with its full source"
+    );
+    surface.models[0].display = reshiki::models3d::Display::TwoD;
+    assert!(EditPlan::new(&surface, atom).is_some(), "hidden frame");
     let mut inferred = doc.clone();
     inferred.reactions.clear();
     assert!(ScenePart::remainder(&inferred, reactant, || unreachable!()).is_none());
@@ -288,7 +328,9 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         step.source_key = Some("0".repeat(64));
         let selection = [id];
         let target = FigureTarget::Artwork(Cow::Borrowed(&selection));
-        let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+        let plan = SceneCache::default()
+            .figure_plan(&doc, &target, camera, bounds)
+            .unwrap();
         let delta = World::new(24., 8.);
         let mut moved = doc.clone();
         moved.translate(&selection, delta.x, delta.y);
@@ -354,7 +396,9 @@ fn molecule_beside_a_model_keeps_its_frame_unless_the_links_or_ink_cross() {
 
     let id = doc.models[0].linked_atoms[0];
     let target = FigureTarget::ModelView(id);
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     let origin = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
     let crossing = World::new(
         doc.atom(a).unwrap().position.x - origin.x,
@@ -410,10 +454,16 @@ fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
         Default::default(),
     ));
     let ids = [caption];
+    assert!(
+        SceneCache::default().translation(&doc, &ids).is_none(),
+        "the moving caption can acquire a label slot during this gesture"
+    );
     let target = FigureTarget::Artwork(Cow::Borrowed(&ids));
     let camera = Camera::default();
     let bounds = Rectangle::with_size(iced::Size::new(720., 400.));
-    let plan = Rc::new(FigurePlan::new(&doc, &target, camera, bounds).unwrap());
+    let plan = SceneCache::default()
+        .figure_plan(&doc, &target, camera, bounds)
+        .unwrap();
     for (dy, attaches) in [(20., false), (208., true), (40., false)] {
         let delta = World::new(0., dy);
         let mut preview = doc.clone();
@@ -425,4 +475,556 @@ fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
             attaches
         );
     }
+}
+
+#[test]
+fn moving_a_linked_name_keeps_the_compound_number_in_the_edit() {
+    let mut doc = Document::default();
+    let at = World::new(40., 40.);
+    let atom = doc.add_atom("C", at);
+    let name = reshiki::molecule_names::show(
+        &mut doc,
+        &[atom],
+        "methane".into(),
+        "C".into(),
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    reshiki::compound_numbers::number(&mut doc, &[atom], Default::default()).unwrap();
+    let number = doc.compound_numbers[0].annotation;
+    doc.add_atom("O", World::new(600., 0.));
+    let mut moved = doc.clone();
+    moved.translate(&[name], 0., 16.);
+    reshiki::compound_numbers::preview_layout(&mut moved, &doc);
+    let position = |doc: &Document| {
+        doc.annotations
+            .iter()
+            .find(|a| a.id == number)
+            .unwrap()
+            .position
+    };
+    assert_ne!(position(&doc), position(&moved));
+    let plan = EditPlan::new(&doc, name).expect("a numbered name has a local edit plan");
+    let camera = Camera {
+        center: at,
+        zoom: 1.,
+    };
+    let fragment = plan
+        .at(&doc, &moved, camera)
+        .expect("the number travels with its caption");
+    fn number_at(scene: &[Primitive]) -> World {
+        scene
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { position, text, .. } if text == "1" => Some(*position),
+                _ => None,
+            })
+            .expect("painted compound number")
+    }
+    assert_eq!(
+        number_at(&fragment.scene),
+        number_at(&scene::primitives(&moved))
+    );
+}
+
+#[test]
+fn figure_member_and_peers_keep_the_drawing_shading_budget() {
+    use reshiki::graphics::{BracketSides, GraphicKind, GraphicStyle};
+    let mut doc = Document::default();
+    for i in 0..900_u64 {
+        let kind = if i < 2 {
+            GraphicKind::Ellipse
+        } else {
+            GraphicKind::Rectangle
+        };
+        let at = World::new(i as f32 * 800., 0.);
+        let mut style = GraphicStyle::default();
+        style.effects.shaded = true;
+        style.fill = (i < 2).then_some(reshiki::palette::Color::Ink);
+        doc.graphics.push(Graphic::dragged(
+            i + 1,
+            kind,
+            at,
+            at.offset(260., 220.),
+            style,
+            BracketSides::Both,
+            false,
+        ));
+    }
+    doc.group_selection(&[1, 2]).unwrap();
+    let mut moved = doc.clone();
+    moved.translate(&[1], 20., 10.);
+    let mut contact = ContactPlan::new(&doc, 1).unwrap();
+    let plan = contact.plan(&doc, &moved, 1, Camera::default()).unwrap();
+    EDIT_COPIES.set(0);
+    let fragment = plan.at(&doc, &moved, Camera::default()).unwrap();
+    let peer = fragment
+        .peers
+        .expect("member has cleared the other ellipse");
+    let reference = |id| {
+        let mut part = Document::default();
+        part.graphics
+            .push(moved.graphics.iter().find(|g| g.id == id).unwrap().clone());
+        scene::drag_component(&moved, &part).unwrap().len()
+    };
+    let mut alone = Document::default();
+    alone.graphics.push(moved.graphics[0].clone());
+    assert!(reference(1) < scene::drag_component(&alone, &alone).unwrap().len());
+    assert_eq!(
+        (fragment.scene.len(), peer.scene.len(), EDIT_COPIES.get()),
+        (reference(1), reference(2), 1)
+    );
+}
+
+/// Put a stationary group member in contact with other stationary ink. A
+/// disjoint member remains separable even when its entire group is not.
+#[test]
+fn changing_contact_keeps_overlapping_stationary_peers_together() {
+    use reshiki::graphics::{GraphicKind, GraphicStyle};
+    use reshiki::palette::Color;
+    let mut base = Document::default();
+    for (id, x, fill) in [
+        (1, -350., Color::Ink),
+        (2, 200., Color::Custom([40, 95, 175])),
+        (3, 215., Color::Custom([205, 80, 35])),
+    ] {
+        let at = World::new(x, 0.);
+        base.graphics.push(Graphic::dragged(
+            id,
+            GraphicKind::Ellipse,
+            at,
+            at.offset(70., 65.),
+            GraphicStyle {
+                fill: Some(fill),
+                ..Default::default()
+            },
+            Default::default(),
+            false,
+        ));
+    }
+    base.group_selection(&[1, 2]).unwrap();
+    let mut draft = base.clone();
+    draft.translate(&[1], 10., 7.);
+    EDIT_COPIES.set(0);
+    let mut cache = SceneCache::default();
+    let moved = Fragment::edit(
+        &mut cache,
+        &base,
+        &draft,
+        Camera::default(),
+        1,
+        Some(World::new(10., 7.)),
+    )
+    .unwrap();
+    assert!(!moved.scene.is_empty());
+    let mut retained = moved.remainder.scene.to_vec();
+    if let Some(peers) = &moved.peers {
+        retained.extend_from_slice(&peers.scene);
+    }
+    retained.extend_from_slice(&moved.scene);
+    let full = scene::primitives(&draft);
+    let (lo, hi) = scene::bounds(&full);
+    let pixels = |ink: &[Primitive]| {
+        let tree = reshiki::export::parse_svg(scene::svg_part(ink, lo, hi)).unwrap();
+        let size = tree.size().to_int_size();
+        let mut image = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(&tree, Default::default(), &mut image.as_mut());
+        image
+    };
+    let different = pixels(&retained)
+        .pixels()
+        .iter()
+        .zip(pixels(&full).pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        different, 0,
+        "stationary overlap differs from the full scene"
+    );
+    assert!(
+        moved.peers.is_none(),
+        "both stationary graphics share a layer"
+    );
+    assert_eq!(
+        EDIT_COPIES.get(),
+        1,
+        "only the disjoint group member is copied"
+    );
+}
+
+#[test]
+fn changing_contact_refreshes_the_group_and_then_returns_to_the_molecule() {
+    use reshiki::graphics::GraphicKind;
+    let mut base = Document::default();
+    let a = base.add_atom("O", World::new(0., 0.));
+    let b = base.add_atom("C", World::new(0., 30.));
+    base.add_bond(a, b, 1, "plain");
+    for y in [-220., 220.] {
+        let mut ids = Vec::new();
+        for x in [-25., 25.] {
+            let at = World::new(x, y);
+            let id = base.next_id();
+            let mut g = Graphic::dragged(
+                id,
+                GraphicKind::Rectangle,
+                at,
+                at.offset(50., 30.),
+                Default::default(),
+                Default::default(),
+                false,
+            );
+            g.style.fill = Some(reshiki::palette::Color::Custom([152, 38, 101]));
+            base.graphics.push(g);
+            ids.push(id);
+        }
+        base.group_selection(&ids).unwrap();
+    }
+    // The first contact cannot be split. A later contact with either grouped
+    // figure can, and leaving both figures should paint just the molecule.
+    base.add_atom("Cl", World::new(250., 0.));
+    for numbered in [false, true] {
+        if numbered {
+            reshiki::compound_numbers::number(&mut base, &[a, b], Default::default()).unwrap();
+        }
+        let mut cache = SceneCache::default();
+        for (delta, group) in [
+            (World::new(250., 0.), None),
+            (World::new(0., -216.), Some(true)),
+            (World::new(0., 226.), Some(true)),
+            (World::new(24., 5.), Some(false)),
+        ] {
+            let mut draft = base.clone();
+            draft.translate(&[a], delta.x, delta.y);
+            reshiki::compound_numbers::preview_layout(&mut draft, &base);
+            let result =
+                Fragment::edit(&mut cache, &base, &draft, Camera::default(), a, Some(delta));
+            if let Some(with_group) = group {
+                let ink = result.unwrap_or_else(|| {
+                    panic!("lost local repaint numbered={numbered} delta={delta:?}")
+                });
+                let rectangles = ink
+                    .scene
+                    .iter()
+                    .filter(|primitive| {
+                        let Primitive::Path {
+                            style,
+                            filled: true,
+                            ..
+                        } = primitive
+                        else {
+                            return false;
+                        };
+                        style.fill == Some(reshiki::palette::Color::Custom([152, 38, 101]))
+                    })
+                    .count();
+                assert_eq!(
+                    rectangles >= 2,
+                    with_group,
+                    "numbered={numbered} delta={delta:?} rectangles={rectangles}"
+                );
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn figure_contact_with_unrelated_ink_rejects_translation_before_painting() {
+    use reshiki::graphics::GraphicKind;
+    let mut base = Document::default();
+    for (id, x) in [(1, 0.), (2, -180.), (3, 350.)] {
+        let at = World::new(x, 0.);
+        let mut shape = Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            at,
+            at.offset(60., 55.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        shape.style.fill = Some(reshiki::palette::Color::Ink);
+        base.graphics.push(shape);
+    }
+    base.group_selection(&[1, 2]).unwrap();
+    let mut contact = ContactPlan::new(&base, 1).unwrap();
+    for x in [350., 354.] {
+        let mut draft = base.clone();
+        draft.translate(&[1], x, 0.);
+        let plan = contact.plan(&base, &draft, 1, Camera::default()).unwrap();
+        reshiki::scene::SCENE_BUILDS.set(0);
+        assert!(plan.at(&base, &draft, Camera::default()).is_none());
+        assert_eq!(
+            reshiki::scene::SCENE_BUILDS.get(),
+            0,
+            "the translated member touches stationary ink"
+        );
+    }
+}
+
+#[test]
+fn grouped_edit_keeps_a_stationary_atom_label_halo() {
+    use reshiki::graphics::{GraphicKind, GraphicStyle};
+    use reshiki::scientific::{OrbitalKind, Phase};
+    let mut doc = Document::default();
+    doc.drawing_style.font_size_pt = 4.;
+    let atom = doc.add_atom("O", World::default());
+    doc.atom_mut(atom).unwrap().no_implicit = true;
+    let (lo, hi) = scene::atom_label_ink_boxes(doc.atom(atom).unwrap(), &doc)[0];
+    let style = GraphicStyle::default();
+    // The edge of the orbital stroke sits 2.5 world units from the glyph.
+    let center = World::new(hi.x + 2.5 + style.width() * 0.5 + 20., (lo.y + hi.y) / 2.);
+    let mut orbital = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Orbital(OrbitalKind::S),
+        center,
+        center.offset(20., 0.),
+        style,
+        Default::default(),
+        false,
+    );
+    orbital.phase = Phase::Open;
+    doc.graphics.push(orbital);
+    let rect = doc.next_id();
+    doc.graphics.push(Graphic::dragged(
+        rect,
+        GraphicKind::Rectangle,
+        World::new(-150., 0.),
+        World::new(-120., 35.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    doc.group_selection(&[rect, atom]).unwrap();
+    let mut draft = doc.clone();
+    draft.translate(&[rect], -12., 0.);
+    let halos = |scene: &[Primitive]| {
+        scene
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Halo { radius, primitives } => {
+                    Some((*radius, scene::label_ink_boxes(primitives)))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let full = halos(&scene::primitives(&draft));
+    assert_eq!(full.len(), 1);
+    let fragment = Fragment::edit(
+        &mut SceneCache::default(),
+        &doc,
+        &draft,
+        Camera {
+            zoom: 5.,
+            ..Default::default()
+        },
+        rect,
+        Some(World::new(-12., 0.)),
+    )
+    .unwrap();
+    let mut split = halos(&fragment.remainder.scene);
+    if let Some(peers) = &fragment.peers {
+        split.extend(halos(&peers.scene));
+    }
+    split.extend(halos(&fragment.scene));
+    assert_eq!(
+        split, full,
+        "the stationary oxygen keeps its complete halo while the rectangle moves"
+    );
+}
+
+#[test]
+fn grouped_edit_of_an_arrow_endpoint_keeps_the_spectrum_cached() {
+    use crate::canvas::cache::Frame;
+    use reshiki::arrows::Preset;
+    use reshiki::document::Arrow;
+    use reshiki::graphics::GraphicKind;
+    use std::cell::RefCell;
+    let fixture = crate::canvas::placed_figures();
+    let mut doc = reshiki::editing::drag_selection(&fixture, &fixture.groups[0].members).unwrap();
+    let axis = doc
+        .graphics
+        .iter()
+        .find(|g| g.kind == GraphicKind::Line)
+        .unwrap();
+    let at = axis.origin.offset(axis.axis_x.x * 0.4, axis.axis_x.y * 0.4);
+    let id = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        id,
+        at.offset(0., 150.),
+        at.offset(40., 135.),
+        Preset::Forward,
+        Default::default(),
+    ));
+    doc.groups[0].members.push(id);
+    let obstacle = doc.next_id();
+    let mut block = Graphic::dragged(
+        obstacle,
+        GraphicKind::Rectangle,
+        at.offset(0., 320.),
+        at.offset(80., 400.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    block.style.fill = Some(reshiki::palette::Color::Ink);
+    doc.graphics.push(block);
+    let cache = RefCell::default();
+    let _frame = Frame::begin(&cache, &doc);
+    let mut cache = cache.borrow_mut();
+    let camera = Camera::default();
+    let mut draft = doc.clone();
+    draft.arrows[0].end = at.offset(35., 130.);
+    Fragment::edit(&mut cache, &doc, &draft, camera, id, None).unwrap();
+    let mut work = Vec::new();
+    // First clear, then against unrelated ink, then against the group's own axis.
+    for end in [at.offset(40., 120.), at.offset(20., 350.), at] {
+        draft.arrows[0].end = end;
+        let mut part = Document::default();
+        part.arrows.push(draft.arrows[0].clone());
+        let arrow = scene::drag_component(&draft, &part).unwrap();
+        scene::SCENE_BUILDS.set(0);
+        let fragment = Fragment::edit(&mut cache, &doc, &draft, camera, id, None);
+        let builds = scene::SCENE_BUILDS.get();
+        work.push((fragment.map(|f| f.scene.len() == arrow.len()), builds));
+    }
+    assert_eq!(work, [(Some(true), 1), (None, 1), (Some(false), 2)]);
+}
+
+#[test]
+fn cell_plan_replaces_only_the_affine_clip_between_retained_bands() {
+    use crate::canvas::performance::drag_audit::{audit_table, rectangle};
+    use scene::SCENE_BUILDS;
+    let mut doc = Document::default();
+    let behind = rectangle(&doc, World::new(-150., 50.), 40., 30.);
+    doc.graphics.push(behind);
+    let (table, child, point) = audit_table(&mut doc, World::default());
+    doc.graphics
+        .iter_mut()
+        .find(|g| g.id == table)
+        .unwrap()
+        .axis_y
+        .x += 19.;
+    let far = rectangle(&doc, World::new(540., 450.), 40., 30.);
+    let outside = far.id;
+    doc.graphics.push(far);
+    let (mut cache, cold, zoomed) =
+        crate::canvas::performance::drag_audit::in_one_canvas_generation(|| {
+            // Start with a cached resting scene, as in the actual canvas.
+            let mut cache = SceneCache::default();
+            cache.render(&doc, &[]);
+            SCENE_BUILDS.set(0);
+            cache.cell_plan(&doc, child, Camera::default()).unwrap();
+            let cold = SCENE_BUILDS.get();
+            SCENE_BUILDS.set(0);
+            cache
+                .cell_plan(
+                    &doc,
+                    child,
+                    Camera {
+                        zoom: 3.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            (cache, cold, SCENE_BUILDS.get())
+        });
+    assert_eq!(
+        (cold, zoomed),
+        (0, 0),
+        "setting up a cell reuses the base scene"
+    );
+    let plan = cache.cell_plan(&doc, child, Camera::default()).unwrap();
+    for dx in [10., 55., 250., -8.] {
+        let mut draft = doc.clone();
+        draft.translate(&[child], dx, 2.);
+        let fragment = plan.at(&doc, &draft).expect("cell edit");
+        assert!(matches!(&*fragment.scene, [Primitive::Clip { .. }]));
+        let mut assembled = fragment.remainder.scene.to_vec();
+        assembled.extend_from_slice(&fragment.scene);
+        assembled.extend_from_slice(&fragment.after.as_ref().unwrap().scene);
+        let full = scene::primitives(&draft);
+        assert_eq!(assembled, full, "cell at {dx}");
+    }
+    for id in [outside, table] {
+        let mut draft = doc.clone();
+        draft.translate(&[id], 3., 8.);
+        assert!(
+            plan.at(&doc, &draft).is_none(),
+            "changed stationary object {id}"
+        );
+    }
+    let overlap = rectangle(&doc, point, 40., 28.);
+    doc.graphics.push(overlap);
+    assert!(cache.cell_plan(&doc, child, Camera::default()).is_none());
+}
+
+fn linked_mo_behind_source() -> Document {
+    let doc = crate::canvas::performance::placed_figures();
+    let id = doc
+        .graphics
+        .iter()
+        .find(|g| g.mo.as_ref().is_some_and(|mo| mo.linked))
+        .unwrap()
+        .id;
+    let mut ids = doc.models[0].linked_atoms.clone();
+    ids.push(id);
+    let mut doc = reshiki::editing::drag_selection(&doc, &ids).unwrap();
+    doc.models[0].display = reshiki::models3d::Display::TwoD;
+    doc.graphics[0].layer = -1;
+    doc
+}
+
+#[test]
+fn source_edit_plan_paints_the_full_svg_at_a_clear_position() {
+    let doc = linked_mo_behind_source();
+    let id = doc.models[0].linked_atoms[0];
+    let plan = EditPlan::new(&doc, id).unwrap();
+    let mut draft = doc.clone();
+    draft.atom_mut(id).unwrap().position.x += 9.;
+    let fragment = plan
+        .at(&doc, &draft, Camera::default())
+        .expect("clear linked source");
+    let mut assembled = fragment.remainder.scene.to_vec();
+    assembled.extend_from_slice(&fragment.scene);
+    assert!(
+        scene::svg_of(&draft, assembled, None)
+            == scene::svg_of(&draft, scene::primitives(&draft), None)
+    );
+}
+
+#[test]
+fn a_source_atom_crossing_a_wedge_invalidates_the_retained_pictures() {
+    use reshiki::models3d::surface::draw::figure_ready;
+    let mut doc = linked_mo_behind_source();
+    // Reduce the ester carbonyl to a tetrahedral carbon with three distinct
+    // drawn substituents and one implicit hydrogen. Atom 1 is its wedge.
+    let bond = doc.bonds.iter_mut().find(|b| b.a == 1 && b.b == 2).unwrap();
+    bond.reverse();
+    bond.display = "wedge".into();
+    doc.bonds
+        .iter_mut()
+        .find(|b| b.a == 2 && b.b == 3)
+        .unwrap()
+        .order = 1;
+    for (id, x, y) in [(2, 0., 0.), (1, 0., -32.), (3, -26., 18.), (4, 26., 18.)] {
+        doc.atom_mut(id).unwrap().position = World::new(x, y);
+    }
+    let baseline = reshiki::science::baseline(&doc, &doc.models[0].linked_atoms);
+    doc.science.attachments[0].baseline = baseline;
+    let picture = doc.graphics[0].mo_picture_models(&doc).next().unwrap();
+    assert!(figure_ready(&doc, &picture));
+    let plan = EditPlan::new(&doc, 3).unwrap();
+    let mut draft = doc.clone();
+    draft.atom_mut(3).unwrap().position.x -= 2.;
+    assert!(plan.at(&doc, &draft, Camera::default()).is_some());
+    draft.atom_mut(3).unwrap().position = World::new(47., 18.);
+    assert!(
+        !figure_ready(&draft, &picture),
+        "wedge has changed handedness"
+    );
+    assert!(plan.at(&doc, &draft, Camera::default()).is_none());
 }

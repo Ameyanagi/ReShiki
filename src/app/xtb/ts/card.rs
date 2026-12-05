@@ -771,11 +771,7 @@ impl App {
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
         let endpoint_energy = result
             .zip(presentation.as_ref())
-            .filter(|(result, view)| {
-                view.reliable()
-                    || super::saved_search(result).is_none_or(|s| s.refined_from.is_none())
-            })
-            .and_then(|(result, _)| view::reaction_energy_kcal(result));
+            .and_then(|(result, view)| view::path_endpoint_energy(result, view));
         let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
             doc,
             arrow,
@@ -987,6 +983,33 @@ impl App {
             tooltip::Position::Top,
         );
         let mut content = column![column![title, subtitle].spacing(3)].spacing(8);
+        let dock_controls = self.xtb_live_path_controls_visible();
+        if let Some(live) = live.filter(|_| !dock_controls) {
+            content = content
+                .push(
+                    row![
+                        container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                        accessible_command(
+                            "xtb-ts-cancel",
+                            "Cancel transition-state search",
+                            "Cancel"
+                        )
+                        .on_press(Message::Xtb(XtbAction::Cancel)),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .push(
+                    accessible_command(
+                        "xtb-ts-show-live-path",
+                        "Show the running reaction's live path",
+                        "Show live path",
+                    )
+                    .padding([1, 4])
+                    .style(iced::widget::button::text)
+                    .on_press(send(Action::ShowPath)),
+                );
+        }
         let barrier = presentation
             .as_ref()
             .and_then(|view| view.refined_kcal)
@@ -1011,6 +1034,14 @@ impl App {
         let method = result.map(|result| view::method_name(result));
         let batch_level = batch.as_ref().map(|totals| totals.level.label());
         let reaction_method = batch_level.as_deref().or(method);
+        let previous = live.is_some() && (barrier.is_some() || reaction.is_some());
+        if previous {
+            content = content.push(line("Previous run", Tone::Muted));
+        }
+        let faint = move |theme: &iced::Theme| iced::widget::container::Style {
+            text_color: previous.then(|| crate::appearance::muted(theme)),
+            ..Default::default()
+        };
         let reaction_number = energy_number(
             unit,
             reaction_method,
@@ -1022,10 +1053,10 @@ impl App {
         );
         content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
             content
-                .push(linked_barriers(pair, unit))
-                .push(reaction_number)
+                .push(container(linked_barriers(pair, unit)).style(faint))
+                .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
-            content.push(reaction_number)
+            content.push(container(reaction_number).style(faint))
         } else {
             content.push(
                 row![
@@ -1051,8 +1082,11 @@ impl App {
                             barrier_gibbs,
                         )
                     })
+                    .style(faint)
                     .width(Length::FillPortion(1)),
-                    container(reaction_number).width(Length::FillPortion(1)),
+                    container(reaction_number)
+                        .style(faint)
+                        .width(Length::FillPortion(1)),
                 ]
                 .spacing(12),
             )
@@ -1149,6 +1183,7 @@ impl App {
                     unit,
                     barrier: barrier.filter(|_| batch.is_none()),
                     product: reaction,
+                    previous,
                 })
                 .width(Length::Fill)
                 .height(82),
@@ -1272,36 +1307,10 @@ impl App {
 
         if let Some(live) = live {
             let small = live.small_reaction() && live.request.method == XtbMethod::Gfn2Xtb;
-            let mut steps = column![stepper(live)].spacing(4);
-            if self.xtb_palette_live_ts().is_none() || !self.xtb_palette_body_visible() {
-                steps = steps.push(
-                    accessible_command(
-                        "xtb-ts-show-live-path",
-                        "Show the running reaction's live path",
-                        "Show live path",
-                    )
-                    .padding([1, 4])
-                    .style(iced::widget::button::text)
-                    .on_press(send(Action::ShowPath)),
-                );
-            }
             content = content
-                .push(steps)
+                .push(stepper(live))
                 .push(progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3))
-                .push(
-                    row![
-                        column![]
-                            .push(small.then(|| line("usually 4–10 s", Tone::Muted)))
-                            .width(Length::Fill),
-                        accessible_command(
-                            "xtb-ts-cancel",
-                            "Cancel transition-state search",
-                            "Cancel"
-                        )
-                        .on_press(Message::Xtb(XtbAction::Cancel)),
-                    ]
-                    .align_y(iced::Alignment::Center),
-                );
+                .push((small && !dock_controls).then(|| line("usually 4–10 s", Tone::Muted)));
         } else if self.xtb_automatic_mapping_pending(arrow) {
             content = content.push(line("Matching atoms…", Tone::Muted)).push(
                 accessible_command("xtb-ts-mapping-cancel", "Cancel atom matching", "Cancel")
@@ -1528,6 +1537,7 @@ struct EnergyDiagram {
     unit: EnergyUnit,
     barrier: Option<f64>,
     product: Option<f64>,
+    previous: bool,
 }
 
 impl canvas::Program<Message> for EnergyDiagram {
@@ -1584,7 +1594,9 @@ impl canvas::Program<Message> for EnergyDiagram {
                     },
                 );
             }
-            let color = if label == "TS‡" {
+            let color = if self.previous {
+                crate::appearance::muted(theme)
+            } else if label == "TS‡" {
                 theme.palette().primary
             } else {
                 theme.palette().text

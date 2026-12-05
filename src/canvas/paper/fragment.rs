@@ -19,8 +19,11 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::rc::Rc;
 
+mod cell;
 mod edit;
-pub(in crate::canvas) use edit::EditPlan;
+mod plots;
+pub(in crate::canvas) use cell::CellPlan;
+pub(in crate::canvas) use edit::{ContactPlan, EditPlan};
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +79,7 @@ impl BoundsTree {
 
 #[cfg(test)]
 thread_local! {
+    static EDIT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(in crate::canvas) static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The audit can measure dependent edits against the other drag caches alone.
     pub(in crate::canvas) static EDIT_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -86,6 +90,7 @@ thread_local! {
 /// A retained part of a drawing and the area it can affect.
 pub(in crate::canvas) struct ScenePart {
     pub scene: Rc<[Primitive]>,
+    pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
     /// Empty: the preview draws its own selection markers below both parts.
     pub markers: Rc<Markers>,
     layout: Vec<Bounds>,
@@ -100,11 +105,22 @@ impl ScenePart {
 
     fn from_scene(doc: &Document, scene: Rc<[Primitive]>) -> Self {
         Self {
+            geometry: Default::default(),
             layout: layout(doc, &scene),
             index: None,
             markers: Rc::default(),
             scene,
         }
+    }
+
+    fn band(ink: &[Primitive]) -> Rc<Self> {
+        Rc::new(Self {
+            scene: ink.into(),
+            geometry: Default::default(),
+            markers: Rc::default(),
+            layout: Vec::new(),
+            index: None,
+        })
     }
 
     fn apart(&self, fragment: &[Bounds]) -> bool {
@@ -246,7 +262,6 @@ pub(in crate::canvas) struct FigurePlan {
     remainder: Rc<ScenePart>,
     moving: Rc<[Primitive]>,
     pub(super) markers: Rc<Markers>,
-    pub(super) geometry: std::cell::RefCell<super::SceneGeometryCache>,
     pub selection: Option<SelectionBox>,
     footprint: Footprint,
     origin_clear: std::cell::Cell<Option<(f32, bool)>>,
@@ -263,6 +278,7 @@ impl FigurePlan {
         target: &FigureTarget<'_>,
         camera: Camera,
         bounds: Rectangle,
+        cache: &mut SceneCache,
     ) -> Option<Self> {
         // These scopes can clip or derive ink across object boundaries.
         if !can_split_artwork(base) {
@@ -311,8 +327,8 @@ impl FigurePlan {
                     rest.indexed(),
                     moving,
                     footprint,
-                    SelectionBox::new(base, ids, camera, bounds),
-                    Markers::new(base, ids),
+                    cache.selection(base, ids, camera, bounds),
+                    cache.markers(base, ids),
                 )
             }
             FigureTarget::ModelView(id) => {
@@ -334,7 +350,7 @@ impl FigurePlan {
                     moving,
                     footprint,
                     Some(SelectionBox::model_view(base, *id, camera, bounds)?),
-                    Markers::default(),
+                    Rc::default(),
                 )
             }
         };
@@ -342,8 +358,7 @@ impl FigurePlan {
         Some(Self {
             remainder: Rc::new(remainder),
             moving: moving.into(),
-            markers: Rc::new(markers),
-            geometry: Default::default(),
+            markers,
             selection,
             footprint,
             origin_clear: Default::default(),
@@ -385,6 +400,12 @@ impl FigurePlan {
         {
             return None;
         }
+        self.translated(camera, delta)
+    }
+
+    /// The candidate is already known to translate the selection exactly.
+    /// Paint-order and label clearance still depend on this pointer position.
+    pub(super) fn translated(self: &Rc<Self>, camera: Camera, delta: World) -> Option<Fragment> {
         // Include selected atom halos as well as antialiasing in the clearance.
         let margin = if self.markers.has_atom_markers() {
             10.
@@ -407,6 +428,8 @@ impl FigurePlan {
             remainder: self.remainder.clone(),
             scene: self.moving.clone(),
             shift: Some(delta),
+            peers: None,
+            after: None,
             figure: Some(self.clone()),
         })
     }
@@ -482,6 +505,10 @@ fn pure_translation(
 }
 
 fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
+    independent_part(doc, ids, false)
+}
+
+fn independent_part(doc: &Document, ids: &[u64], source_atom: bool) -> Option<Document> {
     let part = reshiki::editing::drag_selection(doc, ids)?;
     let members: HashSet<_> = ids.iter().copied().collect();
     let selected = |id| members.contains(&id);
@@ -495,10 +522,17 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
             && reshiki::cycles::part_ids(doc)
                 .iter()
                 .any(|id| selected(*id)))
-        || doc
-            .models
-            .iter()
-            .any(|m| m.linked_ids(doc).iter().any(|id| selected(*id)))
+        || doc.models.iter().any(|model| {
+            let atoms = model.linked_ids(doc);
+            if !atoms.iter().copied().any(selected) {
+                return false;
+            }
+            // A visible surface, cube or panel can read calculation data
+            // beyond the extracted component. Paint it in the full scene.
+            let calculated_frame = model.display != reshiki::models3d::Display::TwoD
+                && (model.surface.is_some() || model.volume.is_some() || !model.panels.is_empty());
+            !source_atom || !atoms.iter().copied().all(selected) || calculated_frame
+        })
         || part.atoms.iter().any(|a| a.resting_state)
         || doc.graphics.iter().any(|g| {
             g.table.as_ref().is_some_and(|t| {
@@ -512,7 +546,7 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
                     .chain(&l.end)
                     .flat_map(|t| t.ids())
                     .any(|id| selected(id) != selected(g.id))
-            }) || (source_can_move && plot_source_moves(doc, g, selected))
+            }) || (!source_atom && source_can_move && plot_source_moves(doc, g, selected))
         })
     {
         return None;
@@ -522,6 +556,8 @@ fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
 
 pub(super) struct Fragment {
     pub remainder: Rc<ScenePart>,
+    pub peers: Option<Rc<ScenePart>>,
+    pub after: Option<Rc<ScenePart>>,
     pub scene: Rc<[Primitive]>,
     pub shift: Option<World>,
     pub figure: Option<Rc<FigurePlan>>,
@@ -613,6 +649,8 @@ impl Fragment {
             remainder,
             scene,
             shift,
+            peers: None,
+            after: None,
             figure: None,
         })
     }
@@ -796,9 +834,9 @@ fn layout(doc: &Document, scene: &[Primitive]) -> Vec<Bounds> {
     layout_with(doc, scene, push_ink)
 }
 
-fn layout_with(
+fn layout_with<'a>(
     doc: &Document,
-    scene: &[Primitive],
+    scene: impl IntoIterator<Item = &'a Primitive>,
     ink: fn(&Primitive, &mut Vec<Bounds>),
 ) -> Vec<Bounds> {
     #[cfg(test)]

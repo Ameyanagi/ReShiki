@@ -667,7 +667,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
         let mut roomy_actions = None;
         for size in [
             Size::new(1280., 820.),
-            Size::new(1040., 680.),
+            crate::MIN_DESKTOP_SIZE,
             Size::new(480., 680.),
         ] {
             let mut before = None;
@@ -1329,4 +1329,17 @@ fn manual_write_large_results_fixture() {
     let path = std::env::var("RESHIKI_XTB_LARGE_FIXTURE").expect("fixture path");
     let app = large_results();
     std::fs::write(path, app.tab.doc.file_json().expect("file")).expect("written");
+}
+
+#[test]
+fn wave_zero_save_skips_the_question_when_results_would_not_get_smaller() {
+    let mut app = large_results();
+    let stored = &mut app.tab.doc.science.results[0];
+    Arc::make_mut(&mut stored.result).settings =
+        reshiki::qcdata::Settings::Imported { keywords: vec![] };
+    assert!(app.tab.doc.science.file_bytes() > reshiki::science::LIGHTER_BYTES);
+    let _ = app.update(Message::Save);
+    assert!(app.prompt.is_none());
+    assert!(app.file_io.saving);
+    assert!(app.tab.xtb.palette.size_checked);
 }

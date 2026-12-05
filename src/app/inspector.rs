@@ -532,18 +532,17 @@ pub(super) fn card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Mes
     container(body)
         .width(Length::Fill)
         .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::WHITE.into()),
-                    border: Border {
-                        color: Color::from_rgb8(218, 225, 224),
-                        width: 1.,
-                        radius: 8.into(),
-                    },
-                    ..Default::default()
+            let colors = crate::appearance::panel_colors(theme);
+            container::Style {
+                background: Some(colors.card.into()),
+                text_color: Some(theme.palette().text),
+                border: Border {
+                    color: colors.border,
+                    width: 1.,
+                    radius: 8.into(),
                 },
-            )
+                ..Default::default()
+            }
         })
         .into()
 }
@@ -1037,6 +1036,11 @@ impl App {
     ) -> Element<'a, Message> {
         let expanded = self.tab.inspector_ui.expanded(section).unwrap_or(expanded);
         let summary = summary.into();
+        let summary = if expanded && title == "Identity" {
+            String::new()
+        } else {
+            summary
+        };
         let mut heading = column![
             row![
                 text(title).size(13).width(Length::Fill),
