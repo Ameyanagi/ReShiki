@@ -428,6 +428,37 @@ fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
     assert_eq!(app.tab.camera.zoom, camera.zoom);
 }
 
+#[test]
+fn compact_inspector_reveals_the_clicked_edge_of_a_wide_group() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let center = iced::Rectangle::with_size(paper.size()).center();
+    let left = iced::Point::new(48., 170.);
+    let clicked = iced::Point::new(paper.width - 30., left.y);
+    let anchor = camera.pointer(clicked - center);
+    let a = app.tab.doc.add_atom("O", camera.pointer(left - center));
+    let b = app.tab.doc.add_atom("N", anchor);
+    let members = app.tab.doc.group_selection(&[a, b]).unwrap();
+
+    let _ = app.update(Message::Canvas(Edit::SelectAt(members, anchor)));
+
+    let edge = paper.width - app.inspector_overlay_width();
+    assert!(app.inspector_open && (clicked.x + left.x) / 2. < edge && clicked.x > edge);
+    let revealed = app.tab.camera.screen(anchor, paper);
+    assert!(
+        revealed.x <= edge - 16.,
+        "Clicked point {revealed:?}, edge {edge}"
+    );
+    assert_eq!(revealed.y, clicked.y);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
 #[tokio::test]
 #[ignore = "Opt-in compact workspace with a real renderer"]
 async fn compact_inspector_owns_wheel_and_hover_input() {
@@ -553,6 +584,33 @@ async fn selected_arrow_keeps_a_context_color_button_without_text_tools() {
             Some(color_popover::Menu::Color { .. })
         ));
         assert!(ui.capture(&app, None));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check of bulk selection formatting"]
+async fn selected_atom_labels_keep_font_and_size_controls_visible() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::document::Point;
+    for size in [iced::Size::new(1024., 700.), iced::Size::new(1280., 820.)] {
+        let mut ui = Ui::new(size, false).await;
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::WindowSize(size));
+        let oxygen = app.tab.doc.add_atom("O", Point::default());
+        let nitrogen = app.tab.doc.add_atom("N", Point::new(42., 0.));
+        app.tab.doc.add_bond(oxygen, nitrogen, 1, "plain");
+        let _ = app.update(Message::Canvas(Edit::Select(vec![oxygen, nitrogen])));
+        let snapshot = ui.semantics(&app);
+        for id in ["text-style-font", "text-style-size"] {
+            let node = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("Missing bulk formatting control {id}"));
+            let visible = node.visible_bounds.unwrap();
+            assert!(node.enabled && (visible.width - node.bounds.width).abs() < 0.01);
+            assert!((visible.height - node.bounds.height).abs() < 0.01);
+        }
     }
 }
 

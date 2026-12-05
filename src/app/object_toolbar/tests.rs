@@ -164,8 +164,12 @@ async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
     )
     .await
     .unwrap();
-    // Exercise a short context row and a docked, wider arrangement.
-    for (width, selected) in [(636., true), (636., false), (876., true)] {
+    // Bulk text formatting shares the short row with the compact Arrange menu.
+    for (width, selected, compact_arrange) in [
+        (636., true, true),
+        (636., false, false),
+        (1120., true, false),
+    ] {
         let mut app = fixture();
         if !selected {
             app.tab.selected.clear();
@@ -195,8 +199,6 @@ async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
                 .unwrap_or_else(|| panic!("Missing arrange control {id} at {width} px"))
                 .bounds
         };
-        let align = bounds("arrange-menu-AlignObjects");
-        let flip = bounds("arrange-flip-horizontal");
         let mut click = |position| {
             let mut messages = Vec::new();
             for event in [mouse::Event::ButtonPressed, mouse::Event::ButtonReleased] {
@@ -213,6 +215,17 @@ async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
             }
             messages
         };
+        if compact_arrange {
+            let arrange = bounds("arrange-compact");
+            assert!(matches!(
+                click(arrange.center()).as_slice(),
+                [Message::ContextMenu(context_menu::Action::Open(Page::Arrange, x))]
+                    if (x - arrange.x).abs() < 0.5
+            ));
+            continue;
+        }
+        let align = bounds("arrange-menu-AlignObjects");
+        let flip = bounds("arrange-flip-horizontal");
         let left = align.x;
         let align = click(align.center());
         let flip = click(flip.center());

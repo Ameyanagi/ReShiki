@@ -139,7 +139,7 @@ impl App {
             || self.tab.inline_text.is_some()
             || self.tab.atom_text.is_some()
             || self.tab.caption_target.is_some()
-            || (self.tab.selected.len() == 1 && self.selected_label_alignment().is_some())
+            || self.selected_labels().next().is_some()
             || self
                 .tab
                 .doc
@@ -1494,10 +1494,16 @@ impl App {
         }
         context_frame(
             responsive(move |size| {
-                let context_width = if self.keyboard_drawing_active() {
-                    370.
+                let context_width = if self.tool.selects() && self.appearance.arrange_controls {
+                    // Keep Arrange accessible alongside the font and size controls.
+                    (size.width * 0.62).clamp(280., 640.)
                 } else {
                     165.
+                };
+                let context_width = if self.keyboard_drawing_active() {
+                    context_width.max(370.)
+                } else {
+                    context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
                 row![

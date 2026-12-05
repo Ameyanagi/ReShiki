@@ -1667,10 +1667,6 @@ impl App {
             ) => Some(Some(*point)),
             _ => None,
         };
-        let message = match message {
-            Message::Canvas(Edit::SelectAt(ids, _)) => Message::Canvas(Edit::Select(ids)),
-            message => message,
-        };
         // These open the inspector at the section they edit and scroll to it.
         let reveals_section = matches!(
             &message,

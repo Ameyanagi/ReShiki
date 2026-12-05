@@ -654,6 +654,7 @@ impl App {
             Message::Optimization(_)
                 | Message::Canvas(
                     Edit::Select(_)
+                        | Edit::SelectAt(..)
                         | Edit::RelaxDragStart { .. }
                         | Edit::RelaxDragTarget { .. }
                         | Edit::RelaxDragEnd { .. }
@@ -1102,7 +1103,7 @@ impl App {
             return Some(Task::none());
         }
         match edit {
-            Edit::Select(ids) => {
+            Edit::Select(ids) | Edit::SelectAt(ids, _) => {
                 self.tab.selected = ids
                     .into_iter()
                     .filter(|id| session.prepared.index(*id).is_some())
