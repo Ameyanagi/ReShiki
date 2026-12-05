@@ -8,7 +8,7 @@ fn shortcuts_dialog_partial_redraws_preserve_unchanged_pixels() {
 
     let (mut app, _) = App::new();
     app.help_open = true;
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let bounds = iced::Rectangle::with_size(size);
     let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
         iced::Font::default(),
@@ -649,7 +649,7 @@ async fn help_renderer_evidence() {
         .unwrap(),
     )
     .unwrap();
-    for (width, height) in [(1280, 820), (1040, 680)] {
+    for (width, height) in [(1280, 820), crate::MIN_DESKTOP_PIXELS] {
         for (name, query, keyboard) in [
             ("empty", "", true),
             ("2", "2", true),

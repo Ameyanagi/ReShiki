@@ -193,7 +193,7 @@ pub(super) struct Dialog {
     method: String,
     method_program: Program,
     basis: String,
-    basis_note: Option<String>,
+    basis_before_gamess: Option<String>,
     method_basis_edited: bool,
     metal_basis: String,
     solvation: Solvation,
@@ -294,7 +294,7 @@ impl Dialog {
             method: String::new(),
             method_program: Program::Gaussian,
             basis: String::new(),
-            basis_note: None,
+            basis_before_gamess: None,
             method_basis_edited: false,
             metal_basis: String::new(),
             solvation: Solvation::GasPhase,
@@ -331,7 +331,7 @@ impl Dialog {
         self.method = template.method.clone();
         self.method_program = self.program;
         self.basis = template.basis.clone();
-        self.basis_note = None;
+        self.basis_before_gamess = None;
         self.method_basis_edited = false;
         self.metal_basis = template.metal_basis.clone();
         self.set_solvation(template.solvation);
@@ -356,17 +356,13 @@ impl Dialog {
         }
         self.program = program;
         self.message.clear();
-        self.basis_note = None;
+        if let Some(previous) = self.basis_before_gamess.take() {
+            self.basis = previous;
+        }
         if program == Program::Gamess
             && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
         {
-            let previous = self.basis.trim();
-            self.basis_note = Some(if previous.is_empty() {
-                format!("Using {substitute} for GAMESS")
-            } else {
-                format!("{previous} → {substitute} for GAMESS")
-            });
-            self.basis = substitute.into();
+            self.basis_before_gamess = Some(std::mem::replace(&mut self.basis, substitute.into()));
         }
         if program == Program::Xyz {
             return;
@@ -486,6 +482,15 @@ impl Dialog {
         }
     }
 
+    fn basis_note(&self) -> Option<String> {
+        let previous = self.basis_before_gamess.as_deref()?.trim();
+        Some(if previous.is_empty() {
+            format!("Using {} for GAMESS", self.basis)
+        } else {
+            format!("{previous} → {} for GAMESS", self.basis)
+        })
+    }
+
     fn field(&mut self, field: Field) -> &mut String {
         match field {
             Field::Method => {
@@ -494,7 +499,7 @@ impl Dialog {
                 &mut self.method
             }
             Field::Basis => {
-                self.basis_note = None;
+                self.basis_before_gamess = None;
                 self.method_basis_edited = true;
                 &mut self.basis
             }
@@ -1341,8 +1346,7 @@ impl App {
             column![
                 field,
                 dialog
-                    .basis_note
-                    .as_deref()
+                    .basis_note()
                     .map(|note| text(note).size(11).style(muted_text)),
             ]
             .spacing(3)

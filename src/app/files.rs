@@ -733,7 +733,7 @@ pub(super) fn prepare_qc_drawing(
                 .into_iter()
                 .collect();
             match reshiki::science::import(&mut drawing, 0, frame, frames, result) {
-                Ok(_) => notice.push_str(" · results in the palette"),
+                Ok(_) => notice.push_str(" · results available"),
                 Err(error) => notice.push_str(&format!(
                     " · Results could not be attached ({error}). Check the source geometry and open the file again."
                 )),
@@ -849,8 +849,8 @@ pub(super) async fn read(path: PathBuf) -> Opened {
     Some((path, result))
 }
 
-/// The Open dialog's title, which names what it opens: it has no filter.
-const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, GBW, cube, or Gaussian/ORCA/GAMESS file";
+/// The Open dialog's title. The dialog has no extension filter.
+const OPEN_TITLE: &str = "Open drawing or structure";
 
 /// Opens the files the user chooses, each in a tab.
 pub(super) fn open_dialog(
@@ -1222,7 +1222,16 @@ impl super::App {
                     if !self.status.is_empty() {
                         self.status.push_str(" · ");
                     }
-                    self.status.push_str(&warning);
+                    if let Some(status) = warning.strip_suffix(" · results available") {
+                        self.status.push_str(status);
+                        self.status.push_str(if self.xtb.dock.inspector {
+                            " · results at the right"
+                        } else {
+                            " · results below"
+                        });
+                    } else {
+                        self.status.push_str(&warning);
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if placed < total {
@@ -1826,4 +1835,10 @@ pub(super) fn export_status(path: &std::path::Path, details: &[String], browser:
         status.push_str(detail);
     }
     status
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wave_one_open_picker_has_a_short_title() {
+    assert_eq!(OPEN_TITLE, "Open drawing or structure");
 }

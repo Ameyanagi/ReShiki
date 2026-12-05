@@ -207,8 +207,9 @@ async fn the_restore_receipt_survives_label_refresh_and_edits_until_dismiss_or_t
 #[tokio::test]
 #[ignore = "Opt-in renderer check for recovery canvas state"]
 async fn editing_after_restore_keeps_canvas_bounds_and_state() {
-    use crate::app::workspace::layout_snapshots::pass;
+    use crate::app::workspace::layout_snapshots::{canvas_bounds, pass};
     use iced::advanced::{
+        Layout, layout,
         renderer::Headless,
         widget::{Tree, tree::State},
     };
@@ -235,6 +236,11 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
         for message in pass(app, &mut renderer, tree, size, None) {
             let _ = app.update(message);
         }
+        let mut view = app.view();
+        let node = view
+            .as_widget_mut()
+            .layout(tree, &renderer, &layout::Limits::new(size, size));
+        canvas_bounds(Layout::new(&node), app.viewport).expect("drawing canvas")
     };
     layout(&mut app, &mut tree);
     let marker = Modifiers::SHIFT;
@@ -242,29 +248,30 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
 
     let task = app.update(Message::Restore);
     finish_test_task(&mut app, task).await;
-    layout(&mut app, &mut tree);
+    let canvas = layout(&mut app, &mut tree);
     assert!(app.recovery_manager.restored.is_some());
     assert_eq!(
         *canvas_state(&mut tree).unwrap().modifiers_for_test(),
         marker
     );
     let bounds = app.viewport;
+    let camera = app.tab.camera;
 
     let before = app.tab.doc.clone();
     app.tab.doc.add_atom("Cl", Point::new(70., 0.));
     app.changed(before);
-    layout(&mut app, &mut tree);
+    assert_eq!(layout(&mut app, &mut tree), canvas);
     assert!(app.recovery_manager.restored.is_some());
-    assert_eq!(app.viewport, bounds);
+    assert_eq!(app.tab.camera.center, camera.center);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
     assert_eq!(
         *canvas_state(&mut tree).unwrap().modifiers_for_test(),
         marker
     );
 
     app.file_opened(std::path::Path::new("Drawing.rsk"));
-    layout(&mut app, &mut tree);
+    assert_eq!(layout(&mut app, &mut tree), canvas);
     assert!(app.file_feedback_view().is_some());
-    assert_eq!(app.viewport, bounds);
     assert_eq!(
         *canvas_state(&mut tree).unwrap().modifiers_for_test(),
         marker

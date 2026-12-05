@@ -61,7 +61,7 @@ fn assert_filters(ui: &mut Ui, app: &App, active: &str) {
 #[tokio::test]
 #[ignore = "Opt-in real unified Commands/Keys entry, focus and narrow layout check"]
 async fn keys_and_commands_share_one_palette_and_keep_keyboard_ownership() {
-    for size in [Size::new(1040., 680.), Size::new(700., 680.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(700., 680.)] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();
@@ -255,7 +255,7 @@ fn visible_focus(ui: &mut Ui, app: &App, id: &str) {
 #[tokio::test]
 #[ignore = "Opt-in palette F6 action traversal and search/filter ownership"]
 async fn f6_reaches_palette_actions_and_returns_to_search() {
-    for size in [Size::new(1040., 680.), Size::new(700., 680.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(700., 680.)] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         for keys in [false, true] {
