@@ -954,6 +954,16 @@ fn warm_drag_work(
     })
 }
 
+fn publish_drag_mesh(pending: &mut bool, at_second_move: bool) {
+    if *pending && at_second_move {
+        reshiki::models3d::surface::draw::register_path(
+            "path:drag-audit-regression".into(),
+            Default::default(),
+        );
+        *pending = false;
+    }
+}
+
 /// Exercise distinct warm pointer positions, including the editor's selection
 /// and guide overlays, on the same crowded drawings as the release audit.
 #[tokio::test]
@@ -969,6 +979,7 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
     let fixture = placed_figures();
     let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
     let mut failures = vec![];
+    let mut publish_mesh = std::env::var_os("RESHIKI_TEST_PUBLISH_DURING_DRAG").is_some();
     for kind in [Arrow, Text, Group, Multi, Large, MoleculeAndMo] {
         let (doc, probe) = setup(kind, Mode::Whole, &fixture, &fixture, &fixture, true, false);
         let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
@@ -991,7 +1002,10 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
                 clicked: probe.ids.clone(),
             },
             steps,
-            |dx| probe.point.offset(dx, 9.),
+            |dx| {
+                publish_drag_mesh(&mut publish_mesh, matches!(kind, Arrow) && dx == 18.);
+                probe.point.offset(dx, 9.)
+            },
         );
         for (dx, work, _) in warm {
             if work[..6] != [0; 6] {
@@ -1000,13 +1014,17 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
         }
     }
     assert!(
+        !publish_mesh,
+        "the regression must publish on the rigid arrow move"
+    );
+    assert!(
         failures.is_empty(),
         "scene/layout builds on warm moves: {failures:?}"
     );
 }
 
 /// Run the real writers and both audits in one libtest process, even under
-/// nextest. The extra, precisely timed registration is private to that process.
+/// nextest. Both timed registrations are private to that process.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn drag_audits_share_a_process_with_mesh_publishers() {
@@ -1107,16 +1125,10 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
             || probe.edit_gesture(),
             steps,
             |dx| {
-                if publish_mesh
-                    && matches!((kind, mode), (BondedLonePair, Mode::ArrowEnd))
-                    && dx == 18.
-                {
-                    reshiki::models3d::surface::draw::register_path(
-                        "path:drag-audit-regression".into(),
-                        Default::default(),
-                    );
-                    publish_mesh = false;
-                }
+                publish_drag_mesh(
+                    &mut publish_mesh,
+                    matches!((kind, mode), (BondedLonePair, Mode::ArrowEnd)) && dx == 18.,
+                );
                 probe.point.offset(dx, dy)
             },
         );
