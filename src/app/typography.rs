@@ -1074,8 +1074,6 @@ impl App {
                 self.apply_text_style(reshiki::typography::StyleChange::Color(color));
             }
         } else {
-            self.error = true;
-            self.status = super::color_popover::HINT.into();
             self.flag_color_input(true);
         }
     }

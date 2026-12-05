@@ -12,6 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
+use std::borrow::Cow;
 mod inspector_divider;
 
 #[cfg(test)]
@@ -103,14 +104,68 @@ impl App {
                 ));
             }
         };
-        if !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id)) {
+        let all_grouped =
+            !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id));
+        if all_grouped {
+            if let [group] = groups.as_slice() {
+                if self
+                    .selected_ir_figure()
+                    .is_some_and(|(_, ir_group, _)| ir_group.id == *group)
+                {
+                    return "IR spectrum".into();
+                }
+                if self.selected_uv_figure().is_some_and(|(_, _, members)| {
+                    members.len() == covered.len() && members.iter().all(|id| covered.contains(id))
+                }) {
+                    return "UV–vis spectrum".into();
+                }
+            }
             add(groups.len(), "group");
         } else {
             add(atoms.saturating_sub(points), "atom");
             add(points, "point");
-            add(objects, "object");
         }
         add(bonds, "bond");
+        if !all_grouped {
+            if atoms == 0
+                && objects == 1
+                && let [id] = self.tab.selected.as_slice()
+            {
+                if let Some(graphic) = self
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .find(|graphic| graphic.id == *id)
+                {
+                    let piece = graphic
+                        .piece
+                        .as_ref()
+                        .and_then(|piece| piece.linked.as_ref())
+                        .and_then(|definition| definition.names.get("en"));
+                    parts.push(piece.cloned().unwrap_or_else(|| {
+                        if graphic.ir.is_some() {
+                            "IR spectrum".into()
+                        } else if graphic.uv.is_some() {
+                            "UV–vis spectrum".into()
+                        } else {
+                            graphic.kind.to_string()
+                        }
+                    }));
+                } else if self.tab.doc.annotations.iter().any(|text| text.id == *id) {
+                    parts.push("Text".into());
+                } else if self.tab.doc.arrows.iter().any(|arrow| arrow.id == *id) {
+                    parts.push("Arrow".into());
+                } else {
+                    parts.push("1 other".into());
+                }
+            } else if objects > 0 {
+                parts.push(format!(
+                    "{objects} other{}",
+                    if objects == 1 { "" } else { "s" }
+                ));
+            }
+        }
         if parts.is_empty() {
             "No selection".into()
         } else {
@@ -279,11 +334,11 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        #[cfg(target_arch = "wasm32")]
         // The stack stays when the notice goes, so the canvas keeps its state.
-        let paper: Element<'_, Message> = iced::widget::Stack::with_children([paper])
-            .extend(self.recovery_notice())
-            .into();
+        let paper = iced::widget::Stack::with_children([paper])
+            .extend(self.file_feedback_view().map(background));
+        #[cfg(target_arch = "wasm32")]
+        let paper = paper.extend(self.recovery_notice());
         let workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -698,7 +753,7 @@ impl App {
             divider(),
             icon_button(
                 Icon::Undo,
-                keyed("Undo", &Message::Undo),
+                keyed(&self.history_command_name(false), &Message::Undo),
                 self.text_history_available(false)
                     .unwrap_or_else(|| self.tab.history.can_undo())
                     .then_some(Message::Undo),
@@ -706,7 +761,7 @@ impl App {
             ),
             icon_button(
                 Icon::Redo,
-                keyed("Redo", &Message::Redo),
+                keyed(&self.history_command_name(true), &Message::Redo),
                 self.text_history_available(true)
                     .unwrap_or_else(|| self.tab.history.can_redo())
                     .then_some(Message::Redo),
@@ -1388,7 +1443,10 @@ impl App {
 
     pub(super) fn context_bar(&self) -> Element<'_, Message> {
         if self.tube_bend_active() {
-            return context_frame(row![text("Tube bend").size(12)].align_y(Alignment::Center));
+            return context_frame(
+                row![text("Tube bend").size(12)].align_y(Alignment::Center),
+                46.,
+            );
         }
         if self.tab.optimization.is_some() {
             return context_frame(
@@ -1417,12 +1475,16 @@ impl App {
                 ]
                 .spacing(CONTEXT_GAP)
                 .align_y(Alignment::Center),
+                46.,
             );
         }
         if self.tab.joining.is_some() {
-            return context_frame(self.join_bar());
+            return context_frame(self.join_bar(), 46.);
         }
-        context_frame(responsive(move |size| self.context_row(size.width)).height(Length::Shrink))
+        context_frame(
+            responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
+            46.,
+        )
     }
 
     /// Tool name, options and commands, plus the arrange group for selection
@@ -1430,7 +1492,7 @@ impl App {
     fn context_row(&self, width: f32) -> Element<'_, Message> {
         let keyboard = self.keyboard_drawing_active();
         let (name, short) = if keyboard {
-            ("Keyboard", "Keys")
+            (Cow::Borrowed("Keyboard"), Cow::Borrowed("Keys"))
         } else {
             tool_name(self.tool)
         };
@@ -1464,8 +1526,8 @@ impl App {
             width,
             &Fold {
                 name: (
-                    text_width(name, 12.) + if keyboard { 18. } else { 0. },
-                    text_width(short, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&name, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&short, 12.) + if keyboard { 18. } else { 0. },
                 ),
                 options,
                 summary: summary
@@ -1479,7 +1541,7 @@ impl App {
         // A shortened name or hidden summary stays in the name's tooltip.
         let mut about = vec![];
         if fit.short {
-            about.push(name.to_owned());
+            about.push(name.to_string());
         }
         if let Some(summary) = summary.filter(|_| !fit.summary) {
             about.push(summary);
@@ -1784,21 +1846,45 @@ impl App {
                 ]
             }
             Tool::Atom => {
+                let invalid = self.custom_element_invalid;
+                let field = tool_input(
+                    scope,
+                    "element",
+                    if invalid {
+                        "Element symbol · Not an element · try Si, Fe, Na"
+                    } else {
+                        "Element symbol"
+                    },
+                    "Symbol: Si, Na, Fe…",
+                    &self.custom_element,
+                )
+                .on_input(Message::CustomElement)
+                .on_submit(Message::ApplyElement)
+                .size(12)
+                .padding(6)
+                .width(160)
+                .style(move |theme, status| {
+                    let mut style = crate::appearance::input_style(theme, status);
+                    if invalid {
+                        style.border.color = theme.palette().danger;
+                    }
+                    style
+                });
+                let hint = || {
+                    text("Not an element · try Si, Fe, Na")
+                        .size(11)
+                        .style(error_text)
+                };
+                let field = if scope == "properties" {
+                    column![field].push(invalid.then(hint)).spacing(3).into()
+                } else {
+                    let hint =
+                        invalid.then(|| container(hint()).padding([4, 8]).style(panel).into());
+                    Element::new(super::popover::popover(field, hint, Message::Escape).passive())
+                };
                 vec![
                     text(format!("Element: {}", self.element)).size(12).into(),
-                    tool_input(
-                        scope,
-                        "element",
-                        "Element symbol",
-                        "Symbol: Si, Na, Fe…",
-                        &self.custom_element,
-                    )
-                    .on_input(Message::CustomElement)
-                    .on_submit(Message::ApplyElement)
-                    .size(12)
-                    .padding(6)
-                    .width(160)
-                    .into(),
+                    field,
                     accessible_command(format!("{scope}-apply-element"), "Use element", "Use")
                         .on_press(Message::ApplyElement)
                         .into(),
@@ -3238,15 +3324,31 @@ impl App {
         if self.recovery_banner_shown() {
             status = status.push(self.recovery_banner());
         }
-        status = status.push(line);
-        if let Some((key, progress)) = self.engine_progress() {
-            status = status.push(text(progress).size(11)).push(hover_hint(
-                accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
-                    .on_press(Message::CancelEngine(key)),
-                "Cancel this operation · Esc",
-                tooltip::Position::Top,
-            ));
-        }
+        status = if let Some((key, progress, owns_status)) = self.engine_progress() {
+            let id = if owns_status {
+                "status-message"
+            } else {
+                "engine-progress"
+            };
+            let controls = row![
+                container(text(progress).size(11).style(muted_text)).id(id),
+                hover_hint(
+                    accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
+                        .on_press(Message::CancelEngine(key)),
+                    "Cancel this operation · Esc",
+                    tooltip::Position::Top,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if owns_status {
+                status.push(controls.width(Length::Fill))
+            } else {
+                status.push(line).push(controls)
+            }
+        } else {
+            status.push(line)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((id, name)) = self.orca_progress() {
             status = status
@@ -3458,12 +3560,14 @@ const UNIT_FIELD: f32 = 54.;
 
 /// The context bar's frame, the full row width, around the tool row or the
 /// bar of a modal state (3D preview, Move & attach, Coordinate in place).
-fn context_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn context_frame<'a>(
+    content: impl Into<Element<'a, Message>>,
+    height: f32,
+) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
-        .height(46)
         .padding([5., CONTEXT_PADDING])
-        .center_y(46)
+        .center_y(height)
         .clip(true)
         .style(panel)
         .into()
@@ -4199,13 +4303,15 @@ fn tip(theme: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (&'static str, &'static str) {
+fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
-        Tool::Select => return ("Select / move", "Select"),
-        Tool::Lasso => return ("Lasso select", "Lasso"),
-        Tool::Chain(reshiki::chains::ChainMode::Straight) => return ("Straight chain", "Chain"),
+        Tool::Select => return ("Select / move".into(), "Select".into()),
+        Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),
+        Tool::Chain(reshiki::chains::ChainMode::Straight) => {
+            return ("Straight chain".into(), "Chain".into());
+        }
         // "Max atoms" beside it still marks the snaking mode.
-        Tool::Chain(_) => return ("Snaking chain", "Chain"),
+        Tool::Chain(_) => return ("Snaking chain".into(), "Chain".into()),
         Tool::Tilt => "3D tilt",
         Tool::StretchBond { .. } => "Stretch bond",
         Tool::Atom => "Atom label",
@@ -4218,10 +4324,13 @@ fn tool_name(tool: Tool) -> (&'static str, &'static str) {
         Tool::Arrow => "Reaction arrow",
         Tool::Text => "Text label",
         Tool::Erase => "Eraser",
-        Tool::Graphic(_) => "Drawing object",
+        Tool::Graphic(kind) => {
+            let name = kind.to_string();
+            return (name.clone().into(), name.into());
+        }
         Tool::EditPoints => "Edit points",
     };
-    (name, name)
+    (name.into(), name.into())
 }
 
 #[cfg(test)]
@@ -4232,6 +4341,31 @@ mod inspector_motion_tests;
 mod selection_tests;
 #[cfg(test)]
 mod side_panel_tests;
+
+#[cfg(test)]
+#[test]
+fn wave_one_selection_names_the_graphic_kind() {
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.next_id();
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            id,
+            reshiki::graphics::GraphicKind::Rectangle,
+            reshiki::document::Point::default(),
+            reshiki::document::Point::new(40., 20.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+    app.tab.selected = vec![id];
+    assert_eq!(app.selection_summary(), "Rectangle");
+    assert_eq!(
+        tool_name(Tool::Graphic(reshiki::graphics::GraphicKind::Table)).0,
+        "Table"
+    );
+}
 
 #[cfg(test)]
 #[test]

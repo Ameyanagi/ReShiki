@@ -195,6 +195,7 @@ impl App {
             .inspector_ui
             .update(super::inspector::Action::ModelControls(true));
         self.error = false;
+        self.file_opened(path);
         self.status = format!("Opened {name} · Cube surfaces in 3D model controls");
         for warning in cube.warnings {
             self.status.push_str(" · ");

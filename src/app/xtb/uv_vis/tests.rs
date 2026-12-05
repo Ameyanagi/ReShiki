@@ -447,6 +447,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let mut app = opened();
     let before = app.tab.doc.clone();
     let (id, figure) = placed(&mut app);
+    assert_eq!(app.selection_summary(), "UV–vis spectrum");
     assert_eq!(
         app.status,
         format!("Placed the UV-Vis spectrum · {} undoes", undo_key())
