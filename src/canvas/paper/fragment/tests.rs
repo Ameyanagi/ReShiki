@@ -506,7 +506,7 @@ fn figure_member_and_peers_keep_the_drawing_shading_budget() {
     let mut moved = doc.clone();
     moved.translate(&[1], 20., 10.);
     let mut contact = ContactPlan::new(&doc, 1).unwrap();
-    let plan = contact.plan(&doc, &moved, 1).unwrap();
+    let plan = contact.plan(&doc, &moved, 1, Camera::default()).unwrap();
     EDIT_COPIES.set(0);
     let fragment = plan.at(&doc, &moved, Camera::default()).unwrap();
     let peer = fragment
@@ -667,7 +667,7 @@ fn figure_contact_with_unrelated_ink_rejects_translation_before_painting() {
     for x in [350., 354.] {
         let mut draft = base.clone();
         draft.translate(&[1], x, 0.);
-        let plan = contact.plan(&base, &draft, 1).unwrap();
+        let plan = contact.plan(&base, &draft, 1, Camera::default()).unwrap();
         reshiki::scene::SCENE_BUILDS.set(0);
         assert!(plan.at(&base, &draft, Camera::default()).is_none());
         assert_eq!(
@@ -676,4 +676,134 @@ fn figure_contact_with_unrelated_ink_rejects_translation_before_painting() {
             "the translated member touches stationary ink"
         );
     }
+}
+
+#[test]
+fn grouped_edit_keeps_a_stationary_atom_label_halo() {
+    use reshiki::graphics::{GraphicKind, GraphicStyle};
+    use reshiki::scientific::{OrbitalKind, Phase};
+    let mut doc = Document::default();
+    doc.drawing_style.font_size_pt = 4.;
+    let atom = doc.add_atom("O", World::default());
+    doc.atom_mut(atom).unwrap().no_implicit = true;
+    let (lo, hi) = scene::atom_label_ink_boxes(doc.atom(atom).unwrap(), &doc)[0];
+    let style = GraphicStyle::default();
+    // The edge of the orbital stroke sits 2.5 world units from the glyph.
+    let center = World::new(hi.x + 2.5 + style.width() * 0.5 + 20., (lo.y + hi.y) / 2.);
+    let mut orbital = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Orbital(OrbitalKind::S),
+        center,
+        center.offset(20., 0.),
+        style,
+        Default::default(),
+        false,
+    );
+    orbital.phase = Phase::Open;
+    doc.graphics.push(orbital);
+    let rect = doc.next_id();
+    doc.graphics.push(Graphic::dragged(
+        rect,
+        GraphicKind::Rectangle,
+        World::new(-150., 0.),
+        World::new(-120., 35.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    doc.group_selection(&[rect, atom]).unwrap();
+    let mut draft = doc.clone();
+    draft.translate(&[rect], -12., 0.);
+    let halos = |scene: &[Primitive]| {
+        scene
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Halo { radius, primitives } => {
+                    Some((*radius, scene::label_ink_boxes(primitives)))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let full = halos(&scene::primitives(&draft));
+    assert_eq!(full.len(), 1);
+    let fragment = Fragment::edit(
+        &mut SceneCache::default(),
+        &doc,
+        &draft,
+        Camera {
+            zoom: 5.,
+            ..Default::default()
+        },
+        rect,
+        Some(World::new(-12., 0.)),
+    )
+    .unwrap();
+    let mut split = halos(&fragment.remainder.scene);
+    if let Some(peers) = &fragment.peers {
+        split.extend(halos(&peers.scene));
+    }
+    split.extend(halos(&fragment.scene));
+    assert_eq!(
+        split, full,
+        "the stationary oxygen keeps its complete halo while the rectangle moves"
+    );
+}
+
+#[test]
+fn grouped_edit_of_an_arrow_endpoint_keeps_the_spectrum_cached() {
+    use crate::canvas::cache::Frame;
+    use reshiki::arrows::Preset;
+    use reshiki::document::Arrow;
+    use reshiki::graphics::GraphicKind;
+    use std::cell::RefCell;
+    let fixture = crate::canvas::placed_figures();
+    let mut doc = reshiki::editing::drag_selection(&fixture, &fixture.groups[0].members).unwrap();
+    let axis = doc
+        .graphics
+        .iter()
+        .find(|g| g.kind == GraphicKind::Line)
+        .unwrap();
+    let at = axis.origin.offset(axis.axis_x.x * 0.4, axis.axis_x.y * 0.4);
+    let id = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        id,
+        at.offset(0., 150.),
+        at.offset(40., 135.),
+        Preset::Forward,
+        Default::default(),
+    ));
+    doc.groups[0].members.push(id);
+    let obstacle = doc.next_id();
+    let mut block = Graphic::dragged(
+        obstacle,
+        GraphicKind::Rectangle,
+        at.offset(0., 320.),
+        at.offset(80., 400.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    block.style.fill = Some(reshiki::palette::Color::Ink);
+    doc.graphics.push(block);
+    let cache = RefCell::default();
+    let _frame = Frame::begin(&cache, &doc);
+    let mut cache = cache.borrow_mut();
+    let camera = Camera::default();
+    let mut draft = doc.clone();
+    draft.arrows[0].end = at.offset(35., 130.);
+    Fragment::edit(&mut cache, &doc, &draft, camera, id, None).unwrap();
+    let mut work = Vec::new();
+    // First clear, then against unrelated ink, then against the group's own axis.
+    for end in [at.offset(40., 120.), at.offset(20., 350.), at] {
+        draft.arrows[0].end = end;
+        let mut part = Document::default();
+        part.arrows.push(draft.arrows[0].clone());
+        let arrow = scene::drag_component(&draft, &part).unwrap();
+        scene::SCENE_BUILDS.set(0);
+        let fragment = Fragment::edit(&mut cache, &doc, &draft, camera, id, None);
+        let builds = scene::SCENE_BUILDS.get();
+        work.push((fragment.map(|f| f.scene.len() == arrow.len()), builds));
+    }
+    assert_eq!(work, [(Some(true), 1), (None, 1), (Some(false), 2)]);
 }

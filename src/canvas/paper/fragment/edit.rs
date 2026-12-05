@@ -38,16 +38,13 @@ impl EditPlan {
         if groups.is_empty() {
             return None;
         }
-        let seeds = std::iter::once(id).chain(
-            groups
-                .iter()
-                .flat_map(|&i| base.groups[i].members.iter().copied()),
-        );
+        let mut seeds = vec![id];
+        for &i in groups {
+            seeds.extend(&base.groups.get(i)?.members);
+        }
         let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds))?;
         if base.atom(id).is_none() {
-            plan.member_plan = Self::single(base, &plan.part, id)
-                .filter(|inner| inner.member.is_some())
-                .map(Box::new);
+            plan.member_plan = Self::single(base, &plan.part, id).map(Box::new);
         }
         Some(plan)
     }
@@ -107,13 +104,23 @@ impl EditPlan {
         } else {
             None
         };
+        let mut margin = 0.12 * label_font(drawing);
+        if drawing
+            .graphics
+            .iter()
+            .any(|g| matches!(g.kind, reshiki::graphics::GraphicKind::Orbital(_)))
+        {
+            // The orbital stroke is in its ink bounds. Its label knockout can
+            // reach another full halo radius beyond that stroke, at any zoom.
+            margin = margin.max(reshiki::scientific::label_halo_radius());
+        }
         Some(Self {
             part,
             remainder: Rc::new(remainder),
             member,
             member_plan: None,
             peers_clear: Default::default(),
-            margin: 0.12 * label_font(drawing),
+            margin,
         })
     }
 
@@ -125,9 +132,6 @@ impl EditPlan {
     ) -> Option<Fragment> {
         let margin = 3. / camera.zoom + self.margin;
         let member = self.member_plan.as_deref();
-        if member.is_some_and(|inner| !self.peers_are_clear(inner, camera)) {
-            return None;
-        }
         // The group can absorb contact with its own peers. Contact with the
         // outer stationary drawing rules out both paint bands.
         let candidates = member
@@ -286,13 +290,14 @@ impl ContactPlan {
         base: &Document,
         draft: &Document,
         id: u64,
+        camera: Camera,
     ) -> Option<&EditPlan> {
         if !self.moving_atoms.is_empty() {
             let mut lo = World::new(f32::INFINITY, f32::INFINITY);
             let mut hi = World::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
             for &i in &self.moving_atoms {
                 let atom = draft.atoms.get(i)?;
-                if atom.id != base.atoms[i].id {
+                if atom.id != base.atoms.get(i)?.id {
                     return None;
                 }
                 let p = atom.position;
@@ -316,7 +321,14 @@ impl ContactPlan {
                 std::mem::swap(&mut self.current, &mut self.previous);
             }
         }
-        self.current.plan.as_ref()
+        // Keep overlapping stationary peers in the ordinary edit plan's
+        // single stationary layer. Otherwise this plan can check the member
+        // against its peers and the rest of the drawing separately.
+        self.current.plan.as_ref().filter(|plan| {
+            plan.member_plan
+                .as_deref()
+                .is_none_or(|inner| plan.peers_are_clear(inner, camera))
+        })
     }
 }
 
@@ -330,12 +342,10 @@ impl Fragment {
         delta: Option<World>,
     ) -> Option<Self> {
         let member = base.groups.iter().any(|g| g.members.contains(&id)) && base.atom(id).is_none();
-        if member
-            && let Some(fragment) = cache
-                .contact_plan(base, draft, id)
-                .and_then(|plan| plan.at(base, draft, camera))
-        {
-            return Some(fragment);
+        if member && let Some(plan) = cache.contact_plan(base, draft, id, camera) {
+            // This plan tries the member alone first. If it reaches unrelated
+            // ink, trying the same narrow scene again cannot separate it.
+            return plan.at(base, draft, camera);
         }
         // A molecule leaving a figure can immediately return to painting just
         // its own ink. A numbered molecule uses its attachment-aware plan.
@@ -346,7 +356,9 @@ impl Fragment {
         if narrow.is_some() || member {
             return narrow;
         }
-        cache.contact_plan(base, draft, id)?.at(base, draft, camera)
+        cache
+            .contact_plan(base, draft, id, camera)?
+            .at(base, draft, camera)
     }
 }
 

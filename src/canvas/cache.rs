@@ -480,12 +480,17 @@ impl SceneCache {
         base: &Document,
         draft: &Document,
         id: u64,
+        camera: Camera,
     ) -> Option<&EditPlan> {
         self.document(base);
         if !matches!(&self.contact, Some((key, _)) if *key == id) {
             self.contact = Some((id, ContactPlan::new(base, id)));
         }
-        self.contact.as_mut()?.1.as_mut()?.plan(base, draft, id)
+        self.contact
+            .as_mut()?
+            .1
+            .as_mut()?
+            .plan(base, draft, id, camera)
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {

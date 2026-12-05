@@ -348,11 +348,9 @@ impl MoleculeCanvas<'_> {
                             .or_else(|| {
                                 // A single atom can translate rigidly in clear space and
                                 // still need the touched figure's ordered paint on this move.
-                                cache.contact_plan(self.doc, preview, edit?)?.at(
-                                    self.doc,
-                                    preview,
-                                    self.camera,
-                                )
+                                cache
+                                    .contact_plan(self.doc, preview, edit?, self.camera)?
+                                    .at(self.doc, preview, self.camera)
                             });
                     }
                     if let Some(id) = edit {
