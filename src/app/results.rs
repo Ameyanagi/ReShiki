@@ -904,6 +904,15 @@ fn completion(message: &Message) -> Option<Completion> {
             }
         }
         Message::FigureExported(..) => Some(Completion::FigureExport),
+        Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(_, export)) => {
+            Some(
+                if matches!(export.kind, super::figure_export::Kind::Figure) {
+                    Completion::FigureExport
+                } else {
+                    Completion::Export
+                },
+            )
+        }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,
             super::figure_export::Kind::Structure => Completion::Export,
@@ -1072,6 +1081,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Tick
         | Message::Restore
         | Message::DismissRecovery
+        | Message::FileFeedback(..)
         | Message::Charge(..)
         | Message::Isotope(..)
         | Message::ApplyIsotope

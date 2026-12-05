@@ -469,6 +469,22 @@ impl Science {
             .unwrap_or(0)
     }
 
+    /// Drop recomputable data while keeping placed figures' orbital rows.
+    pub fn make_lighter_with_pins(&mut self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> usize {
+        let mut changed = 0;
+        for stored in &mut self.results {
+            if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
+                let pinned = pins
+                    .get(&result_key(&stored.result))
+                    .map_or(&[][..], Vec::as_slice);
+                stored.result = Arc::new(stored.result.light(pinned));
+                stored.keep_full = false;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// Check what a file, a draft or an inserted drawing supplied: every
     /// frame and result valid, every reference resolved.
     fn validate(&self) -> Result<(), String> {
@@ -1983,18 +1999,7 @@ pub fn set_keep_full(doc: &mut Document, index: usize, keep: bool) -> bool {
 /// be recomputed, are left alone. Returns how many results changed.
 pub fn make_lighter(doc: &mut Document) -> usize {
     let pins = doc.orbital_pins();
-    let mut changed = 0;
-    for stored in &mut doc.science.results {
-        if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
-            let pinned = pins
-                .get(&result_key(&stored.result))
-                .map_or(&[][..], Vec::as_slice);
-            stored.result = Arc::new(stored.result.light(pinned));
-            stored.keep_full = false;
-            changed += 1;
-        }
-    }
-    changed
+    doc.science.make_lighter_with_pins(&pins)
 }
 
 #[cfg(test)]

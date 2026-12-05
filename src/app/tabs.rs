@@ -5,7 +5,7 @@ use super::workspace::{caret, control, hover_hint, text_width};
 use super::{App, Job, Message, Pending};
 use crate::session::same_file;
 use iced::widget::{Space, button, column, container, hover, row, text, tooltip};
-use iced::{Alignment, Border, Color, Element, Length, Task, Theme};
+use iced::{Alignment, Border, Element, Length, Task, Theme};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -622,6 +622,13 @@ impl App {
                     self.figure_exporting = false;
                     Task::none()
                 }
+                Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(
+                    _,
+                    export,
+                )) if matches!(export.kind, super::figure_export::Kind::Figure) => {
+                    self.figure_exporting = false;
+                    Task::none()
+                }
                 Message::CopyAsPrepared(..)
                 | Message::CopyAsWritten(..)
                 | Message::IrFigure(super::ir_figure::Action::CaptionCopied(..))
@@ -1048,60 +1055,50 @@ fn dot<'a>() -> Element<'a, Message> {
         .into()
 }
 
-fn tab_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub(super) fn tab_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
+        let colors = crate::appearance::panel_colors(theme);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let style = button::Style {
-            background: Some(
-                if active {
-                    Color::WHITE
-                } else if hovered {
-                    Color::from_rgb8(233, 237, 241)
-                } else {
-                    Color::TRANSPARENT
-                }
-                .into(),
-            ),
-            text_color: Color::from_rgb8(37, 43, 51),
-            // A tab behind the front one keeps a faint outline, so it reads as a tab.
+        button::Style {
+            background: if active {
+                Some(colors.selected_segment.into())
+            } else if hovered {
+                Some(colors.hover.into())
+            } else {
+                None
+            },
+            text_color: if active {
+                theme.palette().text
+            } else if hovered {
+                colors.segment_muted_text
+            } else {
+                crate::appearance::muted(theme)
+            },
             border: Border {
-                color: if active {
-                    Color::from_rgb8(214, 219, 225)
-                } else {
-                    Color::from_rgb8(228, 232, 236)
-                },
+                color: colors.border,
                 width: 1.,
                 radius: 7.0.into(),
             },
             ..Default::default()
-        };
-        let mut style = crate::appearance::button(theme, style);
-        if !active {
-            style.text_color = crate::appearance::muted(theme);
         }
-        style
     }
 }
 
 fn close_style(theme: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    let mut style = crate::appearance::button(
-        theme,
-        button::Style {
-            background: hovered.then(|| Color::from_rgb8(222, 227, 232).into()),
-            border: Border {
-                radius: 4.0.into(),
-                ..Default::default()
-            },
+    button::Style {
+        background: hovered.then(|| crate::appearance::panel_colors(theme).hover.into()),
+        text_color: if hovered {
+            theme.palette().text
+        } else {
+            crate::appearance::muted(theme)
+        },
+        border: Border {
+            radius: 4.0.into(),
             ..Default::default()
         },
-    );
-    style.text_color = if hovered {
-        theme.palette().text
-    } else {
-        crate::appearance::muted(theme)
-    };
-    style
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

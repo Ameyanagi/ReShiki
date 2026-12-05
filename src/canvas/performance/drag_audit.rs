@@ -110,9 +110,13 @@ impl Probe {
                 pressed: self.point,
                 original: self.point,
             }),
+            Mode::ModelView => Gesture::MoveModelView {
+                start: self.point,
+                id,
+            },
             _ => Gesture::Move {
                 start: self.point,
-                ids: vec![id],
+                ids: self.ids.clone(),
                 clicked: vec![id],
             },
         }
@@ -243,7 +247,7 @@ fn listed_arrow(doc: &mut Document, at: World) -> u64 {
     id
 }
 
-fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
+pub(in crate::canvas) fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
     Graphic::dragged(
         doc.next_id(),
         GraphicKind::Rectangle,
@@ -255,7 +259,7 @@ fn rectangle(doc: &Document, at: World, width: f32, height: f32) -> Graphic {
     )
 }
 
-fn audit_table(doc: &mut Document, at: World) -> (u64, u64, World) {
+pub(in crate::canvas) fn audit_table(doc: &mut Document, at: World) -> (u64, u64, World) {
     let mut g = rectangle(doc, at, 240., 140.);
     let id = g.id;
     // Reserve the graphic's ID before adding the caption.
@@ -928,7 +932,7 @@ fn audit_moves(
 
 /// A worker mesh or newly loaded font legitimately invalidates the scene.
 /// Measure an uninterrupted gesture, including both distinct warm positions.
-fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
+pub(in crate::canvas) fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
     let resources = || {
         (
             reshiki::models3d::surface::draw::generation(),
@@ -942,7 +946,9 @@ fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
             return measured;
         }
     }
-    panic!("mesh or font registration interrupted 32 consecutive drag samples");
+    panic!(
+        "mesh or font generation changed during all 32 drag samples. The canvas draw itself or another test may be registering meshes or fonts"
+    );
 }
 
 fn warm_drag_work(
@@ -1427,6 +1433,154 @@ async fn free_moves_skip_the_full_candidate_solver() {
     }
 }
 
+#[test]
+fn full_plot_layouts_follow_their_inputs_across_overlap() {
+    use reshiki::graphics::{energy_profile, mo_diagram};
+    let measurements = in_one_canvas_generation(|| {
+        let mut doc = placed_figures();
+        let plots = reshiki::scene::PlotLayouts::default();
+        let mi = doc.graphics.iter().position(|g| g.mo.is_some()).unwrap();
+        let pi = doc
+            .graphics
+            .iter()
+            .position(|g| g.energy_profile.is_some())
+            .unwrap();
+        let measure = |doc: &Document| {
+            mo_diagram::LAYOUTS.set(0);
+            energy_profile::LAYOUTS.set(0);
+            let ink = plots.scene(doc);
+            let layouts = (mo_diagram::LAYOUTS.get(), energy_profile::LAYOUTS.get());
+            let actual = reshiki::scene::svg_of(doc, ink, None);
+            let full = reshiki::scene::svg_of(doc, reshiki::scene::primitives(doc), None);
+            (layouts, actual == full)
+        };
+        let mut states = vec![measure(&doc)];
+        doc.graphics[mi].origin = doc.graphics[pi].origin;
+        states.push(measure(&doc));
+        doc.graphics[mi].mo.as_mut().unwrap().molecule = None;
+        states.push(measure(&doc));
+        doc.graphics[pi].axis_x.x *= 1.1;
+        states.push(measure(&doc));
+        doc.graphics[mi].mo.as_mut().unwrap().alpha_gap ^= true;
+        states.push(measure(&doc));
+        doc.drawing_style.line_width_pt *= 1.2;
+        states.push(measure(&doc));
+        let profile = doc.graphics[pi].id;
+        let at = doc.graphics[pi].origin;
+        let (table, _, _) = audit_table(&mut doc, at);
+        let table = doc.graphics.iter_mut().find(|g| g.id == table).unwrap();
+        table.table.as_mut().unwrap().cells[0].members.push(profile);
+        states.push(measure(&doc));
+        doc.canvas_theme = doc.canvas_theme.toggled();
+        states.push(measure(&doc));
+        states
+    });
+    let initial = measurements[0].0;
+    assert!(initial.0 > 0 && initial.1 > 0);
+    assert_eq!(
+        measurements,
+        [
+            initial,
+            (0, 0),
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            initial,
+            (0, 0),
+            (0, initial.1)
+        ]
+        .map(|layouts| (layouts, true))
+    );
+}
+
+#[test]
+fn plot_layouts_refresh_after_a_font_is_registered() {
+    use reshiki::graphics::{energy_profile, mo_diagram};
+    let doc = placed_figures();
+    let draw = |plots: &reshiki::scene::PlotLayouts| {
+        mo_diagram::LAYOUTS.set(0);
+        energy_profile::LAYOUTS.set(0);
+        plots.scene(&doc);
+        (mo_diagram::LAYOUTS.get(), energy_profile::LAYOUTS.get())
+    };
+    let (plots, cold, warm) = in_one_canvas_generation(|| {
+        let plots = reshiki::scene::PlotLayouts::default();
+        let cold = draw(&plots);
+        let warm = draw(&plots);
+        (plots, cold, warm)
+    });
+    assert!(cold.0 > 0 && cold.1 > 0);
+    assert_eq!(warm, (0, 0));
+    reshiki::style::add_font(
+        include_bytes!("../../../tests/fixtures/font-export-103/cff-static-400.subset.otf")
+            .to_vec(),
+    )
+    .unwrap();
+    assert_eq!(draw(&plots), cold);
+}
+
+const SOURCE_AND_CELL_EDITS: &[(AuditKind, Mode)] = &[
+    (AuditKind::LinkedMo, Mode::SourceAtom),
+    (AuditKind::LinkedProfile, Mode::SourceAtom),
+    (AuditKind::Table, Mode::Member),
+];
+
+#[tokio::test]
+async fn linked_sources_and_cell_contents_keep_unrelated_ink_cached() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    let mut failures = Vec::new();
+    for &(kind, mode) in SOURCE_AND_CELL_EDITS {
+        let (doc, probe) = setup(kind, mode, &fixture, &fixture, &fixture, true, false);
+        let missed = in_one_canvas_generation(|| {
+            let mut missed = 0;
+            audit_moves(
+                &renderer,
+                &doc,
+                &probe,
+                "linked source or cell",
+                "busy",
+                true,
+                |work, route| {
+                    if route[4] != 0 || work[3..6] != [0; 3] || work[7] > 100 {
+                        missed += 1;
+                    }
+                },
+            );
+            missed
+        });
+        if missed != 0 {
+            failures.push((kind, mode, missed));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "source or cell rebuilt unrelated artwork: {failures:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Scientific and clipped-cell pixel readback requires a wgpu adapter"]
+async fn linked_sources_and_cell_contents_match_full_wgpu() {
+    for busy in [false, true] {
+        check_edit_pixels(
+            "wgpu",
+            busy,
+            SOURCE_AND_CELL_EDITS
+                .iter()
+                .copied()
+                .chain([(AuditKind::Cube, Mode::ModelView)]),
+        )
+        .await;
+    }
+}
+
 const BONDED_EDITS: &[(AuditKind, Mode)] = &[
     (AuditKind::BondedLonePair, Mode::ArrowEnd),
     (AuditKind::BondedLonePair, Mode::ArrowControl),
@@ -1458,13 +1612,22 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         (AtomAgainstIr, Mode::Atom),
         (Large, Mode::Atom),
     ];
-    check_edit_pixels("tiny-skia", cases.iter().chain(BONDED_EDITS).copied()).await;
+    check_edit_pixels(
+        "tiny-skia",
+        false,
+        cases
+            .iter()
+            .chain(BONDED_EDITS)
+            .chain(SOURCE_AND_CELL_EDITS)
+            .copied(),
+    )
+    .await;
 }
 
 #[tokio::test]
 #[ignore = "Bonded drag pixel readback requires a wgpu adapter"]
 async fn bonded_edit_wgpu_pixels_match_full_preview_and_release() {
-    check_edit_pixels("wgpu", BONDED_EDITS.iter().copied()).await;
+    check_edit_pixels("wgpu", false, BONDED_EDITS.iter().copied()).await;
 }
 
 #[tokio::test]
@@ -1473,6 +1636,7 @@ async fn figure_contacts_match_full_wgpu() {
     use AuditKind::*;
     check_edit_pixels(
         "wgpu",
+        false,
         [
             (Ir, Mode::Member),
             (Uv, Mode::Member),
@@ -1485,7 +1649,11 @@ async fn figure_contacts_match_full_wgpu() {
     .await;
 }
 
-async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind, Mode)>) {
+async fn check_edit_pixels(
+    backend: &str,
+    busy: bool,
+    cases: impl Iterator<Item = (AuditKind, Mode)>,
+) {
     use AuditKind::*;
     let mut renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
@@ -1497,8 +1665,14 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
     let fixture = placed_figures();
     let orbital = placed_orbital_diagram();
     let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
+    let cube = std::cell::OnceCell::new();
     for (kind, mode) in cases {
-        let (mut doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, false, false);
+        let model = if matches!(kind, Cube) {
+            cube.get_or_init(placed_cube_figure)
+        } else {
+            &fixture
+        };
+        let (mut doc, probe) = setup(kind, mode, &fixture, &orbital, model, busy, false);
         if matches!(kind, MechanismLonePair | MechanismPiBond) {
             assert!(
                 paper::EditPlan::new(&doc, probe.ids[0]).is_none(),
@@ -1522,6 +1696,14 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
                 World::new(0.6, -0.1),
                 World::new(1., 0.4),
             );
+        }
+        if matches!(kind, Cube) {
+            // Keep the cube in contact at both ends of the drag so this
+            // exercises the full painter and its plot-layout cache.
+            let mut under = rectangle(&doc, probe.point.offset(-40., -40.), 480., 80.);
+            under.style.fill = Some(reshiki::palette::Color::Custom([150, 180, 210]));
+            under.layer = -2;
+            doc.graphics.push(under);
         }
         // Two stationary translucent shapes straddle the edited ink in paint order.
         for (offset, layer, color) in [(300., -2, [0, 100, 180]), (325., 2, [200, 90, 0])] {
@@ -1553,7 +1735,9 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
             DRAG_ROUTES.set([0; 5]);
             let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
             let routes = DRAG_ROUTES.get();
-            if matches!(kind, Arrow | BondedReaction) {
+            if matches!(kind, Cube) {
+                assert_eq!(routes[4], 1, "cube in contact at {dx}");
+            } else if matches!(kind, Arrow | BondedReaction) {
                 assert_eq!(
                     routes[if dx == 360. { 4 } else { 3 }],
                     1,
@@ -1577,7 +1761,7 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
                         .unwrap();
                     }
                 }
-                panic!("{kind:?} {mode:?} at {dx}");
+                panic!("{kind:?} {mode:?} at {dx}, busy={busy}");
             }
         }
         let at = state.cursor.unwrap();
@@ -1607,6 +1791,9 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
                     .unwrap()
                     .move_path_point(index, point)
                     .unwrap();
+            }
+            Edit::MoveModelView(id, delta) => {
+                reshiki::models3d::translate(&mut committed, &[id], delta)
             }
             Edit::Move(ids, dx, dy) => {
                 committed.translate(&ids, dx, dy);

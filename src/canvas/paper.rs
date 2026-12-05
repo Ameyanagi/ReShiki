@@ -3,7 +3,7 @@
 mod bond_text;
 mod draft;
 mod fragment;
-pub(super) use fragment::{ContactPlan, EditPlan, FigurePlan, ScenePart};
+pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, ScenePart};
 #[cfg(test)]
 pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
 mod geometry;
@@ -305,6 +305,18 @@ impl MoleculeCanvas<'_> {
         models3d::begin(preview);
         let mut rotation_ink = Vec::new();
         let rotating = matches!(&state.gesture, Some(super::Gesture::Transform(drag)) if matches!(drag.handle, super::Handle::Rotate));
+        let moving = matches!(state.gesture, Some(super::Gesture::Move { .. }));
+        let edited_id = match &state.gesture {
+            Some(
+                super::Gesture::ArrowHandle { id, .. } | super::Gesture::GraphicPoint { id, .. },
+            ) => Some(*id),
+            Some(super::Gesture::PathPoint(drag)) => Some(drag.id),
+            Some(super::Gesture::Move { ids, .. }) => match ids.as_slice() {
+                [id] => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        };
         let live_fragment = OnceCell::new();
         let fragment_cache = memo
             .as_ref()
@@ -334,25 +346,13 @@ impl MoleculeCanvas<'_> {
                     };
                     // A group member may have left its group, clearing move_delta.
                     // All these edits paint the reconciled candidate in place.
-                    let edit = match state.gesture.as_ref() {
-                        Some(
-                            super::Gesture::ArrowHandle { id, .. }
-                            | super::Gesture::GraphicPoint { id, .. },
-                        ) => Some(*id),
-                        Some(super::Gesture::PathPoint(drag)) => Some(drag.id),
-                        Some(super::Gesture::Move { ids, .. })
-                            if move_delta.is_some()
-                                || (self.doc.groups != preview.groups
-                                    && seat_hint.is_none()
-                                    && cycle_drop.is_none()) =>
-                        {
-                            match ids.as_slice() {
-                                [id] => Some(*id),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
+                    let edit = edited_id.filter(|_| {
+                        !moving
+                            || move_delta.is_some()
+                            || (self.doc.groups != preview.groups
+                                && seat_hint.is_none()
+                                && cycle_drop.is_none())
+                    });
                     #[cfg(test)]
                     let edit = edit.filter(|_| SPLIT.get() && EDIT_CACHE.get());
                     let edit = edit.filter(|_| {
@@ -411,6 +411,16 @@ impl MoleculeCanvas<'_> {
                 center: self.camera.center.offset(-delta.x, -delta.y),
                 ..self.camera
             });
+        let full_scene = || {
+            let cache_plots = state.gesture.is_some() && self.graphics.profile_animation.is_none();
+            #[cfg(test)]
+            let cache_plots = cache_plots && SPLIT.get();
+            if cache_plots {
+                state.scene.borrow().plots.scene(preview)
+            } else {
+                reshiki::scene::primitives(preview)
+            }
+        };
         if let Some(fragment) = fragment {
             self.reserve_result_label_ink(frame, &fragment.remainder.scene, self.camera, bounds);
             if !self.reviewing_pair && fragment.figure.is_none() {
@@ -436,16 +446,19 @@ impl MoleculeCanvas<'_> {
                 &[],
                 self.reviewing_pair,
             );
-            if let Some(peers) = &fragment.peers {
-                self.reserve_result_label_ink(frame, &peers.scene, self.camera, bounds);
-                peers.geometry.borrow_mut().draw(
+            let draw_band = |frame: &mut layered::Frame<'_>, band: &ScenePart| {
+                self.reserve_result_label_ink(frame, &band.scene, self.camera, bounds);
+                band.geometry.borrow_mut().draw(
                     frame,
-                    (peers.markers.clone(), peers.scene.clone()),
+                    (band.markers.clone(), band.scene.clone()),
                     (self.camera, bounds),
                     None,
                     &[],
                     self.reviewing_pair,
                 );
+            };
+            if let Some(peers) = &fragment.peers {
+                draw_band(frame, peers);
             }
             if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
@@ -487,6 +500,9 @@ impl MoleculeCanvas<'_> {
             } else {
                 self.reserve_result_label_ink(frame, &fragment.scene, self.camera, bounds);
                 draw_primitives(frame, &fragment.scene, self.camera, bounds, 0.);
+            }
+            if let Some(after) = &fragment.after {
+                draw_band(frame, after);
             }
         } else if let Some(camera) = cached_camera {
             let animation = self
@@ -563,9 +579,7 @@ impl MoleculeCanvas<'_> {
                     .markers(selected)
                     .draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
-            let scene = record
-                .whole
-                .get_or_init(|| reshiki::scene::primitives(preview).into());
+            let scene = record.whole.get_or_init(|| full_scene().into());
             self.reserve_result_label_ink(frame, scene, self.camera, bounds);
             draw_primitives(frame, scene, self.camera, bounds, 0.);
         } else {
@@ -579,14 +593,14 @@ impl MoleculeCanvas<'_> {
                 );
             }
             if rotating || self.result_label.is_some() {
-                let scene = reshiki::scene::primitives(preview);
+                let scene = full_scene();
                 if rotating {
                     rotation_ink = reshiki::scene::label_ink_boxes(&scene);
                 }
                 self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
                 draw_primitives(frame, &scene, self.camera, bounds, 0.);
             } else {
-                draw_document(frame, preview, self.camera, bounds);
+                draw_primitives(frame, &full_scene(), self.camera, bounds, 0.);
             }
         }
         if let Some(drawing) = bond_preview {
@@ -596,8 +610,9 @@ impl MoleculeCanvas<'_> {
         // Resolve drawing ink before compositing the moving selection handles.
         // Both the ordered and retained painters then sample an axis crossed by
         // an antialiased handle in the same layer order.
-        if !self.doc.groups.is_empty()
-            && matches!(&state.gesture, Some(super::Gesture::Move { ids, .. }) if ids.len() == 1)
+        if let Some(id) = edited_id
+            && ((moving && !self.doc.groups.is_empty())
+                || state.scene.borrow_mut().cell_member(self.doc, id))
         {
             frame.split();
         }

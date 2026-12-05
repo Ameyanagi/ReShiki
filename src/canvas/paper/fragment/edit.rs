@@ -5,6 +5,7 @@ use super::*;
 /// against the full draft first, including both ends of pair anchors and leaders.
 pub(in crate::canvas) struct EditPlan {
     part: Document,
+    plots: Option<plots::SourcePlots>,
     remainder: Rc<ScenePart>,
     /// Within a nearby figure the edited member can often move clear of its peers.
     member_plan: Option<Box<EditPlan>>,
@@ -24,14 +25,18 @@ impl EditPlan {
             return None;
         }
         let ids = attached_ink(base, [id]);
+        let plots = base
+            .atom(id)
+            .and_then(|_| plots::SourcePlots::new(drawing, &ids));
         // A simple atom move already has a molecular component cache.
-        if base.atom(id).is_some()
+        if plots.is_none()
+            && base.atom(id).is_some()
             && !base.groups.iter().any(|g| g.members.contains(&id))
             && base.atoms.iter().filter(|a| ids.contains(&a.id)).count() == ids.len()
         {
             return None;
         }
-        Self::from_ids(drawing, base, id, ids)
+        Self::from_ids(drawing, base, id, ids, plots)
     }
 
     fn for_groups(base: &Document, id: u64, groups: &[usize]) -> Option<Self> {
@@ -42,14 +47,20 @@ impl EditPlan {
         for &i in groups {
             seeds.extend(&base.groups.get(i)?.members);
         }
-        let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds))?;
+        let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds), None)?;
         if base.atom(id).is_none() {
             plan.member_plan = Self::single(base, &plan.part, id).map(Box::new);
         }
         Some(plan)
     }
 
-    fn from_ids(drawing: &Document, base: &Document, id: u64, ids: HashSet<u64>) -> Option<Self> {
+    fn from_ids(
+        drawing: &Document,
+        base: &Document,
+        id: u64,
+        ids: HashSet<u64>,
+        plots: Option<plots::SourcePlots>,
+    ) -> Option<Self> {
         let selected = |id: u64| ids.contains(&id);
         let kept: Vec<_> = base.object_ids().filter(|&id| !selected(id)).collect();
         if kept.is_empty() {
@@ -75,7 +86,7 @@ impl EditPlan {
         let ids: Vec<_> = ids.into_iter().collect();
         // The rigid plan already checks model links, plot sources, table
         // membership, cycles and leaders at the boundary of a selected band.
-        let part = independent_artwork(&source, &ids)?;
+        let part = independent_part(&source, &ids, plots.is_some())?;
         if part.graphics.iter().any(|g| {
             g.table.is_some()
                 || g.panel.is_some()
@@ -104,18 +115,10 @@ impl EditPlan {
         } else {
             None
         };
-        let mut margin = 0.12 * label_font(drawing);
-        if drawing
-            .graphics
-            .iter()
-            .any(|g| matches!(g.kind, reshiki::graphics::GraphicKind::Orbital(_)))
-        {
-            // The orbital stroke is in its ink bounds. Its label knockout can
-            // reach another full halo radius beyond that stroke, at any zoom.
-            margin = margin.max(reshiki::scientific::label_halo_radius());
-        }
+        let margin = label_margin(drawing);
         Some(Self {
             part,
+            plots,
             remainder: Rc::new(remainder),
             member,
             member_plan: None,
@@ -167,6 +170,7 @@ impl EditPlan {
             return Some(Fragment {
                 remainder: self.remainder.clone(),
                 peers: peers.cloned(),
+                after: None,
                 scene: ink.or_else(|| scene::drag_component(draft, &part))?.into(),
                 shift: None,
                 figure: None,
@@ -180,7 +184,11 @@ impl EditPlan {
         // Copy the reconciled positions into the local scene only if every
         // object outside it still matches. Logical group and arrow-label links
         // have already been resolved into these positions by the draft.
-        if !same_context(base, draft)
+        if self
+            .plots
+            .as_ref()
+            .is_some_and(|plots| !plots.reusable(base, draft))
+            || !same_context(base, draft)
             || base.bonds != draft.bonds
             || base.abbreviations != draft.abbreviations
             || base.on_other_canvas != draft.on_other_canvas
@@ -341,6 +349,9 @@ impl Fragment {
         id: u64,
         delta: Option<World>,
     ) -> Option<Self> {
+        if let Some(plan) = cache.cell_plan(base, id, camera) {
+            return plan.at(base, draft);
+        }
         let member = base.groups.iter().any(|g| g.members.contains(&id)) && base.atom(id).is_none();
         if member && let Some(plan) = cache.contact_plan(base, draft, id, camera) {
             // This plan tries the member alone first. If it reaches unrelated
@@ -360,6 +371,20 @@ impl Fragment {
             .contact_plan(base, draft, id, camera)?
             .at(base, draft, camera)
     }
+}
+
+pub(super) fn label_margin(drawing: &Document) -> f32 {
+    let mut margin = 0.12 * label_font(drawing);
+    if drawing
+        .graphics
+        .iter()
+        .any(|g| matches!(g.kind, reshiki::graphics::GraphicKind::Orbital(_)))
+    {
+        // The orbital stroke is in its ink bounds. Its label knockout can
+        // reach another full halo radius beyond that stroke, at any zoom.
+        margin = margin.max(reshiki::scientific::label_halo_radius());
+    }
+    margin
 }
 
 /// Verify a member's actual geometry before using its translated clearance.
@@ -387,7 +412,10 @@ fn member_delta(base: &Document, draft: &mut Document) -> Option<World> {
     }
 }
 
-fn edit_bounds(doc: &Document, ink: &[Primitive]) -> Vec<Bounds> {
+pub(super) fn edit_bounds<'a>(
+    doc: &Document,
+    ink: impl IntoIterator<Item = &'a Primitive>,
+) -> Vec<Bounds> {
     let mut boxes = layout_with(doc, ink, canvas_ink);
     // Automatic indicators avoid the full caption box, including gaps
     // between text runs. Individual glyphs alone cannot prove clearance.
@@ -447,7 +475,7 @@ fn canvas_ink(p: &Primitive, boxes: &mut Vec<Bounds>) {
 
 /// Extraction preserves source order. Walk the three slices together so
 /// an edit to an unexpected object refuses the split without another extraction.
-fn copy_edits<T: Clone + PartialEq>(
+pub(super) fn copy_edits<T: Clone + PartialEq>(
     part: &mut [T],
     base: &[T],
     draft: &[T],

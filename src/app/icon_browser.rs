@@ -372,7 +372,7 @@ impl<Message> iced::widget::canvas::Program<Message> for Tile {
                 super::icons::Icon::Tool(Tool::Graphic(GraphicKind::Symbol(kind))),
                 true,
             )
-            .paint(&mut f);
+            .paint(&mut f, theme);
         } else if let Some(icon) = self.0.icon() {
             paint(
                 &mut f,

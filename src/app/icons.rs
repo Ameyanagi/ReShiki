@@ -105,17 +105,19 @@ impl<Message> canvas::Program<Message> for Glyph {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut f = crate::canvas::layered::Frame::new(renderer, bounds.size()).with_theme(theme);
-        self.paint(&mut f);
+        self.paint(&mut f, theme);
         f.finish()
     }
 }
 impl Glyph {
-    pub(super) fn paint(&self, f: &mut crate::canvas::layered::Frame<'_>) {
+    pub(super) fn paint(&self, f: &mut crate::canvas::layered::Frame<'_>, theme: &Theme) {
         let ink = if self.1 {
-            Color::from_rgb8(51, 62, 72)
+            theme.palette().text
         } else {
-            Color::from_rgb8(187, 193, 199)
+            crate::appearance::panel_colors(theme).disabled
         };
+        // Layered frames transform the icon artwork for dark mode.
+        let ink = crate::appearance::themed(theme, ink);
         match self.0 {
             Icon::ColorTiles(soft) => chrome::color_tiles(f, ink, soft),
             Icon::Trash => commands::trash(f, ink),
