@@ -174,14 +174,28 @@ fn imported_source(result: &CalcResult) -> Option<String> {
     )
 }
 
-pub(in crate::app) fn title(result: Option<&CalcResult>, reaction: Option<&str>) -> String {
-    match result.map(|result| &result.provenance.source) {
-        Some(Source::Imported { file_name, .. }) => format!("Results · {file_name}"),
-        _ => reaction.map_or_else(
-            || "xTB results".into(),
-            |name| format!("xTB results · {name}"),
-        ),
-    }
+pub(in crate::app) fn title(name: Option<&str>) -> String {
+    name.map_or_else(|| "Results".into(), |name| format!("Results · {name}"))
+}
+
+/// Set atom counts as subscripts while retaining isotope numbers in brackets.
+pub(super) fn display_formula(formula: &str) -> String {
+    let mut isotope = false;
+    formula
+        .chars()
+        .map(|character| {
+            match character {
+                '[' => isotope = true,
+                ']' => isotope = false,
+                '0'..='9' if !isotope => {
+                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
+                        .unwrap_or(character);
+                }
+                _ => {}
+            }
+            character
+        })
+        .collect()
 }
 
 /// The outcome, method, medium and electronic state at a glance.

@@ -293,7 +293,7 @@ impl App {
         } else {
             line(
                 "Run builds the starting geometry from the 2D drawing.",
-                Tone::Warning,
+                Tone::Muted,
             )
         };
 
@@ -346,7 +346,11 @@ impl App {
             column![
                 fields,
                 check_line,
-                label("Solvent (ALPB)"),
+                crate::app::workspace::hover_hint(
+                    label("Solvent"),
+                    "Analytical linearized Poisson–Boltzmann solvent model (ALPB)",
+                    iced::widget::tooltip::Position::Top,
+                ),
                 solvent,
                 label("Starting geometry"),
                 geometry,

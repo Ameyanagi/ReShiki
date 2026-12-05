@@ -246,7 +246,7 @@ fn acetyl_arylamide_methyls_retain_their_shift_with_an_explicit_broad_match_note
         assert!((statistics.standard_deviation - 0.5074984).abs() < 1e-6);
         assert_eq!(
             methyl.limitation.as_deref(),
-            Some("Broad match · Shell 2 · SD 0.507 ppm"),
+            Some("Broad match · SD 0.51 ppm"),
             "{smiles}"
         );
         assert_eq!(report.rows.len(), 7, "{smiles}");
@@ -257,9 +257,10 @@ fn acetyl_arylamide_methyls_retain_their_shift_with_an_explicit_broad_match_note
                 .shifts()
                 .any(|shift| shift == (index, statistics.median))
         );
-        assert!(to_tsv(&report).contains(
-            "1\t3\t1.501\t2\t156\t0.507\t0.580\t2.730\tBroad match · Shell 2 · SD 0.507 ppm"
-        ));
+        assert!(
+            to_tsv(&report)
+                .contains("1\t3\t1.50\t2\t156\t0.51\t0.58\t2.73\tBroad match · SD 0.51 ppm")
+        );
     }
 }
 
@@ -560,7 +561,7 @@ fn a_broad_match_is_flagged_as_data() {
     assert_eq!(broad, [1]);
     assert_eq!(
         shifts.rows[0].note.as_deref(),
-        Some("Broad match · Shell 2 · SD 0.507 ppm")
+        Some("Broad match · SD 0.51 ppm")
     );
 }
 

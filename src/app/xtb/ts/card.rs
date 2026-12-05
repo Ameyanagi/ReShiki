@@ -160,7 +160,7 @@ pub(in crate::app::xtb) struct ReactionLabel {
 
 struct SpeciesLabel {
     coefficient: u16,
-    name: String,
+    name: Option<String>,
     formula: String,
 }
 
@@ -186,6 +186,12 @@ impl ReactionLabel {
         self.line(true)
     }
 
+    pub(in crate::app::xtb) fn distinct_title(&self) -> Option<String> {
+        let [reactants, products] = self.endpoint_names();
+        (reactants != products && !self.reactants.is_empty() && !self.products.is_empty())
+            .then(|| format!("{reactants} → {products}"))
+    }
+
     fn line(&self, formula: bool) -> String {
         format!(
             "{} → {}",
@@ -195,7 +201,9 @@ impl ReactionLabel {
     }
 
     pub(super) fn first_reactant(&self) -> Option<&str> {
-        self.reactants.first().map(|species| species.name.as_str())
+        self.reactants
+            .first()
+            .map(|species| species.name.as_deref().unwrap_or(&species.formula))
     }
 
     pub(super) fn first_reactant_formula(&self) -> Option<&str> {
@@ -212,13 +220,14 @@ fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String 
     species
         .iter()
         .map(|species| {
-            let name = if formula {
-                &species.formula
-            } else {
-                &species.name
-            };
+            let name = species
+                .name
+                .as_ref()
+                .filter(|_| !formula)
+                .cloned()
+                .unwrap_or_else(|| crate::app::xtb::results::display_formula(&species.formula));
             if species.coefficient == 1 {
-                name.clone()
+                name
             } else {
                 format!("{} {name}", species.coefficient)
             }
@@ -615,9 +624,7 @@ impl App {
                         .map(|atoms| {
                             let formula = review::species_formula(doc, &atoms)
                                 .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = self
-                                .xtb_reaction_species_name(&atoms)
-                                .map_or_else(|| formula.clone(), str::to_owned);
+                            let name = self.xtb_reaction_species_name(&atoms).map(str::to_owned);
                             SpeciesLabel {
                                 coefficient: participant.coefficient,
                                 name,

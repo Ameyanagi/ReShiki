@@ -117,7 +117,7 @@ fn hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts() {
         if let Some(catalyst) = catalyst {
             assert_eq!(
                 species::ignored(&doc, reaction, Some(1)).unwrap(),
-                format!("Balanced by adding H₂\nIgnored: reagents and conditions · {catalyst}"),
+                format!("Balanced by adding H₂\nNot calculated: {catalyst}"),
                 "{text}"
             );
         }
@@ -1012,10 +1012,7 @@ fn sure_auto_map_is_found_silently_then_reviewed_once_and_committed_together() {
     let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
     assert!(dialog.inferred);
     assert_eq!(dialog.inputs.len(), 2);
-    assert_eq!(
-        dialog.ignored.as_deref(),
-        Some("Ignored: reagents and conditions · H2O")
-    );
+    assert_eq!(dialog.ignored.as_deref(), Some("Not calculated: H₂O"));
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
     finish_mapping_with(&mut app, |proposal| {

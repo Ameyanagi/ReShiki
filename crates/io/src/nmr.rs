@@ -379,10 +379,10 @@ pub fn to_tsv(report: &Report) -> String {
             .as_ref()
             .map(|s| {
                 [
-                    format!("{:.3}", s.median),
-                    format!("{:.3}", s.standard_deviation),
-                    format!("{:.3}", s.minimum),
-                    format!("{:.3}", s.maximum),
+                    report.nucleus.format_ppm(s.median),
+                    report.nucleus.format_ppm(s.standard_deviation),
+                    report.nucleus.format_ppm(s.minimum),
+                    report.nucleus.format_ppm(s.maximum),
                     s.support.to_string(),
                 ]
             })

@@ -100,7 +100,7 @@ fn playback_ticks_change_only_the_overlay() {
     let _ = app.update(send(Action::Seek(id, 0)));
     let view = app.path_animation_overlay().unwrap();
     assert_eq!((view.frame, view.playing), (0, false));
-    assert!(app.path_animation_readout(id).contains("frame 1 / 3"));
+    assert!(app.path_animation_readout(id).0.contains("frame 1 of 3"));
     // Deleting the object ends its session.
     app.tab.selected = vec![id];
     let _ = app.update(Message::Delete);
@@ -123,7 +123,7 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
     let start = app.path_animation_overlay().expect("plays").frame;
     let _ = app.update(send(Action::Tick));
     assert_ne!(app.path_animation_overlay().unwrap().frame, start);
-    assert!(app.path_animation_readout(id).contains("ΔE"));
+    assert!(app.path_animation_readout(id).1.unwrap().contains("ΔE"));
 }
 
 #[test]

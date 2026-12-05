@@ -371,7 +371,7 @@ pub(super) fn ignored(
         .enumerate()
         .map(|(index, reagent)| {
             counts(doc, &reagent.atoms)
-                .map(|counts| formula(&counts))
+                .map(|counts| crate::app::xtb::results::display_formula(&formula(&counts)))
                 .unwrap_or_else(|_| format!("Reagent {}", index + 1))
         })
         .collect();
@@ -396,8 +396,7 @@ pub(super) fn ignored(
         (!text.is_empty() && text != "+").then_some(text)
     }));
     let note = hydrogen.map(|coefficient| addition_note(HYDROGEN, coefficient));
-    let ignored = (!labels.is_empty())
-        .then(|| format!("Ignored: reagents and conditions · {}", labels.join(" · ")));
+    let ignored = (!labels.is_empty()).then(|| format!("Not calculated: {}", labels.join(", ")));
     let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
     (!combined.is_empty()).then(|| combined.join("\n"))
 }

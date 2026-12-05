@@ -82,12 +82,12 @@ pub(crate) fn view(
         .spacing(6)
         .align_y(iced::Alignment::Center)
         .wrap();
-    let readout = format!(
-        "{} · {}",
+    let readout = crate::app::workspace::hover_hint(
+        text(sample.frame_label(state.frame, state.len)).size(12),
         sample.readout(unit, state.frame, state.len),
-        sample.direction()
+        iced::widget::tooltip::Position::Top,
     );
-    let mut timeline = column![text(readout).size(12)].spacing(6);
+    let mut timeline = column![readout].spacing(6);
     if state.enabled && state.len > 1 {
         let seek = actions.seek;
         timeline = timeline.push(

@@ -152,7 +152,18 @@ impl App {
                 .width(Length::Fill),
             );
         }
-        timeline = timeline.push(text(self.path_animation_readout(id)).size(11));
+        let (readout, detail) = self.path_animation_readout(id);
+        let readout = text(readout).size(11);
+        let readout: Element<'_, Message> = match detail {
+            Some(detail) => crate::app::workspace::hover_hint(
+                readout,
+                detail,
+                iced::widget::tooltip::Position::Top,
+            )
+            .into(),
+            None => readout.into(),
+        };
+        timeline = timeline.push(readout);
         // Tab reaches the timeline; ← and → step it while paused.
         let timeline = crate::app::xtb::ts::irc::focus::scope(
             "path-animation-timeline",

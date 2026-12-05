@@ -46,6 +46,21 @@ impl Nucleus {
             Self::C13 => "13C",
         }
     }
+    /// Reporting precision for shifts and their spread, in ppm.
+    pub fn decimals(self) -> u8 {
+        match self {
+            Self::H1 => 2,
+            Self::C13 => 1,
+        }
+    }
+
+    pub fn format_ppm(self, value: f64) -> String {
+        format!(
+            "{value:.precision$}",
+            precision = usize::from(self.decimals())
+        )
+    }
+
     /// The nucleus a [`Self::code`] names: `1H` or `13C`.
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
@@ -188,8 +203,8 @@ impl Index {
                     if radius == MIN_RADIUS && statistics.standard_deviation >= broad_match_sd {
                         prediction.broad = true;
                         prediction.limitation = Some(format!(
-                            "Broad match · Shell {radius} · SD {:.3} ppm",
-                            statistics.standard_deviation
+                            "Broad match · SD {} ppm",
+                            nucleus.format_ppm(statistics.standard_deviation)
                         ));
                     }
                     break;

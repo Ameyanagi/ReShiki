@@ -544,7 +544,23 @@ impl App {
             None => body = body.push(orbitals),
         }
         for note in self.xtb_uv_notes(result, index, state, mode, hint) {
-            body = body.push(line(note, Tone::Muted));
+            let detail = match note.as_str() {
+                "Transition orbitals not in this file" => {
+                    Some("In ORCA Export input, turn on NTOs or add DoNTO true to %tddft.")
+                }
+                _ => None,
+            };
+            let line = line(note, Tone::Muted);
+            let note: Element<'_, Message> = match detail {
+                Some(detail) => crate::app::workspace::hover_hint(
+                    line,
+                    detail,
+                    iced::widget::tooltip::Position::Top,
+                )
+                .into(),
+                None => line,
+            };
+            body = body.push(note);
         }
         body.into()
     }
@@ -579,9 +595,7 @@ impl App {
         if orca && state.has_nto && state.ntos.is_empty() {
             notes.push("No NTO pair above the print threshold.".into());
         } else if orca && state.ntos.is_empty() {
-            notes.push(
-                "No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft.".into(),
-            );
+            notes.push("Transition orbitals not in this file".into());
         } else if orca
             && mode != Pictures::None
             && super::ntos(state)

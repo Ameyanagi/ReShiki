@@ -253,6 +253,11 @@ pub fn condition_text<'a>(
     let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
     doc.annotations.iter().filter_map(move |text| {
         (Some(text.id) != legend
+            && !crate::molecule_names::is_caption(doc, text.id)
+            && !doc
+                .compound_numbers
+                .iter()
+                .any(|number| number.annotation == text.id)
             && (reaction.annotations.contains(&text.id)
                 || crate::arrow_labels::of(doc, reaction.arrow)
                     .any(|label| label.annotation == text.id)

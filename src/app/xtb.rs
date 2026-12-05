@@ -41,7 +41,7 @@ pub(crate) mod vibrations;
 mod view;
 
 #[cfg(test)]
-pub(super) use results::{Evaluation, headline, method_line, title as results_title};
+pub(super) use results::{Evaluation, headline, method_line};
 pub(super) use results::{View, size as result_size};
 #[cfg(test)]
 pub(super) use state::Failure;

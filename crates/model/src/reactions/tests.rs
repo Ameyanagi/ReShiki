@@ -163,3 +163,33 @@ fn resting_caption_variants_require_a_molecule_link() {
         assert_eq!(resting_states(&doc), [vec![atom]]);
     }
 }
+
+#[test]
+fn linked_species_captions_are_not_reaction_conditions() {
+    use crate::document::Annotation;
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", Point::default());
+    let caption = doc.next_id();
+    for (id, text) in [(caption, "Methane"), (caption + 1, "heat")] {
+        doc.annotations.push(Annotation {
+            id,
+            text: text.into(),
+            position: Point::default(),
+            angle: 0.,
+            format: Default::default(),
+        });
+    }
+    doc.molecule_names
+        .push(crate::molecule_names::MoleculeName {
+            annotation: caption,
+            atoms: vec![atom],
+            smiles: "C".into(),
+            text: "Methane".into(),
+        });
+    let mut reaction = Reaction::new(caption + 2);
+    reaction.annotations = vec![caption, caption + 1];
+    assert_eq!(
+        condition_text(&doc, &reaction).collect::<Vec<_>>(),
+        ["heat"]
+    );
+}

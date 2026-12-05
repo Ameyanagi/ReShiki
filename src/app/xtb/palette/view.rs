@@ -268,8 +268,32 @@ impl App {
                 None,
             ));
         }
+        let drawing_name = || {
+            self.tab
+                .path
+                .as_deref()?
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
         if let Some(live) = self.xtb_palette_live_ts() {
-            let title = results::title(None, Some(&live.request.context.title));
+            let title = self
+                .xtb_reaction_label(live.request.arrow)
+                .distinct_title()
+                .or_else(drawing_name)
+                .or_else(|| {
+                    live.request
+                        .context
+                        .title
+                        .split_once(" → ")
+                        .map(|(left, right)| {
+                            if left == right {
+                                left.to_owned()
+                            } else {
+                                live.request.context.title.clone()
+                            }
+                        })
+                });
+            let title = results::title(title.as_deref());
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
             return Some((
                 if collapsed {
@@ -289,25 +313,25 @@ impl App {
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
         let failed = self.xtb_palette_failure(arrow);
-        let reaction = failed
-            .and_then(|failed| failed.ts())
-            .map(|request| request.context.title.clone())
+        let name = arrow
+            .and_then(|arrow| {
+                shown.as_ref().filter(|shown| !shown.stale)?;
+                self.xtb_reaction_label(arrow).distinct_title()
+            })
             .or_else(|| {
                 let shown = shown.as_ref()?;
-                super::ts::is_ts(&shown.stored.result).then(|| {
-                    if !shown.stale
-                        && let Some(arrow) = shown.arrow
-                    {
-                        self.xtb_reaction_label(arrow).title()
-                    } else {
-                        self.xtb_saved_reaction_title(&shown.stored.result, shown.arrow)
-                    }
-                })
+                let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+                reshiki::molecule_names::label(&self.tab.doc, &atoms)
+                    .map(|name| name.text.clone())
+                    .or_else(|| self.xtb_existing_molecule_name(&atoms).map(str::to_owned))
+            })
+            .or_else(drawing_name)
+            .or_else(|| {
+                shown
+                    .as_ref()
+                    .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
             });
-        let title = results::title(
-            shown.as_ref().map(|shown| shown.stored.result.as_ref()),
-            reaction.as_deref(),
-        );
+        let title = results::title(name.as_deref());
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
             let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
             return Some((

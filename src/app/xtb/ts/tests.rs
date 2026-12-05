@@ -596,7 +596,12 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
             &app.xtb_shown().unwrap().stored.result,
             &previous
         ));
-        let title = format!("xTB results · {}", app.xtb_reaction_label(arrow).title());
+        let title = format!(
+            "Results · {}",
+            app.xtb_reaction_label(arrow)
+                .distinct_title()
+                .unwrap_or_else(|| "C₅H₈O".into())
+        );
         let palette = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
         let position = |text: &str| palette.iter().position(|item| item == text).unwrap();
         let earlier = palette
