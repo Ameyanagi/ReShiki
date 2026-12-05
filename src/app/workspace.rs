@@ -305,7 +305,7 @@ impl App {
             workspace = workspace.push(background(results));
         }
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);
-        let overlay = self.inspector_open && self.compact_inspector();
+        let overlay = self.inspector_overlay_width() > 0.;
         if self.inspector_open && !overlay {
             body = body.push(background(self.inspector()));
         }
@@ -1476,11 +1476,21 @@ impl App {
         if self.tab.joining.is_some() {
             return context_frame(self.join_bar());
         }
+        if !self.text_style_active() {
+            let commands =
+                responsive(move |size| self.context_row(size.width)).height(Length::Shrink);
+            return if self.tab.selected.is_empty() {
+                context_frame(commands)
+            } else {
+                context_frame(
+                    row![commands, self.color_button()]
+                        .spacing(CONTEXT_GAP)
+                        .align_y(Alignment::Center),
+                )
+            };
+        }
         context_frame(
             responsive(move |size| {
-                if !self.text_style_active() {
-                    return self.context_row(size.width);
-                }
                 let context_width = if self.keyboard_drawing_active() {
                     370.
                 } else {
@@ -2175,6 +2185,14 @@ impl App {
             0.
         } else {
             self.inspector_width()
+        }
+    }
+
+    pub(super) fn inspector_overlay_width(&self) -> f32 {
+        if self.compact_inspector() {
+            self.inspector_width()
+        } else {
+            0.
         }
     }
 

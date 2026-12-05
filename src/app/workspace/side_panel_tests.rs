@@ -406,6 +406,71 @@ fn compact_inspector_opens_without_resizing_the_drawing() {
 
 #[tokio::test]
 #[ignore = "Opt-in compact workspace with a real renderer"]
+async fn canvas_menu_and_submenu_fit_beside_the_overlay_inspector() {
+    use crate::app::{context_menu, drawing_polish_qa::Ui};
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    let inspector_left = size.width - app.inspector_width();
+    app.context_menu = Some(context_menu::State::new(
+        iced::Point::new(inspector_left - PALETTE_WIDTH - 8., 100.),
+        context_menu::Page::Main,
+    ));
+    let _ = app.context_action(context_menu::Action::Page(context_menu::Page::CopyAs));
+    let snapshot = ui.semantics(&app);
+    for prefix in ["menu-Main-", "menu-CopyAs-"] {
+        let mut rows = snapshot.nodes.iter().filter(|n| n.id.starts_with(prefix));
+        assert!(rows.clone().next().is_some(), "No rows for {prefix}");
+        assert!(rows.all(|row| row.bounds.x + row.bounds.width <= inspector_left));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in workspace with a real renderer"]
+async fn selected_arrow_keeps_a_context_color_button_without_text_tools() {
+    use crate::app::{color_popover, drawing_polish_qa::Ui};
+    use reshiki::document::{Arrow, Point};
+    for size in [iced::Size::new(1024., 700.), iced::Size::new(1280., 820.)] {
+        let mut ui = Ui::new(size, false).await;
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::WindowSize(size));
+        app.tool = Tool::Select;
+        let before = app.tab.doc.clone();
+        let id = app.tab.doc.next_id();
+        app.tab.doc.arrows.push(Arrow::new(
+            id,
+            Point::default(),
+            Point::new(90., 0.),
+            Default::default(),
+            Default::default(),
+        ));
+        app.changed(before);
+        let _ = app.update(Message::Canvas(Edit::Select(vec![id])));
+        let snapshot = ui.semantics(&app);
+        let color = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "style-color-menu")
+            .expect("The selected arrow has a color button");
+        assert!(color.enabled);
+        let visible = color.visible_bounds.expect("The color button is visible");
+        assert!((visible.width - color.bounds.width).abs() < 0.01);
+        assert!((visible.height - color.bounds.height).abs() < 0.01);
+        assert!(snapshot.nodes.iter().all(|n| n.id != "text-style-font"));
+        ui.activate(&mut app, "style-color-menu");
+        assert!(matches!(
+            app.style_menu,
+            Some(color_popover::Menu::Color { .. })
+        ));
+        assert!(ui.capture(&app, None));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
 async fn compact_text_tools_share_the_context_row() {
     use crate::app::drawing_polish_qa::Ui;
     let size = iced::Size::new(1024., 700.);
