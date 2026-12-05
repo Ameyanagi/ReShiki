@@ -180,7 +180,6 @@ async fn compact_edge_waits_for_a_single_click_and_preserves_a_double_click() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in renderer, pointer input, and matched caption captures"]
 async fn compact_edge_double_click_edits_the_caption_in_place() {
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
