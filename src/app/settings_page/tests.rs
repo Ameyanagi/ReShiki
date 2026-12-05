@@ -276,8 +276,11 @@ fn close_ups_render_once_per_drawing_revision() {
         let _ = app.update(Message::Settings(Action::Preview(key, preview)));
     };
     let deliver_tiles = |app: &mut App, doc: &Document| {
-        let key = app.preview_key().0;
-        let _ = app.update(Message::Settings(Action::CloseUps(key, close_ups(doc))));
+        let key = app.close_up_key(app.preview_key().0);
+        let _ = app.update(Message::Settings(Action::CloseUps(
+            key,
+            close_ups(doc, key.1),
+        )));
     };
     let _ = app.update(Message::Settings(Action::Query(String::new())));
     assert_eq!(app.settings.rendering, None, "hidden: nothing renders");
@@ -285,7 +288,10 @@ fn close_ups_render_once_per_drawing_revision() {
     let _ = app.update(Message::Settings(Action::Open(Some(Section::CopyExport))));
     let first = key(&app);
     assert_eq!(app.settings.rendering, Some(first));
-    assert_eq!(app.settings.rendering_close_ups, Some(first.0));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(first.0))
+    );
     let doc = app.tab.doc.clone();
     pictures(&mut app, first, &doc);
     deliver_tiles(&mut app, &doc);
@@ -336,7 +342,10 @@ fn close_ups_render_once_per_drawing_revision() {
     let _ = app.update(Message::Settings(Action::Query(String::new())));
     let third = key(&app);
     assert_eq!(app.settings.rendering, Some(third));
-    assert_eq!(app.settings.rendering_close_ups, Some(third.0));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(third.0))
+    );
     pictures(&mut app, third, &doc);
     deliver_tiles(&mut app, &doc);
     // Another background renders the pictures again, not the close-ups.
@@ -366,7 +375,10 @@ fn close_ups_render_once_per_drawing_revision() {
     app.tab.revision += 1;
     let _ = app.update(Message::Settings(Action::Query(String::new())));
     let fifth = key(&app);
-    assert_eq!(app.settings.rendering_close_ups, Some(fifth.0));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(fifth.0))
+    );
     app.updates.open = true;
     pictures(&mut app, fifth, &doc);
     deliver_tiles(&mut app, &doc);
@@ -374,9 +386,24 @@ fn close_ups_render_once_per_drawing_revision() {
     assert_eq!(app.settings.rendering_close_ups, None);
     assert_eq!(
         app.settings.close_ups.as_ref().map(|(key, _)| *key),
-        Some(fifth.0)
+        Some(app.close_up_key(fifth.0))
     );
     app.updates.open = false;
+
+    app.appearance.mode = crate::appearance::Mode::Dark;
+    let _ = app.update(Message::Settings(Action::Query(String::new())));
+    let dark_key = (fifth.0, CanvasTheme::Dark);
+    assert_eq!(app.settings.rendering_close_ups, Some(dark_key));
+    deliver_tiles(&mut app, &doc);
+    let Some((shown, Ok(tiles))) = &app.settings.close_ups else {
+        panic!("close-ups are kept");
+    };
+    assert_eq!(*shown, dark_key);
+    let image::Handle::Rgba { pixels, .. } = &tiles[0] else {
+        panic!("close-ups are pixels");
+    };
+    let [r, g, b] = CanvasTheme::Dark.background();
+    assert_eq!(pixels[..4], [r, g, b, 255]);
 
     // The Export tab shows the exported picture in every format, and on PNG
     // at its resolution. It has no close-ups.
@@ -459,7 +486,7 @@ fn close_ups_show_the_same_square_at_every_resolution_and_describe_the_whole_dra
     let carbon = doc.add_atom("C", reshiki::document::Point::default());
     let oxygen = doc.add_atom("O", reshiki::document::Point::new(42., 0.));
     doc.add_bond(carbon, oxygen, 1, "plain");
-    let sides: Vec<_> = close_ups(&doc)
+    let sides: Vec<_> = close_ups(&doc, CanvasTheme::Light)
         .unwrap()
         .iter()
         .map(|tile| match tile {
@@ -489,7 +516,12 @@ fn close_ups_show_the_same_square_at_every_resolution_and_describe_the_whole_dra
         ..preview
     };
     assert_eq!(wide.pixels(Dpi::ALL[3]), "7087 × 3544 px at 600 dpi");
-    assert_eq!(close_ups(&Document::default()).unwrap().len(), 4);
+    assert_eq!(
+        close_ups(&Document::default(), CanvasTheme::Light)
+            .unwrap()
+            .len(),
+        4
+    );
 }
 
 /// The Export tab's Include editable drawing starts at the default each time
@@ -840,9 +872,10 @@ fn evidence_app(app: &mut App) {
 fn show_close_ups(app: &mut App) {
     let key = app.preview_key();
     let preview = Preview::render(&app.tab.doc, key.1);
-    let tiles = close_ups(&app.tab.doc);
+    let close_up = app.close_up_key(key.0);
+    let tiles = close_ups(&app.tab.doc, close_up.1);
     let _ = app.update(Message::Settings(Action::Preview(key, preview)));
-    let _ = app.update(Message::Settings(Action::CloseUps(key.0, tiles)));
+    let _ = app.update(Message::Settings(Action::CloseUps(close_up, tiles)));
 }
 
 fn open(app: &mut App, section: Section) {

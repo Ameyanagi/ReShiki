@@ -78,14 +78,12 @@ impl App {
     }
     pub(super) fn apply_custom_element(&mut self) {
         let symbol = self.custom_element.trim();
-        if reshiki::editing::ELEMENTS.contains(&symbol) {
+        self.custom_element_invalid = !reshiki::editing::ELEMENTS.contains(&symbol);
+        if !self.custom_element_invalid {
             self.element = symbol.into();
             self.tool = Tool::Atom;
             self.status = format!("Place {} atoms", self.element);
             self.error = false;
-        } else {
-            self.status = "Enter an element symbol, for example Si, Fe, Na or H".into();
-            self.error = true;
         }
     }
     pub(super) fn change_charge(&mut self, delta: i32) {

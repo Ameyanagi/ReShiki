@@ -517,3 +517,29 @@ fn nested_page_visits_unwind_to_advanced_import_without_a_back_loop() {
     assert!(app.inspector_open);
     assert!(!app.tab.history.can_undo());
 }
+
+#[tokio::test]
+async fn wave_zero_inspector_pages_leave_the_tab_track_unselected() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (mut app, _) = App::new();
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    for page in [InspectorTab::Assistant, InspectorTab::Names] {
+        let _ = app.update(Message::Inspector(page));
+        let snapshot = ui.semantics(&app);
+        let tabs: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.id.starts_with("inspector-tab-"))
+            .collect();
+        assert!(!tabs.is_empty());
+        assert!(tabs.iter().all(|tab| tab.checked == Some(false)));
+    }
+    let _ = app.close_inspector_page();
+    let _ = app.close_inspector_page();
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "inspector-tab-Properties" && node.checked == Some(true))
+    );
+}

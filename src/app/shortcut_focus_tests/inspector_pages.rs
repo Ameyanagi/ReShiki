@@ -45,11 +45,6 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                     .iter()
                     .any(|node| node.id == "inspector-tab-Import")
             );
-            let selected = match parent {
-                InspectorTab::Import => InspectorTab::Templates,
-                InspectorTab::Assistant => InspectorTab::Properties,
-                _ => parent,
-            };
             for (tab, label) in [
                 ("Properties", "Properties"),
                 ("Predict", "Predict"),
@@ -61,10 +56,7 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                     .iter()
                     .find(|node| node.id == format!("inspector-tab-{tab}"))
                     .expect("every parent tab remains available");
-                assert_eq!(
-                    node.checked,
-                    Some(node.id == format!("inspector-tab-{selected:?}"))
-                );
+                assert_eq!(node.checked, Some(false), "{tab} while {page:?} is open");
                 assert_eq!(node.name, format!("{label} tab"));
                 assert!(node.visible_bounds.is_some());
             }

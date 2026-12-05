@@ -224,10 +224,6 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
     }
 
     let (_directory, _store, mut app) = seeded();
-    let task = app.update(Message::Restore);
-    finish_test_task(&mut app, task).await;
-    assert!(app.recovery_manager.restored.is_some());
-
     let size = iced::Size::new(1024., 700.);
     let _ = app.update(Message::WindowSize(size));
     let mut renderer =
@@ -241,15 +237,33 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
         }
     };
     layout(&mut app, &mut tree);
-    let bounds = app.viewport;
     let marker = Modifiers::SHIFT;
     *canvas_state(&mut tree).unwrap().modifiers_for_test() = marker;
+
+    let task = app.update(Message::Restore);
+    finish_test_task(&mut app, task).await;
+    layout(&mut app, &mut tree);
+    assert!(app.recovery_manager.restored.is_some());
+    assert_eq!(
+        *canvas_state(&mut tree).unwrap().modifiers_for_test(),
+        marker
+    );
+    let bounds = app.viewport;
 
     let before = app.tab.doc.clone();
     app.tab.doc.add_atom("Cl", Point::new(70., 0.));
     app.changed(before);
     layout(&mut app, &mut tree);
     assert!(app.recovery_manager.restored.is_some());
+    assert_eq!(app.viewport, bounds);
+    assert_eq!(
+        *canvas_state(&mut tree).unwrap().modifiers_for_test(),
+        marker
+    );
+
+    app.file_opened(std::path::Path::new("Drawing.rsk"));
+    layout(&mut app, &mut tree);
+    assert!(app.file_feedback_view().is_some());
     assert_eq!(app.viewport, bounds);
     assert_eq!(
         *canvas_state(&mut tree).unwrap().modifiers_for_test(),

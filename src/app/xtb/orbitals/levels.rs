@@ -4,7 +4,7 @@
 use super::{Action, send};
 use crate::app::Message;
 use iced::widget::canvas;
-use iced::{Color, Point, Rectangle, Renderer, Theme, mouse};
+use iced::{Point, Rectangle, Renderer, Theme, mouse};
 pub(super) use reshiki::orbital_levels::{Column, columns};
 
 /// Levels shown on each side of the frontier.
@@ -198,11 +198,7 @@ impl canvas::Program<Message> for Diagram {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let muted = crate::appearance::muted(theme);
-        let ink = if self.live {
-            theme.palette().text
-        } else {
-            muted
-        };
+        let ink = theme.palette().text;
         let accent = theme.palette().primary;
         let (lo, hi) = self.range();
         let y = self.y(bounds);
@@ -222,9 +218,7 @@ impl canvas::Program<Message> for Diagram {
             });
         };
         // The axis with round ticks, at most about six.
-        let axis = canvas::Stroke::default()
-            .with_color(Color { a: 0.5, ..muted })
-            .with_width(1.);
+        let axis = canvas::Stroke::default().with_color(ink).with_width(1.);
         frame.stroke(
             &canvas::Path::line(Point::new(Self::AXIS, y(hi)), Point::new(Self::AXIS, y(lo))),
             axis,
@@ -246,7 +240,7 @@ impl canvas::Program<Message> for Diagram {
                 &mut frame,
                 super::super::state::signed(tick, places),
                 Point::new(Self::AXIS - 6., at),
-                muted,
+                ink,
                 true,
             );
         }
@@ -254,7 +248,7 @@ impl canvas::Program<Message> for Diagram {
             &mut frame,
             "eV".into(),
             Point::new(Self::AXIS - 6., 6.),
-            muted,
+            ink,
             true,
         );
         for (c, column) in self.columns.iter().enumerate() {
@@ -266,7 +260,7 @@ impl canvas::Program<Message> for Diagram {
                         Self::AXIS + 12. + c as f32 * Self::COLUMN + Self::LINE / 2. - 3.,
                         6.,
                     ),
-                    muted,
+                    ink,
                     false,
                 );
             }

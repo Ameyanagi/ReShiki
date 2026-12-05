@@ -3,7 +3,7 @@
 use super::{
     App, Message,
     help::{Placement, modal},
-    workspace::{accessible_checkbox, control, horizontal_line, muted_text},
+    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment_track},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -112,7 +112,7 @@ pub enum Action {
     /// The copied and exported pictures of a drawing.
     Preview(PreviewKey, Result<Preview, String>),
     /// The PNG close-ups of a drawing at each of [`Dpi::ALL`].
-    CloseUps(Drawing, Result<Vec<image::Handle>, String>),
+    CloseUps(CloseUpKey, Result<Vec<image::Handle>, String>),
     /// Put the section's preferences back to the built-in ones.
     Restore(Section),
 }
@@ -124,6 +124,9 @@ pub type Drawing = (super::document_tab::TabId, u64, u64, u64);
 
 /// A drawing and the [`Pictures`] made of it.
 pub type PreviewKey = (Drawing, Pictures);
+
+/// The drawing revision and the paper used to compare PNG resolutions.
+pub type CloseUpKey = (Drawing, CanvasTheme);
 
 /// The backgrounds of the copied and the exported picture, and the PNG
 /// resolution the exported one shows, while the Export tab is on PNG.
@@ -192,7 +195,7 @@ impl Preview {
 /// The PNG export of `doc`, or of a sample structure when it is empty, at
 /// each of [`Dpi::ALL`], cut to a square around its first atom that is not
 /// carbon.
-fn close_ups(doc: &Document) -> Result<Vec<image::Handle>, String> {
+fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, String> {
     let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
     let doc = sample.as_ref().unwrap_or(doc);
     let focus = match doc
@@ -209,7 +212,7 @@ fn close_ups(doc: &Document) -> Result<Vec<image::Handle>, String> {
     };
     let close_ups = reshiki::export::png_close_ups(
         doc,
-        Paper::Canvas,
+        Paper::Color(paper.background()),
         focus,
         CLOSE_UP_POINTS,
         &Dpi::ALL.map(Dpi::get),
@@ -327,9 +330,9 @@ pub(super) struct State {
     /// The drawing whose pictures are being rendered.
     rendering: Option<PreviewKey>,
     /// The latest close-ups, and the drawing they show.
-    close_ups: Option<(Drawing, Result<Vec<image::Handle>, String>)>,
+    close_ups: Option<(CloseUpKey, Result<Vec<image::Handle>, String>)>,
     /// The drawing whose close-ups are being rendered.
-    rendering_close_ups: Option<Drawing>,
+    rendering_close_ups: Option<CloseUpKey>,
     /// The last failed save of a preference, and the section it shows in.
     save_error: Option<(Section, String)>,
 }
@@ -540,11 +543,23 @@ impl App {
         )
     }
 
+    fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
+        let canvas = self.tab.doc.canvas_theme;
+        let mode = self.appearance.mode;
+        let paper = if mode.is_dark(canvas) {
+            CanvasTheme::Dark
+        } else {
+            CanvasTheme::Light
+        };
+        (drawing, paper)
+    }
+
     /// Renders the front drawing's pictures off the UI thread, once per
     /// revision and choice, while Settings or the Export tab shows them, and
-    /// its close-ups once per revision, while Settings shows them.
+    /// its close-ups once per revision and interface mode while Settings shows them.
     pub(super) fn render_png_preview(&mut self) -> Task<Message> {
         let key = self.preview_key();
+        let close_up = self.close_up_key(key.0);
         let export_tab = self.inspector_open && self.inspector_tab == super::InspectorTab::Export;
         let (doc, settings) = (&self.tab.doc, &mut self.settings);
         Task::batch([
@@ -560,10 +575,10 @@ impl App {
             render_once(
                 &mut settings.rendering_close_ups,
                 settings.close_ups.as_ref().map(|(key, _)| key),
-                key.0,
+                close_up,
                 settings.open,
                 doc,
-                close_ups,
+                move |doc| close_ups(doc, close_up.1),
                 Action::CloseUps,
             ),
         ])
@@ -1046,7 +1061,7 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
-            let mut body = column![
+            let body = column![
                 text("New background color").size(13),
                 super::color_popover::palette_swatches(
                     &palette,
@@ -1058,19 +1073,13 @@ impl App {
                 super::color_popover::color_box(
                     (COLOR, "New background color: hexadecimal, RGB or OKLCH"),
                     input,
+                    *invalid,
                     |input| Message::Settings(Action::ColorInput(input)),
                     Message::Settings(Action::SaveColor),
                     ("settings-save-color", "Add this color", "Add"),
                 ),
             ]
             .spacing(10);
-            if *invalid {
-                body = body.push(
-                    text(super::color_popover::HINT)
-                        .size(11)
-                        .style(text::danger),
-                );
-            }
             super::color_popover::card(body)
         });
         let open = picker.is_some();
@@ -1149,20 +1158,17 @@ impl App {
         let tile = container(content)
             .center_x(PICTURE.0 + 2.)
             .center_y(PICTURE.1 + 2.)
-            // A grey tile, so white and black paper show their edges.
             .style(|theme| {
-                crate::appearance::container(
-                    theme,
-                    container::Style {
-                        background: Some(Color::from_rgb8(242, 244, 246).into()),
-                        border: Border {
-                            color: Color::from_rgb8(224, 228, 233),
-                            width: 1.,
-                            radius: 6.into(),
-                        },
-                        ..Default::default()
+                let colors = crate::appearance::panel_colors(theme);
+                container::Style {
+                    background: Some(colors.raised.into()),
+                    border: Border {
+                        color: colors.border,
+                        width: 1.,
+                        radius: 6.into(),
                     },
-                )
+                    ..Default::default()
+                }
             });
         let name = if exported {
             "Preview of the exported picture"
@@ -1177,7 +1183,13 @@ impl App {
     fn dpi_strip(&self) -> Element<'_, Message> {
         let a = &self.appearance;
         let preview = self.settings.preview.as_ref().map(|(_, preview)| preview);
-        let close_ups = self.settings.close_ups.as_ref().map(|(_, tiles)| tiles);
+        let key = self.close_up_key(self.preview_key().0);
+        let close_ups = self
+            .settings
+            .close_ups
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+            .map(|(_, tiles)| tiles);
         let tiles = close_ups
             .and_then(|tiles| tiles.as_ref().ok())
             .map(Vec::as_slice)
@@ -1225,10 +1237,7 @@ impl App {
                                 color: if chosen {
                                     theme.palette().primary
                                 } else {
-                                    crate::appearance::themed(
-                                        theme,
-                                        Color::from_rgb8(224, 228, 233),
-                                    )
+                                    crate::appearance::panel_colors(theme).border
                                 },
                                 width: if chosen { 2. } else { 1. },
                                 radius: 6.into(),
@@ -1503,18 +1512,13 @@ fn group<'a>(title: Option<&'static str>, items: Vec<Item<'a>>) -> Element<'a, M
     container(body)
         .padding([6, 16])
         .width(Length::Fill)
-        .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    border: Border {
-                        color: Color::from_rgb8(224, 228, 233),
-                        width: 1.,
-                        radius: 10.into(),
-                    },
-                    ..Default::default()
-                },
-            )
+        .style(|theme| container::Style {
+            border: Border {
+                color: crate::appearance::panel_colors(theme).border,
+                width: 1.,
+                radius: 10.into(),
+            },
+            ..Default::default()
         })
         .into()
 }
@@ -1531,7 +1535,7 @@ pub(super) fn text_button<'a>(
         .padding([4, 0])
         .style(|theme: &iced::Theme, status| Style {
             text_color: match status {
-                Status::Disabled => theme.palette().text.scale_alpha(0.4),
+                Status::Disabled => crate::appearance::panel_colors(theme).disabled,
                 Status::Hovered => theme.palette().text,
                 _ => theme.palette().primary,
             },
@@ -1545,20 +1549,7 @@ pub(super) fn text_button<'a>(
 fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
     container(options.align_y(Alignment::Center))
         .padding(3)
-        .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::from_rgb8(242, 244, 246).into()),
-                    border: Border {
-                        color: Color::from_rgb8(224, 228, 233),
-                        width: 1.,
-                        radius: 8.into(),
-                    },
-                    ..Default::default()
-                },
-            )
-        })
+        .style(segment_track)
         .into()
 }
 

@@ -118,11 +118,14 @@ fn invalid_graphic_inputs_preserve_drafts_document_and_redo() {
         assert!(app.tab.history.can_undo());
         assert!(app.tab.history.can_redo());
     }
+    app.error = false;
+    app.status = "Ready to draw".into();
     for draft in ["#abcd", "ZZZZZZ", "日本語"] {
         let _ = app.update(Message::Graphics(Action::Stroke(draft.into())));
         let _ = app.update(Message::Graphics(Action::ApplyStroke));
-        assert!(app.error);
-        assert_eq!(app.status, "Enter a six-digit hex color, such as #117E6C");
+        assert!(app.tab.graphic_color_errors.stroke);
+        assert!(!app.error);
+        assert_eq!(app.status, "Ready to draw");
         assert_eq!(app.tab.graphic_stroke_input, draft);
         assert_eq!(app.tab.doc, before);
         assert_eq!(app.tab.graphic_style, style);
@@ -133,8 +136,9 @@ fn invalid_graphic_inputs_preserve_drafts_document_and_redo() {
 
         let _ = app.update(Message::Graphics(Action::Fill(draft.into())));
         let _ = app.update(Message::Graphics(Action::ApplyFill));
-        assert!(app.error);
-        assert_eq!(app.status, "Enter a six-digit hex color, such as #DCEFE9");
+        assert!(app.tab.graphic_color_errors.fill);
+        assert!(!app.error);
+        assert_eq!(app.status, "Ready to draw");
         assert_eq!(app.tab.graphic_fill_input, draft);
         assert_eq!(app.tab.doc, before);
         assert_eq!(app.tab.graphic_style, style);
@@ -143,6 +147,13 @@ fn invalid_graphic_inputs_preserve_drafts_document_and_redo() {
         assert!(app.tab.history.can_undo());
         assert!(app.tab.history.can_redo());
     }
+    let _ = app.update(Message::Graphics(Action::GradientFrom("blue-ish".into())));
+    let _ = app.update(Message::Graphics(Action::ApplyGradientFrom));
+    assert!(app.tab.graphic_color_errors.gradient);
+    assert!(!app.error);
+    assert_eq!(app.status, "Ready to draw");
+    let _ = app.update(Message::Graphics(Action::GradientFrom("Paper".into())));
+    assert!(!app.tab.graphic_color_errors.gradient);
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.doc, redo, "invalid inputs retain the redo snapshot");
     let _ = app.update(Message::Undo);

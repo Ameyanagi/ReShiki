@@ -72,11 +72,13 @@ fn menus_toggle_close_on_other_commands_and_picks_keep_the_popover_open() {
 fn typed_colors_accept_every_format_and_invalid_text_shows_the_hint() {
     let mut app = app();
     act(&mut app, Action::Color);
+    app.status = "Ready to draw".into();
     let invalid = |app: &App| matches!(app.style_menu, Some(Menu::Color { invalid: true, .. }));
     let _ = app.update(Message::TextColor("blue-ish".into()));
     let _ = app.update(Message::ApplyTextColor);
     assert!(invalid(&app));
-    assert_eq!(app.status, HINT);
+    assert_eq!(app.status, "Ready to draw");
+    assert!(!app.error);
     let _ = app.update(Message::TextColor("31, 78, 121".into()));
     assert!(!invalid(&app), "Editing clears the hint");
     let _ = app.update(Message::ApplyTextColor);

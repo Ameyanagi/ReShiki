@@ -54,6 +54,30 @@ impl FigureTarget<'_> {
     }
 }
 
+/// Scientific layouts and saved profile pictures shared across one pointer
+/// gesture, including ordered full-scene fallbacks at contact.
+#[derive(Default)]
+pub struct PlotLayouts {
+    pub(super) mo: std::cell::RefCell<
+        std::collections::HashMap<u64, crate::graphics::mo_diagram::CachedLayout>,
+    >,
+    pub(super) profiles: std::cell::RefCell<
+        std::collections::HashMap<u64, crate::graphics::energy_profile::CachedLayout>,
+    >,
+}
+
+impl PlotLayouts {
+    pub fn scene(&self, doc: &Document) -> Vec<Primitive> {
+        drag_primitives(
+            doc,
+            doc,
+            SceneGraphics {
+                plots: Some(self),
+                ..Default::default()
+            },
+        )
+    }
+}
 /// Paint a complete selected component with its original plot sources and the
 /// drawing-wide shading budget. The canvas checks independence and clearance.
 pub fn drag_component(source: &Document, part: &Document) -> Option<Vec<Primitive>> {

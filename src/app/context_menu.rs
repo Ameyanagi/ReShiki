@@ -4,7 +4,7 @@ use super::workspace::horizontal_line;
 use super::{App, InspectorTab, Message, inspector};
 use crate::canvas::Tool;
 use iced::widget::{button, column, container, rich_text, row, scrollable, text};
-use iced::{Border, Color, Element, Length, Point, Task, keyboard::key::Named};
+use iced::{Color, Element, Length, Point, Task, keyboard::key::Named};
 use reshiki::export::Background as Paper;
 use std::borrow::Cow;
 
@@ -1894,21 +1894,13 @@ impl App {
             .padding(5)
             .width(self.context_width(page))
             .style(|theme| {
-                crate::appearance::container(
+                crate::appearance::panel_surface(
                     theme,
-                    container::Style {
-                        background: Some(Color::WHITE.into()),
-                        border: Border {
-                            color: Color::from_rgb8(192, 204, 201),
-                            width: 1.,
-                            radius: 7.into(),
-                        },
-                        shadow: crate::appearance::surface_shadow(iced::Shadow {
-                            color: Color::from_rgba8(20, 40, 35, 0.18),
-                            offset: iced::Vector::new(0., 4.),
-                            blur_radius: 12.,
-                        }),
-                        ..Default::default()
+                    7.,
+                    iced::Shadow {
+                        color: Color::BLACK.scale_alpha(0.18),
+                        offset: iced::Vector::new(0., 4.),
+                        blur_radius: 12.,
                     },
                 )
             })

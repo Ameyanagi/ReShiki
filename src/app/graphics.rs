@@ -1,8 +1,8 @@
 use super::workspace::{control, hover_hint, muted_text, section};
 use super::*;
 use crate::canvas::layered::canvas;
-use iced::widget::{checkbox, column, container, row, text, tooltip};
-use iced::{Alignment, Length};
+use iced::widget::{checkbox, column, container, row, text, text_input, tooltip};
+use iced::{Alignment, Length, Theme};
 use reshiki::graphics::GraphicKind;
 use reshiki::palette::{Color as Paint, Palette, Row};
 mod heads;
@@ -90,6 +90,27 @@ impl std::fmt::Display for Superscript {
 pub(super) enum ColorField {
     Stroke,
     Fill,
+}
+
+#[derive(Default)]
+pub(super) struct ColorErrors {
+    pub(super) stroke: bool,
+    pub(super) fill: bool,
+    pub(super) gradient: bool,
+}
+
+fn color_entry_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let mut style = crate::appearance::input_style(theme, status);
+        if invalid {
+            style.border.color = theme.palette().danger;
+        }
+        style
+    }
+}
+
+fn color_entry_hint(message: &str) -> text::Text<'_> {
+    text(message).size(11).style(super::workspace::error_text)
 }
 
 /// The fill's gradient, as the Properties list names it.
@@ -223,13 +244,22 @@ impl App {
             Action::Opacity(s) => self.tab.graphic_opacity_input = s,
             Action::ApplyOpacity => self.apply_graphic_opacity(),
             Action::Gradient(choice) => self.set_gradient(choice),
-            Action::GradientFrom(s) => self.tab.graphic_gradient_input = s,
+            Action::GradientFrom(s) => {
+                self.tab.graphic_gradient_input = s;
+                self.tab.graphic_color_errors.gradient = false;
+            }
             Action::ApplyGradientFrom => self.apply_gradient_from(),
             Action::Angle(s) => self.tab.graphic_angle_input = s,
             Action::ApplyAngle => self.apply_gradient_angle(),
-            Action::Stroke(s) => self.tab.graphic_stroke_input = s,
+            Action::Stroke(s) => {
+                self.tab.graphic_stroke_input = s;
+                self.tab.graphic_color_errors.stroke = false;
+            }
             Action::ApplyStroke => self.apply_graphic_color(ColorField::Stroke),
-            Action::Fill(s) => self.tab.graphic_fill_input = s,
+            Action::Fill(s) => {
+                self.tab.graphic_fill_input = s;
+                self.tab.graphic_color_errors.fill = false;
+            }
             Action::ApplyFill => self.apply_graphic_color(ColorField::Fill),
             Action::Head(_)
             | Action::Tail(_)
@@ -378,12 +408,19 @@ impl App {
                 GraphicChange::Stroke
             ),
             crate::appearance::text_input("#RRGGBB", &self.tab.graphic_stroke_input)
+                .style(color_entry_style(self.tab.graphic_color_errors.stroke))
                 .on_input(|stroke| Message::Graphics(Action::Stroke(stroke)))
                 .on_submit(Message::Graphics(Action::ApplyStroke))
                 .size(12)
                 .padding(6),
         ]
-        .spacing(9);
+        .spacing(9)
+        .push(
+            self.tab
+                .graphic_color_errors
+                .stroke
+                .then(|| color_entry_hint("Use a six-digit color, such as #117E6C")),
+        );
         if matches!(
             kind,
             GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
@@ -524,10 +561,17 @@ impl App {
             panel = panel
                 .push(
                     crate::appearance::text_input("#RRGGBB", &self.tab.graphic_fill_input)
+                        .style(color_entry_style(self.tab.graphic_color_errors.fill))
                         .on_input(|fill| Message::Graphics(Action::Fill(fill)))
                         .on_submit(Message::Graphics(Action::ApplyFill))
                         .size(12)
                         .padding(6),
+                )
+                .push(
+                    self.tab
+                        .graphic_color_errors
+                        .fill
+                        .then(|| color_entry_hint("Use a six-digit color, such as #DCEFE9")),
                 )
                 .push(effects)
                 .push(
@@ -555,7 +599,7 @@ impl App {
                             "Paper",
                             &self.tab.graphic_gradient_input,
                         )
-                        .style(crate::appearance::input_style)
+                        .style(color_entry_style(self.tab.graphic_color_errors.gradient))
                         .on_input(|value| Message::Graphics(Action::GradientFrom(value)))
                         .on_submit(Message::Graphics(Action::ApplyGradientFrom))
                         .size(12)
@@ -588,7 +632,12 @@ impl App {
                         tooltip::Position::Top,
                     ));
                 }
-                panel = panel.push(controls);
+                panel =
+                    panel
+                        .push(controls)
+                        .push(self.tab.graphic_color_errors.gradient.then(|| {
+                            color_entry_hint("Use Paper or a six-digit color, such as #FFFFFF")
+                        }));
             }
         }
         panel = panel.push(
@@ -721,6 +770,7 @@ impl App {
     }
 
     pub(super) fn sync_graphics(&mut self) {
+        self.tab.graphic_color_errors = ColorErrors::default();
         self.sync_tables();
         self.sync_pictures();
         self.sync_arc();
@@ -929,10 +979,7 @@ impl App {
         };
         match from {
             Some(from) => self.apply_graphic_style(GraphicChange::GradientFrom(from)),
-            None => {
-                self.error = true;
-                self.status = "Enter Paper or a six-digit hex color, such as #FFFFFF".into();
-            }
+            None => self.tab.graphic_color_errors.gradient = true,
         }
     }
 
@@ -961,12 +1008,10 @@ impl App {
             };
             self.apply_graphic_style(change);
         } else {
-            self.error = true;
-            self.status = match field {
-                ColorField::Stroke => "Enter a six-digit hex color, such as #117E6C",
-                ColorField::Fill => "Enter a six-digit hex color, such as #DCEFE9",
+            match field {
+                ColorField::Stroke => self.tab.graphic_color_errors.stroke = true,
+                ColorField::Fill => self.tab.graphic_color_errors.fill = true,
             }
-            .into();
         }
     }
 
