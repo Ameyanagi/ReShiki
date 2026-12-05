@@ -2048,7 +2048,11 @@ impl App {
             details
         };
         if !atoms.is_empty() {
-            body = if selected.len() > 1 && self.selected_bond().is_none() {
+            let fold_details = selected.len() > 1
+                && self.selected_bond().is_none()
+                && (selected.len() > atoms.len()
+                    || reshiki::reactions::whole_molecules(&self.tab.doc, selected));
+            body = if fold_details {
                 body.push(self.inspector_section_lazy(
                     Section::AtomsAndBonds,
                     "Atoms & bonds",
