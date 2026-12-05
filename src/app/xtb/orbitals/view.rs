@@ -5,12 +5,10 @@
 use super::levels::{Diagram, window};
 use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, send};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
-use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Theme};
-use reshiki::qcdata::Settings;
 
 /// The height of the diagram and level list in the bottom dock.
 const LEVELS_HEIGHT: f32 = 142.;
@@ -277,7 +275,7 @@ impl App {
             accessible_command(
                 "xtb-orbital-place",
                 "Place this orbital on the model",
-                "Place this orbital",
+                "Place orbital",
             )
             .on_press_maybe(
                 (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
@@ -372,7 +370,7 @@ impl App {
                 text(if open {
                     "Appearance ▾"
                 } else {
-                    "Appearance ▸ (isovalue, look, opacity, colors)"
+                    "Appearance ▸"
                 })
                 .size(12),
             )
@@ -400,26 +398,5 @@ impl App {
             controls = controls.push(line(busy, Tone::Muted));
         }
         controls.into()
-    }
-
-    /// The footer line under the Orbitals tab.
-    pub(in crate::app::xtb) fn xtb_orbitals_note(
-        &self,
-        shown: &Shown<'_>,
-        wrapping: text::Wrapping,
-    ) -> Element<'_, Message> {
-        let note = match &shown.stored.result.settings {
-            Settings::Xtb(_) => {
-                "Orbitals are recomputed when shown (≈0.1 s); a placed orbital is saved with the file."
-            }
-            Settings::Imported { .. } => {
-                "Orbitals from the opened file; a placed orbital is saved with the file."
-            }
-        };
-        text(note)
-            .size(11)
-            .style(muted_text)
-            .wrapping(wrapping)
-            .into()
     }
 }

@@ -68,7 +68,7 @@ pub(crate) fn view(
         accessible_command(
             format!("{prefix}-place"),
             "Place the path animation on the drawing",
-            "Place animation",
+            "Place path animation",
         )
         .on_press_maybe(state.enabled.then_some(message))
     });

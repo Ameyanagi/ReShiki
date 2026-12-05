@@ -1909,7 +1909,7 @@ impl App {
                 command(
                     "xtb-orbitals-place",
                     "Place the orbital diagram in the drawing",
-                    "Place in drawing",
+                    "Place orbital correlation diagram",
                     Action::Place
                 ),
                 command(

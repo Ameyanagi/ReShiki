@@ -42,11 +42,18 @@ impl App {
         let selected = settings
             .selected
             .filter(|&i| i < result.excited_states.len());
-        let plot = canvas(ChartView {
-            chart: Arc::clone(&chart),
-            selected,
-        })
-        .width(Length::Fill);
+        let plot = |height| {
+            crate::app::workspace::hover_hint(
+                canvas(ChartView {
+                    chart: Arc::clone(&chart),
+                    selected,
+                })
+                .width(Length::Fill)
+                .height(height),
+                "Sticks show oscillator strength (right axis). The curve shows molar absorptivity (left axis).",
+                iced::widget::tooltip::Position::Top,
+            )
+        };
         let controls = self.xtb_uv_controls(&chart);
         let window = self.window_size.width;
         let one_row = !inspector && window >= DOCK_ROW_MIN_WIDTH;
@@ -67,12 +74,12 @@ impl App {
             panel,
         );
         if inspector {
-            column![plot.height(CHART_HEIGHT), controls, chosen, list]
+            column![plot(CHART_HEIGHT), controls, chosen, list]
                 .spacing(8)
                 .into()
         } else if one_row {
             row![
-                container(plot.height(DOCK_CHART_HEIGHT))
+                container(plot(DOCK_CHART_HEIGHT))
                     .width(Length::FillPortion(5))
                     .max_width(CHART_WIDTH),
                 container(chosen).width(Length::FillPortion(3)),
@@ -85,7 +92,7 @@ impl App {
         } else {
             column![
                 row![
-                    container(plot.height(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
+                    container(plot(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
                     container(chosen).width(Length::FillPortion(1)),
                 ]
                 .spacing(GAP)
@@ -219,8 +226,8 @@ impl App {
                     ),
                     command(
                         "xtb-uv-place",
-                        "Place in drawing",
-                        "Place in drawing",
+                        "Place UV–vis spectrum",
+                        "Place UV–vis spectrum",
                         Action::Place
                     ),
                 ]

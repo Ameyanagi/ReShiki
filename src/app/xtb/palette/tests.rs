@@ -615,35 +615,14 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     assert_eq!(found, before, "{size:?}, {view:?}");
                 }
                 before = Some(found);
-                let note_prefix = match view {
-                    View::Vibrations => Some("Normal modes are recomputed"),
-                    View::Steps => Some("The file keeps the first and last steps"),
-                    View::Orbitals => Some("Orbitals are recomputed"),
-                    View::Conformers => Some("Kept conformers are saved"),
-                    _ => None,
-                };
-                if let Some(prefix) = note_prefix {
-                    let mut texts = TextBounds::default();
-                    ui.operate(&renderer, &mut texts);
-                    let (_, note) = texts
-                        .0
-                        .iter()
-                        .find(|(text, _)| text.starts_with(prefix))
-                        .expect("the footer explains how the result is saved");
-                    assert!(
-                        note.width > 0.
-                            && note.height > 0.
-                            && note.x >= 16.
-                            && note.x + note.width <= size.width - 16. + 0.01
-                            && note.y + note.height <= keep.y,
-                        "{size:?}, {view:?} footer note is clipped: {note:?}, keep: {keep:?}"
-                    );
-                    if size.width == 480. && view == View::Vibrations {
-                        assert!(
-                            note.height > 20.,
-                            "the full Vibrations note should wrap at {size:?}: {note:?}"
-                        );
-                    }
+                let mut texts = TextBounds::default();
+                ui.operate(&renderer, &mut texts);
+                for note in [
+                    "Normal modes are recomputed",
+                    "Saved in file:",
+                    "The file keeps the first",
+                ] {
+                    assert!(texts.0.iter().all(|(text, _)| !text.starts_with(note)));
                 }
                 if view == View::Summary {
                     let actions = [

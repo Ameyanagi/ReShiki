@@ -1749,7 +1749,7 @@ impl App {
             field(
                 "Background",
                 segments(vec![
-                    background(Background::None, "none", "No background", "None"),
+                    background(Background::None, "none", "Transparent", "Transparent"),
                     background(
                         Background::Card,
                         "card",

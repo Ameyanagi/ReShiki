@@ -213,7 +213,7 @@ impl App {
                 accessible_command(
                     "xtb-vibration-place-arrows",
                     "Add the displacement arrows to the drawing",
-                    "Add to drawing",
+                    "Place arrows view",
                 )
                 .on_press_maybe(
                     (live && settings.arrows && self.xtb_model_at_result(shown))
@@ -504,7 +504,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         .push(
             column![
                 row![
-                    command("xtb-ir-place", "Place in drawing", Action::PlaceSpectrum),
+                    command("xtb-ir-place", "Place IR spectrum", Action::PlaceSpectrum),
                     command("xtb-ir-copy-caption", "Copy caption", Action::CopyCaption),
                 ]
                 .spacing(4),
