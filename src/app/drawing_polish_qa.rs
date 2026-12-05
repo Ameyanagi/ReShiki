@@ -588,3 +588,38 @@ async fn wave_zero_arrow_palette_fits_at_1024_by_700() {
         );
     }
 }
+
+#[tokio::test]
+async fn wave_zero_vibrations_omit_thermochemistry_without_data() {
+    let (mut app, _) = App::new();
+    let filename = "CH2O_CO2.log";
+    let file = reshiki::qcread::read(
+        filename,
+        include_bytes!("../../tests/fixtures/qc/pymatgen/CH2O_CO2.log"),
+    )
+    .unwrap();
+    let drawing = files::prepare_qc_drawing(file, 0, None, true).unwrap();
+    let _ = app.update(Message::FilePrepared(Some((filename.into(), Ok(drawing)))));
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(result.thermo.is_none());
+    app.xtb_show_result(&result);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    let _ = app.update(Message::Xtb(xtb::Action::Page(xtb::Page::Xtb)));
+    let _ = app.update(Message::Xtb(xtb::Action::Palette(
+        xtb::palette::Action::View(xtb::View::Vibrations),
+    )));
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-ir-transmittance")
+    );
+    assert!(
+        !snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-thermochemistry")
+    );
+}

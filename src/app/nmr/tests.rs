@@ -3599,3 +3599,22 @@ async fn wheel_over_the_docked_report_scrolls_the_inspector() {
             .any(|message| matches!(message, Message::Canvas(_)))
     );
 }
+
+#[test]
+fn wave_zero_switching_to_xtb_clears_only_nmr_status() {
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::Nmr(Action::Dock));
+    assert_eq!(app.status, EMPTY_STATUS);
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Xtb,
+    )));
+    assert!(app.status.is_empty());
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Nmr,
+    )));
+    app.status = "Drawing saved".into();
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Xtb,
+    )));
+    assert_eq!(app.status, "Drawing saved");
+}

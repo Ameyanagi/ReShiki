@@ -2072,8 +2072,7 @@ impl App {
     }
 
     fn max_inspector_width(&self) -> f32 {
-        // Leave room for the tools and a usable strip of drawing canvas.
-        (self.window_size.width - PALETTE_WIDTH - 160.).max(260.)
+        (self.window_size.width / 2.).max(480.)
     }
 
     pub(super) fn resize_inspector(&mut self, width: f32) {
@@ -2138,11 +2137,12 @@ impl App {
         if self.inspector_tab == InspectorTab::Icons {
             return self.inspector_frame(self.icons_panel());
         }
-        let parent = self.inspector_parent_tab();
+        let selected_tab = (!super::inspector_pages::is_page(self.inspector_tab))
+            .then(|| self.inspector_parent_tab());
         let mut tabs = row![];
         for (label, tab) in INSPECTOR_TABS {
-            let selected =
-                parent == tab || (tab == InspectorTab::Templates && parent == InspectorTab::Import);
+            let selected = selected_tab == Some(tab)
+                || (tab == InspectorTab::Templates && selected_tab == Some(InspectorTab::Import));
             tabs = tabs.push(
                 reshiki::accessibility::button(
                     format!("inspector-tab-{tab:?}"),
@@ -2164,7 +2164,7 @@ impl App {
             .locate(self.tab.path.as_deref())
             .is_some()
             .then(|| {
-                let selected = parent == InspectorTab::Versions;
+                let selected = selected_tab == Some(InspectorTab::Versions);
                 hover_hint(
                     reshiki::accessibility::button(
                         "inspector-history",

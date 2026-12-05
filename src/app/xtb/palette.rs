@@ -1528,8 +1528,8 @@ impl App {
         self.xtb_begin(request)
     }
 
-    /// Save asks once per document when its results take more than
-    /// [`science::LIGHTER_BYTES`]; `then` is the save that goes on after.
+    /// Save asks once per document when its results exceed [`science::LIGHTER_BYTES`]
+    /// and can get smaller. `then` is the save that goes on after.
     pub(in crate::app) fn xtb_size_question(&mut self, then: Message) -> bool {
         if self.tab.xtb.palette.size_asked {
             return false;
@@ -1539,18 +1539,21 @@ impl App {
         if bytes <= science::LIGHTER_BYTES {
             return false;
         }
-        self.tab.xtb.palette.size_asked = true;
-        let mut lighter = Document {
-            science: self.tab.doc.science.clone(),
-            models: self.tab.doc.models.clone(),
-            ..Document::default()
-        };
+        let mut lighter = self.tab.doc.clone();
         let results = science::make_lighter(&mut lighter);
+        if results == 0 {
+            return false;
+        }
+        let after = lighter.science.file_bytes_with_pins(&pins);
+        if after >= bytes {
+            return false;
+        }
+        self.tab.xtb.palette.size_asked = true;
         self.prompt = Some(crate::app::prompt::Prompt::LargeResults {
             tab: self.tab.id,
             epoch: self.tab.file_epoch,
             bytes,
-            lighter: (results > 0).then(|| (results, lighter.science.file_bytes_with_pins(&pins))),
+            lighter: Some((results, after)),
             then: Box::new(then),
         });
         true
@@ -1636,26 +1639,6 @@ impl App {
             }
         }
     }
-}
-
-/// The prompt's text for results of `bytes`, and what Make lighter leaves.
-pub(in crate::app) fn size_question(
-    bytes: usize,
-    lighter: Option<(usize, usize)>,
-) -> (String, String) {
-    let title = format!(
-        "Calculation results in this document take {}",
-        results::size(bytes)
-    );
-    let text = match lighter {
-        Some((count, after)) => format!(
-            "Make lighter drops the full data you chose to keep for {count} result{} (optimization steps, gradients, normal modes), leaving {} of results. Energies and final geometries stay; data imported from other programs stays.",
-            if count == 1 { "" } else { "s" },
-            results::size(after)
-        ),
-        None => "The results are already light: data imported from other programs cannot be recomputed, so it stays.".into(),
-    };
-    (title, text)
 }
 
 mod hover;
