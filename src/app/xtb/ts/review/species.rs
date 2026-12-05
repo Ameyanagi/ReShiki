@@ -90,6 +90,47 @@ pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
     counts(doc, atoms).ok().map(|counts| formula(&counts))
 }
 
+pub(in crate::app::xtb::ts) fn check_reaction_endpoints(
+    doc: &Document,
+    reaction: &Reaction,
+) -> Result<(), String> {
+    let endpoints: HashSet<_> = reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .flat_map(|participant| participant.atoms.iter().copied())
+        .collect();
+    let drawn_transition_state = doc.bonds.iter().any(|bond| {
+        if !endpoints.contains(&bond.a) || !endpoints.contains(&bond.b) {
+            return false;
+        }
+        // A dashed coordination bond can be chemical. The ‡ bracket
+        // distinguishes the drawing convention for a forming or breaking bond.
+        bond.order == 7
+            || (bond.is_dative()
+                && bond.base_display() == "dashed"
+                && doc.graphics.iter().any(|graphic| {
+                    if !graphic.kind.brackets() || graphic.superscript.as_deref() != Some("‡") {
+                        return false;
+                    }
+                    let (lo, hi) = graphic.shape_bounds();
+                    [bond.a, bond.b].into_iter().all(|id| {
+                        doc.atom(id).is_some_and(|atom| {
+                            (lo.x..=hi.x).contains(&atom.position.x)
+                                && (lo.y..=hi.y).contains(&atom.position.y)
+                        })
+                    })
+                }))
+    });
+    if drawn_transition_state {
+        return Err(
+            "An endpoint looks like a transition-state drawing. Assign reactants and products."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn side(doc: &Document, participants: &[Participant], product: bool) -> Result<Vec<Input>, String> {
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
@@ -137,6 +178,7 @@ pub(super) fn inputs(
     doc: &Document,
     reaction: &Reaction,
 ) -> Result<(Vec<Input>, (usize, usize)), String> {
+    check_reaction_endpoints(doc, reaction)?;
     let mut left = side(doc, &reaction.reactants, false)?;
     let right = side(doc, &reaction.products, true)?;
     let reactants = left.len();

@@ -14,6 +14,87 @@ fn app(doc: Document, arrow: u64) -> App {
     app
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn mechanism_plates_warn_only_for_the_arrow_that_uses_the_drawn_transition_state() {
+    let fixtures: [(&str, &[u8]); 6] = [
+        (
+            "Claisen",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
+            ),
+        ),
+        (
+            "Cope",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/cope-hexa-1-5-diene.rsk"
+            ),
+        ),
+        (
+            "Diels–Alder",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+            ),
+        ),
+        (
+            "Octatriene",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/electrocyclic-octatriene.rsk"
+            ),
+        ),
+        (
+            "Hydrogen shift",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/h-shift-penta-1-3-diene.rsk"
+            ),
+        ),
+        (
+            "SN2",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+            ),
+        ),
+    ];
+    let warning =
+        "An endpoint looks like a transition-state drawing. Assign reactants and products.";
+    for (name, bytes) in fixtures {
+        let doc = Document::from_json(bytes).unwrap();
+        let first = doc.arrows[0].id;
+        let second = doc.arrows[1].id;
+        let mut app = app(doc, first);
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(first))));
+        assert!(app.ts_review_open(), "{name}: {}", app.status);
+        let _ = app.update(send(Action::Cancel));
+
+        if matches!(name, "Cope" | "Hydrogen shift") {
+            assert!(!app.tab.doc.atom_labels.maps);
+            let source = with_roles(&app.tab.doc, first).unwrap();
+            let plan = ts_plan::plan_for_review(&source, first).unwrap();
+            if name == "Cope" {
+                assert_eq!(plan.form, [(1, 6)]);
+                assert_eq!(plan.break_, [(3, 4)]);
+            } else {
+                assert_eq!(plan.form, [(1, 6)]);
+                assert_eq!(plan.break_, [(5, 6)]);
+            }
+        }
+
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![second])));
+        for action in [TsAction::ReviewMap(second), TsAction::Calculate(second)] {
+            let _ = app.update(Message::Xtb(XtbAction::Ts(action)));
+            assert_eq!(app.status, warning, "{name}");
+            assert!(!app.xtb_running(), "{name}");
+        }
+        assert_eq!(
+            scheme::plan::Plan::read(&app.tab.doc, &[first, second])
+                .err()
+                .as_deref(),
+            Some(warning),
+            "{name}"
+        );
+    }
+}
+
 fn hydrogenation(oxygen: bool, condition: Option<&str>, drawn_hydrogen: bool) -> (Document, u64) {
     let mut doc = Document::default();
     let arrow = doc.next_id();

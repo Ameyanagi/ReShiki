@@ -288,6 +288,7 @@ impl Plan {
                     "Each selected arrow needs starting material and product molecules".into(),
                 );
             }
+            super::super::review::species::check_reaction_endpoints(doc, &reaction)?;
             validate_side(doc, &reaction.reactants)?;
             validate_side(doc, &reaction.products)?;
             let drawn_reactants = plan.read_side(doc, &reaction.reactants)?;

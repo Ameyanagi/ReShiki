@@ -95,6 +95,7 @@ pub(crate) fn pi_electron_count(
 struct Environment {
     // Half-bond units retain partial/aromatic valence exactly without rounding.
     twice_valence: i32,
+    twice_partial_valence: i32,
     degree: usize,
     aromatic: bool,
 }
@@ -144,6 +145,13 @@ impl Atom {
         }
         // RDKit adds 0.1 then rounds; for nonnegative half units this is ceil.
         let explicit = (twice + 1) / 2;
+        // Partial bonds describe uncertain bond order. Only definite bonds
+        // can make an atom exceed its allowed valence.
+        let checked = if strict {
+            ((env.twice_valence - env.twice_partial_valence).min(twice) + 1) / 2
+        } else {
+            explicit
+        };
         let mut maximum = *effective.valences.last().ok_or("Missing maximum valence")?;
         let mut offset = 0;
         if self.hypervalent(effective_number) {
@@ -153,14 +161,19 @@ impl Atom {
         if self.atomic_number == 1 && self.charge == -1 {
             maximum = 2;
         }
-        if strict && maximum >= 0 && original_max >= 0 && explicit + offset > maximum {
+        if strict && maximum >= 0 && original_max >= 0 && checked + offset > maximum {
             return Err(format!(
-                "Explicit valence {explicit} is too large for {}",
+                "Explicit valence {checked} is too large for {}",
                 original.symbol
             ));
         }
         let implicit =
-            self.implicit_valence(env.aromatic, explicit, original, effective_number, strict)?;
+            self.implicit_valence(env.aromatic, checked, original, effective_number, strict)?;
+        let implicit = if checked == explicit {
+            implicit
+        } else {
+            self.implicit_valence(env.aromatic, explicit, original, effective_number, false)?
+        };
         Ok(Valence {
             explicit_valence: explicit as u32,
             implicit_hydrogens: implicit as u32,
@@ -258,6 +271,7 @@ impl Graph {
                 element(a.atomic_number)?;
                 Ok(Environment {
                     twice_valence: i32::from(a.explicit_hydrogens) * 2,
+                    twice_partial_valence: 0,
                     degree: 0,
                     aromatic: a.aromatic,
                 })
@@ -281,6 +295,9 @@ impl Graph {
                     .get_mut(index)
                     .ok_or("Missing chemical bond endpoint")?;
                 env.twice_valence += twice;
+                if bond.order == 7 {
+                    env.twice_partial_valence += twice;
+                }
                 env.degree += 1;
                 env.aromatic |= bond.aromatic || bond.order == 4;
             }
@@ -288,8 +305,8 @@ impl Graph {
         Ok(environments)
     }
 
-    /// Strict RDKit property-cache semantics. This does not perceive aromaticity
-    /// or normalize functional groups: callers must supply that chemistry first.
+    /// Strict property-cache semantics for definite bonds. Callers supply
+    /// perceived aromaticity and normalized functional groups first.
     pub fn valences(&self) -> Result<Vec<Valence>, String> {
         self.calculate_valences(true)
     }

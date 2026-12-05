@@ -12,6 +12,41 @@ fn atom(atomic_number: u8, isotope: u16, hydrogens: u8) -> AtomFacts {
 }
 
 #[test]
+fn partial_bonds_do_not_make_the_definite_valence_invalid() {
+    use crate::graph::{Atom, Bond, Graph, Valence};
+
+    let carbon = Atom {
+        atomic_number: 6,
+        ..Atom::default()
+    };
+    let mut graph = Graph {
+        atoms: vec![carbon; 4],
+        bonds: [(1, 7), (2, 7), (3, 1)]
+            .into_iter()
+            .map(|(b, order)| Bond {
+                a: 0,
+                b,
+                order,
+                aromatic: false,
+            })
+            .collect(),
+    };
+    graph.atoms[0].explicit_hydrogens = 1;
+    assert_eq!(
+        graph.valences().unwrap()[0],
+        Valence {
+            explicit_valence: 5,
+            implicit_hydrogens: 0,
+        }
+    );
+    graph.atoms[0].explicit_hydrogens = 4;
+    assert_eq!(
+        graph.valences().unwrap_err(),
+        "Atom 1: Explicit valence 5 is too large for C"
+    );
+}
+
+#[test]
 fn display_formula_distinguishes_nuclides_and_preserves_merged_formula() -> anyhow::Result<()> {
     for (atoms, formula, display) in [
         (
