@@ -137,8 +137,9 @@ impl App {
     fn text_style_active(&self) -> bool {
         self.tool == Tool::Text
             || self.tab.inline_text.is_some()
+            || self.tab.atom_text.is_some()
             || self.tab.caption_target.is_some()
-            || self.selected_label_alignment().is_some()
+            || (self.tab.selected.len() == 1 && self.selected_label_alignment().is_some())
             || self
                 .tab
                 .doc
@@ -298,6 +299,16 @@ impl App {
             .extend(self.file_feedback_view().map(background));
         #[cfg(target_arch = "wasm32")]
         let paper = paper.extend(self.recovery_notice());
+        let overlay = self.inspector_overlay_width() > 0.;
+        // Cover only the paper, leaving the context bar and bottom dock interactive.
+        let paper = iced::widget::Stack::with_children([paper.into()]).extend(overlay.then(|| {
+            let panel = iced::widget::mouse_area(background(self.inspector()))
+                .on_enter(Message::Canvas(Edit::Hover(None)));
+            container(super::nmr::blocking_surface(panel))
+                .align_right(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }));
         let mut workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -305,22 +316,14 @@ impl App {
             workspace = workspace.push(background(results));
         }
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);
-        let overlay = self.inspector_overlay_width() > 0.;
         if self.inspector_open && !overlay {
             body = body.push(background(self.inspector()));
         }
         let mut body = iced::widget::stack![body];
-        if overlay {
-            body = body.push(
-                container(iced::widget::opaque(background(self.inspector())))
-                    .align_right(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(iced::Padding {
-                        top: CONTEXT_HEIGHT,
-                        ..Default::default()
-                    }),
-            );
-        } else if self.inspector_open && self.context_menu.is_none() && !self.label_click_through()
+        if self.inspector_open
+            && !overlay
+            && self.context_menu.is_none()
+            && !self.label_click_through()
         {
             body = body.push(inspector_divider::handle(self.inspector_width()));
         }
@@ -2194,6 +2197,14 @@ impl App {
         } else {
             0.
         }
+    }
+
+    /// Keep the clicked point 16 px inside the paper when a panel covers it.
+    pub(super) fn pan_inspector_covered_anchor(&mut self, anchor: reshiki::document::Point) {
+        let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+        let right = (paper.width - self.inspector_overlay_width() - 16.).max(0.);
+        let x = self.tab.camera.screen(anchor, paper).x;
+        self.tab.camera.center.x += (x - right).max(0.) / self.tab.camera.zoom;
     }
 
     pub(super) fn canvas_column_width(&self) -> f32 {

@@ -18,6 +18,10 @@ pub(in crate::app::xtb) fn path_dock_height(window_height: f32) -> f32 {
     PATH_DOCK_HEIGHT.min(window_height * PATH_MAX_HEIGHT_FRACTION)
 }
 
+pub(super) fn stacked_spectrum_dock_height(window_height: f32) -> f32 {
+    540.0_f32.min(window_height * PATH_MAX_HEIGHT_FRACTION)
+}
+
 impl App {
     /// Opening in a short window starts with the header; the inspector has
     /// its own scrollable area and keeps its usual expanded presentation.

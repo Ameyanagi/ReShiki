@@ -31,6 +31,10 @@ const FONT_SIZE: f32 = 10.;
 const PICK_PX: f32 = 8.;
 
 impl App {
+    pub(in crate::app::xtb) fn xtb_uv_vis_stacks_in_dock(&self) -> bool {
+        self.canvas_column_width() < DOCK_ROW_MIN_WIDTH
+    }
+
     pub(in crate::app::xtb) fn xtb_uv_vis<'a>(
         &'a self,
         shown: &Shown<'a>,
@@ -49,7 +53,7 @@ impl App {
         .width(Length::Fill);
         let controls = self.xtb_uv_controls(&chart);
         let dock = self.canvas_column_width();
-        let one_row = !inspector && dock >= DOCK_ROW_MIN_WIDTH;
+        let one_row = !inspector && !self.xtb_uv_vis_stacks_in_dock();
         // The width the chosen state's panel gets, as the layout below gives it.
         let panel = if inspector {
             self.inspector_width() - INSPECTOR_MARGIN

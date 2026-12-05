@@ -585,11 +585,13 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
         );
         app.xtb.dock.inspector = false;
         let mut roomy_actions = None;
-        for size in [
-            Size::new(1280., 820.),
-            Size::new(1040., 680.),
-            Size::new(480., 680.),
-        ] {
+        // Exercise wrapping with roughly 480 px for the dock after the tool rail.
+        let narrow = Size::new(600., 680.);
+        for size in [Size::new(1280., 820.), Size::new(1040., 680.), narrow] {
+            let _ = app.update(Message::WindowSize(size));
+            if app.tab.xtb.palette.collapsed {
+                palette(&mut app, Action::Collapse);
+            }
             let mut before = None;
             for &view in expected {
                 palette(&mut app, Action::View(view));
@@ -638,7 +640,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                             && note.y + note.height <= keep.y,
                         "{size:?}, {view:?} footer note is clipped: {note:?}, keep: {keep:?}"
                     );
-                    if size.width == 480. && view == View::Vibrations {
+                    if size == narrow && view == View::Vibrations {
                         assert!(
                             note.height > 20.,
                             "the full Vibrations note should wrap at {size:?}: {note:?}"
@@ -662,7 +664,10 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                                 && (visible.height - bounds.height).abs() < 0.01,
                             "{size:?}, {id} is clipped: {visible:?} of {bounds:?}"
                         );
-                        assert!(bounds.width > 0. && bounds.y + bounds.height <= keep.y);
+                        assert!(
+                            bounds.width > 0. && bounds.y + bounds.height <= keep.y + 0.01,
+                            "{size:?}, {id} has {bounds:?}, keep has {keep:?}",
+                        );
                         bounds.size()
                     });
                     if let Some(roomy) = roomy_actions {
@@ -672,7 +677,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     }
                     let copy = node("xtb-copy-methods").bounds;
                     let place = node("xtb-place-charges").bounds;
-                    if size.width == 480. {
+                    if size == narrow {
                         assert!(place.y >= copy.y + copy.height, "charges should wrap");
                     } else {
                         assert_eq!(place.y, copy.y);
@@ -1304,4 +1309,62 @@ async fn bottom_dock_uses_the_canvas_column_and_keeps_the_tools_visible() {
         .find(|node| node.id == "help-open")
         .unwrap();
     assert!(dock.bounds.x >= help.bounds.x + help.bounds.width);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn compact_inspector_leaves_bottom_dock_buttons_clickable() {
+    use iced::advanced::{clipboard, renderer::Headless, widget::operation};
+    use iced::mouse::{Button, Cursor, Event as MouseEvent};
+    use iced::{Event, Rectangle, Size};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1024., 700.);
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let _ = app.update(Message::WindowSize(size));
+    palette(&mut app, Action::Dock);
+    let _ = app.update(Message::Inspector(crate::app::InspectorTab::Properties));
+    assert!(app.inspector_open);
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut controls = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut controls));
+    for (id, expected) in [
+        ("xtb-results-dock", Action::Dock),
+        ("xtb-results-collapse", Action::Collapse),
+        ("xtb-results-close", Action::Close),
+    ] {
+        let control = controls.snapshot().nodes.iter().find(|node| node.id == id);
+        let position = control
+            .unwrap_or_else(|| panic!("Missing {id}"))
+            .bounds
+            .center();
+        let mut messages = Vec::new();
+        ui.update(
+            &[
+                Event::Mouse(MouseEvent::CursorMoved { position }),
+                Event::Mouse(MouseEvent::ButtonPressed(Button::Left)),
+                Event::Mouse(MouseEvent::ButtonReleased(Button::Left)),
+            ],
+            Cursor::Available(position),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::Xtb(XtbAction::Palette(action))
+                    if std::mem::discriminant(action) == std::mem::discriminant(&expected)
+            )),
+            "{id} at {position:?}: {messages:?}",
+        );
+    }
 }

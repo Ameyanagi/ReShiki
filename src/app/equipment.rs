@@ -910,12 +910,7 @@ impl App {
         self.inspector_tab = InspectorTab::Properties;
         if !was_open {
             self.preserve_inspector_page_position(old_width, old_viewport);
-            // An anchor in the newly covered right strip cannot stay under the
-            // pointer. Pan only enough to leave it 16 px inside the visible paper.
-            let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-            let right = (paper.width - self.inspector_overlay_width() - 16.).max(0.);
-            let x = self.tab.camera.screen(anchor, paper).x;
-            self.tab.camera.center.x += (x - right).max(0.) / self.tab.camera.zoom;
+            self.pan_inspector_covered_anchor(anchor);
         }
     }
 

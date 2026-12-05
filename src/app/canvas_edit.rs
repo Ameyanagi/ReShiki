@@ -452,12 +452,16 @@ impl App {
             Edit::DelocalizedRing(anchor, direction, size) => {
                 return self.place_ring(anchor, direction, size, true, before);
             }
-            Edit::Select(ids) | Edit::SelectAt(ids, _) => {
-                self.select_from_canvas(ids);
+            Edit::Select(ids) => {
+                self.select_from_canvas(ids, None);
                 return;
             }
-            Edit::SelectBond(a, b, _) => {
-                self.select_from_canvas(vec![a, b]);
+            Edit::SelectAt(ids, point) => {
+                self.select_from_canvas(ids, Some(point));
+                return;
+            }
+            Edit::SelectBond(a, b, point) => {
+                self.select_from_canvas(vec![a, b], Some(point));
                 self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
                 return;
             }
@@ -582,13 +586,20 @@ impl App {
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
     }
-    pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>) {
+    pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
         let inspector_width = self.inspector_docked_width();
         self.set_selection(ids);
         if self.compact_inspector() && !self.inspector_open && !self.tab.selected.is_empty() {
             let _ = self.show_inspector_tab(crate::app::InspectorTab::Properties);
+            let anchor = point.or_else(|| {
+                reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+                    .map(|(lo, hi)| Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.))
+            });
+            if let Some(anchor) = anchor {
+                self.pan_inspector_covered_anchor(anchor);
+            }
         }
-        // Auto-revealing object properties must not move the clicked target.
+        // A docked Properties panel keeps the drawing anchored to the window.
         let width_change = inspector_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;

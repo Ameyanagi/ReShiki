@@ -66,6 +66,7 @@ fn identity_current(
 }
 
 mod palette;
+pub(super) use palette::blocking_surface;
 mod panel;
 mod plot;
 mod presentation;

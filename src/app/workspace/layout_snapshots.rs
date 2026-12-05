@@ -969,11 +969,12 @@ async fn every_context_row_fits_the_minimum_window() {
         Some(InspectorTab::DrawingStyle),
         Some(InspectorTab::Assistant),
     ];
+    let (mut app, _) = App::new();
+    let default_tab = app.inspector_tab;
     for tool in tools {
         for (tab, (selected, reset)) in tabs.into_iter().flat_map(|tab| {
             [(0, false), (0, true), (1, true), (2, true), (6, true)].map(|case| (tab, case))
         }) {
-            let (mut app, _) = App::new();
             open(&mut app, benzene());
             app.tool = tool;
             app.tab.selected = app.tab.doc.all_ids().into_iter().take(selected).collect();
@@ -989,7 +990,7 @@ async fn every_context_row_fits_the_minimum_window() {
             }
             app.tab.bond_drawing.fixed_angles = !reset;
             app.inspector_open = tab.is_some();
-            app.inspector_tab = tab.unwrap_or(app.inspector_tab);
+            app.inspector_tab = tab.unwrap_or(default_tab);
             let width = crate::MIN_DESKTOP_SIZE.width
                 - PALETTE_WIDTH
                 - app.inspector_width()

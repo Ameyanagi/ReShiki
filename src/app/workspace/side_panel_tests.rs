@@ -404,6 +404,93 @@ fn compact_inspector_opens_without_resizing_the_drawing() {
     assert_eq!(app.viewport, viewport);
 }
 
+#[test]
+fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let point = iced::Point::new(paper.width - 30., 170.);
+    let target = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
+    let atom = app.tab.doc.add_atom("O", target);
+
+    let _ = app.update(Message::Canvas(Edit::SelectAt(vec![atom], target)));
+
+    let edge = paper.width - app.inspector_overlay_width();
+    assert!(point.x > edge);
+    let revealed = app.tab.camera.screen(target, paper);
+    assert!(revealed.x <= edge - 16., "{revealed:?}, edge {edge}");
+    assert_eq!(revealed.y, point.y);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn compact_inspector_owns_wheel_and_hover_input() {
+    use iced::advanced::{clipboard, renderer::Headless};
+    use iced::mouse::{Cursor, Event as MouseEvent, ScrollDelta};
+    use iced::{Event, Point, Size};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1024., 700.);
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    let edge = size.width - app.inspector_width();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    for (x, on_paper) in [(edge - 20., true), (edge + 20., false)] {
+        let position = Point::new(x, 435.);
+        let mut messages = Vec::new();
+        ui.update(
+            &[
+                Event::Mouse(MouseEvent::CursorMoved { position }),
+                Event::Mouse(MouseEvent::WheelScrolled {
+                    delta: ScrollDelta::Lines { x: 0., y: 1. },
+                }),
+            ],
+            Cursor::Available(position),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        assert_eq!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::Canvas(Edit::Hover(Some(_)) | Edit::PointerHover(Some(_)))
+            )),
+            on_paper,
+            "hover at {position:?}: {messages:?}",
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::Canvas(Edit::Navigate(..)))),
+            on_paper,
+            "wheel at {position:?}: {messages:?}",
+        );
+        if !on_paper {
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, Message::Canvas(Edit::Hover(None)))),
+                "Entering the inspector clears the old drawing hover",
+            );
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "Opt-in compact workspace with a real renderer"]
 async fn canvas_menu_and_submenu_fit_beside_the_overlay_inspector() {
