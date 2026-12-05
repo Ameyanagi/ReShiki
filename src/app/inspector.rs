@@ -125,6 +125,7 @@ fn property_rows(
 pub enum Section {
     Structure,
     Model3d,
+    AtomsAndBonds,
     Bonds,
     BondDirection,
     Atoms,
@@ -1143,6 +1144,31 @@ impl App {
                 Message::EquipmentAuthoring(super::equipment_authoring::Action::Begin),
             ));
         }
+        let cycle = self.cycle_card();
+        let show_cycle = cycle.is_some();
+        let selected_atoms = self
+            .tab
+            .doc
+            .atoms
+            .iter()
+            .filter(|atom| selected.contains(&atom.id))
+            .count();
+        let mixed_selection = !show_cycle && selected_atoms > 0 && selected_atoms < selected.len();
+        let selection_cards =
+            || {
+                column![
+                    (molecular && !show_cycle).then(
+                        || self.molecular_section(if mixed_selection { None } else { opened })
+                    ),
+                    self.selection_panel(&selected, opened),
+                ]
+                .spacing(10)
+            };
+        if mixed_selection {
+            body = body
+                .push(self.purpose_row(&selected))
+                .push(selection_cards());
+        }
         let styled_graphics = self.selected_styled_graphics().next().is_some();
         if let Some(table) = self.table_card() {
             body = body.push(card(container(table).padding(12)));
@@ -1171,8 +1197,6 @@ impl App {
         if let Some(path) = self.path_animation_card() {
             body = body.push(card(container(path).padding(12)));
         }
-        let cycle = self.cycle_card();
-        let show_cycle = cycle.is_some();
         // A selected panel's title and appearance precede what it holds.
         let panel_card = self.figure_panel_card().filter(|_| styled_graphics);
         let panel_first = panel_card.is_some();
@@ -1182,7 +1206,10 @@ impl App {
                 body = body.push(card(container(self.graphic_panel()).padding(12)));
             }
         }
-        if !show_cycle && let Some(row) = self.purpose_row(&selected) {
+        if !show_cycle
+            && !mixed_selection
+            && let Some(row) = self.purpose_row(&selected)
+        {
             body = body.push(row);
         }
         if let Some(review) = self.cycle_proposal_card() {
@@ -1267,10 +1294,9 @@ impl App {
         {
             body = body.push(card(container(self.text_panel()).padding(12)));
         }
-        if molecular && !show_cycle {
-            body = body.push(self.molecular_section(opened));
+        if !mixed_selection {
+            body = body.push(selection_cards());
         }
-        body = body.push(self.selection_panel(&selected, opened));
         if self.properties_generic_selection()
             && let Some(section) = self.generic_structure_section()
         {
@@ -1970,50 +1996,69 @@ impl App {
                 .on_press(message),
             );
         }
-        if let Some(first) = bonds.first() {
-            body = body.push(self.inspector_section_lazy(
-                Section::Bonds,
-                "Bond appearance",
-                "",
-                opened == Some(Section::Bonds),
-                || self.bond_appearance_controls(first, &atoms, &bonds),
-            ));
-            body = body.push(
-                self.inspector_section(
-                    Section::BondDirection,
-                    "Crossings & direction",
+        let atom_and_bond_details = || {
+            let mut details = column![].spacing(8);
+            if let Some(first) = bonds.first() {
+                details = details.push(self.inspector_section_lazy(
+                    Section::Bonds,
+                    "Bond appearance",
                     "",
-                    false,
-                    column![
-                        row![
-                            panel_action("In front", Message::BondDepth(true)).width(Length::Fill),
-                            panel_action("Behind", Message::BondDepth(false)).width(Length::Fill)
+                    opened == Some(Section::Bonds),
+                    || self.bond_appearance_controls(first, &atoms, &bonds),
+                ));
+                details = details.push(
+                    self.inspector_section(
+                        Section::BondDirection,
+                        "Crossings & direction",
+                        "",
+                        false,
+                        column![
+                            row![
+                                panel_action("In front", Message::BondDepth(true))
+                                    .width(Length::Fill),
+                                panel_action("Behind", Message::BondDepth(false))
+                                    .width(Length::Fill)
+                            ]
+                            .spacing(6),
+                            panel_action(
+                                if bonds.iter().all(|b| b.is_projected_dative()) {
+                                    "Reverse projection tip"
+                                } else {
+                                    "Reverse bonds"
+                                },
+                                Message::ReverseBonds
+                            )
                         ]
                         .spacing(6),
-                        panel_action(
-                            if bonds.iter().all(|b| b.is_projected_dative()) {
-                                "Reverse projection tip"
-                            } else {
-                                "Reverse bonds"
-                            },
-                            Message::ReverseBonds
-                        )
-                    ]
-                    .spacing(6),
-                ),
-            );
-        }
-        if let Some(first) = atoms.first() {
-            body = body.push(self.inspector_section_lazy(
-                Section::Atoms,
-                "Atom details",
-                "Charge, isotope & electron marks",
-                opened == Some(Section::Atoms),
-                || self.atom_detail_controls(first, &atoms),
-            ));
-        }
+                    ),
+                );
+            }
+            if let Some(first) = atoms.first() {
+                details = details.push(self.inspector_section_lazy(
+                    Section::Atoms,
+                    "Atom details",
+                    "Charge, isotope & electron marks",
+                    opened == Some(Section::Atoms),
+                    || self.atom_detail_controls(first, &atoms),
+                ));
+            }
+            if !atoms.is_empty() {
+                details = details.push(card(container(self.attachment_points()).padding(12)));
+            }
+            details
+        };
         if !atoms.is_empty() {
-            body = body.push(card(container(self.attachment_points()).padding(12)));
+            body = if selected.len() > 1 && self.selected_bond().is_none() {
+                body.push(self.inspector_section_lazy(
+                    Section::AtomsAndBonds,
+                    "Atoms & bonds",
+                    "",
+                    false,
+                    atom_and_bond_details,
+                ))
+            } else {
+                body.push(atom_and_bond_details())
+            };
         }
         if let Some(section) = self.stereo_group_section(&atoms) {
             body = body.push(section);

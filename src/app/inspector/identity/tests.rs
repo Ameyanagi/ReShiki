@@ -847,3 +847,44 @@ async fn balanced_salt_keeps_the_existing_standalone_name_caption_path() {
         Some("sodium chloride")
     );
 }
+
+#[tokio::test]
+#[ignore = "Opt-in identity value layout check"]
+async fn copied_identifiers_wrap_in_a_narrow_inspector() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    #[derive(Default)]
+    struct Value(Option<String>);
+    impl Operation for Value {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+
+        fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+            if text.starts_with("InChI=1S/") {
+                self.0 = Some(text.to_owned());
+            }
+        }
+    }
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let app = ethanol().await;
+    let size = iced::Size::new(160., 90.);
+    let mut ui = iced_runtime::UserInterface::build(
+        app.identity_copy_value(IdentityField::Inchi, true, 12.),
+        size,
+        Default::default(),
+        &mut renderer,
+    );
+    let mut value = Value::default();
+    ui.operate(&renderer, &mut operation::black_box(&mut value));
+    assert_eq!(value.0, app.identity_text(IdentityField::Inchi));
+}
