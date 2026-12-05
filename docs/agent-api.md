@@ -92,22 +92,28 @@ time. An attached agent never reads or writes files, so `--attach` takes only
 
 The bridge checks that the window runs as the same user and holds the window's
 key, then copies stdin to the window and the window's replies to stdout until
-either side ends. It never parses MCP. It writes nothing to stderr except one
-`reshiki --mcp --attach: …` line when it stops on an error; a usage error
-also prints the usage. The headless
-server's log, `--log-level`, grants and `RESHIKI_AGENT_HEAP_MB` do not apply:
-the window's own limits do.
+either side ends. It never parses MCP. The headless server's log,
+`--log-level`, grants and `RESHIKI_AGENT_HEAP_MB` do not apply: the window's
+own limits do.
+
+`reshiki --mcp --attach --help` prints the usage to stderr and exits 0. A
+usage error, such as `--attach` with another option, prints one line and the
+usage and exits 2. Any other stop prints one `reshiki --mcp --attach: …`
+message without the usage. When several windows are listening, that message
+spans several lines: one line asking for `--instance`, then one line per
+window with its ID, title and process ID.
 
 Because the bridge does not read MCP, it cannot tell that a request is still
-open. If the window closes between replies while a request is unanswered, the
-bridge exits 0 and the client sees stdout end without that reply. Treat an
-end of stdout with requests outstanding as a failure.
+open. If the window closes cleanly before it has sent any bytes of a pending
+reply, the bridge exits 0 and the client sees stdout end without that reply.
+Treat an end of stdout with requests outstanding as a failure. A reply cut
+short, with bytes but no final newline, exits 1.
 
-| Exit | Meaning                                                                                                 |
-| ---- | ------------------------------------------------------------------------------------------------------- |
-| 0    | The agent's input or the window's output ended between replies, even with a request still unanswered    |
-| 1    | No window is listening, `--instance` names none, the protocol versions differ, or a reply was cut short |
-| 2    | Several windows are listening (stderr lists their IDs), or `--attach` with another option               |
+| Exit | Meaning                                                                                                                                                                                                                          |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `--help`, or the agent's input or the window's output ended between replies, even with a request still unanswered                                                                                                                |
+| 1    | No window is listening, `--instance` names none, the window belongs to another user, the protocol versions differ, the relay could not start, reading from the window failed, writing to stdout failed, or a reply was cut short |
+| 2    | A usage error (with the usage), `--attach` on Windows, or several windows are listening (their IDs are listed, without the usage)                                                                                                |
 
 ## Server identity and capabilities
 
