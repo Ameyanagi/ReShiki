@@ -946,7 +946,7 @@ impl App {
             _ => "Keep the complete calculation data in the drawing file.",
         };
         let storage_details = format!(
-            "{storage}\nSaved in file: {} · full data: {}",
+            "{storage}\nSaved in file: {} · Keep full adds +{}",
             results::size(saved),
             results::size(full)
         );

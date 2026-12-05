@@ -614,7 +614,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     .value
                     .as_deref()
                     .expect("storage details on the control");
-                assert!(detail.contains("Saved in file:") && detail.contains("full data:"));
+                assert!(detail.contains("Saved in file:") && detail.contains("Keep full adds +"));
                 if view == View::Vibrations {
                     assert!(detail.contains("Normal modes are recomputed"));
                 }

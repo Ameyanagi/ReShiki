@@ -142,7 +142,7 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
     ));
     let preferred = o.background.preferred();
     let title = match preferred {
-        Format::Glb => reshiki::model_export::GLB_LABEL,
+        Format::Glb => "3D model (GLB) ★",
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 if dialog.mp4_available == Some(true) => "MP4 ★",
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]

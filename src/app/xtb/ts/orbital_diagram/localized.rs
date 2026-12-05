@@ -396,8 +396,8 @@ impl App {
                 "Draw candidate curly arrows from the orbital tracks on the reactant",
                 "Place curly arrows",
             )
-            .padding([2, 6])
-            .style(control(false))
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
             .on_press_maybe(
                 (interactive && arrows > 0)
                     .then(|| send(Action::PlaceArrows(super::Shown(Arc::downgrade(result))))),
