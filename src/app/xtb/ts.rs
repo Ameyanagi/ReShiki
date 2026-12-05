@@ -500,7 +500,7 @@ impl App {
             TransitionStateContext {
                 reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
                 product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
-                title: label.title(),
+                title: label.stored_title(),
                 reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
                 endpoint_complex: Some(plan.shape != (1, 1)),
             },
@@ -547,7 +547,7 @@ impl App {
         saved_search(result)
             .and_then(|search| search.context.as_ref())
             .map(|context| context.title.clone())
-            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).title()))
+            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
 }
@@ -940,7 +940,7 @@ impl App {
         let context = TransitionStateContext {
             reactant_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Reactant),
             product_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Product),
-            title: label.title(),
+            title: label.stored_title(),
             reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
             endpoint_complex: Some(plan.shape != (1, 1)),
         };

@@ -313,24 +313,29 @@ impl App {
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
         let failed = self.xtb_palette_failure(arrow);
-        let name = arrow
-            .and_then(|arrow| {
-                shown.as_ref().filter(|shown| !shown.stale)?;
-                self.xtb_reaction_label(arrow).distinct_title()
-            })
-            .or_else(|| {
-                let shown = shown.as_ref()?;
-                let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
-                reshiki::molecule_names::label(&self.tab.doc, &atoms)
-                    .map(|name| name.text.clone())
-                    .or_else(|| self.xtb_existing_molecule_name(&atoms).map(str::to_owned))
-            })
-            .or_else(drawing_name)
-            .or_else(|| {
-                shown
-                    .as_ref()
-                    .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
-            });
+        let result_formula = || {
+            shown
+                .as_ref()
+                .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
+        };
+        let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
+            super::ts::saved_search(&shown.stored.result)
+                .and_then(|search| search.context.as_ref())
+                .map(|context| context.title.clone())
+                .or_else(result_formula)
+        } else {
+            arrow
+                .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
+                .or_else(|| {
+                    let shown = shown.as_ref()?;
+                    let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+                    reshiki::molecule_names::label(&self.tab.doc, &atoms)
+                        .map(|name| name.text.clone())
+                        .or_else(|| self.xtb_existing_molecule_name(&atoms).map(str::to_owned))
+                })
+                .or_else(drawing_name)
+                .or_else(result_formula)
+        };
         let title = results::title(name.as_deref());
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
             let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);

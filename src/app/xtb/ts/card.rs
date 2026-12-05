@@ -172,18 +172,32 @@ impl ReactionLabel {
     }
 
     pub(in crate::app::xtb) fn title(&self) -> String {
-        self.line(false)
+        self.line(false, crate::app::xtb::results::display_formula)
+    }
+
+    pub(super) fn stored_title(&self) -> String {
+        self.line(false, str::to_owned)
     }
 
     pub(super) fn endpoint_names(&self) -> [String; 2] {
         [
-            species_line(&self.reactants, false, "Reactants"),
-            species_line(&self.products, false, "Products"),
+            species_line(
+                &self.reactants,
+                false,
+                "Reactants",
+                crate::app::xtb::results::display_formula,
+            ),
+            species_line(
+                &self.products,
+                false,
+                "Products",
+                crate::app::xtb::results::display_formula,
+            ),
         ]
     }
 
     fn formula(&self) -> String {
-        self.line(true)
+        self.line(true, crate::app::xtb::results::display_formula)
     }
 
     pub(in crate::app::xtb) fn distinct_title(&self) -> Option<String> {
@@ -192,11 +206,11 @@ impl ReactionLabel {
             .then(|| format!("{reactants} → {products}"))
     }
 
-    fn line(&self, formula: bool) -> String {
+    fn line(&self, formula: bool, counts: fn(&str) -> String) -> String {
         format!(
             "{} → {}",
-            species_line(&self.reactants, formula, "Reactants"),
-            species_line(&self.products, formula, "Products")
+            species_line(&self.reactants, formula, "Reactants", counts),
+            species_line(&self.products, formula, "Products", counts)
         )
     }
 
@@ -213,7 +227,12 @@ impl ReactionLabel {
     }
 }
 
-fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String {
+fn species_line(
+    species: &[SpeciesLabel],
+    formula: bool,
+    empty: &str,
+    counts: fn(&str) -> String,
+) -> String {
     if species.is_empty() {
         return empty.to_owned();
     }
@@ -225,7 +244,7 @@ fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String 
                 .as_ref()
                 .filter(|_| !formula)
                 .cloned()
-                .unwrap_or_else(|| crate::app::xtb::results::display_formula(&species.formula));
+                .unwrap_or_else(|| counts(&species.formula));
             if species.coefficient == 1 {
                 name
             } else {

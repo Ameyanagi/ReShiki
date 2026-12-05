@@ -2528,3 +2528,36 @@ mod placed_profile;
 mod refine;
 pub(in crate::app) use irc_profile::finished as finished_irc;
 mod tab_playback;
+
+#[tokio::test]
+async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
+    use crate::app::xtb::{
+        CalcTask,
+        tests::{MOVED, START, event, optimized, water},
+    };
+
+    let (mut app, atom) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let before = app.tab.doc.clone();
+    app.tab.doc.atom_mut(atom).unwrap().element = "N".into();
+    let identity = reshiki::naming::selected_identity(&app.tab.doc, &[atom])
+        .unwrap()
+        .smiles;
+    reshiki::molecule_names::show(
+        &mut app.tab.doc,
+        &[atom],
+        "Ammonia".into(),
+        identity,
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · H₂O"),
+        "{texts:?}"
+    );
+}
