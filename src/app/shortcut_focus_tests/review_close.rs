@@ -869,6 +869,10 @@ async fn recovery_banner_dismissals_return_focus_to_the_drawing() {
     click_running_tasks(&mut ui, &mut app, &receipt.id).await;
     assert!(ui.focused(&app).is_empty());
 
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    assert_canvas_delete(&mut ui, &mut app).await;
+    assert_eq!(app.recovery_manager.newer, 1);
+
     ui.key(
         &mut app,
         Key::Named(Named::Enter),
