@@ -964,6 +964,7 @@ impl App {
         );
         let expanded = self.tab.xtb.palette.storage_details;
         let details = accessible_command("xtb-storage-details", "Storage details", "Details")
+            .padding([2, 6])
             .expanded(expanded)
             .on_press(send(Action::StorageDetails(!expanded)));
         let popup = expanded.then(|| {
