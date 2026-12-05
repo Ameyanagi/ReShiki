@@ -4115,16 +4115,17 @@ pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status)
     move |theme, status| {
         let colors = crate::appearance::panel_colors(theme);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            Some(colors.selected_segment)
+        } else {
+            hovered.then_some(colors.hover)
+        };
         button::Style {
-            background: if selected {
-                Some(colors.card.into())
-            } else if hovered {
-                Some(colors.hover.into())
-            } else {
-                None
-            },
+            background: background.map(Into::into),
             text_color: if status == button::Status::Disabled {
-                colors.disabled
+                background.map_or(colors.disabled, |surface| {
+                    crate::appearance::readable(colors.disabled, &[surface], 3.)
+                })
             } else if selected {
                 theme.palette().text
             } else {
@@ -4222,7 +4223,7 @@ mod side_panel_tests;
 #[test]
 fn panel_styles_follow_surface_contrast_in_both_modes() {
     use crate::appearance::{Mode, rgb};
-    use reshiki::color_contrast::contrast;
+    use reshiki::color_contrast::{contrast, luminance};
     let (mut app, _) = App::new();
     for mode in [Mode::Light, Mode::Dark] {
         app.appearance.mode = mode;
@@ -4245,6 +4246,21 @@ fn panel_styles_follow_surface_contrast_in_both_modes() {
             assert!(contrast(rgb(theme.palette().text), rgb(surface)) >= 4.5);
         }
         let selected = segment(true)(&theme, button::Status::Active);
+        let Some(iced::Background::Color(selected_surface)) = selected.background else {
+            panic!("a selected segment must have an opaque surface");
+        };
+        let hovered = segment(false)(&theme, button::Status::Hovered);
+        let Some(iced::Background::Color(hover_surface)) = hovered.background else {
+            panic!("a hovered segment must have an opaque surface");
+        };
+        for other in [track, hover_surface] {
+            assert!(
+                luminance(rgb(selected_surface)) > luminance(rgb(other)),
+                "{mode}: selected segment must be lighter than {other:?}",
+            );
+        }
+        let disabled_selected = segment(true)(&theme, button::Status::Disabled);
+        assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
         let secondary = crate::appearance::secondary(&theme, button::Status::Active);
         let primary = crate::appearance::primary(&theme, button::Status::Active);
         for style in [selected, secondary, primary] {

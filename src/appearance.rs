@@ -270,8 +270,10 @@ pub struct PanelColors {
     pub raised: Color,
     pub hover: Color,
     pub border: Color,
+    pub control_border: Color,
     pub disabled: Color,
     pub selection: Color,
+    pub selected_segment: Color,
     pub selection_text: Color,
     pub tooltip: Color,
     pub tooltip_text: Color,
@@ -285,8 +287,10 @@ pub fn panel_colors(theme: &Theme) -> PanelColors {
         raised: color([242, 244, 246], [36, 42, 50]),
         hover: color([233, 237, 241], [44, 51, 59]),
         border: color([218, 225, 230], [72, 83, 94]),
+        control_border: color([126, 135, 144], [116, 127, 138]),
         disabled: color([119, 128, 136], [109, 120, 132]),
         selection: color([222, 240, 234], [29, 64, 55]),
+        selected_segment: color([255, 255, 255], [60, 70, 82]),
         selection_text: color([15, 103, 85], [162, 230, 207]),
         tooltip: color([40, 48, 57], [49, 58, 68]),
         tooltip_text: color([255, 255, 255], [245, 247, 250]),
@@ -436,7 +440,7 @@ pub fn dropdown(
             color: if active {
                 focus_border(theme, background)
             } else {
-                colors.border
+                colors.control_border
             },
             width: if active { 2. } else { 1. },
             radius: 6.0.into(),
