@@ -4817,11 +4817,11 @@ fn two_finger_navigation_cancels_the_inspector_reveal_from_a_tap() {
             matches!(edit, Edit::SelectBeforeInspector { ids, .. } if ids.as_slice() == [id])
         }))
     );
-    let deadline = state
+    let reveal = state
         .selection_reveal
         .as_ref()
-        .expect("Tap schedules Properties")
-        .at;
+        .expect("Tap schedules Properties");
+    let (deadline, point, scope) = (reveal.at, reveal.point, reveal.scope);
     let canvas = MoleculeCanvas {
         selected: &[id],
         ..canvas
@@ -4836,6 +4836,17 @@ fn two_finger_navigation_cancels_the_inspector_reveal_from_a_tap() {
             },
         );
     }
+    assert!(
+        state.selection_reveal.is_none(),
+        "A new touch press cancels the reveal"
+    );
+    // Check that motion cancels a reveal independently of the preceding presses.
+    state.selection_reveal = Some(SelectionReveal {
+        at: deadline,
+        ids: vec![id],
+        point,
+        scope,
+    });
     let pinch = touch(
         &canvas,
         &mut state,

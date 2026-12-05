@@ -29,7 +29,10 @@ impl MoleculeCanvas<'_> {
             || matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
-                    | Event::Touch(iced::touch::Event::FingerPressed { .. })
+                    | Event::Touch(
+                        iced::touch::Event::FingerPressed { .. }
+                            | iced::touch::Event::FingerMoved { .. }
+                    )
                     | Event::Window(iced::window::Event::Unfocused)
                     | Event::Keyboard(iced::keyboard::Event::KeyPressed {
                         key: Key::Named(Named::Escape),
