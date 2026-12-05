@@ -193,6 +193,7 @@ pub(super) struct Dialog {
     method: String,
     method_program: Program,
     basis: String,
+    basis_note: Option<String>,
     method_basis_edited: bool,
     metal_basis: String,
     solvation: Solvation,
@@ -293,6 +294,7 @@ impl Dialog {
             method: String::new(),
             method_program: Program::Gaussian,
             basis: String::new(),
+            basis_note: None,
             method_basis_edited: false,
             metal_basis: String::new(),
             solvation: Solvation::GasPhase,
@@ -329,6 +331,7 @@ impl Dialog {
         self.method = template.method.clone();
         self.method_program = self.program;
         self.basis = template.basis.clone();
+        self.basis_note = None;
         self.method_basis_edited = false;
         self.metal_basis = template.metal_basis.clone();
         self.set_solvation(template.solvation);
@@ -353,6 +356,18 @@ impl Dialog {
         }
         self.program = program;
         self.message.clear();
+        self.basis_note = None;
+        if program == Program::Gamess
+            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
+        {
+            let previous = self.basis.trim();
+            self.basis_note = Some(if previous.is_empty() {
+                format!("Using {substitute} for GAMESS")
+            } else {
+                format!("{previous} → {substitute} for GAMESS")
+            });
+            self.basis = substitute.into();
+        }
         if program == Program::Xyz {
             return;
         }
@@ -479,6 +494,7 @@ impl Dialog {
                 &mut self.method
             }
             Field::Basis => {
+                self.basis_note = None;
                 self.method_basis_edited = true;
                 &mut self.basis
             }
@@ -1300,7 +1316,7 @@ impl App {
                 select_method_preset,
             )
         });
-        let basis = (!xyz).then(|| {
+        let basis = (!xyz).then(|| -> Element<'_, Message> {
             if dialog.uses_method_basis() {
                 return column![
                     text("Basis").size(11).style(muted_text),
@@ -1309,7 +1325,7 @@ impl App {
                 .spacing(3)
                 .into();
             }
-            preset_field(
+            let field = preset_field(
                 BASIS,
                 "Basis",
                 Field::Basis,
@@ -1321,7 +1337,16 @@ impl App {
                     BASIS_PRESETS.to_vec()
                 },
                 Action::BasisPreset,
-            )
+            );
+            column![
+                field,
+                dialog
+                    .basis_note
+                    .as_deref()
+                    .map(|note| text(note).size(11).style(muted_text)),
+            ]
+            .spacing(3)
+            .into()
         });
 
         // Program
@@ -1850,10 +1875,11 @@ impl App {
 
         let ready = output.is_ok();
         let companions = output.as_ref().map_or(0, |o| o.companions.len());
+        let extension = dialog.program.extension();
         let save_label = match companions {
-            0 => format!("Save {file_name}…"),
-            1 => format!("Save {file_name} + 1 file…"),
-            n => format!("Save {file_name} + {n} files…"),
+            0 => format!("Save .{extension}…"),
+            1 => format!("Save .{extension} + 1 file…"),
+            n => format!("Save .{extension} + {n} files…"),
         };
         let cancel = if dialog.saved { "Close" } else { "Cancel" };
         let footer = row![
@@ -1894,16 +1920,21 @@ impl App {
             ]
             .spacing(2),
             programs,
-            row![form, side].spacing(18),
+            scrollable(row![form, side].spacing(18))
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().spacing(8),
+                )),
             footer,
         ]
-        .spacing(14);
+        .spacing(14)
+        .height(Length::Fill);
         modal(
             base,
-            scrollable(content).into(),
+            content.into(),
             960.,
             760.,
-            Placement::Fit,
+            Placement::Center,
             send(Action::Close),
         )
     }

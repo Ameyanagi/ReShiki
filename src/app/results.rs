@@ -310,6 +310,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Close
                 | Action::Section(..)
                 | Action::Query(..)
+                | Action::ClearQuery
                 | Action::NewCanvas(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)

@@ -1192,3 +1192,21 @@ fn export_panel_overrides_reset_together_on_reopen_or_restored_defaults() {
     assert_eq!(app.export_tab_background, None);
     assert_eq!(app.export_tab_editable, None);
 }
+
+#[tokio::test]
+async fn wave_zero_plural_search_and_clear() {
+    use crate::app::drawing_polish_qa::Ui;
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    let _ = app.update(Message::Settings(Action::Query("units".into())));
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "settings-section-calculations" && node.enabled)
+    );
+    ui.activate(&mut app, "settings-search-clear");
+    assert!(app.settings.query.is_empty());
+    assert_eq!(app.settings.section, Section::Appearance);
+}

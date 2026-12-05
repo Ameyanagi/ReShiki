@@ -1433,3 +1433,32 @@ fn only_flexible_or_ionizable_molecules_get_the_geometry_hint() {
         );
     }
 }
+
+#[test]
+fn wave_zero_switching_to_gamess_maps_def2_svp() {
+    let mut app = model_dialog();
+    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-SVP");
+    send(&mut app, Action::Program(Program::Gamess));
+    assert_eq!(app.qc_export.as_ref().unwrap().basis, "6-31G(d)");
+    assert!(preview(&app).unwrap().contains("GBASIS=N31"));
+}
+
+#[tokio::test]
+async fn wave_zero_input_save_is_visible_when_the_dialog_opens() {
+    use crate::app::drawing_polish_qa::Ui;
+    let mut app = model_dialog();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut ui = Ui::new(size, false).await;
+    let save = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.id == "qc-export-save")
+        .expect("Save button");
+    let visible = save.visible_bounds.expect("Save should be visible");
+    assert!((visible.width - save.bounds.width).abs() < 0.01);
+    assert!((visible.height - save.bounds.height).abs() < 0.01);
+    assert!(save.enabled);
+    assert_eq!(save.name, "Save .gjf…");
+}
