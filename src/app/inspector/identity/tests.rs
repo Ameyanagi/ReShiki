@@ -849,7 +849,6 @@ async fn balanced_salt_keeps_the_existing_standalone_name_caption_path() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in identity value layout check"]
 async fn copied_identifiers_wrap_in_a_narrow_inspector() {
     use iced::advanced::{
         renderer::Headless,
@@ -872,7 +871,7 @@ async fn copied_identifiers_wrap_in_a_narrow_inspector() {
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
         iced::Pixels(16.),
-        None,
+        Some("tiny-skia"),
     )
     .await
     .unwrap();

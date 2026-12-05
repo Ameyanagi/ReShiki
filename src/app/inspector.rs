@@ -1164,11 +1164,6 @@ impl App {
                 ]
                 .spacing(10)
             };
-        if mixed_selection {
-            body = body
-                .push(self.purpose_row(&selected))
-                .push(selection_cards());
-        }
         let styled_graphics = self.selected_styled_graphics().next().is_some();
         if let Some(table) = self.table_card() {
             body = body.push(card(container(table).padding(12)));
@@ -1205,6 +1200,11 @@ impl App {
             if !show_cycle {
                 body = body.push(card(container(self.graphic_panel()).padding(12)));
             }
+        }
+        if mixed_selection {
+            body = body
+                .push(self.purpose_row(&selected))
+                .push(selection_cards());
         }
         if !show_cycle
             && !mixed_selection
