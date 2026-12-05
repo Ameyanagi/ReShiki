@@ -643,3 +643,37 @@ fn changing_contact_refreshes_the_group_and_then_returns_to_the_molecule() {
         }
     }
 }
+
+#[test]
+fn figure_contact_with_unrelated_ink_rejects_translation_before_painting() {
+    use reshiki::graphics::GraphicKind;
+    let mut base = Document::default();
+    for (id, x) in [(1, 0.), (2, -180.), (3, 350.)] {
+        let at = World::new(x, 0.);
+        let mut shape = Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            at,
+            at.offset(60., 55.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        shape.style.fill = Some(reshiki::palette::Color::Ink);
+        base.graphics.push(shape);
+    }
+    base.group_selection(&[1, 2]).unwrap();
+    let mut contact = ContactPlan::new(&base, 1).unwrap();
+    for x in [350., 354.] {
+        let mut draft = base.clone();
+        draft.translate(&[1], x, 0.);
+        let plan = contact.plan(&base, &draft, 1).unwrap();
+        reshiki::scene::SCENE_BUILDS.set(0);
+        assert!(plan.at(&base, &draft, Camera::default()).is_none());
+        assert_eq!(
+            reshiki::scene::SCENE_BUILDS.get(),
+            0,
+            "the translated member touches stationary ink"
+        );
+    }
+}

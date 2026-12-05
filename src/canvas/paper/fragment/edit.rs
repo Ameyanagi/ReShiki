@@ -123,14 +123,55 @@ impl EditPlan {
         draft: &Document,
         camera: Camera,
     ) -> Option<Fragment> {
-        if let Some(inner) = &self.member_plan {
-            if !self.peers_are_clear(inner, camera) {
-                return None;
-            }
-            if let Some(member) = self.separate_member(inner, base, draft, camera) {
-                return Some(member);
-            }
+        let margin = 3. / camera.zoom + self.margin;
+        let member = self.member_plan.as_deref();
+        if member.is_some_and(|inner| !self.peers_are_clear(inner, camera)) {
+            return None;
         }
+        // The group can absorb contact with its own peers. Contact with the
+        // outer stationary drawing rules out both paint bands.
+        let candidates = member
+            .map(|inner| (inner, Some(&inner.remainder)))
+            .into_iter()
+            .chain([(self, None)]);
+        for (plan, peers) in candidates {
+            let Some(mut part) = plan.edited_part(base, draft) else {
+                continue;
+            };
+            let mut ink = None;
+            let painted_bounds;
+            let (footprint, delta) = if let Some((bounds, delta)) = plan
+                .member
+                .as_ref()
+                .and_then(|bounds| Some((bounds, member_delta(&plan.part, &mut part)?)))
+            {
+                (Some(bounds), delta)
+            } else {
+                let scene = scene::drag_component(draft, &part)?;
+                painted_bounds = Footprint::new(edit_bounds(&part, &scene));
+                ink = Some(scene);
+                (painted_bounds.as_ref(), World::default())
+            };
+            if let Some(bounds) = footprint {
+                if !bounds.clear_of(&self.remainder, delta, margin) {
+                    return None;
+                }
+                if peers.is_some_and(|rest| !bounds.clear_of(rest, delta, margin)) {
+                    continue;
+                }
+            }
+            return Some(Fragment {
+                remainder: self.remainder.clone(),
+                peers: peers.cloned(),
+                scene: ink.or_else(|| scene::drag_component(draft, &part))?.into(),
+                shift: None,
+                figure: None,
+            });
+        }
+        None
+    }
+
+    fn edited_part(&self, base: &Document, draft: &Document) -> Option<Document> {
         // A snap, copy or relayout can widen the edit after the plan was made.
         // Copy the reconciled positions into the local scene only if every
         // object outside it still matches. Logical group and arrow-label links
@@ -161,33 +202,9 @@ impl EditPlan {
         copy_edits(&mut part.graphics, &base.graphics, &draft.graphics, |g| {
             g.id
         })?;
-        // Building the stationary scene without the edited ink lets a member
-        // that starts inside its figure use it as soon as it is pulled clear.
-        let margin = 3. / camera.zoom + self.margin;
-        let translated = self
-            .member
-            .as_ref()
-            .and_then(|boxes| Some((boxes, member_delta(&self.part, &mut part)?)));
-        if let Some((boxes, delta)) = translated
-            && !boxes.clear_of(&self.remainder, delta, margin)
-        {
-            return None;
-        }
-        let ink = scene::drag_component(draft, &part)?;
-        if translated.is_none()
-            && let Some(bounds) = Footprint::new(edit_bounds(&part, &ink))
-            && !bounds.clear_of(&self.remainder, World::default(), margin)
-        {
-            return None;
-        }
-        Some(Fragment {
-            remainder: self.remainder.clone(),
-            scene: ink.into(),
-            shift: None,
-            peers: None,
-            figure: None,
-        })
+        Some(part)
     }
+
     fn peers_are_clear(&self, inner: &Self, camera: Camera) -> bool {
         if let Some((zoom, clear)) = self.peers_clear.get()
             && camera.zoom == zoom
@@ -202,42 +219,12 @@ impl EditPlan {
         self.peers_clear.set(Some((camera.zoom, clear)));
         clear
     }
+}
 
-    /// Try the member alone before copying the surrounding figure. Its plan
-    /// checks the full draft for additional edits and paints in that context.
-    fn separate_member(
-        &self,
-        inner: &Self,
-        base: &Document,
-        draft: &Document,
-        camera: Camera,
-    ) -> Option<Fragment> {
-        let margin = 3. / camera.zoom + self.margin;
-        let member = inner.at(base, draft, camera)?;
-        let mut boxes = Vec::new();
-        for primitive in member.scene.iter() {
-            canvas_ink(primitive, &mut boxes);
-        }
-        if let [text] = inner.part.annotations.as_slice() {
-            boxes.extend(
-                draft
-                    .annotations
-                    .iter()
-                    .find(|a| a.id == text.id)
-                    .and_then(reshiki::atom_text::text_ink_bounds),
-            );
-        }
-        if Footprint::new(boxes)
-            .is_some_and(|p| !p.clear_of(&self.remainder, World::default(), margin))
-        {
-            return None;
-        }
-        Some(Fragment {
-            remainder: self.remainder.clone(),
-            peers: Some(member.remainder),
-            ..member
-        })
-    }
+#[derive(Default)]
+struct GroupPaint {
+    groups: Vec<usize>,
+    plan: Option<EditPlan>,
 }
 
 /// Group membership and source geometry are fixed for a gesture. An atom
@@ -246,8 +233,10 @@ impl EditPlan {
 pub(in crate::canvas) struct ContactPlan {
     moving_atoms: Vec<usize>,
     bounds: Vec<Option<Bounds>>,
-    groups: Vec<usize>,
-    plan: Option<EditPlan>,
+    current: GroupPaint,
+    // A pointer crossing a figure edge can alternate between two sets of
+    // groups. Keep both stationary scenes and their tessellated geometry.
+    previous: GroupPaint,
 }
 
 impl ContactPlan {
@@ -284,8 +273,10 @@ impl ContactPlan {
             .collect();
         let plan = EditPlan::for_groups(base, id, &groups)?;
         Some(Self {
-            groups,
-            plan: Some(plan),
+            current: GroupPaint {
+                groups,
+                plan: Some(plan),
+            },
             ..Self::default()
         })
     }
@@ -315,13 +306,17 @@ impl ContactPlan {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, b)| b.is_some_and(|b| overlap(&area, &b)).then_some(i));
-            if !groups.clone().eq(self.groups.iter().copied()) {
-                self.groups.clear();
-                self.groups.extend(groups);
-                self.plan = EditPlan::for_groups(base, id, &self.groups);
+            if !groups.clone().eq(self.current.groups.iter().copied()) {
+                if !groups.clone().eq(self.previous.groups.iter().copied()) {
+                    self.previous.plan = None;
+                    self.previous.groups.clear();
+                    self.previous.groups.extend(groups);
+                    self.previous.plan = EditPlan::for_groups(base, id, &self.previous.groups);
+                }
+                std::mem::swap(&mut self.current, &mut self.previous);
             }
         }
-        self.plan.as_ref()
+        self.current.plan.as_ref()
     }
 }
 

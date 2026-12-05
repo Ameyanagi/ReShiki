@@ -310,13 +310,6 @@ impl MoleculeCanvas<'_> {
                         }
                         _ => None,
                     };
-                    if memo.is_some()
-                        && let Some((target, delta)) = target.zip(*move_delta)
-                        && let Some(plan) =
-                            cache.figure_plan(self.doc, &target, self.camera, bounds)
-                    {
-                        return plan.at(&target, self.doc, preview, self.camera, delta);
-                    }
                     // A group member may have left its group, clearing move_delta.
                     // All these edits paint the reconciled candidate in place.
                     let edit = match state.gesture.as_ref() {
@@ -340,11 +333,29 @@ impl MoleculeCanvas<'_> {
                     };
                     #[cfg(test)]
                     let edit = edit.filter(|_| SPLIT.get() && EDIT_CACHE.get());
-                    if let Some(id) = edit
-                        && self.graphics.profile_animation.is_none()
-                        && self.joining.is_none()
-                        && self.hidden_annotation.is_none()
+                    let edit = edit.filter(|_| {
+                        self.graphics.profile_animation.is_none()
+                            && self.joining.is_none()
+                            && self.hidden_annotation.is_none()
+                    });
+                    if memo.is_some()
+                        && let Some((target, delta)) = target.zip(*move_delta)
+                        && let Some(plan) =
+                            cache.figure_plan(self.doc, &target, self.camera, bounds)
                     {
+                        return plan
+                            .at(&target, self.doc, preview, self.camera, delta)
+                            .or_else(|| {
+                                // A single atom can translate rigidly in clear space and
+                                // still need the touched figure's ordered paint on this move.
+                                cache.contact_plan(self.doc, preview, edit?)?.at(
+                                    self.doc,
+                                    preview,
+                                    self.camera,
+                                )
+                            });
+                    }
+                    if let Some(id) = edit {
                         return Fragment::edit(
                             &mut cache,
                             self.doc,

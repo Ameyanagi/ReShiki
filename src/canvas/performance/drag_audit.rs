@@ -876,7 +876,10 @@ fn audit_moves(
     for step in 4..64 {
         let (elapsed, at) = move_and_draw(step);
         last = at;
-        moves.push((step, elapsed, take_work(), DRAG_ROUTES.replace([0; 5])));
+        let work = take_work();
+        let routes = DRAG_ROUTES.replace([0; 5]);
+        check(work, routes);
+        moves.push((step, elapsed, work, routes));
     }
     let edit = figure_event(
         &canvas,
@@ -899,7 +902,6 @@ fn audit_moves(
         "{name}/{context}: release produced an unexpected edit"
     );
     for (step, elapsed, work, routes) in moves {
-        check(work, routes);
         let work = work.map(|n| n.to_string()).join(",");
         let routes = routes.map(|n| n.to_string()).join(",");
         println!("DRAG_MOVE,{name},{context},{step},{elapsed:.6},{work},{routes}");
@@ -1033,6 +1035,7 @@ fn drag_audits_share_a_process_with_mesh_publishers() {
     let cases = [
         "canvas::performance::drag_audit::busy_rigid_drags_reuse_scene_and_layouts",
         "canvas::performance::drag_audit::busy_dependent_edits_redraw_only_local_ink",
+        "canvas::performance::drag_audit::figure_contacts_keep_unrelated_ink_cached",
         "app::cube::tests::a_placed_panel_reveals_its_legend_when_the_mesh_arrives",
         #[cfg(feature = "xtb")]
         "app::xtb::ts::orbital_diagram::tests::the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails",
@@ -1147,6 +1150,160 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
     assert!(failures.is_empty(), "warm edit work: {failures:?}");
 }
 
+/// Move one atom through the actual canvas compositor, keeping the same state
+/// and renderer geometry for the entire sequence.
+fn contact_work<const N: usize>(
+    renderer: &mut Renderer,
+    doc: &Document,
+    id: u64,
+    positions: [World; N],
+) -> [([usize; 10], [usize; 5]); N] {
+    let ids = [id];
+    let start = doc.atom(id).unwrap().position;
+    let bounds = Rectangle::with_size(iced::Size::new(1600., 1000.));
+    let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.smart_guides = false;
+    canvas.bond_drawing = canvas.bond_drawing.unconstrained(true);
+    canvas.selected = &ids;
+    canvas.camera = Camera {
+        center: start,
+        zoom: 1.,
+    };
+    let (samples, mut state) = in_one_canvas_generation(|| {
+        let mut state = State {
+            gesture: Some(Gesture::Move {
+                start,
+                ids: ids.to_vec(),
+                clicked: ids.to_vec(),
+            }),
+            ..Default::default()
+        };
+        let samples = positions.map(|p| {
+            let at = canvas.camera.screen(p, bounds);
+            state.cursor = Some(at);
+            take_work();
+            DRAG_ROUTES.set([0; 5]);
+            black_box(canvas.draw(
+                &state,
+                renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+            (take_work(), DRAG_ROUTES.replace([0; 5]))
+        });
+        (samples, state)
+    });
+    let at = state.cursor.unwrap();
+    let actual = drag_pixels(&canvas, &state, renderer, bounds, true);
+    let full = drag_pixels(&canvas, &state, renderer, bounds, false);
+    assert!(actual == full, "atom contact must match a full repaint");
+    let Some(Edit::Move(moved, dx, dy)) = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        at,
+    ) else {
+        panic!("expected an atom move on release")
+    };
+    let mut committed = doc.clone();
+    committed.translate(&moved, dx, dy);
+    committed.take_out(&moved, World::new(dx, dy));
+    canvas.doc = &committed;
+    let actual = drag_pixels(&canvas, &state, renderer, bounds, true);
+    let fresh = State {
+        cursor: Some(at),
+        ..Default::default()
+    };
+    let full = drag_pixels(&canvas, &fresh, renderer, bounds, false);
+    assert!(actual == full, "released atom must match a fresh canvas");
+    samples
+}
+
+#[tokio::test]
+async fn figure_contact_of_an_isolated_atom_reuses_the_stationary_drawing() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut doc = placed_figures();
+    let axis = doc
+        .graphics
+        .iter()
+        .find(|g| doc.groups[0].members.contains(&g.id) && g.kind == GraphicKind::Line)
+        .unwrap();
+    let at = axis.origin.offset(axis.axis_x.x * 0.4, axis.axis_x.y * 0.4);
+    let id = doc.add_atom("O", at.offset(0., 180.));
+    let [clear, enter, warm, leave, reenter] = contact_work(
+        &mut renderer,
+        &doc,
+        id,
+        [
+            at.offset(0., 150.),
+            at,
+            at.offset(4., 0.),
+            at.offset(5., 150.),
+            at.offset(7., 0.),
+        ],
+    );
+    assert_eq!(
+        (clear.1[1], leave.1[1]),
+        (1, 1),
+        "rigid translation in clear space"
+    );
+    assert_eq!(
+        (enter.1[3], warm.1[3], reenter.1[3]),
+        (1, 1, 1),
+        "local repaint on the IR axis: {enter:?} {warm:?}"
+    );
+    assert!(warm.0[3..7] == [0; 4] && warm.0[7] < 125, "{warm:?}");
+}
+
+#[tokio::test]
+async fn figure_contact_switches_reuse_both_stationary_layers() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut doc = placed_figures();
+    let start = World::new(3500., -600.);
+    let a = doc.add_atom("O", start);
+    let b = doc.add_atom("C", start.offset(0., 30.));
+    doc.add_bond(a, b, 1, "plain");
+    for x in [40., 180.] {
+        let mut group = Vec::new();
+        for offset in [0., 35.] {
+            let mut shape = rectangle(&doc, start.offset(x + offset, -5.), 35., 50.);
+            shape.style.fill = Some(reshiki::palette::Color::Ink);
+            group.push(shape.id);
+            doc.graphics.push(shape);
+        }
+        doc.group_selection(&group).unwrap();
+    }
+    // The bond stays in the first group as its oxygen repeatedly enters and
+    // leaves the second. Both stationary layers have been drawn after frame two.
+    let moves = contact_work(
+        &mut renderer,
+        &doc,
+        a,
+        [60., 191., 65., 193., 67., 195.].map(|x| start.offset(x, 5.)),
+    );
+    for (work, routes) in moves.into_iter().skip(2) {
+        assert!(
+            routes[3] == 1 && work[0] <= 2 && work[3..7] == [0; 4] && work[7] <= 24,
+            "warm contact switch rebuilt stationary ink: {work:?} {routes:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn figure_contacts_keep_unrelated_ink_cached() {
     use AuditKind::*;
@@ -1160,6 +1317,7 @@ async fn figure_contacts_keep_unrelated_ink_cached() {
     let fixture = placed_figures();
     let orbital = placed_orbital_diagram();
     let mut failures = Vec::new();
+    let mut publish_mesh = std::env::var_os("RESHIKI_TEST_PUBLISH_DURING_DRAG").is_some();
     for (kind, mode) in [
         (Ir, Mode::Member),
         (Uv, Mode::Member),
@@ -1168,20 +1326,24 @@ async fn figure_contacts_keep_unrelated_ink_cached() {
         (AtomAgainstIr, Mode::Atom),
     ] {
         let (doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, true, false);
-        let mut missed = 0;
-        audit_moves(
-            &renderer,
-            &doc,
-            &probe,
-            "figure contact",
-            "busy",
-            true,
-            |work, route| {
-                if route[3] != 1 || work[3..7] != [0; 4] || work[7] > 125 {
-                    missed += 1;
-                }
-            },
-        );
+        let missed = in_one_canvas_generation(|| {
+            let mut missed = 0;
+            audit_moves(
+                &renderer,
+                &doc,
+                &probe,
+                "figure contact",
+                "busy",
+                true,
+                |work, route| {
+                    publish_drag_mesh(&mut publish_mesh, matches!(kind, Ir));
+                    if route[3] != 1 || work[3..7] != [0; 4] || work[7] > 125 {
+                        missed += 1;
+                    }
+                },
+            );
+            missed
+        });
         if missed > 0 {
             failures.push((kind, missed));
         }
@@ -1189,6 +1351,10 @@ async fn figure_contacts_keep_unrelated_ink_cached() {
     assert!(
         failures.is_empty(),
         "warm moves rebuilding unrelated ink: {failures:?}"
+    );
+    assert!(
+        !publish_mesh,
+        "the regression must publish during a warm figure contact"
     );
 }
 
