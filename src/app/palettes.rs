@@ -6,6 +6,7 @@ use iced::widget::{
     Space, button, column, container, mouse_area, opaque, row, stack, text, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length};
+
 use reshiki::{
     arrows::{ArrowStyle, Body, Preset as ArrowPreset},
     bonds::BondPreset,
@@ -323,7 +324,10 @@ pub(super) fn graphic_options(family: Family) -> Vec<(String, GraphicOption)> {
                 let mut option = GraphicOption::new(kind);
                 option.style.pattern = pattern;
                 option.style.fill = filled.then_some(reshiki::palette::Color::Ink);
-                options.push((format!("{name} {kind}"), option));
+                options.push((
+                    format!("{name} {}", kind.to_string().to_lowercase()),
+                    option,
+                ));
             }
         }
     }
@@ -617,10 +621,6 @@ impl App {
             }
             body = body.push(line);
         }
-        body = body.push(
-            text("Choose an element, then click an atom to replace it or empty space to add it.")
-                .size(11),
-        );
         body
     }
     fn bond_palette<'a>(
@@ -667,7 +667,6 @@ impl App {
             }
             body = body.push(line);
         }
-        body = body.push(text("Choose a style, then draw or click an existing bond. Single, double and triple bonds also have direct toolbar buttons.").size(11));
         body
     }
     fn ring_palette<'a>(
@@ -725,7 +724,6 @@ impl App {
             }
             body = body.push(line);
         }
-        body = body.push(text("Choose a ring, then click an atom or bond to attach. Templates offer more structures.").size(11));
         body
     }
     fn arrow_palette<'a>(
@@ -780,7 +778,6 @@ impl App {
             }
             body = body.push(column![text(group).size(12), line].spacing(4));
         }
-        body = body.push(text("Drag to draw. Click the same type again to reverse it. Use Properties for line and body styles.").size(11));
         body
     }
     fn graphic_palette<'a>(
@@ -815,10 +812,6 @@ impl App {
             }
             body = body.push(line);
         }
-        body = body.push(
-            text("Choose a style, then drag to draw. Hold the toolbar button to change it.")
-                .size(11),
-        );
         body
     }
     fn scientific_palette<'a>(
@@ -841,16 +834,14 @@ impl App {
         for choices in tools.chunks(3) {
             let mut line = row![].spacing(8);
             for &tool in choices {
-                let label = match tool {
-                    Tool::Graphic(kind) => kind.to_string(),
-                    _ => String::new(),
-                };
+                let Tool::Graphic(kind) = tool else { continue };
+                let label = kind.to_string();
                 line = line.push(super::workspace::hover_hint(
                     button(
                         column![
-                            canvas(super::icons::Glyph(super::icons::Icon::Tool(tool), true))
-                                .width(24)
-                                .height(24),
+                            canvas(PalettePreview(GraphicOption::new(kind).document()))
+                                .width(94)
+                                .height(44),
                             text(label.clone()).size(10).width(94).center(),
                         ]
                         .align_x(Alignment::Center),
@@ -858,11 +849,7 @@ impl App {
                     .padding(6)
                     .style(super::workspace::control(self.tool == tool))
                     .on_press(Message::Palette(Action::Tool(tool))),
-                    if let Tool::Graphic(kind) = tool {
-                        graphic_hint(kind, &label)
-                    } else {
-                        label
-                    },
+                    graphic_hint(kind, &label),
                     tooltip::Position::Bottom,
                 ));
             }

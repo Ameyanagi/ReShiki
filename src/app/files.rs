@@ -802,7 +802,7 @@ pub(super) async fn read(path: PathBuf) -> Opened {
 }
 
 /// The Open dialog's title, which names what it opens: it has no filter.
-const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, GBW, cube, or Gaussian/ORCA/GAMESS file";
+const OPEN_TITLE: &str = "Open drawing or structure";
 
 /// Opens the files the user chooses, each in a tab.
 pub(super) fn open_dialog(
@@ -1766,4 +1766,10 @@ pub(super) fn export_status(path: &std::path::Path, details: &[String], browser:
         status.push_str(detail);
     }
     status
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wave_one_open_picker_has_a_short_title() {
+    assert_eq!(OPEN_TITLE, "Open drawing or structure");
 }

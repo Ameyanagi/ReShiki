@@ -383,9 +383,6 @@ impl Editor {
 
     fn mark_custom(&mut self) {
         self.apply_semantics_requested = true;
-        if Preset::ALL.iter().any(|p| self.name == p.to_string()) || self.name == "Presentation" {
-            self.name = "Custom".into();
-        }
     }
 }
 

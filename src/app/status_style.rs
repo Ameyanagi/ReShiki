@@ -94,13 +94,26 @@ impl App {
         use theme_files::Choice as ThemeChoice;
         let current = self.status_journal();
         let (themes, theme) = self.theme_choices();
-        let journal = if current == Choice::Journal(Preset::Jacs) {
-            "JACS".into()
-        } else {
-            current.to_string()
+        let style = &self.tab.doc.drawing_style;
+        let preset_name = |preset: Preset| {
+            if preset == Preset::Jacs {
+                "JACS".into()
+            } else {
+                preset.to_string()
+            }
+        };
+        let journal = match current {
+            Choice::Journal(preset) => preset_name(preset),
+            _ => Preset::ALL
+                .into_iter()
+                .find(|preset| preset.to_string() == style.name)
+                .map_or_else(
+                    || style.name.clone(),
+                    |preset| format!("{} (edited)", preset_name(preset)),
+                ),
         };
         let label = compact(&format!("{journal} · {theme}"));
-        let name = format!("Journal preset and color theme: {current} · {theme}");
+        let name = format!("Drawing style and color theme. {journal} · {theme}");
         let anchor = super::popover::choice_anchor(
             "status-style",
             name.clone(),
@@ -123,7 +136,7 @@ impl App {
                 "journal-preset",
                 "Journal preset",
                 Preset::ALL.to_vec(),
-                current.to_string(),
+                journal.clone(),
                 |preset| Message::QuickDrawingStyle(Choice::Journal(preset)),
                 crate::appearance::close_on_escape(
                     crate::appearance::pick_list(
@@ -131,9 +144,10 @@ impl App {
                             .into_iter()
                             .map(Choice::Journal)
                             .collect::<Vec<_>>(),
-                        Some(current),
+                        (current != Choice::Custom).then_some(current),
                         Message::QuickDrawingStyle,
                     )
+                    .placeholder(journal.clone())
                     .width(Length::Fill)
                     .text_size(12)
                     .padding([6, 8]),

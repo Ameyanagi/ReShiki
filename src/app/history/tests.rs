@@ -42,3 +42,30 @@ fn undo_and_redo_refresh_the_arrow_label_gap_input() {
     assert_eq!(app.tab.arrow_label_gap_input, "3");
     assert!(!app.tab.arrow_label_gap_edited);
 }
+
+#[tokio::test]
+async fn wave_one_undo_and_redo_buttons_name_the_recorded_operation() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (mut app, _) = App::new();
+    let before = app.tab.doc.clone();
+    app.tab
+        .doc
+        .add_atom("O", reshiki::document::Point::default());
+    app.changed(before);
+    app.tab.history.set_last_operation("Place IR spectrum");
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.name.starts_with("Undo Place IR spectrum"))
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.status, "Undo Place IR spectrum");
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.name.starts_with("Redo Place IR spectrum"))
+    );
+}

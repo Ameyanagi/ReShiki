@@ -1291,6 +1291,11 @@ impl App {
             .align_y(Alignment::Center),
             search,
             chips,
+            self.help_open.then(
+                || text("Single letters work when Keyboard drawing (F8) is off.")
+                    .size(12)
+                    .style(muted_text)
+            ),
             list,
             container(detail)
                 .id("command-palette-detail")
