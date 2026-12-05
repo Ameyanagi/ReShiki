@@ -606,9 +606,32 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
         retained.starts_with("Retained GFN2-xTB · water · forward"),
         "{retained}"
     );
+    // path-orbitals computes the path's orbitals in the solvent the app stores.
+    let sidecar = |dir: &std::path::Path| {
+        crate::path_orbitals::irc::Sidecar::read(&std::fs::read(dir.join("irc-path.json")).unwrap())
+            .unwrap()
+            .settings
+            .solvent
+    };
+    assert_eq!(
+        sidecar(original.out_dir.as_ref().unwrap()),
+        Some(reshiki_xtb_jobs::method::alpb(
+            crate::qcdata::XtbMethod::Gfn2Xtb,
+            "water"
+        ))
+    );
     let mut refine = from_command(directory.path());
     super::source::load(&mut refine).unwrap();
     assert_eq!(refine.solvent, Some("water"));
+    refine.json = Some(directory.path().join("refined.json"));
+    finish_report(&summary(&refine));
+    assert_eq!(
+        sidecar(refine.out_dir.as_ref().unwrap()),
+        Some(reshiki_xtb_jobs::method::alpb(
+            crate::qcdata::XtbMethod::GXtb,
+            "water"
+        ))
+    );
     // The g-xTB refinement adds the GFN2-xTB solvation energy, as the app does.
     assert_eq!(
         refine.solvent().unwrap().correction,

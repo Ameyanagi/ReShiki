@@ -1042,7 +1042,8 @@ solvation model of its own, the GFN2-xTB solvation energy is added, as in the
 app. Every step uses the solvent: endpoint relaxation, the path, the saddle, both
 frequency checks and the IRC. The table names the solvent after the method,
 for example `Transition state · g-xTB · water · …`, and `settings.solvent` in the
-JSON report records it (`null` in the gas phase). Refinement `--from` a solvated
+JSON report records it (`null` in the gas phase). `irc-path.json` stores it too,
+so `path-orbitals` computes the path's orbitals in the same solvent. Refinement `--from` a solvated
 GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
 source report is an error. `--gbsa` is refused because the app's searches have
 no GBSA option.

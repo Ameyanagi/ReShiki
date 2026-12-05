@@ -612,7 +612,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
             let settings = reshiki_io::qcdata::XtbSettings {
                 method: self.command.target_method().xtb_method(),
                 conventions: reshiki_io::qcdata::XtbConventions::Axtb,
-                solvent: None,
+                solvent: self.command.solvent(),
                 electronic_temperature_k: None,
                 accuracy: None,
                 max_iterations: None,
