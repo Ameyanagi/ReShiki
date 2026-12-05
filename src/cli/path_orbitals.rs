@@ -1,0 +1,228 @@
+//! `path-orbitals`: the Path tab's "Orbitals along the path" for a `ts --out-dir`.
+use super::{args::PathOrbitals, host::CliError, io};
+use crate::path_orbitals::irc::Sidecar;
+use crate::path_orbitals::{
+    localized,
+    report::{self, View},
+};
+use std::{io::Write, path::Path, sync::Arc};
+
+fn read(dir: &Path) -> Result<Sidecar, String> {
+    let file = dir.join("irc-path.json");
+    let text = std::fs::read(&file).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "{} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version",
+                dir.display()
+            )
+        } else {
+            format!("cannot read {}: {error}", file.display())
+        }
+    })?;
+    Sidecar::read(&text).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+pub(super) async fn run(
+    command: PathOrbitals,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
+    for path in [&command.json, &command.svg].into_iter().flatten() {
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(CliError::Failed(format!(
+                "{} already exists",
+                path.display()
+            )));
+        }
+    }
+    if let (Some(json), Some(svg)) = (&command.json, &command.svg)
+        && resolved(json) == resolved(svg)
+    {
+        return Err(CliError::Failed(format!(
+            "--json and --svg both name {}",
+            svg.display()
+        )));
+    }
+    let source = read(&command.from).map_err(CliError::Failed)?;
+    if !source.verified {
+        let _ = writeln!(
+            err,
+            "reshiki: warning: {} is an unverified transition-state candidate",
+            command.from.display()
+        );
+    }
+    let zero_based = |pairs: &[[usize; 2]]| -> Vec<[usize; 2]> {
+        pairs.iter().map(|&[i, j]| [i - 1, j - 1]).collect()
+    };
+    let (forming, breaking) = (zero_based(&source.form), zero_based(&source.break_));
+    let path = source.path;
+    let executable = std::env::current_exe().map_err(|error| {
+        CliError::Failed(format!("cannot locate the xTB worker executable: {error}"))
+    })?;
+    let _ = writeln!(
+        err,
+        "Computing orbitals at {} path frames",
+        path.orbital_sample_indices().len()
+    );
+    let diagram = reshiki_xtb_jobs::walsh::calculate(
+        &executable,
+        &path,
+        &source.settings,
+        &forming,
+        &breaking,
+        &Default::default(),
+        |_, _| {},
+    )
+    .map_err(CliError::Failed)?;
+    path.orbitals.publish(Arc::new(diagram));
+    let failed = || CliError::Failed("the path's orbitals cannot be plotted".into());
+    let (plot, off, view) = match command.view {
+        Some(view) => {
+            let (plot, off) = report::plot(&path, &forming, view).ok_or_else(failed)?;
+            (plot, off, view)
+        }
+        // As the Path tab opens a labelled path: on its correlation diagram.
+        None => match report::plot(&path, &forming, View::Wh).ok_or_else(failed)? {
+            (plot, None) => (plot, None, View::Wh),
+            (_, off) => {
+                let (plot, _) = report::plot(&path, &forming, View::Energy).ok_or_else(failed)?;
+                (plot, off, View::Energy)
+            }
+        },
+    };
+    // Only the WH view draws a promoted configuration, so --light changes nothing else.
+    let light = report::lit(view, command.light);
+    if command.light && !light {
+        let _ = writeln!(
+            err,
+            "reshiki: --light applies only to the wh view; showing the {} view as computed",
+            view.key()
+        );
+    }
+    if let Some(file) = &command.json {
+        let mut text = report::json(
+            &plot,
+            &path,
+            (&forming, &breaking),
+            (view, light, off.as_deref()),
+            command.coefficients,
+        )
+        .to_string();
+        text.push('\n');
+        write(file, text.as_bytes())?;
+    }
+    if let Some(file) = &command.svg {
+        let svg = report::svg(&plot, report::shown(view, light))
+            .await
+            .map_err(CliError::Failed)?;
+        write(file, &svg)?;
+    }
+    write_summary(
+        &plot,
+        &path.trajectory.numbers,
+        view,
+        light,
+        off.as_deref(),
+        out,
+    )
+    .map_err(CliError::Stdout)
+}
+
+/// A new output file. Both were checked before the computation, so one that exists now
+/// appeared meanwhile.
+fn write(file: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    io::write_output(file, bytes, false)
+        .map_err(|error| CliError::Failed(error.replace("; pass --force to replace", " already")))
+}
+
+/// A destination as the file system resolves it, so two spellings of one file match.
+fn resolved(path: &Path) -> std::path::PathBuf {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match (parent.canonicalize(), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// What the Path tab lists: the view and verdict, the top-ranked tracks, the circled
+/// crossings and the top localized orbitals.
+fn write_summary(
+    plot: &crate::path_orbitals::Plot,
+    numbers: &[u8],
+    view: View,
+    light: bool,
+    off: Option<&str>,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    let d = &plot.diagram;
+    writeln!(
+        out,
+        "Path orbitals · {} frames · {} at frame {} · {} view",
+        plot.samples(),
+        plot.reference_label(),
+        plot.ts + 1,
+        view.key()
+    )?;
+    if let Some((_, meaning)) = plot.legend() {
+        writeln!(out, "Symmetry      {meaning}")?;
+    } else if let Some(reason) = off {
+        writeln!(out, "Symmetry      {reason}")?;
+    }
+    if let Some(c) = (view == View::Wh)
+        .then(|| plot.correlation(light))
+        .flatten()
+    {
+        writeln!(out, "Verdict       {}", plot.correlation_text(&c, light))?;
+    }
+    let mut ranked: Vec<_> = plot
+        .tracks()
+        .filter_map(|(id, t)| Some((id, t.character.as_ref()?.score_hartree)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (i, &(id, _)) in ranked.iter().take(5).enumerate() {
+        let head = if i == 0 { "Tracks" } else { "" };
+        writeln!(out, "{head:<14}{}. {}", i + 1, plot.describe(id, light))?;
+    }
+    // The labelled views circle the filled–empty crossings of different symmetry.
+    let circled: Vec<String> =
+        if plot.path_labels.is_some() {
+            plot.symmetry_crossings()
+            .iter()
+            .map(|r| {
+                let coarse = if r.resolved { "" } else { " (path too coarse to resolve)" };
+                format!(
+                    "Filled–empty, different symmetry · {:.2} eV between frames {} and {}{coarse}",
+                    r.energy,
+                    r.step,
+                    r.step + 1
+                )
+            })
+            .collect()
+        } else {
+            plot.crossings().map(|c| plot.crossing_text(c)).collect()
+        };
+    for (i, text) in circled.iter().take(5).enumerate() {
+        let head = if i == 0 { "Crossings" } else { "" };
+        writeln!(out, "{head:<14}{text}")?;
+    }
+    if circled.len() > 5 {
+        writeln!(
+            out,
+            "{:<14}and {} more; --json lists them all",
+            "",
+            circled.len() - 5
+        )?;
+    }
+    let names = report::names(numbers);
+    for (i, t) in d.ibos.iter().take(localized::listed(d)).enumerate() {
+        let head = if i == 0 { "Localized" } else { "" };
+        writeln!(out, "{head:<14}{}. {}", i + 1, localized::label(t, &names))?;
+    }
+    if let Some(warning) = &d.ibo_warning {
+        writeln!(out, "Localized     {}", localized::plain(warning))?;
+    }
+    Ok(())
+}

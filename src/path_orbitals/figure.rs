@@ -1,16 +1,13 @@
 //! The orbital correlation diagram as editable pen paths and text, linked to its path result.
+use super::Plot;
 use super::correlation as wh;
 use super::symmetry::{self, Mark};
-use super::{Plot, View};
-use crate::app::xtb::vibrations::figure::annotation;
-use reshiki::document::{Annotation, Document, Point};
-use reshiki::graphics::{
-    Graphic, GraphicStyle, Journal, LinePattern, OrbitalPathLink, PathCommand,
-};
-use reshiki::grouping::Group;
-use reshiki::palette::{Color, Hue, Row};
-use reshiki::qcdata::walsh::CrossingKind;
-use reshiki::typography::{TextFormat, TextStyle, layout};
+use crate::document::{Annotation, Document, Point};
+use crate::graphics::{Graphic, GraphicStyle, Journal, LinePattern, OrbitalPathLink, PathCommand};
+use crate::grouping::Group;
+use crate::palette::{Color, Hue, Row};
+use crate::qcdata::walsh::CrossingKind;
+use crate::typography::{TextFormat, TextStyle, layout};
 
 const WIDTH_PT: f32 = 234.;
 const HEIGHT_PT: f32 = 190.;
@@ -18,17 +15,50 @@ const PAD_PT: f32 = 4.;
 const VERTICAL: f32 = -90.;
 
 #[derive(Debug)]
-pub(crate) struct Figure {
+pub struct Figure {
     pub graphics: Vec<Graphic>,
     pub annotations: Vec<Annotation>,
     pub group: Group,
 }
 
 impl Figure {
-    pub(crate) fn add_to(self, doc: &mut Document) {
+    pub fn add_to(self, doc: &mut Document) {
         doc.graphics.extend(self.graphics);
         doc.annotations.extend(self.annotations);
         doc.groups.push(self.group);
+    }
+}
+
+/// What the Path tab shows, as the figure draws it: the energy window (None fits the
+/// view), the highlighted and pinned tracks, the promoted configuration and whether
+/// the Woodward–Hoffmann correlation diagram replaces the line diagram.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub range: Option<(f64, f64)>,
+    pub selected: Option<usize>,
+    pub pinned: Option<usize>,
+    pub light: bool,
+    pub correlation: bool,
+}
+
+/// A text annotation centred on a point.
+pub fn annotation(
+    id: u64,
+    text: String,
+    format: TextFormat,
+    centre: Point,
+    angle: f32,
+) -> Annotation {
+    let (width, height) = {
+        let measured = layout(&text, &format);
+        (measured.width, measured.height)
+    };
+    Annotation {
+        id,
+        position: centre.offset(-width / 2., -height / 2.),
+        text,
+        format,
+        angle,
     }
 }
 
@@ -134,13 +164,33 @@ fn gap_band(edges: &[(f32, f64, f64)], (lo, hi): (f64, f64)) -> Vec<Vec<(f32, f6
         .collect()
 }
 
-pub(crate) fn build(
+/// The figure alone in a new document with `source`'s drawing style and themes, as the
+/// Path tab's Export and `path-orbitals --svg` write it. The file holds no result, so
+/// its frame links to none.
+pub fn standalone(source: &Document, plot: &Plot, view: impl Into<Shown>) -> Document {
+    let mut doc = Document {
+        drawing_style: source.drawing_style.clone(),
+        canvas_theme: source.canvas_theme,
+        color_theme: source.color_theme,
+        custom_theme: source.custom_theme.clone(),
+        ..Default::default()
+    };
+    let mut figure = build(&doc, plot, view, (String::new(), 0), Point::default());
+    for graphic in &mut figure.graphics {
+        graphic.orbital_path = None;
+    }
+    figure.add_to(&mut doc);
+    doc
+}
+
+pub fn build(
     doc: &Document,
     plot: &Plot,
-    view: &View,
+    view: impl Into<Shown>,
     (result, attachment): (String, u64),
     at: Point,
 ) -> Figure {
+    let view = &view.into();
     let drawing = &doc.drawing_style;
     let pt = |points| drawing.world(points);
     let (family, label_size, tick_size, line_width) = Journal::for_style(drawing).metrics();
@@ -161,7 +211,7 @@ pub(crate) fn build(
             .flatten()
             .unwrap_or_else(|| plot.default_range())
     });
-    let (_, _, ticks) = crate::app::energy_plot::scale::nice_scale(range.0, range.1);
+    let (_, _, ticks) = super::scale::nice_scale(range.0, range.1);
     let ticks: Vec<_> = ticks
         .into_iter()
         .filter(|t| (range.0..=range.1).contains(t))
