@@ -761,8 +761,6 @@ mod execution {
         );
     }
 
-    /// GFN-FF ignores the solvent, so two solvents are one level: the second
-    /// run reuses the first and no Also entry repeats GFN-FF.
     #[test]
     fn show_results_reopens_a_completed_reaction_without_a_path() {
         use crate::app::xtb::{palette::Action, results::View};
@@ -775,6 +773,80 @@ mod execution {
         let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::Show)));
         assert!(app.tab.xtb.palette.open);
         assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+    }
+
+    #[tokio::test]
+    async fn opening_a_saved_path_leaves_the_reaction_tab_available() {
+        use crate::app::xtb::{palette::Action, results::View};
+
+        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let (mut app, arrow, _) = energies_at(&[level]);
+        app.xtb.dock.inspector = true;
+        let mut stored = app.tab.doc.science.results[0].clone();
+        let result = Arc::make_mut(&mut stored.result);
+        result.task = qcdata::Task::TransitionState;
+        result.endpoints = Some(qcdata::Endpoints {
+            reactant: result.frame,
+            product: app.tab.doc.science.results[1].result.frame,
+        });
+        result.run.as_mut().unwrap().transition_state =
+            Some(Box::new(qcdata::TransitionStateRun {
+                method: level.method,
+                refined_from: None,
+                irc: None,
+                arrow: Some(arrow),
+                context: None,
+                free_energy: false,
+                endpoint_energies_hartree: None,
+                endpoint_thermo: None,
+                reached_positions_angstrom: vec![],
+                saddle_converged: true,
+                imaginary: 0,
+                imaginary_cm1: None,
+                climbing_image: 0,
+                forming_bonds: vec![],
+                breaking_bonds: vec![],
+                mapping: qcdata::TransitionStateMapping {
+                    formed: vec![],
+                    broken: vec![],
+                    hydrogen_moves: vec![],
+                    automatic: false,
+                },
+                diagnostics: vec![],
+            }));
+        let path = Arc::clone(&stored.result);
+        app.tab.doc.science.results.push(stored);
+
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        for (label, action) in [
+            ("Open path", Action::Path(path.clone())),
+            ("Show results", Action::Show),
+        ] {
+            app.tab.xtb.palette.clear_result();
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(action)));
+            assert_eq!(app.tab.xtb.palette.view, View::Path, "{label}");
+            assert!(Arc::ptr_eq(&app.xtb_shown().unwrap().stored.result, &path));
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot
+                    .semantics
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == "xtb-results-reaction" && node.enabled)
+            );
+
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
+                View::Reaction,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::ReactionSpecies(
+                arrow, 0,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Summary);
+            assert!(!app.xtb_can_show());
+        }
     }
 
     #[tokio::test]
@@ -877,6 +949,8 @@ mod execution {
         assert!(app.xtb_palette_has_failure());
     }
 
+    /// GFN-FF ignores the solvent, so two solvents are one level: the second
+    /// run reuses the first and no Also entry repeats GFN-FF.
     #[test]
     fn gfn_ff_in_two_solvents_is_one_level() {
         let force_field = Level {
@@ -895,7 +969,9 @@ mod execution {
         assert!(status.ends_with("· GFN-FF"), "{status}");
         assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Reaction);
         assert!(app.xtb_shown().is_none());
-        let reactant = app.xtb_reaction_species_result(arrow, 0).unwrap();
+        let reactant = app
+            .xtb_reaction_species_result(arrow, force_field.effective(), 0)
+            .unwrap();
         let _ = app.update(Message::Xtb(xtb::Action::Palette(
             xtb::palette::Action::ReactionSpecies(arrow, 0),
         )));
@@ -945,16 +1021,45 @@ mod execution {
         let _ = water;
     }
 
-    #[test]
-    fn reaction_dock_does_not_offer_energy_or_species_from_another_level() {
-        let (mut app, arrow, _, gas, _) = energies_at_two_levels();
-        assert!(app.xtb_reaction_energy_for_dock(arrow).is_some());
+    #[tokio::test]
+    async fn reaction_dock_keeps_the_batch_level_when_the_drawing_level_differs() {
+        use crate::app::xtb::palette::Action;
+        let (mut app, arrow, species, gas, water) = energies_at_two_levels();
+        app.xtb.dock.inspector = true;
+        assert_eq!(app.xtb_level(), water);
+        let _ =
+            app.xtb_reaction_energy_begin_at_level(arrow, species, CalcTask::Optimize, None, gas);
+        assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
+
+        let inspect = |app: &App, ui: &crate::app::xtb::ts::card::tests::ViewHarness| {
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot.texts.iter().any(|text| text == &gas.label()),
+                "{:?}",
+                snapshot.texts
+            );
+            assert!(
+                !snapshot.texts.iter().any(|text| text == &water.label()),
+                "{:?}",
+                snapshot.texts
+            );
+        };
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        inspect(&app, &ui);
         let _ = app.update(Message::Xtb(xtb::Action::Level(Level {
             solvent: Some("toluene"),
             ..gas
         })));
-        assert!(app.xtb_reaction_energy_for_dock(arrow).is_none());
-        assert!(app.xtb_reaction_species_result(arrow, 0).is_none());
+        inspect(&app, &ui);
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::ReactionSpecies(
+            arrow, 0,
+        ))));
+        let shown = app.xtb_shown().unwrap();
+        assert!(
+            matches!(&shown.stored.result.settings, qcdata::Settings::Xtb(settings) if gas.matches(settings))
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

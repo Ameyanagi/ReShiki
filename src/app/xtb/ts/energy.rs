@@ -747,7 +747,7 @@ impl App {
                     preceding_ts,
                 });
                 self.xtb_follow_energy_batch_profile(batch.arrow);
-                self.xtb_show_reaction_energy(batch.arrow);
+                self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return Task::none();
             };
             if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
@@ -1002,9 +1002,10 @@ impl App {
     pub(in crate::app::xtb) fn xtb_reaction_species_result(
         &self,
         arrow: u64,
+        level: Level,
         index: usize,
     ) -> Option<Arc<CalcResult>> {
-        let (_, inputs, _) = self.xtb_reaction_energy_for_dock(arrow)?;
+        let (_, inputs, _) = self.xtb_reaction_energy_for_dock(arrow, level)?;
         let input = inputs.get(index)?;
         self.tab
             .doc
@@ -1020,13 +1021,22 @@ impl App {
     pub(in crate::app::xtb) fn xtb_reaction_energy_for_dock(
         &self,
         arrow: u64,
+        level: Level,
     ) -> Option<(&[Species], &[Input], Totals)> {
-        let level = self.xtb_level().effective();
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)
             .into_iter()
             .find(|(summary, _)| summary.level == level)?;
         Some((&summary.species, &summary.inputs, result.totals))
+    }
+
+    pub(in crate::app::xtb) fn xtb_available_reaction_energy_level(
+        &self,
+        arrow: u64,
+    ) -> Option<Level> {
+        self.xtb_energy_candidates(&self.tab.doc, arrow, None)
+            .first()
+            .map(|(summary, _)| summary.level)
     }
 
     /// `others`: the levels with energies the card can show instead, after

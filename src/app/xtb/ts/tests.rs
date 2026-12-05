@@ -1094,18 +1094,40 @@ fn a_search_opens_its_live_path_for_a_closed_empty_or_matching_dock() {
 }
 
 #[test]
-fn rerunning_a_path_keeps_the_existing_expanded_dock_height() {
-    let (mut app, arrow) = start();
-    finish_model(&mut app);
-    complete(&mut app);
-    app.xtb.dock.inspector = false;
-    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
-    app.tab.xtb.palette.collapsed = false;
+fn live_path_has_the_full_dock_height_before_the_first_energies() {
+    let size = iced::Size::new(1024., 700.);
+    let expected = iced::Length::Fixed(palette::path_dock_height(size.height));
     let height = |app: &App| app.xtb_bottom_palette().unwrap().as_widget().size().height;
-    let before = height(&app);
-    calculate(&mut app, arrow);
-    assert!(app.xtb_palette_live_ts().is_some());
-    assert_eq!(height(&app), before);
+    for previous in [
+        None,
+        Some(results::View::Summary),
+        Some(results::View::Path),
+    ] {
+        let (mut app, arrow) = start();
+        finish_model(&mut app);
+        complete(&mut app);
+        app.xtb.dock.inspector = false;
+        let _ = app.update(Message::WindowSize(size));
+        send(
+            &mut app,
+            XtbAction::Palette(previous.map_or(palette::Action::Close, palette::Action::View)),
+        );
+        calculate(&mut app, arrow);
+        assert!(app.xtb_palette_live_ts().is_some());
+        assert_eq!(height(&app), expected, "{previous:?} dock before energies");
+        let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+        send(
+            &mut app,
+            XtbAction::TsEvent(
+                serial,
+                Event::Neb {
+                    iteration: 1,
+                    energies: vec![-5., -4.93, -5.01],
+                },
+            ),
+        );
+        assert_eq!(height(&app), expected, "{previous:?} dock with energies");
+    }
 }
 
 #[tokio::test]
@@ -1161,6 +1183,17 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
             .nodes
             .iter()
             .any(|node| { node.id == "xtb-path-cancel" && node.enabled })
+    );
+    let controls = ui.inspect(app.xtb_reaction_card(arrow));
+    assert_eq!(
+        snapshot
+            .semantics
+            .nodes
+            .iter()
+            .chain(&controls.semantics.nodes)
+            .filter(|node| matches!(node.id.as_str(), "xtb-path-cancel" | "xtb-ts-cancel"))
+            .count(),
+        1,
     );
     assert!(app.xtb_shown().is_none());
     finish_model(&mut app);

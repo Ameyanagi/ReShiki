@@ -1,5 +1,6 @@
 //! The results palette's widgets: headline, key numbers, the stale banner,
 //! the result tabs, and the footer with file sizes.
+use super::super::level::Level;
 use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
 use super::super::ts::scheme::PathSource;
@@ -170,17 +171,10 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
-        let previous_view = self
-            .xtb_palette_live_ts()
-            .and_then(|_| self.tab.xtb.palette.live_ts.as_ref()?.expanded_view);
-        let short_path = previous_view.is_none()
-            && self
-                .xtb_palette_live_ts()
-                .is_some_and(|live| live.energies.is_empty());
-        let view = previous_view.unwrap_or(self.tab.xtb.palette.view);
+        let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
-        let height = if self.tab.xtb.palette.collapsed || short_path {
+        let height = if self.tab.xtb.palette.collapsed {
             Length::Shrink
         } else {
             Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
@@ -191,7 +185,7 @@ impl App {
         };
         Some(
             container(card(container(content).padding(10).height(
-                if self.tab.xtb.palette.collapsed || short_path {
+                if self.tab.xtb.palette.collapsed {
                     Length::Shrink
                 } else {
                     Length::Fill
@@ -308,7 +302,7 @@ impl App {
             ));
         }
         if self.tab.xtb.palette.view == View::Reaction
-            && let Some(arrow) = self.tab.xtb.palette.reaction_energy
+            && let Some((arrow, level)) = self.tab.xtb.palette.reaction_energy
         {
             let mut views = vec![View::Reaction];
             if let Some((_, shown)) = self.xtb_palette_result() {
@@ -320,7 +314,7 @@ impl App {
                 if collapsed {
                     header
                 } else {
-                    let body = self.xtb_reaction_energy_results(arrow);
+                    let body = self.xtb_reaction_energy_results(arrow, level);
                     let body = if inspector {
                         body
                     } else {
@@ -584,10 +578,14 @@ impl App {
             .into()
     }
 
-    fn xtb_reaction_energy_results(&self, arrow: u64) -> Element<'_, Message> {
-        let Some((species, inputs, totals)) = self.xtb_reaction_energy_for_dock(arrow) else {
+    fn xtb_reaction_energy_results(&self, arrow: u64, level: Level) -> Element<'_, Message> {
+        let Some((species, inputs, totals)) = self.xtb_reaction_energy_for_dock(arrow, level)
+        else {
             return line(
-                "The reaction or a species result changed. Calculate again for current energies.",
+                format!(
+                    "No current reaction energy at {}. Calculate again for current energies.",
+                    level.label()
+                ),
                 Tone::Muted,
             );
         };

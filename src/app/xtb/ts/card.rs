@@ -1284,8 +1284,9 @@ impl App {
 
         if let Some(live) = live {
             let small = live.small_reaction() && live.request.method == XtbMethod::Gfn2Xtb;
+            let dock_controls = self.xtb_live_path_controls_visible();
             let mut steps = column![stepper(live)].spacing(4);
-            if self.xtb_palette_live_ts().is_none() || !self.xtb_palette_body_visible() {
+            if !dock_controls {
                 steps = steps.push(
                     accessible_command(
                         "xtb-ts-show-live-path",
@@ -1300,7 +1301,7 @@ impl App {
             content = content
                 .push(steps)
                 .push(progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3))
-                .push(
+                .push((!dock_controls).then(|| {
                     row![
                         column![]
                             .push(small.then(|| line("usually 4–10 s", Tone::Muted)))
@@ -1312,8 +1313,8 @@ impl App {
                         )
                         .on_press(Message::Xtb(XtbAction::Cancel)),
                     ]
-                    .align_y(iced::Alignment::Center),
-                );
+                    .align_y(iced::Alignment::Center)
+                }));
         } else if self.xtb_automatic_mapping_pending(arrow) {
             content = content.push(line("Matching atoms…", Tone::Muted)).push(
                 accessible_command("xtb-ts-mapping-cancel", "Cancel atom matching", "Cancel")
