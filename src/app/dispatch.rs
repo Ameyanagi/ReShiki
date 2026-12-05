@@ -69,29 +69,6 @@ impl App {
             Message::Pages(action) => return Some(self.page_action(action)),
             Message::Printing(action) => return Some(self.print_action(action)),
             Message::Pictures(action) => return Some(self.picture_action(action)),
-            Message::RevealPlacedFigure {
-                front_generation,
-                epoch,
-                revision,
-                selection,
-                open_inspector,
-            } => {
-                if front_generation == self.tabs.front_generation
-                    && epoch == self.tab.file_epoch
-                    && revision == self.tab.revision
-                    && selection == self.tab.selected
-                    && let Some((lo, hi)) =
-                        reshiki::scene::selection_bounds(&self.tab.doc, &selection)
-                {
-                    if open_inspector && !self.inspector_open {
-                        let width = self.inspector_docked_width();
-                        let viewport = self.viewport;
-                        let _ = self.show_inspector_tab(InspectorTab::Properties);
-                        self.preserve_inspector_page_position(width, viewport);
-                    }
-                    self.reveal_placed_figure(lo, hi);
-                }
-            }
             Message::ContextKey(key) => return Some(self.context_key(&key)),
             Message::StyleMenu(action) => return Some(self.style_menu_action(action)),
             Message::Shortcut(action) => return Some(self.shortcut_action(action)),

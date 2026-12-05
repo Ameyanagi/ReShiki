@@ -151,7 +151,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.set_selection(vec![id]);
+            self.select_placed_figure(vec![id]);
             self.status = format!("Placed the MO diagram · {} removes it", undo_key());
         }
     }

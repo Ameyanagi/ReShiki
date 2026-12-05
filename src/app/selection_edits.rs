@@ -23,18 +23,11 @@ impl App {
 
     /// Reveal a newly placed figure in the paper left by the inspector.
     pub(super) fn select_placed_figure(&mut self, ids: Vec<u64>) {
-        let inspector = (self.inspector_open, self.inspector_tab);
         let width = self.inspector_docked_width();
         let viewport = self.viewport;
         self.set_selection(ids);
         self.preserve_inspector_page_position(width, viewport);
-        if self.inspector_overlay_width() > 0. {
-            self.tab.inspector_ui.placed_figure_reveal = Some(!inspector.0);
-            if !inspector.0 {
-                (self.inspector_open, self.inspector_tab) = inspector;
-            }
-        } else if let Some((lo, hi)) =
-            reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
         {
             self.reveal_placed_figure(lo, hi);
         }

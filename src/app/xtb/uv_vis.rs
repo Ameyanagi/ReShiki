@@ -1105,11 +1105,7 @@ impl App {
         if self.error {
             return;
         }
-        self.set_selection(members);
-        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
-        {
-            self.reveal_if_clipped(lo, hi);
-        }
+        self.select_placed_figure(members);
         self.tool = crate::canvas::Tool::Select;
         // A figure that keeps only the strongest transitions says so plainly.
         let text =

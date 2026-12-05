@@ -624,10 +624,8 @@ fn placing_the_spectrum_fits_after_properties_opens() {
 
 #[tokio::test]
 async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
-    use iced::futures::StreamExt;
-
     let size = iced::Size::new(1024., 700.);
-    for zoom in [0.65, 1.] {
+    for (zoom, should_pan) in [(0.65, true), (1., false)] {
         let mut app = opened();
         app.inspector_open = false;
         app.inspector_tab = InspectorTab::Predict;
@@ -643,19 +641,7 @@ async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
         app.tab.fit_to_view = false;
         let camera = app.tab.camera;
 
-        let task = app.update(Message::Xtb(XtbAction::Vibrations(Action::PlaceSpectrum)));
-        assert!(
-            !app.inspector_open,
-            "Compact Properties opens with the reveal"
-        );
-        assert_eq!(app.tab.camera.center, camera.center);
-        if let Some(mut actions) = iced_runtime::task::into_stream(task) {
-            while let Some(iced_action) = actions.next().await {
-                if let iced_runtime::Action::Output(message) = iced_action {
-                    let _ = app.update(message);
-                }
-            }
-        }
+        vibrations(&mut app, Action::PlaceSpectrum);
 
         assert!(!app.error, "{}", app.status);
         assert!(app.inspector_open);
@@ -673,9 +659,7 @@ async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
             paper.width - app.inspector_overlay_width(),
             paper.height,
         ));
-        if zoom < 1.
-            && let Some(dir) = std::env::var_os("RESHIKI_COMPACT_PLACEMENT_QA")
-        {
+        if should_pan && let Some(dir) = std::env::var_os("RESHIKI_COMPACT_PLACEMENT_QA") {
             let dir = std::path::PathBuf::from(dir);
             std::fs::create_dir_all(&dir).unwrap();
             let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
@@ -697,8 +681,13 @@ async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
                 "The placed spectrum must stay outside Properties: {screen:?} vs {visible:?}"
             );
         }
-        if (hi.x - lo.x) * zoom <= visible.width && (hi.y - lo.y) * zoom <= visible.height {
+        assert!(camera.screen(hi, paper).x > visible.width);
+        let fits = (hi.x - lo.x) * zoom <= visible.width && (hi.y - lo.y) * zoom <= visible.height;
+        assert_eq!(fits, should_pan, "spectrum fit at zoom {zoom}");
+        if should_pan {
             assert_eq!(app.tab.camera.zoom, zoom);
+            let margin = 40.0_f32.min((visible.width - (hi.x - lo.x) * zoom) / 2.);
+            assert!((app.tab.camera.screen(hi, paper).x - (visible.width - margin)).abs() < 0.01);
         } else {
             assert!(
                 app.tab.camera.zoom < zoom,

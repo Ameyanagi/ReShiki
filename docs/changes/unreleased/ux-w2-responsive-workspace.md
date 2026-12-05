@@ -9,4 +9,4 @@ issues: []
 - The compact inspector waits for a single click near the right edge so a double-click can select the molecule without moving the drawing.
 - Selecting an arrow, shape, or caption near the right edge reveals the selected point when Properties opens. Double-click a caption to edit it in place.
 - Touch presses, touch movement, and drawing switches cancel a pending Properties reveal.
-- Placed figures fit in the drawing area beside compact Properties.
+- Placed spectra, orbital diagrams, and energy profiles fit in the drawing area beside compact Properties.

@@ -390,8 +390,6 @@ fn unpaired_electrons(doc: &Document, analysis: &Analysis, selected: Option<&Has
 #[derive(Default)]
 pub(super) struct State {
     expected_viewport: Option<iced::Size>,
-    /// Defer revealing a placed figure, with whether to open Properties first.
-    pub(super) placed_figure_reveal: Option<bool>,
     expanded: HashMap<Section, bool>,
     requested_molecule: Option<context::MolecularTarget>,
     pub(super) model_controls: bool,
