@@ -259,6 +259,8 @@ impl Live {
             && let Some(iteration) = self.iteration
         {
             format!("{label} · iteration {iteration}")
+        } else if let Some(step) = self.step {
+            format!("{label} · step {step}")
         } else {
             label.into()
         }

@@ -1011,6 +1011,14 @@ impl App {
         let method = result.map(|result| view::method_name(result));
         let batch_level = batch.as_ref().map(|totals| totals.level.label());
         let reaction_method = batch_level.as_deref().or(method);
+        let previous = live.is_some() && (barrier.is_some() || reaction.is_some());
+        if previous {
+            content = content.push(line("Previous run", Tone::Muted));
+        }
+        let faint = move |theme: &iced::Theme| iced::widget::container::Style {
+            text_color: previous.then(|| crate::appearance::muted(theme)),
+            ..Default::default()
+        };
         let reaction_number = energy_number(
             unit,
             reaction_method,
@@ -1022,10 +1030,10 @@ impl App {
         );
         content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
             content
-                .push(linked_barriers(pair, unit))
-                .push(reaction_number)
+                .push(container(linked_barriers(pair, unit)).style(faint))
+                .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
-            content.push(reaction_number)
+            content.push(container(reaction_number).style(faint))
         } else {
             content.push(
                 row![
@@ -1051,8 +1059,11 @@ impl App {
                             barrier_gibbs,
                         )
                     })
+                    .style(faint)
                     .width(Length::FillPortion(1)),
-                    container(reaction_number).width(Length::FillPortion(1)),
+                    container(reaction_number)
+                        .style(faint)
+                        .width(Length::FillPortion(1)),
                 ]
                 .spacing(12),
             )

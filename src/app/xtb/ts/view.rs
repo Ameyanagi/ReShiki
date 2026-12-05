@@ -692,12 +692,6 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_ts_live_path(&self, live: &super::Live) -> Element<'_, Message> {
-        if live.energies.is_empty() {
-            return container(line("Finding a path…", Tone::Muted))
-                .center(Length::Fill)
-                .height(190)
-                .into();
-        }
         PathChart::live(&live.energies, self.appearance.energy_unit).widget()
     }
 

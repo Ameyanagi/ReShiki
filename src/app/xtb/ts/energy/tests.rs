@@ -779,6 +779,17 @@ mod execution {
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 1);
         let status = app.xtb_energy_status(arrow).unwrap();
         assert!(status.ends_with("· GFN-FF"), "{status}");
+        assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Reaction);
+        assert!(app.xtb_shown().is_none());
+        let reactant = app.xtb_reaction_species_result(arrow, 0).unwrap();
+        let _ = app.update(Message::Xtb(xtb::Action::Palette(
+            xtb::palette::Action::ReactionSpecies(arrow, 0),
+        )));
+        assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Summary);
+        assert!(Arc::ptr_eq(
+            &reactant,
+            &app.xtb_shown().unwrap().stored.result
+        ));
     }
 
     /// After a newer search, only energies calculated with it count: neither

@@ -1134,10 +1134,26 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         snapshot
     };
     let snapshot = inspect(&app);
-    assert!(snapshot.texts.iter().any(|text| text == "Finding a path…"));
+    assert!(
+        snapshot
+            .texts
+            .iter()
+            .any(|text| text == "Building both ends")
+    );
+    assert!(
+        snapshot
+            .semantics
+            .nodes
+            .iter()
+            .any(|node| { node.id == "xtb-path-cancel" && node.enabled })
+    );
     assert!(app.xtb_shown().is_none());
     finish_model(&mut app);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+    );
     for (iteration, energies) in [(0, vec![-5., -4.93, -5.01]), (1, vec![-5., -4.92, -5.02])] {
         send(
             &mut app,
@@ -1152,6 +1168,12 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         assert_eq!(app.xtb_live_ts().unwrap().energies, energies);
     }
     let snapshot = inspect(&app);
+    assert!(
+        snapshot
+            .texts
+            .iter()
+            .any(|text| text == "Finding a path · iteration 1")
+    );
     assert!(snapshot.semantics.nodes.iter().any(|node| {
         node.id == "xtb-ts-path-profile"
             && node

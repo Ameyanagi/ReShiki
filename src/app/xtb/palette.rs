@@ -28,6 +28,7 @@ pub(crate) enum Action {
     /// Move between the bottom dock and the inspector.
     Dock,
     View(View),
+    ReactionSpecies(u64, usize),
     /// Transient feedback for a Summary bond-order row.
     HoverBond(BondHover, bool),
     /// Preview this optimization step on the 3D model.
@@ -124,6 +125,7 @@ pub(crate) struct Palette {
     /// Arrow path choices for one drawing revision; freshness is too slow per frame.
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
+    reaction_energy: Option<u64>,
 }
 
 struct Step {
@@ -183,6 +185,7 @@ impl Palette {
         self.profile = None;
         self.irc_playback = None;
         self.view = View::Summary;
+        self.reaction_energy = None;
         self.step = None;
         self.confirm.clear();
         self.hovered_bond = None;
@@ -205,6 +208,7 @@ impl Palette {
         self.open = true;
         self.previous = false;
         self.live_ts = None;
+        self.reaction_energy = None;
         let same = self.follows(result);
         if same && ts::is_ts(result) {
             return false;
@@ -369,6 +373,10 @@ impl App {
             .filter(|live| self.xtb_palette_follows_live_ts(live.request.arrow))
     }
 
+    pub(in crate::app) fn xtb_live_path_controls_visible(&self) -> bool {
+        self.xtb_palette_live_ts().is_some() && self.xtb_palette_body_visible()
+    }
+
     pub(super) fn xtb_palette_follows_live_ts(&self, arrow: u64) -> bool {
         self.tab.xtb.palette.open
             && self.tab.xtb.palette.live_ts == Some(arrow)
@@ -439,7 +447,7 @@ impl App {
     }
 
     pub(super) fn xtb_shown_entry(&self) -> Option<(usize, &Stored)> {
-        if self.xtb_palette_live_ts().is_some() {
+        if self.xtb_palette_live_ts().is_some() || self.tab.xtb.palette.view == View::Reaction {
             return None;
         }
         let palette = &self.tab.xtb.palette;
@@ -535,6 +543,19 @@ impl App {
             self.inspector_tab = crate::app::InspectorTab::Predict;
             self.expect_inspector_width_change(old_width);
         }
+    }
+
+    pub(in crate::app::xtb) fn xtb_show_reaction_energy(&mut self, arrow: u64) {
+        self.xtb_end_preview();
+        let palette = &mut self.tab.xtb.palette;
+        palette.clear_result();
+        palette.reaction_energy = Some(arrow);
+        palette.view = View::Reaction;
+        palette.open = true;
+        palette.previous = false;
+        palette.collapsed = false;
+        self.xtb_palette_opened();
+        self.xtb_reveal_results_dock();
     }
 
     /// Every change of the dock's shown result passes here, and so does its headline.
@@ -842,6 +863,8 @@ impl App {
         self.tab.xtb.palette.open
             && (self.xtb_scheme_palette_visible()
                 || self.xtb_palette_live_ts().is_some()
+                || self.tab.xtb.palette.view == View::Reaction
+                    && self.tab.xtb.palette.reaction_energy.is_some()
                 || self.xtb_shown_entry().is_some())
     }
 
@@ -1043,6 +1066,22 @@ impl App {
                 }
             }
             Action::View(_) if self.xtb_palette_live_ts().is_some() => {}
+            Action::View(View::Reaction) => {
+                if self.tab.xtb.palette.reaction_energy.is_some() {
+                    self.xtb_end_preview();
+                    self.tab.xtb.palette.view = View::Reaction;
+                    self.tab.xtb.palette.collapsed = false;
+                }
+            }
+            Action::ReactionSpecies(arrow, index) => {
+                if self.tab.xtb.palette.reaction_energy == Some(arrow)
+                    && let Some(result) = self.xtb_reaction_species_result(arrow, index)
+                {
+                    self.xtb_show_result(&result);
+                    self.tab.xtb.palette.reaction_energy = Some(arrow);
+                    self.tab.xtb.palette.collapsed = false;
+                }
+            }
             Action::Show if self.xtb_scheme_result_selected() => {
                 self.tab.xtb.palette.open = true;
                 self.tab.xtb.palette.collapsed = false;
