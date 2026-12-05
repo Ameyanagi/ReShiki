@@ -1,5 +1,5 @@
 use super::*;
-use crate::document::CALCULATIONS;
+use crate::document::{CALCULATIONS, MO_ENERGY_AXES};
 use crate::models3d::surface::{OrbitalRef, Snapshot};
 use reshiki_qcdata::Spin;
 
@@ -26,6 +26,16 @@ fn benzene() -> MoDiagram {
     )
 }
 
+const DIELS_ALDER_ENERGIES: [f64; 6] = [-10.28, -9.07, -9.01, 0.53, 1.22, 4.54];
+
+fn diels_alder() -> MoDiagram {
+    MoDiagram::new(
+        1,
+        "diels-alder".into(),
+        vec![column(Spin::Alpha, "", &DIELS_ALDER_ENERGIES, 3)],
+    )
+}
+
 fn placed(mo: MoDiagram, style: &DrawingStyle) -> Graphic {
     let (w, h) = mo.natural_size(style);
     Graphic::mo_diagram(
@@ -42,7 +52,7 @@ fn placed(mo: MoDiagram, style: &DrawingStyle) -> Graphic {
 
 fn read_native(graphic: Graphic) -> Result<Document, String> {
     let doc = Document {
-        version: CALCULATIONS,
+        version: MO_ENERGY_AXES,
         graphics: vec![graphic],
         ..Document::default()
     };
@@ -112,20 +122,21 @@ fn closed_shell_labels_and_orders_degenerate_bars() {
     assert_eq!(&texts[..5], &["eV", "−14", "−10", "−6", "−2"]);
     // Occupations fall back to the occupied-level count. Every filled bar has two arrows.
     assert_eq!(
-        parts.iter().filter(|part| part.commands.len() == 3).count(),
+        parts
+            .iter()
+            .filter(|part| matches!(
+                part.commands.as_slice(),
+                [PathCommand::Move(left), PathCommand::Line(tip), PathCommand::Line(right)]
+                    if left.y == right.y && left.y != tip.y && left.x < tip.x && tip.x < right.x
+            ))
+            .count(),
         6
     );
 }
 
 #[test]
 fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
-    let energies = [-10.28, -9.07, -9.01, 0.53, 1.22, 4.54];
-    let mo = MoDiagram::new(
-        1,
-        "diels-alder".into(),
-        vec![column(Spin::Alpha, "", &energies, 3)],
-    );
-    let graphic = placed(mo, &style::DEFAULT);
+    let graphic = placed(diels_alder(), &style::DEFAULT);
     let (parts, labels) = graphic.mo_parts(&style::DEFAULT);
     let mut ticks = labels.iter().filter_map(|label| {
         let value: f64 = label.text.replace('−', "-").parse().ok()?;
@@ -143,9 +154,9 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
             _ => panic!("expected a horizontal orbital bar"),
         })
         .collect();
-    assert_eq!(bars.len(), energies.len());
+    assert_eq!(bars.len(), DIELS_ALDER_ENERGIES.len());
     let ev_per_pixel = (high - low) / f64::from(low_y - high_y);
-    for ((bar, _), energy) in bars.iter().zip(energies.into_iter().rev()) {
+    for ((bar, _), energy) in bars.iter().zip(DIELS_ALDER_ENERGIES.into_iter().rev()) {
         let drawn_energy = low + f64::from(low_y - bar.y) * ev_per_pixel;
         assert!(
             (drawn_energy - energy).abs() <= ev_per_pixel,
@@ -156,6 +167,94 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
         bars[3].1.x <= bars[4].0.x || bars[4].1.x <= bars[3].0.x,
         "the two close occupied bars need separate horizontal slots"
     );
+}
+
+#[test]
+fn crowded_diels_alder_levels_have_separate_label_leaders() {
+    use crate::atom_labels::segment_hits_rect;
+
+    let mo = diels_alder();
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    assert!(layout.label_leaders.len() >= 3);
+    for (i, first) in layout.label_leaders.iter().enumerate() {
+        for second in layout.label_leaders.iter().skip(i + 1) {
+            for a in first.windows(2) {
+                for b in second.windows(2) {
+                    let lo = Point::new(b[0].x.min(b[1].x), b[0].y.min(b[1].y));
+                    let hi = Point::new(b[0].x.max(b[1].x), b[0].y.max(b[1].y));
+                    assert!(
+                        !segment_hits_rect(a[0], a[1], lo, hi),
+                        "leaders cross between {a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_a_legacy_mo_diagram_preserves_its_label_size_and_affine_scale() {
+    let doc_style: &DrawingStyle = &style::DEFAULT;
+    let mo = diels_alder();
+    let mut legacy_width = 0.;
+    let layout = Layout::build(&mo, doc_style, Some(&mut legacy_width));
+    assert!(layout.width > legacy_width);
+    let mut graphic = placed(mo, doc_style);
+    let label_scale = 0.65;
+    graphic.axis_x = Point::new(
+        0.6 * legacy_width * label_scale,
+        0.8 * legacy_width * label_scale,
+    );
+    graphic.axis_y = Point::new(-0.8 * layout.height, 0.6 * layout.height);
+    let legacy = Document {
+        version: CALCULATIONS,
+        drawing_style: doc_style.clone(),
+        graphics: vec![graphic.clone()],
+        ..Document::default()
+    };
+    let opened = Document::from_native_file(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let reopened = &opened.graphics[0];
+    assert_eq!(opened.file_version(), MO_ENERGY_AXES);
+    assert_eq!(reopened.origin, graphic.origin);
+    assert_eq!(reopened.axis_y, graphic.axis_y);
+    assert!((reopened.axis_x.x - 0.6 * layout.width * label_scale).abs() < 0.001);
+    assert!((reopened.axis_x.y - 0.8 * layout.width * label_scale).abs() < 0.001);
+    let (_, labels) = reopened.mo_parts(doc_style);
+    let homo = labels
+        .iter()
+        .find(|label| label.text.starts_with("HOMO "))
+        .unwrap();
+    assert!((homo.format.style.size_pt - doc_style.font_size_pt * label_scale).abs() < 0.001);
+    let resaved = Document::from_native_file(&opened.file_json().unwrap()).unwrap();
+    assert_eq!(resaved.graphics[0].axis_x, reopened.axis_x);
+}
+
+#[test]
+fn open_shell_bars_follow_the_axis_in_both_spin_columns() {
+    let mo = MoDiagram::new(
+        1,
+        "open-shell".into(),
+        vec![
+            column(Spin::Alpha, "α", &[-12., -9.07, -9.01, 0.53, 1.22, 4.54], 3),
+            column(Spin::Beta, "β", &[-12.03, -9.065, -9., 0.79, 1.23, 4.58], 2),
+        ],
+    );
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let mut ticks = layout.labels.iter().filter_map(|label| {
+        let value: f64 = label.text.replace('−', "-").parse().ok()?;
+        Some((value, label.left.y))
+    });
+    let (low, low_y) = ticks.next().unwrap();
+    let (high, high_y) = ticks.next_back().unwrap();
+    let ev_per_pixel = (high - low) / f64::from(low_y - high_y);
+    for (column, source) in layout.columns.iter().zip(&mo.columns) {
+        for group in &column.groups {
+            for index in group.levels.clone() {
+                let rendered = low + f64::from(low_y - group.bar_y(index)) * ev_per_pixel;
+                assert!((rendered - source.energies_ev[index]).abs() <= ev_per_pixel);
+            }
+        }
+    }
 }
 
 #[test]
@@ -633,7 +732,7 @@ fn native_version_and_validation_cover_mo_diagram_data() {
         graphics: vec![g.clone()],
         ..Document::default()
     };
-    assert_eq!(doc.file_version(), CALCULATIONS);
+    assert_eq!(doc.file_version(), MO_ENERGY_AXES);
     assert!(doc.validate().is_ok());
     let variants: [fn(&mut MoDiagram); 10] = [
         |mo| mo.columns.clear(),
@@ -930,7 +1029,14 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                         PathCommand::Move(a),
                         PathCommand::Line(tip),
                         PathCommand::Line(b),
-                    ] => Some((local(*a), local(*tip), local(*b))),
+                    ] => {
+                        let (a, tip, b) = (local(*a), local(*tip), local(*b));
+                        ((a.y - b.y).abs() < 1e-3
+                            && (a.y - tip.y).abs() > 1e-3
+                            && a.x < tip.x
+                            && tip.x < b.x)
+                            .then_some((a, tip, b))
+                    }
                     _ => None,
                 })
                 .collect();

@@ -402,6 +402,8 @@ pub const PATH_ANIMATIONS: u32 = 47;
 pub const FORMING_DISTANCE_SCAN: u32 = 48;
 /// The drawing's calculation level: method and solvent the next run uses.
 pub const CALC_LEVEL: u32 = 49;
+/// Placed MO diagram frames sized for the linear energy layout.
+pub const MO_ENERGY_AXES: u32 = 50;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -469,7 +471,8 @@ pub const CALC_LEVEL: u32 = 49;
 /// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures; reaction-path animations. |
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
 /// | 49 | The drawing's calculation level (method and solvent). |
-pub const VERSION: u32 = CALC_LEVEL;
+/// | 50 | Placed MO diagram frames sized for the linear energy layout. |
+pub const VERSION: u32 = MO_ENERGY_AXES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -704,6 +707,10 @@ impl Document {
             profile.sync_reference_label();
         }
         doc.migrate();
+        if doc.version < MO_ENERGY_AXES && doc.graphics.iter().any(|g| g.mo.is_some()) {
+            crate::graphics::MoDiagram::refit_legacy_frames(&mut doc);
+            doc.require_version(MO_ENERGY_AXES);
+        }
         crate::purpose::repair(&mut doc);
         crate::models3d::retain_whole(&mut doc);
         crate::science::prune(&mut doc);
@@ -1016,10 +1023,16 @@ impl Document {
         } else {
             0
         };
+        let mo_floor = if self.graphics.iter().any(|g| g.mo.is_some()) {
+            MO_ENERGY_AXES
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
+            .max(mo_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

@@ -146,6 +146,18 @@ impl MoDiagram {
         (layout.width, layout.height)
     }
 
+    /// Expand a legacy frame to the linear layout while preserving its scale.
+    pub(crate) fn refit_legacy_frames(doc: &mut Document) {
+        for graphic in &mut doc.graphics {
+            if let Some(mo) = graphic.mo.as_deref() {
+                let mut old_width = 0.;
+                let layout = Layout::build(mo, &doc.drawing_style, Some(&mut old_width));
+                let factor = layout.width / old_width;
+                graphic.axis_x = Point::new(graphic.axis_x.x * factor, graphic.axis_x.y * factor);
+            }
+        }
+    }
+
     /// The smallest range that also shows this level, within the stepper limits.
     pub fn range_for_picture(&self, column: u8, index: usize) -> Option<(u8, u8)> {
         let c = self.columns.get(usize::from(column))?;
@@ -473,6 +485,10 @@ thread_local! {
 
 impl Layout {
     fn new(mo: &MoDiagram, style: &DrawingStyle) -> Self {
+        Self::build(mo, style, None)
+    }
+
+    fn build(mo: &MoDiagram, style: &DrawingStyle, legacy_width: Option<&mut f32>) -> Self {
         #[cfg(feature = "canvas-metrics")]
         LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
@@ -536,11 +552,14 @@ impl Layout {
             .iter()
             .map(|&tick| tick_text((tick * unit).clamp(-f64::MAX, f64::MAX)))
             .collect();
-        let axis = em * 1.25
-            + tick_labels
-                .iter()
-                .map(|label| width_of(label, tick_size))
-                .fold(em, f32::max);
+        let axis_width = |labels: &[String]| {
+            em * 1.25
+                + labels
+                    .iter()
+                    .map(|label| width_of(label, tick_size))
+                    .fold(em, f32::max)
+        };
+        let axis = axis_width(&tick_labels);
         let gap = homo
             .zip(lumo)
             .map(|((hi, he), (li, le))| (hi, li, format!("gap {} eV", signed(le - he))));
@@ -561,6 +580,27 @@ impl Layout {
             })
             .collect();
         let picture_count = picture_counts.iter().copied().max().unwrap_or_default();
+        if let Some(legacy_width) = legacy_width {
+            let (legacy_ticks, legacy_unit) = axis_ticks(energies.iter().copied());
+            let legacy_labels: Vec<_> = legacy_ticks
+                .into_iter()
+                .map(|tick| tick_text((tick * legacy_unit).clamp(-f64::MAX, f64::MAX)))
+                .collect();
+            *legacy_width = bracket + em + axis_width(&legacy_labels) - axis;
+            for (column, &count) in columns.iter().zip(&picture_counts) {
+                let slots = column
+                    .groups
+                    .iter()
+                    .map(|group| level_count(&group.levels))
+                    .max()
+                    .unwrap_or(1) as f32;
+                *legacy_width +=
+                    em * (2.5 * slots + 0.22 * (slots - 1.) + 1.6) + column.label_space;
+                if count > 0 {
+                    *legacy_width += picture_side + em;
+                }
+            }
+        }
 
         let spacing = em * 1.45;
         let top = em * 2.5;
@@ -698,36 +738,7 @@ impl Layout {
                     if (bar_y - g.label_y).abs() > 0.5 || label_x - right > em * 0.7 {
                         let from = Point::new(right + em * 0.12, bar_y);
                         let to = Point::new(label_x - em * 0.22, g.label_y);
-                        let bands: Vec<_> = c
-                            .groups
-                            .iter()
-                            .flat_map(|other| {
-                                c.bars(other, em)
-                                    .map(move |(i, left, _)| (left, other.bar_y(i)))
-                            })
-                            .filter_map(|(left, y)| {
-                                (left > from.x).then_some((y - em * 0.5, y + em * 0.5))
-                            })
-                            .collect();
-                        if bands.is_empty() {
-                            label_leaders.push(vec![from, to]);
-                        } else {
-                            // Leave the bar through the gap beside it before
-                            // crossing another slot's bars or electron arrows.
-                            let clear = std::iter::once(to.y)
-                                .chain(bands.iter().flat_map(|&(top, bottom)| [top, bottom]))
-                                .filter(|y| {
-                                    !bands.iter().any(|(top, bottom)| top < y && y < bottom)
-                                })
-                                .min_by(|a, b| (a - to.y).abs().total_cmp(&(b - to.y).abs()))
-                                .unwrap_or(to.y);
-                            label_leaders.push(vec![
-                                from,
-                                Point::new(from.x, clear),
-                                Point::new(to.x - em * 0.2, clear),
-                                to,
-                            ]);
-                        }
+                        label_leaders.push(route_label_leader(c, em, from, to, &label_leaders));
                     }
                 }
                 let row_labels = first_label
@@ -1016,6 +1027,85 @@ impl Layout {
                 .collect(),
         )
     }
+}
+
+/// Keep each lead out of the orbital ink and the leads already drawn.
+fn route_label_leader(
+    column: &PlacedColumn,
+    em: f32,
+    from: Point,
+    to: Point,
+    prior: &[Vec<Point>],
+) -> Vec<Point> {
+    use crate::atom_labels::segment_hits_rect;
+
+    let clearance = em * 0.055;
+    let mut first_turn_limit = to.x + clearance * 1.5;
+    let mut blocked_rows = vec![];
+    for group in &column.groups {
+        for (index, left, _) in column.bars(group, em) {
+            if left > from.x {
+                first_turn_limit = first_turn_limit.min(left - clearance);
+                let y = group.bar_y(index);
+                blocked_rows.push((y - em * 0.5, y + em * 0.5));
+            }
+        }
+    }
+    let mut rows: Vec<_> = [to.y, from.y]
+        .into_iter()
+        .chain(blocked_rows.iter().flat_map(|&(top, bottom)| [top, bottom]))
+        .chain(
+            prior
+                .iter()
+                .flatten()
+                .flat_map(|p| [p.y - clearance * 2., p.y + clearance * 2.]),
+        )
+        .filter(|y| {
+            !blocked_rows
+                .iter()
+                .any(|(top, bottom)| top < y && y < bottom)
+        })
+        .collect();
+    rows.sort_by(|a, b| (a - to.y).abs().total_cmp(&(b - to.y).abs()));
+    let avoids_leaders = |path: &[Point]| {
+        path.windows(2).all(|pair| {
+            let [a, b] = pair else { return true };
+            prior.iter().all(|leader| {
+                leader.windows(2).all(|pair| {
+                    let [c, d] = pair else { return true };
+                    let lo = Point::new(c.x.min(d.x), c.y.min(d.y)).offset(-clearance, -clearance);
+                    let hi = Point::new(c.x.max(d.x), c.y.max(d.y)).offset(clearance, clearance);
+                    !segment_hits_rect(*a, *b, lo, hi)
+                })
+            })
+        })
+    };
+    if (to.y - from.y).abs() < 0.01 && blocked_rows.is_empty() && avoids_leaders(&[from, to]) {
+        return vec![from, to];
+    }
+    let first_turns = [from.x, (from.x + first_turn_limit) / 2., first_turn_limit];
+    let last_turns = [to.x - em * 0.2, to.x - em * 0.1, to.x + clearance * 1.5];
+    for &row in &rows {
+        for first in first_turns {
+            for last in last_turns {
+                let path = [
+                    from,
+                    Point::new(first, from.y),
+                    Point::new(first, row),
+                    Point::new(last, row),
+                    Point::new(last, to.y),
+                    to,
+                ];
+                if avoids_leaders(&path) {
+                    let mut path = path.to_vec();
+                    path.dedup();
+                    return path;
+                }
+            }
+        }
+    }
+    let clear = rows.first().copied().unwrap_or(to.y);
+    vec![from, Point::new(from.x, clear), Point::new(to.x, clear), to]
 }
 
 fn line_part(g: &Graphic, commands: Vec<PathCommand>, pattern: LinePattern, weight: f32) -> Part {
