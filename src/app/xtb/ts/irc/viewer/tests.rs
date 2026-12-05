@@ -182,6 +182,34 @@ fn a_row_shown_as_neb_opens_its_box_as_the_model_is_when_it_shows() {
     assert_eq!(app.xtb_irc_view().unwrap().rotation, turned);
 }
 
+/// A row first selected while the dock is collapsed keeps no camera: when
+/// the dock opens, its box opens as the drawing's model is then.
+#[test]
+fn a_row_selected_in_a_collapsed_dock_opens_its_box_as_the_model_is_when_it_shows() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let a = app.tab.doc.science.results[0].result.clone();
+    let b = Arc::new((*a).clone());
+    let attachment = app.tab.doc.science.results[0].attachment;
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(attachment, false, b.clone()));
+    app.xtb.dock.inspector = false;
+    app.tab.xtb.palette.collapsed = true;
+    app.tab.xtb.palette.show(&b);
+    app.xtb_irc_viewer_sync();
+    let shown = app.xtb_irc_view().unwrap();
+    let turned = reshiki::models3d::turn(shown.rotation, 60., 20., false);
+    for model in &mut app.tab.doc.models {
+        model.rotation = turned;
+    }
+    app.xtb_irc_viewer_sync();
+    app.tab.xtb.palette.collapsed = false;
+    app.xtb_irc_viewer_sync();
+    assert_eq!(app.xtb_irc_view().unwrap().rotation, turned);
+}
+
 #[test]
 fn the_focused_box_keys_turn_zoom_and_reset() {
     use iced::keyboard::{
@@ -901,15 +929,33 @@ fn a_released_drag_draws_the_playing_box_sharp_again() {
     assert!(released.same(&dragged), "the same kept image");
 }
 
-/// Scrubbed end to end, a long path's box keeps its images within budget:
-/// the frames shown longest ago go, the latest stay.
+/// Scrubbed end to end, a long space-filling path's box keeps its images
+/// within budget: the frames shown longest ago go, the latest stay. Each
+/// image counts at least the heap a copy of it really takes, the balls'
+/// contact outlines included.
 #[test]
 fn a_long_path_keeps_its_box_images_in_budget() {
     let (app, _) = super::super::super::tests::irc_profile::finished();
     let mut viewer = app.xtb_irc_viewer().unwrap();
+    viewer.view.style = Style::SpaceFilling;
     let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    let image = viewer.image(240., 200., false, theme);
+    let one = image.bytes();
+    // Live heap a copy of its primitives takes; the least of a few tries,
+    // as other tests allocate meanwhile.
+    let copied = (0..5)
+        .map(|_| {
+            let before = crate::allocation_metrics::snapshot().live_bytes;
+            let copy = image.primitives().to_vec();
+            let after = crate::allocation_metrics::snapshot().live_bytes;
+            drop(copy);
+            after.saturating_sub(before)
+        })
+        .min()
+        .unwrap();
+    println!("space-filling frame: {one} bytes counted, {copied} copied");
+    assert!(one >= copied, "{one} bytes counted, {copied} copied");
     // Long enough that its images would fill the budget three times over.
-    let one = viewer.image(240., 200., false, theme).bytes();
     let frames = 3 * KEPT_BUDGET / one + 1;
     let frame = viewer.geometry().unwrap().clone();
     viewer.geometries = std::iter::repeat_n(frame, frames).collect();
@@ -921,7 +967,7 @@ fn a_long_path_keeps_its_box_images_in_budget() {
     let last = last.unwrap();
     let kept = viewer.kept.lock().unwrap();
     let held: usize = kept.images.iter().flatten().map(|(i, ..)| i.bytes()).sum();
-    println!("{frames} frames of {one} bytes: {held} held");
+    println!("{frames} frames: {held} held");
     assert!(held <= KEPT_BUDGET, "{held} bytes held");
     assert!(held > KEPT_BUDGET / 2, "{held} bytes held");
     assert!(kept.images[0].is_none(), "the first frame went");
@@ -930,6 +976,27 @@ fn a_long_path_keeps_its_box_images_in_budget() {
         viewer.image(240., 200., false, theme).same(&last),
         "the last stays"
     );
+}
+
+/// A tab in the background keeps its boxes' cameras, not their frames:
+/// only the shown tab's boxes hold kept images. Back, its box opens as left.
+#[test]
+fn a_background_tab_keeps_its_box_camera_not_its_frames() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    ts(&mut app, TsAction::IrcView(Action::Turn(40., 10.)));
+    let view = app.xtb_irc_view().unwrap();
+    let (origin, index) = (app.tab.id, app.tabs.active);
+    app.add_tab();
+    let left = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
+    let state = &left.xtb.palette.irc_viewer;
+    assert!(
+        state.frames.is_none() && state.vibration.is_none(),
+        "no frames"
+    );
+    assert!(!state.views.is_empty(), "its camera stays");
+    app.select_tab(index);
+    app.xtb_irc_viewer_sync();
+    assert_eq!(app.xtb_irc_view(), Some(view));
 }
 
 #[test]

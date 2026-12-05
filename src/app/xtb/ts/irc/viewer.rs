@@ -4,6 +4,7 @@
 //! path or a vibration plays.
 use super::super::path_animation::{geometries, opening_view, path_frames};
 use crate::app::{App, Message};
+use iced::time::Instant;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, mouse};
 use reshiki::document::Document;
@@ -14,7 +15,7 @@ use reshiki::graphics::{
 use reshiki::models3d::{Background, Style, surface::Figure};
 use reshiki::qcdata::{CalcResult, IrcEndpoint};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 mod tests;
@@ -191,6 +192,13 @@ impl State {
         self.vibration.as_ref()
     }
 
+    /// Leaving the tab: its boxes keep their cameras, not their frames, so
+    /// only the shown tab's two boxes hold kept images.
+    pub(in crate::app::xtb) fn leave(&mut self) {
+        self.frames = None;
+        self.vibration = None;
+    }
+
     /// Keep the view `key`'s box opens with, the first time it opens.
     fn open(&mut self, key: Key, opening: View) {
         if self.opening(key).is_none() {
@@ -241,8 +249,11 @@ impl App {
         let result = shown.stored.result.clone();
         let key = (shown.stored.row, PATH);
         let atom = shown.atoms.iter().flatten().next().copied();
+        // Shown: the Path view of an IRC, in an open dock or inspector.
         let visible = self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
-            && self.xtb_profile(&result) == super::Profile::Irc;
+            && self.xtb_profile(&result) == super::Profile::Irc
+            && self.tabs.temporary_depth == 0
+            && self.xtb_palette_body_visible();
         let read = self
             .tab
             .xtb
@@ -494,7 +505,8 @@ pub(crate) struct Kept {
 }
 
 /// Bytes of frame images one box keeps: a long path scrubbed end to end
-/// draws again the frames shown longest ago.
+/// draws again the frames shown longest ago. Only the shown tab's Path and
+/// Vibrations boxes keep any, so at most twice this in all.
 const KEPT_BUDGET: usize = 16 << 20;
 
 /// What the kept images were drawn for: the view, the box's size, coarse
@@ -818,6 +830,11 @@ pub(crate) fn key(event: &iced::Event) -> Option<Message> {
     };
     Some(send(action))
 }
+
+// The double-click clock is the browser's on the web, where std's panics:
+// the wasm build fails if it is std's again.
+#[cfg(target_arch = "wasm32")]
+const _: fn(&Pointer) -> Option<web_time::Instant> = |pointer| pointer.clicked;
 
 #[derive(Default)]
 pub(crate) struct Pointer {

@@ -38,6 +38,7 @@ pub(in crate::app::xtb) struct Playback {
 impl App {
     pub(in crate::app) fn xtb_irc_leave(&mut self) {
         self.tab.xtb.palette.irc_playback = None;
+        self.tab.xtb.palette.irc_viewer.leave();
     }
 
     pub(super) fn xtb_profile(&self, result: &CalcResult) -> Profile {

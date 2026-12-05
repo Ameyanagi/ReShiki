@@ -122,6 +122,12 @@ impl ModelImage {
         self.run.iter().map(held).sum()
     }
 
+    /// What the image shows.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn primitives(&self) -> &[Primitive] {
+        &self.run
+    }
+
     /// Raster pixels per point it draws at: 2, or 1 while dragged round.
     #[cfg(all(test, feature = "xtb"))]
     pub(crate) fn oversample(&self) -> f32 {
@@ -175,43 +181,71 @@ impl ModelImage {
     }
 }
 
-/// About the bytes `primitive` holds, its heap included.
+/// The bytes `primitive` holds, its heap included, every vector at its
+/// capacity: what a cache of images counts against its budget.
 fn held(primitive: &Primitive) -> usize {
-    use reshiki::graphics::PathCommand;
+    use reshiki::scene::{Contact, EllipsoidSection, SurfaceFill, SurfaceGroup, SurfaceStroke};
     use std::mem::size_of;
-    let points = |n: usize| n * size_of::<World>();
-    let stops = |n: usize| n * size_of::<(f32, [u8; 3])>();
-    let commands = |n: usize| n * size_of::<PathCommand>();
+    fn vec<T>(v: &Vec<T>) -> usize {
+        v.capacity() * size_of::<T>()
+    }
+    fn runs(v: &Vec<Vec<World>>) -> usize {
+        vec(v) + v.iter().map(vec).sum::<usize>()
+    }
+    let all = |v: &Vec<Primitive>| {
+        (v.capacity() - v.len()) * size_of::<Primitive>() + v.iter().map(held).sum::<usize>()
+    };
     size_of::<Primitive>()
         + match primitive {
             Primitive::Clip { primitives, .. }
             | Primitive::Rotated { primitives, .. }
-            | Primitive::Halo { primitives, .. } => primitives.iter().map(held).sum(),
+            | Primitive::Halo { primitives, .. } => all(primitives),
             Primitive::Opacity { primitive, .. } => held(primitive),
-            Primitive::Path { commands: c, .. } | Primitive::Glow { commands: c, .. } => {
-                commands(c.len())
-            }
+            Primitive::Picture(_) => size_of::<reshiki::graphics::Graphic>(),
+            Primitive::Path { commands, .. } | Primitive::Glow { commands, .. } => vec(commands),
             Primitive::Gradient {
-                commands: c,
-                stops: s,
-                ..
-            } => commands(c.len()) + s.len() * size_of::<(f32, [u8; 3], f32)>(),
-            Primitive::Polyline { points: p, .. } | Primitive::Polygon(p) => points(p.len()),
-            Primitive::Text { text, .. } => text.len(),
-            Primitive::Sphere { stops: s, .. } | Primitive::Ellipsoid { stops: s, .. } => {
-                stops(s.len())
+                commands, stops, ..
+            } => vec(commands) + vec(stops),
+            Primitive::Polyline { points, .. } | Primitive::Polygon(points) => vec(points),
+            Primitive::ShadedPolygon { points, stops, .. } => vec(points) + vec(stops),
+            Primitive::Text { text, .. } => text.capacity(),
+            Primitive::Sphere { stops, contact, .. } => {
+                vec(stops)
+                    + contact.as_deref().map_or(0, |c: &Contact| {
+                        size_of::<Contact>() + runs(&c.region) + runs(&c.rim) + runs(&c.seams)
+                    })
             }
-            Primitive::ShadedQuad { cap, stops: s, .. } => points(cap.len()) + stops(s.len()),
-            Primitive::ShadedPolygon {
-                points: p,
-                stops: s,
-                ..
-            } => points(p.len()) + stops(s.len()),
-            Primitive::Contour { polygons, .. } => polygons
-                .iter()
-                .map(|p| size_of::<Vec<World>>() + points(p.len()))
-                .sum(),
-            _ => 0,
+            Primitive::Ellipsoid { stops, section, .. } => {
+                vec(stops)
+                    + section
+                        .as_ref()
+                        .map_or(0, |s: &EllipsoidSection| vec(&s.octant) + runs(&s.arcs))
+            }
+            Primitive::ShadedQuad { cap, stops, .. } => vec(cap) + vec(stops),
+            Primitive::Contour { polygons, .. } => runs(polygons),
+            Primitive::Surface { groups } => {
+                vec(groups)
+                    + groups
+                        .iter()
+                        .map(|g: &SurfaceGroup| {
+                            vec(&g.fills)
+                                + vec(&g.strokes)
+                                + g.fills
+                                    .iter()
+                                    .map(|f: &SurfaceFill| {
+                                        vec(&f.region)
+                                            + vec(&f.tones)
+                                            + f.tones.iter().map(|(t, _)| vec(t)).sum::<usize>()
+                                    })
+                                    .sum::<usize>()
+                                + g.strokes
+                                    .iter()
+                                    .map(|s: &SurfaceStroke| vec(&s.paths))
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            }
+            Primitive::Line(..) | Primitive::Wire { .. } | Primitive::Card { .. } => 0,
         }
 }
 
