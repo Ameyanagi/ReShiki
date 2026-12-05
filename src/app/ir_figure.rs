@@ -163,7 +163,7 @@ pub(crate) fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
 }
 
 impl App {
-    fn selected_ir_figure(&self) -> Option<(&IrFigure, &Group, u64)> {
+    pub(super) fn selected_ir_figure(&self) -> Option<(&IrFigure, &Group, u64)> {
         let doc = &self.tab.doc;
         doc.graphics.iter().find_map(|graphic| {
             let figure = graphic.ir.as_deref()?;
