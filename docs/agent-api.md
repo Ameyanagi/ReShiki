@@ -98,9 +98,14 @@ also prints the usage. The headless
 server's log, `--log-level`, grants and `RESHIKI_AGENT_HEAP_MB` do not apply:
 the window's own limits do.
 
+Because the bridge does not read MCP, it cannot tell that a request is still
+open. If the window closes between replies while a request is unanswered, the
+bridge exits 0 and the client sees stdout end without that reply. Treat an
+end of stdout with requests outstanding as a failure.
+
 | Exit | Meaning                                                                                                 |
 | ---- | ------------------------------------------------------------------------------------------------------- |
-| 0    | The agent's input or the window's output ended between replies                                          |
+| 0    | The agent's input or the window's output ended between replies, even with a request still unanswered    |
 | 1    | No window is listening, `--instance` names none, the protocol versions differ, or a reply was cut short |
 | 2    | Several windows are listening (stderr lists their IDs), or `--attach` with another option               |
 
