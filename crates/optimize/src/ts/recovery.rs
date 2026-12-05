@@ -81,13 +81,21 @@ pub fn refine_with_verification<P: Potential, T>(
     };
     emit(&mut on_event, Event::Stage(Stage::Endpoints))?;
     let mut endpoint = |product, positions: &[f64]| {
-        minimize(&mut counted, search.numbers, positions, |step, energy| {
+        let minimum = minimize(&mut counted, search.numbers, positions, |step, energy| {
             on_event(Event::Endpoint {
                 product,
                 step,
                 energy,
             })
-        })
+        })?;
+        emit(
+            &mut on_event,
+            Event::PreparedEndpoint {
+                product,
+                minimum: &minimum,
+            },
+        )?;
+        Ok::<_, TsError>(minimum)
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;

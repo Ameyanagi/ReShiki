@@ -20,7 +20,7 @@ Commands:
   skill         Write an Agent Skill folder that teaches AI agents to use ReShiki
   help          Show this help, or a command's help: reshiki --cli help <command>
 
-Repeatable options are calc's --scf-retry and ts's --form and --break. -- ends the options.
+Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.
 
 Examples:
   reshiki --cli convert --smiles 'CCO' -o ethanol.mol

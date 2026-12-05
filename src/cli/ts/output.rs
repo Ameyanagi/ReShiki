@@ -16,10 +16,18 @@ fn xyz(text: &mut String, numbers: &[u8], positions: &[f64], comment: &str, anno
     }
 }
 
+fn energy_comment(label: &str, energy: f64) -> String {
+    if energy.is_finite() {
+        format!("{label} E={energy:.8} Eh")
+    } else {
+        label.to_owned()
+    }
+}
+
 fn path_xyz(numbers: &[u8], path: &[Minimum], annotation: &str) -> String {
     let mut text = String::new();
     for (i, point) in path.iter().enumerate() {
-        let comment = format!("image {} E={:.8} Eh", i + 1, point.energy);
+        let comment = energy_comment(&format!("image {}", i + 1), point.energy);
         xyz(&mut text, numbers, &point.positions, &comment, annotation);
     }
     text
@@ -83,7 +91,9 @@ mod report {
     use super::*;
     use crate::cli::{args::Ts, host::CliError, io};
     use reshiki_io::{qc_input::write_orca_hess, qcdata::Frame};
-    use reshiki_optimize::ts::{IMAGINARY_CM1, ReactiveStart, SaddleReason, TsReport};
+    use reshiki_optimize::ts::{
+        Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, Stage, TsError, TsReport,
+    };
     use reshiki_xtb_worker::protocol::{Engine, Method};
     use serde_json::json;
     use std::{
@@ -166,6 +176,146 @@ mod report {
             vacant(path)?;
         }
         Ok(())
+    }
+
+    fn write_report(command: &Ts, report: serde_json::Value) -> Result<(), String> {
+        let mut text = report.to_string();
+        text.push('\n');
+        let mut written = None;
+        if let Some(dir) = &command.out_dir {
+            let path = dir.join("report.json");
+            io::write_output(&path, text.as_bytes(), false)?;
+            written = Some(resolve(&path)?);
+        }
+        if let Some(path) = &command.json
+            && written != Some(resolve(path)?)
+        {
+            io::write_output(path, text.as_bytes(), false)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::cli::ts) struct PartialRun {
+        pub stage: &'static str,
+        pub numbers: Vec<u8>,
+        image_index: Option<usize>,
+        endpoints: [Option<Minimum>; 2],
+        band: Vec<Minimum>,
+        iteration: Option<usize>,
+    }
+
+    impl Default for PartialRun {
+        fn default() -> Self {
+            Self {
+                stage: "input",
+                numbers: Vec::new(),
+                image_index: None,
+                endpoints: [None, None],
+                band: Vec::new(),
+                iteration: None,
+            }
+        }
+    }
+
+    impl PartialRun {
+        pub fn search_error(&mut self, error: TsError) -> CliError {
+            if let TsError::Image { index, .. } = &error {
+                self.image_index = Some(*index);
+            }
+            CliError::Failed(error.to_string())
+        }
+
+        pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2]) {
+            self.endpoints = positions.map(|positions| {
+                positions.map(|positions| Minimum {
+                    positions,
+                    energy: f64::NAN,
+                })
+            });
+        }
+
+        pub fn observe(&mut self, event: Event<'_>) {
+            match event {
+                Event::Stage(stage) => {
+                    self.stage = match stage {
+                        Stage::Endpoints => "endpoints",
+                        Stage::Interpolation => "interpolation",
+                        Stage::Neb => "neb",
+                        Stage::Saddle => "saddle",
+                        Stage::Frequencies => "frequencies",
+                        Stage::Irc => "irc",
+                    };
+                }
+                Event::PreparedEndpoint { product, minimum } => {
+                    let [reactant, product_endpoint] = &mut self.endpoints;
+                    let endpoint = if product { product_endpoint } else { reactant };
+                    *endpoint = Some(minimum.clone());
+                }
+                Event::Band {
+                    iteration,
+                    positions,
+                    energies,
+                } => {
+                    self.iteration = Some(iteration);
+                    self.band = positions
+                        .iter()
+                        .cloned()
+                        .zip(energies.iter().copied())
+                        .map(|(positions, energy)| Minimum { positions, energy })
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+
+        pub fn write_failure(&self, command: &Ts, reason: &str) -> Result<(), String> {
+            if command.out_dir.is_none() && command.json.is_none() {
+                return Ok(());
+            }
+            if let Some(dir) = &command.out_dir {
+                fs::create_dir_all(dir)
+                    .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+                let annotation = format!(" method={} verification=failed", command.method_key());
+                for (point, name) in self.endpoints.iter().zip(["reactant", "product"]) {
+                    if let Some(point) = point {
+                        let mut text = String::new();
+                        let comment = energy_comment(name, point.energy);
+                        xyz(
+                            &mut text,
+                            &self.numbers,
+                            &point.positions,
+                            &comment,
+                            &annotation,
+                        );
+                        io::write_output(&dir.join(format!("{name}.xyz")), text.as_bytes(), false)?;
+                    }
+                }
+                if !self.band.is_empty() {
+                    let text = path_xyz(&self.numbers, &self.band, &annotation);
+                    io::write_output(&dir.join("path.xyz"), text.as_bytes(), false)?;
+                }
+            }
+            write_report(
+                command,
+                json!({
+                    "schema_version": 2,
+                    "status": "failed",
+                    "verified": false,
+                    "operation": if command.refine.is_some() { "refine" } else { "search" },
+                    "stage": self.stage,
+                    "image_index": self.image_index,
+                    "failure_reason": reason,
+                    "settings": {
+                        "method": command.method_key(),
+                        "charge": command.charge,
+                        "uhf": command.uhf,
+                        "scf": reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
+                    },
+                    "neb": {"iteration": self.iteration},
+                    "path_energies_eh": self.band.iter().map(|image| image.energy).collect::<Vec<_>>(),
+                }),
+            )
+        }
     }
 
     pub(in crate::cli::ts) struct Summary<'a> {
@@ -463,27 +613,11 @@ Work          {} gradients · {} Hessians · {:.1} s",
         pub fn write_files(&self) -> Result<(), String> {
             if let Some(dir) = &self.command.out_dir {
                 self.write_structures(dir)?;
-                self.write_json(&dir.join("report.json"))?;
             }
-            if let Some(path) = &self.command.json {
-                let already_written = self
-                    .command
-                    .out_dir
-                    .as_ref()
-                    .map(|dir| resolve(&dir.join("report.json")))
-                    .transpose()?
-                    == Some(resolve(path)?);
-                if !already_written {
-                    self.write_json(path)?;
-                }
+            if self.command.out_dir.is_some() || self.command.json.is_some() {
+                write_report(self.command, self.json())?;
             }
             Ok(())
-        }
-
-        fn write_json(&self, path: &Path) -> Result<(), String> {
-            let mut text = self.json().to_string();
-            text.push('\n');
-            io::write_output(path, text.as_bytes(), false)
         }
 
         fn write_structures(&self, dir: &Path) -> Result<(), String> {
@@ -562,6 +696,18 @@ Work          {} gradients · {} Hessians · {:.1} s",
         fn json(&self) -> serde_json::Value {
             let report = &self.report;
             let method = self.command.method_key();
+            let failure = self.failure_reason();
+            let stage = failure.as_ref().map(|_| {
+                if self.worker_failure_reason().is_some() {
+                    "frequencies"
+                } else if !report.saddle_converged {
+                    "saddle"
+                } else if report.imaginary != 1 {
+                    "frequencies"
+                } else {
+                    "irc"
+                }
+            });
             let [plus, minus] = report.irc_diagnostics();
             let [plus_energies, minus_energies] =
                 report.irc.as_ref().map_or([None; 2], |branches| {
@@ -583,7 +729,10 @@ Work          {} gradients · {} Hessians · {:.1} s",
             };
             json!({
                 "schema_version": 2,
-                "verified": self.failure_reason().is_none(),
+                "status": if failure.is_some() { "failed" } else { "ok" },
+                "stage": stage,
+                "image_index": null,
+                "verified": failure.is_none(),
                 "operation": if self.command.refine.is_some() { "refine" } else { "search" },
                 "engine": self.engine,
                 "settings": {
@@ -592,6 +741,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "solvent": null,
                     "charge": self.command.charge,
                     "uhf": self.uhf,
+                    "scf": reshiki_xtb_jobs::scf::ts_settings(self.command.scf.clone().unwrap_or_default()),
                     "images": self.command.images,
                     "workers": if self.command.refine.is_some() { 1 } else { self.command.workers },
                     "threads_per_worker": 1,
@@ -648,7 +798,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "worker_check_error": self.worker_failure_reason(),
                 "hessian_source": if self.worker_check.is_ok() { "worker" } else { "engine" },
                 "imaginary_count": report.imaginary,
-                "failure_reason": self.failure_reason(),
+                "failure_reason": failure,
                 "irc_error": report.irc_error.as_ref().map(ToString::to_string),
                 "irc": (plus.is_some() || minus.is_some()).then(|| json!({
                     "method": method,
@@ -706,7 +856,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
 }
 
 #[cfg(feature = "xtb")]
-pub(super) use report::{Summary, check_destinations, write_retained};
+pub(super) use report::{PartialRun, Summary, check_destinations, write_retained};
 
 #[cfg(test)]
 mod tests {

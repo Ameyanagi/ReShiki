@@ -46,7 +46,7 @@ has every help text as the program prints it.
 
 - Each run takes one command. A command accepts only its own options; any
   other option is a usage error, such as `render does not take --pages`.
-- `calc --scf-retry`, `ts --form` and `ts --break` can repeat. Other options are allowed once each.
+- `--scf-retry` can repeat on `calc` and `ts`. `--form` and `--break` can repeat on `ts`. Other options are allowed once each.
 - An option that takes a value uses the next argument as the value, even one
   that starts with `-`.
 - `--` ends the options. Every argument after it is the input, so a file
@@ -979,6 +979,7 @@ to stderr and exits 1.
 ```text
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
     [--out-dir DIR] [--json FILE]
 ```
@@ -1017,12 +1018,23 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--break I-J`       | ts      | Break a bond using 1-based atom numbers. Repeatable.                                                                 |
 | `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                     |
 | `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                          |
+| `--etemp K`         | ts      | Initial electronic temperature in kelvin, finite and at least zero. Defaults to the selected method's temperature.   |
+| `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.            |
+| `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.  |
 | `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                     |
 | `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.          |
 | `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.          |
 | `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.      |
 | `--out-dir DIR`     | ts      | Write `reactant.xyz`, `product.xyz`, `ts.xyz`, `path.xyz`, `irc.xyz`, `ts.hess` and `report.json` to new files.      |
 | `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                     |
+
+When an SCF calculation fails, the worker retries it at 1000 K and then 3000 K
+with a limit of 1000 iterations. Automatic retries respect higher explicit
+initial temperatures and iteration limits. Explicit `--scf-retry` values
+replace those retries and must be at least the explicit `--etemp`, if given.
+Each evaluation starts with the initial settings. A successful retry supplies
+that evaluation's energy and gradient at its retry temperature and the selected
+xTB method.
 
 For refinement, choose exactly one of `--ts` and `--from`, and omit `--method`,
 `--keep-endpoints` and `--remap-hydrogens`. With `--from`, omit endpoint and bond
@@ -1058,6 +1070,13 @@ image's energy (`pending` before climbing starts). Each P-RFO trial logs the
 measured-to-predicted energy and squared-force ratios alongside the decision.
 The trace also gives projected gradients, followed curvatures, mode overlaps,
 trust radii and stopping reasons.
+
+An interrupted search exits 1. With `--out-dir`, it writes the available
+endpoints and the last NEB geometry for each image in `path.xyz`. The JSON
+report has `status: "failed"`, `stage`, `failure_reason` and `image_index`
+(1-based, including endpoints, or `null` if no NEB image was identified).
+Images without a converged energy have `null` in `path_energies_eh` and no
+energy in their XYZ comment. Use these files to inspect the failed search.
 
 An unverified g-xTB candidate prints `Barrier unavailable`; both numeric
 `barriers` fields are `null` in JSON. Its structures and absolute energies remain

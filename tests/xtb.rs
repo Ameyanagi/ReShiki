@@ -101,6 +101,69 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
 }
 
 #[cfg(feature = "xtb")]
+#[test]
+fn neb_retries_the_image_whose_first_scf_fails() {
+    use reshiki::xtb_pool::Worker;
+    use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};
+    use std::ops::ControlFlow;
+
+    let mut open = molecule("water");
+    open.units = Units::Bohr;
+    open.positions = [[0., 0., 0.], [1.8, 0., 0.], [-0.45, 1.75, 0.]].to_vec();
+    let reactant = open.positions.as_flattened().to_vec();
+    let mut product = reactant.clone();
+    product[3] += 0.2;
+    let search = Search {
+        numbers: &open.numbers,
+        masses_amu: &[16., 1., 1.],
+        reactant: &reactant,
+        product: &product,
+        options: &TsOptions {
+            images: 5,
+            optimize_endpoints: false,
+            ..TsOptions::default()
+        },
+    };
+    let run = |retry| {
+        let mut workers = (0..3)
+            .map(|index| {
+                let mut open = open.clone();
+                // Worker 1 owns only image 2. One SCF iteration injects a
+                // deterministic convergence failure only at that image.
+                if index == 1 {
+                    open.scf.max_iterations = Some(1);
+                }
+                if retry {
+                    open.scf = reshiki_xtb_jobs::scf::ts_settings(open.scf);
+                }
+                Worker::start(executable().into(), open, limits(), Cancel::default())
+                    .unwrap()
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let mut first_band_evaluated = false;
+        let result = ts::search(&mut workers, &search, |event| {
+            if matches!(event, Event::Neb { iteration: 0, .. }) {
+                first_band_evaluated = true;
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
+        (result, first_band_evaluated)
+    };
+
+    let (result, advanced) = run(false);
+    assert!(matches!(
+        result,
+        Err(TsError::Image { index: 2, source }) if matches!(*source, TsError::Scf(_))
+    ));
+    assert!(!advanced);
+    let (result, advanced) = run(true);
+    assert!(matches!(result, Err(TsError::Cancelled)), "{result:?}");
+    assert!(advanced);
+}
+
+#[cfg(feature = "xtb")]
 #[derive(Deserialize)]
 struct Reference {
     axtb: BTreeMap<String, Values>,

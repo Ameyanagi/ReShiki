@@ -175,7 +175,19 @@ pub(super) fn run<P: Potential + Send>(
     let mut force_scale = 1.0_f64;
 
     for iteration in 0..=options.neb_max_iterations {
-        evaluate_images(potentials, &band, &mut energies, &mut gradients)?;
+        energies[1..images - 1].fill(f64::NAN);
+        let evaluated = evaluate_images(potentials, &band, &mut energies, &mut gradients);
+        if evaluated != Err(TsError::Cancelled) {
+            emit(
+                on_event,
+                Event::Band {
+                    iteration,
+                    positions: &band,
+                    energies: &energies,
+                },
+            )?;
+        }
+        evaluated?;
         if iteration == 0 {
             force_scale = gradients.iter().map(|g| maximum(g)).fold(1.0, f64::max);
         }
@@ -258,7 +270,8 @@ fn evaluate_images<P: Potential + Send>(
     let workers = potentials.len();
     if workers == 1 {
         for i in 1..band.len() - 1 {
-            let (energy, gradient) = evaluate(&mut potentials[0], &band[i])?;
+            let (energy, gradient) =
+                evaluate(&mut potentials[0], &band[i]).map_err(|error| at_image(i, error))?;
             energies[i] = energy;
             gradients[i] = gradient;
         }
@@ -296,12 +309,29 @@ fn evaluate_images<P: Potential + Send>(
     })?;
     let mut evaluated = evaluated;
     evaluated.sort_by_key(|(i, _)| *i);
+    let mut failure = None;
     for (i, result) in evaluated {
-        let (energy, gradient) = result?;
-        energies[i] = energy;
-        gradients[i] = gradient;
+        match result {
+            Ok((energy, gradient)) => {
+                energies[i] = energy;
+                gradients[i] = gradient;
+            }
+            Err(error) => {
+                failure.get_or_insert_with(|| at_image(i, error));
+            }
+        }
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
+}
+
+fn at_image(i: usize, error: TsError) -> TsError {
+    match error {
+        TsError::Cancelled => error,
+        source => TsError::Image {
+            index: i + 1,
+            source: Box::new(source),
+        },
+    }
 }
 
 fn highest(energies: &[f64]) -> usize {

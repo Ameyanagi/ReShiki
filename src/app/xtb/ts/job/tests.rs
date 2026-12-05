@@ -43,6 +43,24 @@ fn plan(start: Side) -> TsPlan {
 }
 
 #[test]
+fn find_transition_state_uses_retries_at_the_selected_level() {
+    let level = Level {
+        method: qcdata::XtbMethod::GXtb,
+        solvent: Some("water"),
+    };
+    let open = worker_open(&launch().frame, level, Limits::default());
+    assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
+    assert_eq!(open.solvent.as_ref().unwrap().name, "water");
+    assert!(!open.scf.retries.is_empty());
+    let error = failed(ts::TsError::Image {
+        index: 2,
+        source: Box::new(ts::TsError::Scf("SCF retries exhausted".into())),
+    });
+    assert!(matches!(error, Failure::Scf(message)
+        if message.contains("NEB image 2") && message.contains("Check the endpoint geometries")));
+}
+
+#[test]
 fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
     let launch = launch();
     let changes = changes(&launch, &plan(Side::Reactant)).unwrap();

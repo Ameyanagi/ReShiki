@@ -1,5 +1,7 @@
-//! Bounds for the Calculate card's SCF overrides.
+//! SCF settings for xTB jobs.
 
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki_xtb_worker::protocol::{ScfRetry, ScfSettings};
 use std::ops::RangeInclusive;
 
 pub const ACCURACY: (RangeInclusive<f64>, &str) =
@@ -22,4 +24,30 @@ pub fn check<T: PartialOrd>(
     } else {
         Err(error)
     }
+}
+
+/// The xTB worker uses the same SCF retry implementation for these settings
+/// as it does for single-point calculations.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ts_settings(mut settings: ScfSettings) -> ScfSettings {
+    if settings.retries.is_empty() {
+        let initial_temperature = settings.electronic_temperature_k.unwrap_or_default();
+        let max_iterations = settings.max_iterations.unwrap_or_default().max(1000);
+        // Keep the original settings for the first attempt and use a fresh
+        // SCF at each rung. Respect overrides above the automatic retry values.
+        let temperatures = [1000.0_f64, 3000.0].map(|value| value.max(initial_temperature));
+        settings.retries = temperatures
+            .into_iter()
+            .take(if temperatures[0] == temperatures[1] {
+                1
+            } else {
+                2
+            })
+            .map(|temperature| ScfRetry {
+                electronic_temperature_k: Some(temperature),
+                max_iterations: Some(max_iterations),
+            })
+            .collect();
+    }
+    settings
 }

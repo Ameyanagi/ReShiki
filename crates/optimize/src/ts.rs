@@ -136,6 +136,16 @@ pub enum Event<'a> {
         step: usize,
         energy: f64,
     },
+    PreparedEndpoint {
+        product: bool,
+        minimum: &'a Minimum,
+    },
+    /// The evaluated or interrupted NEB band. NaN marks an unevaluated image.
+    Band {
+        iteration: usize,
+        positions: &'a [Vec<f64>],
+        energies: &'a [f64],
+    },
     Neb {
         iteration: usize,
         energies: &'a [f64],
@@ -339,10 +349,26 @@ pub enum TsError {
     Invalid(String),
     #[error("SCF failure: {0}")]
     Scf(String),
+    #[error("NEB image {index}: {source}")]
+    Image {
+        /// One-based index in reactant-to-product order, including endpoints.
+        index: usize,
+        source: Box<TsError>,
+    },
     #[error("{0}")]
     Failed(String),
     #[error("transition-state search cancelled")]
     Cancelled,
+}
+
+impl TsError {
+    pub fn is_scf(&self) -> bool {
+        match self {
+            Self::Scf(_) => true,
+            Self::Image { source, .. } => source.is_scf(),
+            _ => false,
+        }
+    }
 }
 
 impl From<EvalError> for TsError {
@@ -538,7 +564,7 @@ pub fn search_with_verification<P: Potential + Send, T>(
             step,
             energy,
         };
-        if options.optimize_endpoints {
+        let minimum = if options.optimize_endpoints {
             minimize(&mut pool[0], search.numbers, x, |i, e| {
                 on_event(progress(i, e))
             })
@@ -549,7 +575,15 @@ pub fn search_with_verification<P: Potential + Send, T>(
                 positions: x.to_vec(),
                 energy,
             })
-        }
+        }?;
+        emit(
+            &mut on_event,
+            Event::PreparedEndpoint {
+                product,
+                minimum: &minimum,
+            },
+        )?;
+        Ok::<_, TsError>(minimum)
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;

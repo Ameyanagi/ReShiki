@@ -561,7 +561,7 @@ pub(super) fn worker_open(frame: &Frame, level: Level, limits: Limits) -> Open {
         method: reshiki_xtb_jobs::run::worker_method(level.method),
         conventions: Conventions::Axtb,
         solvent: alpb(level),
-        scf: Default::default(),
+        scf: reshiki_xtb_jobs::scf::ts_settings(Default::default()),
         gfnff: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
@@ -1508,7 +1508,11 @@ fn progress(
         }
         ts::Event::Saddle { step, .. } => Event::Saddle { step },
         ts::Event::Irc { forward, step, .. } => Event::Irc { forward, step },
-        ts::Event::Endpoint { .. } | ts::Event::SaddleTrial { .. } | ts::Event::SaddleStatus(_) => {
+        ts::Event::Endpoint { .. }
+        | ts::Event::PreparedEndpoint { .. }
+        | ts::Event::Band { .. }
+        | ts::Event::SaddleTrial { .. }
+        | ts::Event::SaddleStatus(_) => {
             return None;
         }
     })
@@ -1559,6 +1563,9 @@ fn send(tx: &mpsc::UnboundedSender<Event>, cancel: &Cancel, event: Event) -> Res
 fn failed(error: impl Into<ts::TsError>) -> Failure {
     match error.into() {
         ts::TsError::Scf(message) => Failure::Scf(message),
+        error @ ts::TsError::Image { .. } if error.is_scf() => Failure::Scf(format!(
+            "{error}. Check the endpoint geometries and atom mapping, then try the search again"
+        )),
         ts::TsError::Cancelled => Failure::Other("Calculation canceled".into()),
         error => Failure::Other(error.to_string()),
     }

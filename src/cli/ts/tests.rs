@@ -61,6 +61,97 @@ fn trace_distinguishes_climbing_image_from_a_higher_endpoint() {
 }
 
 #[test]
+fn failed_neb_writes_the_interrupted_band_and_report() {
+    use crate::cli::host::CliError;
+    use reshiki_optimize::{Accuracy, EvalError, Potential, ts};
+    use std::ops::ControlFlow;
+
+    struct Surface {
+        fail: bool,
+    }
+
+    impl Potential for Surface {
+        fn evaluate(
+            &mut self,
+            _: &[f64],
+            gradient: &mut [f64],
+            _: Accuracy,
+        ) -> Result<f64, EvalError> {
+            if self.fail {
+                return Err(EvalError::Scf("SCF retries exhausted".into()));
+            }
+            gradient.fill(0.);
+            Ok(-1.)
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let command = command(directory.path());
+    let mut partial = super::output::PartialRun::default();
+    partial.numbers = vec![1, 1];
+    let search = ts::Search {
+        numbers: &[1, 1],
+        masses_amu: &[1., 1.],
+        reactant: &[0., 0., 0., 0., 0., 1.4],
+        product: &[0., 0., 0., 0., 0., 1.8],
+        options: &ts::TsOptions {
+            images: 5,
+            optimize_endpoints: false,
+            ..Default::default()
+        },
+    };
+    let error = ts::search(
+        &mut [Surface { fail: false }, Surface { fail: true }],
+        &search,
+        |event| {
+            partial.observe(event);
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap_err();
+    let CliError::Failed(reason) = partial.search_error(error) else {
+        panic!("expected a nonzero CLI result");
+    };
+    partial.write_failure(&command, &reason).unwrap();
+
+    let out = command.out_dir.as_ref().unwrap();
+    let report = std::fs::read_to_string(out.join("report.json")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(command.json.as_ref().unwrap()).unwrap(),
+        report
+    );
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["stage"], "neb");
+    assert_eq!(report["image_index"], 2);
+    assert_eq!(report["neb"]["iteration"], 0);
+    assert_eq!(
+        report["failure_reason"],
+        "NEB image 2: SCF failure: SCF retries exhausted"
+    );
+    assert_eq!(
+        report["path_energies_eh"],
+        serde_json::json!([-1., null, -1., null, -1.])
+    );
+    for name in ["reactant.xyz", "product.xyz"] {
+        assert_eq!(
+            std::fs::read_to_string(out.join(name))
+                .unwrap()
+                .lines()
+                .count(),
+            4
+        );
+    }
+    let band = std::fs::read_to_string(out.join("path.xyz")).unwrap();
+    assert_eq!(band.lines().count(), 20);
+    assert_eq!(
+        band.lines().nth(5),
+        Some("image 2 method=gfn2 verification=failed")
+    );
+    assert!(!out.join("ts.xyz").exists());
+}
+
+#[test]
 fn force_exception_trace_preserves_both_ratios() {
     use reshiki_optimize::ts::Event;
 
@@ -154,6 +245,7 @@ fn command(directory: &std::path::Path) -> Ts {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        scf: None,
         images: 5,
         workers: 1,
         remap_hydrogens: false,

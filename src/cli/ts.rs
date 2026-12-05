@@ -33,14 +33,31 @@ pub(super) fn run(
     err: &mut dyn Write,
 ) -> Result<bool, CliError> {
     output::check_destinations(&command).map_err(CliError::Failed)?;
+    let mut partial = output::PartialRun::default();
+    let result = run_search(&mut command, &mut partial, out, err);
+    if let Err(CliError::Failed(reason)) = &result
+        && let Err(error) = partial.write_failure(&command, reason)
+    {
+        let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
+    }
+    result
+}
+
+#[cfg(feature = "xtb")]
+fn run_search(
+    command: &mut Ts,
+    partial: &mut output::PartialRun,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<bool, CliError> {
     let (source_report, reactant, product, ts_guess) =
-        match source::load(&mut command).map_err(CliError::Failed)? {
+        match source::load(command).map_err(CliError::Failed)? {
             Some(source::Loaded {
                 report,
                 geometries: [reactant, product, ts],
             }) => (report, Some(reactant), Some(product), Some(ts)),
             None => {
-                let (reactant, product) = geometry::load(&command).map_err(CliError::Failed)?;
+                let (reactant, product) = geometry::load(command).map_err(CliError::Failed)?;
                 let ts = command
                     .ts
                     .as_deref()
@@ -50,6 +67,7 @@ pub(super) fn run(
                 (None, reactant, product, ts)
             }
         };
+    let command = &*command;
     if command.from.is_some() && source_report.is_none() {
         let _ = writeln!(
             err,
@@ -60,6 +78,8 @@ pub(super) fn run(
         .as_ref()
         .or(product.as_ref())
         .ok_or_else(|| CliError::Failed("no XYZ endpoint".into()))?;
+    partial.numbers.clone_from(&start.numbers);
+    partial.save_endpoints([reactant.as_ref().map(bohr), product.as_ref().map(bohr)]);
     if let Some(guess) = &ts_guess {
         geometry::check_sequence(&start.numbers, &guess.numbers).map_err(CliError::Failed)?;
     }
@@ -86,13 +106,14 @@ pub(super) fn run(
         method: command.target_method(),
         conventions: Conventions::Axtb,
         solvent: None,
-        scf: Default::default(),
+        scf: reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
         gfnff: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
     let started = Instant::now();
     let result = (|| {
+        partial.stage = "worker";
         let (first, engine, uhf) =
             Worker::start(executable.clone(), open.clone(), limits, Cancel::default())
                 .map_err(failed)?;
@@ -121,7 +142,8 @@ pub(super) fn run(
                 reactive_start: None,
             },
             (_, from_product) => {
-                build_endpoint(first, start, &command, from_product.is_some(), err)?
+                partial.stage = "endpoint_build";
+                build_endpoint(first, start, command, from_product.is_some(), err)?
             }
         };
         let moving_hydrogens = if command.remap_hydrogens {
@@ -132,6 +154,7 @@ pub(super) fn run(
         } else {
             Vec::new()
         };
+        partial.save_endpoints([Some(reactant.clone()), Some(product.clone())]);
         let options = TsOptions {
             images: command.images,
             optimize_endpoints: !command.keep_endpoints,
@@ -147,6 +170,13 @@ pub(super) fn run(
             options: &options,
         };
         let mut progress = Progress::default();
+        let save_partial = command.out_dir.is_some() || command.json.is_some();
+        let mut observe = |event: Event<'_>| {
+            if save_partial {
+                partial.observe(event);
+            }
+            progress.show(event, err)
+        };
         // Check the same-method worker spectrum before IRC, so a failed
         // independent check cannot launch a connectivity claim.
         let verify = |worker: &mut Worker, positions: &[f64], engine_count| {
@@ -171,21 +201,21 @@ pub(super) fn run(
                     .ok_or_else(|| CliError::Failed("no xTB worker".into()))?,
                 &search,
                 &bohr(guess),
-                |event| progress.show(event, err),
+                &mut observe,
                 verify,
             )
         } else {
             ts::search_with_verification(
                 &mut workers,
                 &search,
-                |event| progress.show(event, err),
+                &mut observe,
                 || ControlFlow::Continue(()),
                 verify,
             )
         };
-        let (report, worker_check) = result.map_err(failed)?;
+        let (report, worker_check) = result.map_err(|error| partial.search_error(error))?;
         Ok::<_, CliError>(output::Summary {
-            command: &command,
+            command,
             numbers: &open.numbers,
             masses: &masses,
             report,
@@ -454,7 +484,10 @@ impl Progress {
                     let _ = writeln!(err, "Saddle status: {status}");
                 }
             }
-            Event::Endpoint { .. } | Event::Irc { .. } => {}
+            Event::Endpoint { .. }
+            | Event::PreparedEndpoint { .. }
+            | Event::Band { .. }
+            | Event::Irc { .. } => {}
         }
         ControlFlow::Continue(())
     }
