@@ -306,6 +306,7 @@ pub(crate) struct Failed {
     /// The frame's atomic numbers, once the 3D model existed.
     pub numbers: Vec<u8>,
     pub seconds: f64,
+    ts_search: Option<ts::FailedSearch>,
     /// The document state when the run failed; Retry and Run again need
     /// it unchanged, so they calculate what failed.
     pub revision: (u64, u64),
@@ -1345,6 +1346,7 @@ impl App {
             request: None,
             numbers,
             seconds: 0.,
+            ts_search: None,
             revision: (self.tab.file_epoch, self.tab.revision),
         };
         if let Some(attempt) = attempt {

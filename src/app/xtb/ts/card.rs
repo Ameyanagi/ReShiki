@@ -1187,6 +1187,16 @@ impl App {
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
+            if let Some(search) = &failed.ts_search {
+                if let Some(warning) = &search.scf_warning {
+                    content = content.push(line(warning.clone(), Tone::Warning));
+                }
+                if !search.band.is_empty() {
+                    content = content
+                        .push(line("Last evaluated NEB band", Tone::Muted))
+                        .push(view::failed_band(&search.band, unit));
+                }
+            }
         } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
             content = content.push(line(summary.clone(), Tone::Muted));
         } else if let Some(view) = &presentation
@@ -1214,6 +1224,16 @@ impl App {
                 ));
             }
             // An early-stopped IRC descent still connects; the Path tab notes it.
+        }
+        if failed.is_none()
+            && let Some((_, warning)) = search.and_then(|search| {
+                search
+                    .diagnostics
+                    .iter()
+                    .find(|(name, _)| name == super::SCF_RETRY_WARNING)
+            })
+        {
+            content = content.push(line(warning.clone(), Tone::Warning));
         }
         if barrier.is_some() || reaction.is_some() {
             // The two methods can optimize different endpoint geometries.

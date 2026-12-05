@@ -1386,6 +1386,14 @@ struct PathChart {
     relaxed_deltas: Option<[f64; 2]>,
 }
 
+pub(super) fn failed_band(
+    band: &[reshiki_optimize::ts::Minimum],
+    unit: EnergyUnit,
+) -> Element<'static, Message> {
+    let energies: Vec<_> = band.iter().map(|image| image.energy).collect();
+    PathChart::live(&energies, unit).widget_height(125.)
+}
+
 impl PathChart {
     fn live(energies: &[f64], unit: EnergyUnit) -> Self {
         Self {

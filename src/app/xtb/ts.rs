@@ -86,6 +86,18 @@ pub(crate) enum Retry {
     Gxtb(TransitionStateId),
 }
 
+const SCF_RETRY_WARNING: &str = "SCF retries";
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+const SCF_VERIFICATION_WARNING: &str = "SCF barrier verification";
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+const SCF_ENDPOINT_WARNING: &str = "Barrier unverified because endpoints used SCF retry settings";
+
+#[derive(Clone, Debug)]
+pub(crate) struct FailedSearch {
+    band: Vec<reshiki_optimize::ts::Minimum>,
+    scf_warning: Option<String>,
+}
+
 #[derive(Clone)]
 pub(super) struct Request {
     pub method: XtbMethod,
@@ -172,6 +184,9 @@ pub(super) struct Live {
     reused_path: bool,
     pub(super) discovery: Option<String>,
     irc_skipped: bool,
+    scf_retry_temperature_k: Option<f64>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    failed_search: Option<FailedSearch>,
     stage: Stage,
     stage_started: Instant,
     finished_steps: [Option<Duration>; STEP_LABELS.len()],
@@ -193,6 +208,9 @@ impl Live {
             reused_path,
             discovery: None,
             irc_skipped: false,
+            scf_retry_temperature_k: None,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            failed_search: None,
             stage: if reused_path {
                 Stage::Saddle
             } else {
@@ -216,6 +234,7 @@ impl Live {
             self.stage_started = now;
             self.step = None;
         }
+        self.scf_retry_temperature_k = None;
         self.stage = stage;
     }
 
@@ -253,10 +272,9 @@ impl Live {
             .get(self.stage.step_index())
             .copied()
             .unwrap_or_default();
-        if let Some(discovery) = &self.discovery {
-            return format!("{discovery} · {label}");
-        }
-        if self.stage == Stage::Neb
+        let line = if let Some(discovery) = &self.discovery {
+            format!("{discovery} · {label}")
+        } else if self.stage == Stage::Neb
             && let Some(iteration) = self.iteration
         {
             format!("{label} · iteration {iteration}")
@@ -264,6 +282,10 @@ impl Live {
             format!("{label} · step {step}")
         } else {
             label.into()
+        };
+        match self.scf_retry_temperature_k {
+            Some(temperature) => format!("{line} · SCF retried at {temperature} K"),
+            None => line,
         }
     }
 
@@ -1029,6 +1051,9 @@ impl App {
                 .collect(),
             converged: session.extras.neb_converged,
             candidate: candidate.clone(),
+            endpoints_used_retry: session.extras.diagnostics.iter().any(|(name, value)| {
+                name == SCF_VERIFICATION_WARNING && value == SCF_ENDPOINT_WARNING
+            }),
         })
     }
 
@@ -1100,6 +1125,8 @@ impl App {
         match event {
             Event::Stage(stage) => live.advance(stage, Instant::now()),
             Event::Discovery(label) => live.discovery = Some(label),
+            Event::ScfRetry(temperature) => live.scf_retry_temperature_k = Some(temperature),
+            Event::FailedSearch(search) => live.failed_search = Some(search),
             Event::IrcSkipped => live.irc_skipped = true,
             Event::Neb {
                 iteration,
@@ -1215,7 +1242,11 @@ impl App {
                         )
                     });
                 let reason = format!("Barrier search failed: {failure}");
+                let search = live.failed_search.take();
                 self.xtb_fail(failure);
+                if let Some(super::Outcome::Failed(failed)) = &mut self.tab.xtb.outcome {
+                    failed.ts_search = search;
+                }
                 if let Some((arrow, species, task, level)) = fallback {
                     return self.xtb_reaction_energy_begin_at_level(
                         arrow,
