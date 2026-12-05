@@ -45,6 +45,8 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_TURN: f32 = 16.;
 /// One scroll line, or one + or − key.
 const ZOOM_STEP: f32 = 1.1;
+/// The canvas's temporary box, in bond lengths.
+const CANVAS_BOX: (f32, f32) = (6., 4.5);
 /// The box's shortest displacement arrow, in its pixels.
 const ARROW_PX: f32 = 8.;
 
@@ -169,6 +171,16 @@ pub(in crate::app::xtb) struct State {
     /// Whether the box is in the dock's or inspector's view: a vibration
     /// scrolled out of sight holds its phase.
     pub(in crate::app::xtb) shown: bool,
+    /// What plays on the canvas instead, in Play in: Canvas.
+    canvas: Option<CanvasPreview>,
+}
+
+/// The canvas's temporary box: the playing frame beside the reaction
+/// arrow or the molecule. Never part of the drawing; no undo step.
+pub(in crate::app::xtb) struct CanvasPreview {
+    lo: reshiki::document::Point,
+    hi: reshiki::document::Point,
+    ink: Vec<reshiki::scene::Primitive>,
 }
 
 impl State {
@@ -220,8 +232,21 @@ impl Default for State {
             vibration: None,
             views: vec![],
             shown: true,
+            canvas: None,
         }
     }
+}
+
+/// Show `model` as the box shows it: turned, styled and on its card or not.
+/// Exports draw from this, so they match the box.
+pub(in crate::app::xtb) fn apply(view: View, model: &mut reshiki::models3d::Model3d) {
+    model.rotation = view.rotation;
+    model.style = view.style;
+    model.background = if view.card {
+        Background::Card
+    } else {
+        Background::None
+    };
 }
 
 /// The view the drawing shows: as `model` is turned and styled, else the
@@ -395,6 +420,91 @@ impl App {
         let mut hasher = std::hash::DefaultHasher::new();
         (self.tab.id, self.tab.file_epoch, kind).hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The box that plays on the canvas, in Play in: Canvas while a path or
+    /// a mode plays: the shown tab's viewer and where it goes, beside the
+    /// reaction arrow, else beside the molecule.
+    fn xtb_canvas_viewer(
+        &self,
+    ) -> Option<(Viewer, reshiki::document::Point, reshiki::document::Point)> {
+        use crate::app::xtb::results::View as Tab;
+        if self.appearance.play_in != crate::app::animation::PlayIn::Canvas {
+            return None;
+        }
+        let tab = self.tab.xtb.palette.view;
+        let viewer = if tab == Tab::Vibrations && self.tab.xtb.vibrations.playing {
+            self.xtb_vibration_box_viewer()?
+        } else if tab == Tab::Path && self.xtb_irc_playing() {
+            self.xtb_irc_viewer()?
+        } else {
+            return None;
+        };
+        let shown = self.xtb_shown()?;
+        let doc = &self.tab.doc;
+        let bond = doc.drawing_style.bond_length_world;
+        let (width, height) = (CANVAS_BOX.0 * bond, CANVAS_BOX.1 * bond);
+        let arrow = shown
+            .arrow
+            .filter(|_| tab == Tab::Path)
+            .and_then(|id| doc.arrows.iter().find(|a| a.id == id));
+        let lo = if let Some(arrow) = arrow {
+            // Under the arrow, centred on it.
+            let x = (arrow.start.x + arrow.end.x) / 2. - width / 2.;
+            let y = arrow.start.y.max(arrow.end.y) + bond * 0.75;
+            reshiki::document::Point::new(x, y)
+        } else {
+            let atoms: Vec<u64> = shown.atoms.iter().flatten().copied().collect();
+            let (lo, hi) = reshiki::scene::selection_bounds(doc, &atoms)?;
+            reshiki::document::Point::new(hi.x + bond, lo.y)
+        };
+        let hi = lo.offset(width, height);
+        Some((viewer, lo, hi))
+    }
+
+    /// After every message: draw the canvas's temporary box, or drop it
+    /// when nothing plays there.
+    pub(in crate::app) fn xtb_canvas_preview_sync(&mut self) {
+        let preview = self.xtb_canvas_viewer().map(|(viewer, lo, hi)| {
+            let center = reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+            let ink = viewer.ink_at(center, hi.x - lo.x, hi.y - lo.y, false);
+            CanvasPreview { lo, hi, ink }
+        });
+        self.tab.xtb.palette.irc_viewer.canvas = preview;
+    }
+
+    /// The canvas's temporary box, while a path or a mode plays there.
+    pub(in crate::app) fn xtb_canvas_preview(&self) -> Option<crate::canvas::PlayPreview<'_>> {
+        let preview = self.tab.xtb.palette.irc_viewer.canvas.as_ref()?;
+        Some(crate::canvas::PlayPreview {
+            lo: preview.lo,
+            hi: preview.hi,
+            ink: &preview.ink,
+        })
+    }
+
+    /// Whether the dock shows "Playing on the canvas" in place of its box.
+    pub(in crate::app::xtb) fn xtb_plays_on_canvas(&self) -> bool {
+        self.tab.xtb.palette.irc_viewer.canvas.is_some()
+    }
+
+    /// Change the shown box's view, as turning it or choosing its style would.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(in crate::app) fn xtb_set_box_view(&mut self, change: impl FnOnce(&mut View)) {
+        let Some((key, initial)) = self.xtb_box_target() else {
+            return;
+        };
+        let mut now = self.xtb_box_view(key, initial);
+        change(&mut now);
+        let views = &mut self.tab.xtb.palette.irc_viewer.views;
+        views.retain(|(k, _)| *k != key);
+        views.push((
+            key,
+            Camera {
+                opening: initial,
+                now,
+            },
+        ));
     }
 
     /// The drawing's look for the box: themes and style, nothing drawn.
@@ -591,18 +701,32 @@ impl Viewer {
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
+        let center = reshiki::document::Point::new(width / 2., height / 2.);
+        self.ink_at(center, width, height, dragged)
+    }
+
+    /// [`Self::ink`] in a `width × height` box centred at `center`, in
+    /// drawing units: the canvas's temporary preview box.
+    pub(crate) fn ink_at(
+        &self,
+        center: reshiki::document::Point,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Vec<reshiki::scene::Primitive> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        self.ink_in(&mut kept.scratch, width, height, dragged)
+        self.ink_in(&mut kept.scratch, center, width, height, dragged)
     }
 
     fn ink_in(
         &self,
         scratch: &mut reshiki::graphics::path_animation::Scratch,
+        center: reshiki::document::Point,
         width: f32,
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
-        let Some((mut ink, arrows)) = self.parts_in(scratch, width, height, dragged) else {
+        let Some((mut ink, arrows)) = self.parts_in(scratch, center, width, height, dragged) else {
             return vec![];
         };
         // Only the arrows: the scratch drawing's atoms are its model's.
@@ -624,12 +748,14 @@ impl Viewer {
         dragged: bool,
     ) -> Option<(Vec<reshiki::scene::Primitive>, Vec<Graphic>)> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        self.parts_in(&mut kept.scratch, width, height, dragged)
+        let center = reshiki::document::Point::new(width / 2., height / 2.);
+        self.parts_in(&mut kept.scratch, center, width, height, dragged)
     }
 
     fn parts_in(
         &self,
         scratch: &mut reshiki::graphics::path_animation::Scratch,
+        center: reshiki::document::Point,
         width: f32,
         height: f32,
         dragged: bool,
@@ -667,13 +793,7 @@ impl Viewer {
             still_only: false,
             repaired: false,
         };
-        let g = Graphic::path_animation(
-            0,
-            reshiki::document::Point::new(width / 2., height / 2.),
-            width,
-            height,
-            animation,
-        );
+        let g = Graphic::path_animation(0, center, width, height, animation);
         let animation = g.path_animation.as_deref()?;
         let (ink, doc) = frame_view(
             scratch,
@@ -747,7 +867,13 @@ impl Viewer {
             return turning(image.clone());
         }
         let image = crate::canvas::ModelImage::new(
-            self.ink_in(&mut kept.scratch, width, height, dragged),
+            self.ink_in(
+                &mut kept.scratch,
+                reshiki::document::Point::new(width / 2., height / 2.),
+                width,
+                height,
+                dragged,
+            ),
             reshiki::document::Point::new(0., 0.),
             reshiki::document::Point::new(width, height),
         )
@@ -777,6 +903,15 @@ impl Viewer {
     }
 }
 
+/// What the dock shows in place of its box while the path or the mode
+/// plays on the canvas.
+pub(crate) fn on_canvas() -> iced::Element<'static, Message> {
+    iced::widget::text("Playing on the canvas")
+        .size(12)
+        .style(crate::app::workspace::muted_text)
+        .into()
+}
+
 /// The box as the dock shows it, `width` wide and `height` tall: focusable,
 /// named for screen readers, with how to turn it under it.
 pub(crate) fn element(
@@ -804,7 +939,7 @@ pub(crate) fn element(
     );
     column![
         model,
-        text("Drag to turn · scroll to zoom · double-click resets").size(11)
+        text("Export uses this view · double-click resets").size(11)
     ]
     .spacing(4)
     .into()

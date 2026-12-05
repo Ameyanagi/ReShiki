@@ -73,6 +73,8 @@ pub(crate) enum Action {
     IrcMode(crate::app::animation::PlaybackMode),
     IrcSpeed(crate::app::animation::PlaybackSpeed),
     IrcView(irc::viewer::Action),
+    /// Where the path or the mode plays: the dock's box or the canvas.
+    PlayIn(crate::app::animation::PlayIn),
     ExportIrc,
     Export,
     Tick,
@@ -834,6 +836,11 @@ impl App {
             }
             Action::IrcView(action) => {
                 self.xtb_irc_viewer_action(action);
+                Task::none()
+            }
+            Action::PlayIn(play_in) => {
+                self.appearance.play_in = play_in;
+                let _ = self.appearance.save();
                 Task::none()
             }
             Action::ExportIrc => self.xtb_export_irc(),

@@ -98,6 +98,7 @@ impl App {
         // window too narrow to add it beside the chart puts it under the chart,
         // so the animation sliders keep their width.
         let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
+        let on_canvas = self.xtb_plays_on_canvas();
         let model = self.xtb_vibration_box_viewer().map(|viewer| {
             let owner = self.xtb_box_owner(1);
             let (width, height) = if inspector || !beside {
@@ -105,7 +106,11 @@ impl App {
             } else {
                 (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
             };
-            crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
+            if on_canvas {
+                crate::app::xtb::ts::irc::viewer::on_canvas()
+            } else {
+                crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
+            }
         });
         if inspector {
             body = body
@@ -258,6 +263,9 @@ impl App {
             .vertical_spacing(4),
         );
         let (amplitude, speed) = (settings.amplitude, settings.speed);
+        controls = controls.push(crate::app::xtb::ts::irc::controls::play_in(
+            self.appearance.play_in,
+        ));
         controls = controls.push(labelled_slider(
             "xtb-vibration-amplitude-track",
             "Amplitude",

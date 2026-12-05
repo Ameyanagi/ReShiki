@@ -1293,6 +1293,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
             revision: 0,
             profile_animation: None,
             path_animation: None,
+            play_preview: None,
             playback_speed: Default::default(),
         },
         bond_drawing: Default::default(),

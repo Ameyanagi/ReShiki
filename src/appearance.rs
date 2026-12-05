@@ -141,6 +141,8 @@ pub struct Settings {
     pub energy_unit: EnergyUnit,
     pub(crate) playback_mode: crate::app::animation::PlaybackMode,
     pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
+    /// Where an IRC or a vibration plays (the dock's box by default).
+    pub(crate) play_in: crate::app::animation::PlayIn,
     pub(crate) profile_motion: crate::app::profile_animation::Motion,
     /// Draw at the drawing style's bond length when using Clean up.
     pub cleanup_style_bond_length: bool,
@@ -181,6 +183,7 @@ impl Default for Settings {
             energy_unit: Default::default(),
             playback_mode: Default::default(),
             playback_speed: Default::default(),
+            play_in: Default::default(),
             profile_motion: Default::default(),
             cleanup_style_bond_length: false,
             copy_background: Background::Transparent,

@@ -2313,12 +2313,14 @@ fn a_tick_for_a_hidden_box_keeps_its_phase() {
 }
 
 /// The whole window while a mode plays and the pointer drags across the
-/// drawing: each frame applies a playback tick, sends the drag to every
-/// widget and draws the window. One frame must fit 16 ms. Run with
-/// --release.
+/// drawing, with the mode in the dock's box and then on the canvas: each
+/// frame applies a playback tick, sends the drag to every widget and draws
+/// the window. One frame must fit 16 ms. With RESHIKI_PLAY_IN_EVIDENCE set,
+/// also saves each window. Run with --release.
 #[tokio::test]
 #[ignore = "Opt-in frame budget; run with --release"]
 async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
+    use crate::app::animation::PlayIn;
     use iced::advanced::renderer::Headless;
     use iced::{Event, Point, Size, mouse};
     use iced_runtime::{UserInterface, user_interface::Cache};
@@ -2330,64 +2332,129 @@ async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
     )
     .await
     .unwrap();
-    let mut app = opened();
-    app.window_size = size;
-    vibrations(&mut app, Action::Arrows(true));
-    vibrations(&mut app, Action::Play(true));
-    let mut cache = Cache::new();
-    let mut frame = |app: &mut App, events: &[Event], at: Point| {
-        let cursor = mouse::Cursor::Available(at);
-        let mut ui =
-            UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
-        let mut messages = vec![];
-        ui.update(
-            events,
-            cursor,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
-        ui.draw(
-            &mut renderer,
-            &iced::Theme::Light,
-            &iced::advanced::renderer::Style::default(),
-            cursor,
-        );
-        cache = ui.into_cache();
-        for message in messages {
-            let _ = app.update(message);
-        }
-    };
-    let start = Point::new(520., 180.);
-    frame(
-        &mut app,
-        &[
-            Event::Mouse(mouse::Event::CursorMoved { position: start }),
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        ],
-        start,
-    );
-    let mut times = vec![];
-    for i in 0..70 {
-        let at = Point::new(start.x + 3. * i as f32, start.y + 2. * i as f32);
-        let started = std::time::Instant::now();
+    let evidence = std::env::var_os("RESHIKI_PLAY_IN_EVIDENCE").map(std::path::PathBuf::from);
+    for play_in in PlayIn::ALL {
+        let mut app = opened();
+        app.window_size = size;
+        app.appearance.play_in = play_in;
+        vibrations(&mut app, Action::Arrows(true));
+        vibrations(&mut app, Action::Play(true));
         vibrations(&mut app, Action::Tick);
+        let mut cache = Cache::new();
+        let frame = |renderer: &mut iced::Renderer,
+                     cache: &mut Cache,
+                     app: &mut App,
+                     events: &[Event],
+                     at: Point| {
+            let cursor = mouse::Cursor::Available(at);
+            let mut ui = UserInterface::build(app.view(), size, std::mem::take(cache), renderer);
+            let mut messages = vec![];
+            ui.update(
+                events,
+                cursor,
+                renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            ui.draw(
+                renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style::default(),
+                cursor,
+            );
+            *cache = ui.into_cache();
+            for message in messages {
+                let _ = app.update(message);
+            }
+        };
+        if let Some(directory) = &evidence {
+            frame(&mut renderer, &mut cache, &mut app, &[], Point::ORIGIN);
+            std::fs::create_dir_all(directory).unwrap();
+            let physical = iced::Size::new(2880, 1800);
+            let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+            image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+                .unwrap()
+                .save(directory.join(format!("play-in-{play_in}.png").to_lowercase()))
+                .unwrap();
+        }
+        let start = Point::new(520., 180.);
         frame(
+            &mut renderer,
+            &mut cache,
             &mut app,
-            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
-            at,
+            &[
+                Event::Mouse(mouse::Event::CursorMoved { position: start }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ],
+            start,
         );
-        times.push(started.elapsed().as_secs_f64() * 1_000.);
+        let mut times = vec![];
+        for i in 0..70 {
+            let at = Point::new(start.x + 3. * i as f32, start.y + 2. * i as f32);
+            let started = std::time::Instant::now();
+            vibrations(&mut app, Action::Tick);
+            frame(
+                &mut renderer,
+                &mut cache,
+                &mut app,
+                &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+                at,
+            );
+            times.push(started.elapsed().as_secs_f64() * 1_000.);
+        }
+        let mut times = times.split_off(10);
+        times.sort_by(f64::total_cmp);
+        let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
+        println!(
+            "VIB_FRAME,play_in={play_in},frames={},median_ms={median:.2},p95_ms={p95:.2}",
+            times.len()
+        );
+        assert_eq!(
+            app.xtb_canvas_preview().is_some(),
+            play_in == PlayIn::Canvas,
+            "the mode plays where chosen"
+        );
+        assert!(median < 16., "{play_in}: a frame takes {median:.2} ms");
     }
-    let mut times = times.split_off(10);
-    times.sort_by(f64::total_cmp);
-    let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
-    println!(
-        "VIB_FRAME,frames={},median_ms={median:.2},p95_ms={p95:.2}",
-        times.len()
-    );
-    assert!(app.xtb_vibration_box_viewer().is_some(), "the box plays");
-    assert!(median < 16., "a frame takes {median:.2} ms");
+}
+
+/// Play in: Canvas puts the playing mode in a temporary box beside the
+/// molecule: not part of the drawing, no undo step, gone once it stops.
+#[test]
+fn play_in_canvas_shows_a_temporary_box_beside_the_molecule() {
+    use crate::app::animation::PlayIn;
+    use crate::app::xtb::ts::Action as Ts;
+    let mut app = opened();
+    assert_eq!(app.appearance.play_in, PlayIn::Dock);
+    vibrations(&mut app, Action::Play(true));
+    assert!(app.xtb_canvas_preview().is_none(), "the dock plays it");
+    let (drawing, revision) = (app.tab.doc.clone(), app.tab.revision);
+    send(&mut app, XtbAction::Ts(Ts::PlayIn(PlayIn::Canvas)));
+    assert_eq!(app.appearance.play_in, PlayIn::Canvas);
+    vibrations(&mut app, Action::Tick);
+    let preview = app.xtb_canvas_preview().expect("a box on the canvas");
+    assert!(!preview.ink.is_empty());
+    let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    let (_, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &atoms).unwrap();
+    assert!(preview.lo.x > hi.x, "beside the molecule");
+    assert!(app.xtb_plays_on_canvas(), "the dock says so");
+    assert_eq!(app.tab.doc, drawing, "not part of the drawing");
+    assert_eq!(app.tab.revision, revision, "no undo step");
+    vibrations(&mut app, Action::Play(false));
+    assert!(app.xtb_canvas_preview().is_none(), "gone once it stops");
+    assert!(!app.xtb_plays_on_canvas());
+}
+
+/// The mode's GIF shows it as the Vibrations tab's box does.
+#[test]
+fn the_mode_export_uses_the_box_view() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Turn(50., 20.))));
+    let view = app.xtb_vibration_box_viewer().unwrap().view;
+    let source = app.xtb_vibration_gif_source().unwrap();
+    assert_eq!(source.doc.models[source.model].rotation, view.rotation);
+    assert_eq!(source.doc.models[source.model].style, view.style);
 }
 
 /// At the window width where the box first sits beside the chart (1280 px)

@@ -30,6 +30,29 @@ impl fmt::Display for PlaybackMode {
     }
 }
 
+/// Where a result's path or mode plays: the dock's own 3D box, or a
+/// temporary box on the canvas beside the reaction arrow or the molecule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlayIn {
+    #[default]
+    Dock,
+    Canvas,
+}
+
+impl PlayIn {
+    pub(crate) const ALL: [Self; 2] = [Self::Dock, Self::Canvas];
+}
+
+impl fmt::Display for PlayIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Dock => "Dock",
+            Self::Canvas => "Canvas",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlaybackSpeed {

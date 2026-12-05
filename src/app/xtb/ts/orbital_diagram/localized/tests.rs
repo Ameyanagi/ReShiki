@@ -1366,3 +1366,23 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
         println!("{line}");
     }
 }
+
+/// The orbital animation export turns the path as the Path tab's box does.
+#[test]
+fn the_orbital_export_uses_the_box_view() {
+    use crate::app::gif_export::Motion;
+    let (mut app, _) = claisen_app();
+    let _ = app.update(super::super::select_for_export(
+        reshiki::graphics::PathOrbital::Localized(1),
+        true,
+    ));
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::IrcView(
+        crate::app::xtb::ts::irc::viewer::Action::Turn(35., -15.),
+    ))));
+    let view = app.xtb_irc_view().unwrap();
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = &source.motion else {
+        panic!("an orbital export");
+    };
+    assert_eq!(panels[0].path.animation.rotation, view.rotation);
+}
