@@ -53,6 +53,11 @@ describe("orbital scenes", () => {
       const dark = await scene.render({ theme: "dark", background: "#102030" });
       expect(dark).toContain('fill="rgb(16,32,48)"');
       sharePage(still, turning);
+      // Two identical copies on one page, which page CSS may style apart.
+      sharePage(still, await scene.render());
+      const fixed = await scene.render({ idPrefix: "homo" });
+      expect(fixed).toBe(await scene.render({ idPrefix: "homo" }));
+      expect(fixed).toContain(' id="homo-');
       await scene.close();
       await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
     },
@@ -112,9 +117,16 @@ describe("orbital scenes", () => {
       expect(await renderSvg(darkSave, "rsk", { theme: "light" })).toBe(light);
       // Inlined figures with gradients do not share them.
       const models = fixture("butadiene.rsk");
-      sharePage(
-        await renderSvg(models, "rsk", { svgText: "live" }),
-        await renderSvg(models, "rsk", { svgText: "live", theme: "dark" }),
+      // Visible text keeps what it says.
+      const noted = JSON.parse(new TextDecoder().decode(models));
+      noted.annotations.push({ id: 1000000, position: { x: 0, y: 100 }, text: "see url(#sample)" });
+      const text = await renderSvg(JSON.stringify(noted), "rsk", { svgText: "live" });
+      expect(text).toContain("see url(#sample)");
+      const live = await renderSvg(models, "rsk", { svgText: "live" });
+      sharePage(live, await renderSvg(models, "rsk", { svgText: "live", theme: "dark" }));
+      sharePage(live, await renderSvg(models, "rsk", { svgText: "live" }));
+      expect(await renderSvg(models, "rsk", { idPrefix: "fig" })).toBe(
+        await renderSvg(models, "rsk", { idPrefix: "fig" }),
       );
     },
     MESHES,

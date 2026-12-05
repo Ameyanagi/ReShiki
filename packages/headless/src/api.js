@@ -12,6 +12,11 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   let renderer;
   let local;
   let scenes = 0;
+  // A fresh ID prefix per picture, so copies inlined in one page never share
+  // definitions; the session part keeps it apart from other copies of the package.
+  const session = Math.random().toString(36).slice(2, 8);
+  let pictures = 0;
+  const idPrefix = (prefix) => prefix ?? `r${session}${(++pictures).toString(36)}`;
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
   const figure = (operation, args, options) => {
     renderer ??= createFigureWorker({
@@ -51,7 +56,13 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
     },
     async renderSvg(data, format, options = {}) {
       await api.init();
-      return figure("renderSvg", [bytes(data), format, options.svgText, options.theme]);
+      return figure("renderSvg", [
+        bytes(data),
+        format,
+        options.svgText,
+        options.theme,
+        idPrefix(options.idPrefix),
+      ]);
     },
     async openScene(data, options = {}) {
       await api.init();
@@ -74,7 +85,8 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         showOrbital: (shown) =>
           call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
         showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
-        render: (view = {}) => call("renderScene", JSON.stringify(view)),
+        render: (view = {}) =>
+          call("renderScene", JSON.stringify({ ...view, idPrefix: idPrefix(view.idPrefix) })),
         // One close at a time; a close the queue turned away can be retried.
         // A scene whose worker stopped is already gone.
         close: () =>

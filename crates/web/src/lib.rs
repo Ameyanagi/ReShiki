@@ -18,13 +18,17 @@ const MAX_SIDE: u32 = 8192;
 
 /// The editor's SVG preview of a drawing, with a transparent surround and
 /// text outlined unless live text is asked for, as the `render` tool draws it.
-fn preview_svg(doc: &Document, svg_text: SvgText) -> Result<String, Error> {
+fn preview_svg(
+    doc: &Document,
+    svg_text: SvgText,
+    id_prefix: Option<&str>,
+) -> Result<String, Error> {
     let svg = scene::svg(doc);
     let svg = match svg_text {
         SvgText::Live => svg,
         SvgText::Outline => text(export::outlined_svg(svg).map_err(failed)?)?,
     };
-    Ok(scene::inline_ids(&svg))
+    Ok(scene::inline_ids(&svg, id_prefix))
 }
 
 /// The editor's PNG preview on white, scaled up to three times and down to fit
@@ -151,16 +155,26 @@ pub async fn convert(
 }
 
 /// The editor's SVG preview of `data` read as `format`; `svg_text` is
-/// `outline` (the default) or `live`, and `theme` `light` or `dark` (the
-/// editor's dark canvas) in place of the drawing's own.
+/// `outline` (the default) or `live`, `theme` `light` or `dark` (the
+/// editor's dark canvas) in place of the drawing's own, and `id_prefix` the
+/// prefix of its IDs (see [`scene::inline_ids`]).
 #[wasm_bindgen(js_name = renderSvg)]
 pub async fn render_svg(
     data: Vec<u8>,
     format: String,
     svg_text_mode: Option<String>,
     theme: Option<String>,
+    id_prefix: Option<String>,
 ) -> Result<String, Error> {
     let mode = svg_text(svg_text_mode)?;
+    if id_prefix
+        .as_deref()
+        .is_some_and(|prefix| !scene::valid_id_prefix(prefix))
+    {
+        return Err(invalid(
+            "idPrefix must be a letter followed by letters, digits, - or _".to_owned(),
+        ));
+    }
     let theme = match theme.as_deref() {
         None => None,
         Some("light") => Some(CanvasTheme::Light),
@@ -171,7 +185,7 @@ pub async fn render_svg(
     if let Some(theme) = theme {
         doc.canvas_theme = theme;
     }
-    preview_svg(&doc, mode)
+    preview_svg(&doc, mode, id_prefix.as_deref())
 }
 
 /// The editor's PNG preview of `data` read as `format`, within

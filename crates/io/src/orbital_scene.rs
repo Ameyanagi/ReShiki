@@ -27,10 +27,14 @@ const ISO: f32 = 0.05;
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
 const KEPT: usize = 8;
-/// Atoms a scene draws: bonding is quadratic and every surface samples them.
+/// Atoms a scene draws: twice the desktop's xTB limit (500), so every xTB
+/// result fits. Imported geometries go to 10,000 atoms, but bonding is
+/// quadratic and a single-threaded browser build meshing that many would take
+/// minutes, so larger frames are refused.
 const MAX_ATOMS: usize = 1000;
-/// Bonds per atom beyond any molecule's: atoms piled on one another.
-const MAX_BONDS_PER_ATOM: usize = 8;
+/// Bonded neighbours one atom may have: a close-packed metal's 12. More means
+/// atoms piled on one another; bonding stops there.
+const MAX_NEIGHBOURS: usize = 12;
 
 /// Why a scene call failed: a request it does not take, or work that failed.
 #[derive(Debug)]
@@ -127,6 +131,10 @@ pub struct View {
     pub background: Option<String>,
     #[serde(default)]
     pub quality: Quality,
+    /// Prefix of the SVG's IDs (see [`scene::inline_ids`]); a hash of the
+    /// picture when not given.
+    #[serde(default, rename = "idPrefix")]
+    pub id_prefix: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -352,6 +360,13 @@ impl Scene {
                 q.map(|v| v / norm)
             }
         };
+        if let Some(prefix) = &view.id_prefix
+            && !scene::valid_id_prefix(prefix)
+        {
+            return Err(invalid(
+                "idPrefix must be a letter followed by letters, digits, - or _",
+            ));
+        }
         let background = match view.background.as_deref() {
             None | Some("transparent") => None,
             Some(value) => Some(color(value)?),
@@ -401,7 +416,7 @@ impl Scene {
             Some(meshes) => draw::with_scene_meshes(meshes.clone(), colors, draw),
             None => draw(),
         }
-        .map(|svg| scene::inline_ids(&svg))
+        .map(|svg| scene::inline_ids(&svg, view.id_prefix.as_deref()))
         .ok_or_else(|| failed("The molecule cannot be drawn"))
     }
 
@@ -579,12 +594,14 @@ fn bonds(frame: &Frame) -> Result<Vec<[usize; 2]>, Problem> {
         .flatten()
         .map(|x| x / ANGSTROM_PER_BOHR)
         .collect();
-    let bonds = reshiki_optimize::ts::bonds(&frame.numbers, &positions).unwrap_or_default();
-    if bonds.len() > MAX_BONDS_PER_ATOM * atoms.max(1) {
-        return Err(failed(
-            "This geometry's atoms overlap one another, so it cannot be drawn",
-        ));
-    }
+    let bonds = reshiki_optimize::ts::bonds_at_most(&frame.numbers, &positions, MAX_NEIGHBOURS)
+        .map_err(|error| {
+            let reason = match error {
+                reshiki_optimize::ts::TsError::Invalid(reason) => reason,
+                other => other.to_string(),
+            };
+            failed(format!("This geometry cannot be drawn: {reason}"))
+        })?;
     Ok(bonds.into_iter().map(|(a, b)| [a, b]).collect())
 }
 

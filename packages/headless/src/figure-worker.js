@@ -92,6 +92,14 @@ export function createFigureWorker({
     return ready;
   };
 
+  // State kept by one backend (a scene) is reachable only there.
+  const stale = (pin) => pin !== undefined && pin !== DIRECT && (!worker || pin !== generation);
+  const lost = () =>
+    Object.assign(new Error("The rendering worker holding this restarted; open it again"), {
+      code: "invalid_arguments",
+      lost: true,
+    });
+
   const pump = async () => {
     if (pumping) return;
     pumping = true;
@@ -99,14 +107,9 @@ export function createFigureWorker({
       while (queue.length) {
         const job = queue.shift();
         clearTimeout(job.wait);
-        // State kept by one backend (a scene) is reachable only there.
-        if (job.pin !== undefined && job.pin !== DIRECT && (!worker || job.pin !== generation)) {
-          job.reject(
-            Object.assign(new Error("The rendering worker holding this restarted; open it again"), {
-              code: "invalid_arguments",
-              lost: true,
-            }),
-          );
+        // Its worker may have restarted while the job waited.
+        if (stale(job.pin)) {
+          job.reject(lost());
           continue;
         }
         if (job.pin === DIRECT || !available()) {
@@ -178,6 +181,7 @@ export function createFigureWorker({
     /** `pin` runs the job only on that backend; `report` resolves
      * `[value, backend]` to pin later jobs with. */
     run(operation, args, { pin, report = false } = {}) {
+      if (stale(pin)) return Promise.reject(lost());
       if (queue.length + Number(pumping) >= maxPending) {
         return Promise.reject(failed("The rendering queue is full"));
       }

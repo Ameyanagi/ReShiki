@@ -254,8 +254,9 @@ fn a_light_save_with_only_a_beta_row_opens_by_default() {
 #[test]
 fn a_crowded_or_huge_frame_is_refused_before_bonding() {
     let mut frame = scene_frame(&fixture("butadiene.rsk"));
-    frame.numbers = vec![6; 20];
-    frame.positions_angstrom = vec![[0.; 3]; 20];
+    // Sixteen atoms on one spot: 15 neighbours each, 120 bonds in all.
+    frame.numbers = vec![6; 16];
+    frame.positions_angstrom = vec![[0.; 3]; 16];
     assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
     frame.numbers = vec![1; MAX_ATOMS + 1];
     frame.positions_angstrom = (0..=MAX_ATOMS).map(|i| [i as f64 * 3., 0., 0.]).collect();

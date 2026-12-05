@@ -32,6 +32,11 @@ export interface SvgOptions {
    * ink and colours, for a dark page. Without it a drawing keeps its saved
    * theme (light for other formats). renderSvg only. */
   theme?: Theme;
+  /** Prefix of the SVG's IDs, such as gradient and clip IDs: letters,
+   * digits, `-` and `_`, starting with a letter. By default each call gets a
+   * fresh one, so pictures inlined in one page never share definitions; pass
+   * one for byte-identical output. renderSvg only. */
+  idPrefix?: string;
 }
 
 export type Theme = "light" | "dark";
@@ -174,6 +179,9 @@ export interface SceneView {
   /** `full` (the default), or `turning`: the coarse mesh and flat tones the
    * desktop draws while a model turns, several times faster. */
   quality?: "full" | "turning";
+  /** Prefix of the SVG's IDs; a fresh one per render by default. See
+   * `SvgOptions.idPrefix`. */
+  idPrefix?: string;
 }
 
 /** One calculation's molecule and orbitals, kept with their meshes in the

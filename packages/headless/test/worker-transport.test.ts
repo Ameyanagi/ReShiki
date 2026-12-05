@@ -345,3 +345,27 @@ test("a scene opened on the calling thread stays there once a worker starts", as
   await scene.close();
   expect(run.freed).toEqual(["A"]);
 });
+
+test("a stale scene hears that its worker restarted even when the queue is full", async () => {
+  const run = setup({ maxPending: 1, jobTimeout: 5 });
+  const scene = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toThrow("time limit");
+  let release: (() => void) | undefined;
+  run.setOperation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(new Uint8Array([1]));
+      }),
+  );
+  const busy = run.api.renderPng("CC", "smiles");
+  await pause();
+  expect(run.workers).toHaveLength(2);
+  await expect(scene.render()).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: expect.stringContaining("restarted"),
+  });
+  await scene.close();
+  release!();
+  await busy;
+});
