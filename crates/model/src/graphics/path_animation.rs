@@ -494,7 +494,7 @@ pub fn live_slot(g: &Graphic) -> Primitive {
 }
 
 /// A scratch drawing holding one frame's atoms and bonds, and its model.
-fn scratch(geometry: &EnergyProfileGeometry, source: &Document) -> Option<(Document, Model3d)> {
+pub fn scratch(geometry: &EnergyProfileGeometry, source: &Document) -> Option<(Document, Model3d)> {
     let mut doc = Document {
         canvas_theme: source.canvas_theme,
         color_theme: source.color_theme,

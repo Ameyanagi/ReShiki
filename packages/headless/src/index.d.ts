@@ -28,7 +28,12 @@ export interface SvgOptions {
    * appearance in every viewer; `live` keeps text elements. The MCP tools,
    * the CLI and Python name this option `svg_text`. Other formats ignore it. */
   svgText?: "outline" | "live";
+  /** `light` (the default) draws for a white page; `dark` uses the editor's
+   * dark-canvas ink and colours, for a dark page. renderSvg only. */
+  theme?: Theme;
 }
+
+export type Theme = "light" | "dark";
 
 /** Text is read as UTF-8; `cdx` input must be bytes. */
 export type Input = string | Uint8Array;
@@ -129,6 +134,79 @@ export function renderPng(
   format: InputFormat,
   options?: PngOptions,
 ): Promise<Uint8Array>;
+
+/** An orbital: its zero-based index, its name around the frontier
+ * (`"HOMO"`, `"LUMO+1"`, `"HOMO-2"`), or a localized (IBO-style) orbital's
+ * rank, as {@link SceneOrbital.orbital} lists them. */
+export type OrbitalPick = number | string | { ibo: number };
+
+export interface ShownOrbital {
+  orbital: OrbitalPick;
+  /** The spin column of an open shell; alpha when not given. */
+  spin?: "alpha" | "beta";
+  /** Isovalue in bohr^-3/2, 0.005 to 0.2; default 0.05, as the desktop. */
+  iso?: number;
+  /** Positive and negative lobe colours as `#rrggbb`; default the theme's. */
+  colors?: [string, string];
+}
+
+export interface SceneOrbital {
+  /** What {@link Scene.showOrbital} takes for this orbital. */
+  orbital: OrbitalPick;
+  /** The spin column, for open shells and spin-tagged localized orbitals. */
+  spin?: "alpha" | "beta";
+  /** As the desktop labels it: "HOMO−1", "α LUMO", "π C3=C4". */
+  label: string;
+  energyEv?: number;
+  occupation?: number;
+  /** Whether the file keeps the coefficients needed to draw it. Light saves
+   * keep only placed orbitals; save with Keep full results for the rest. */
+  available: boolean;
+}
+
+export interface SceneView {
+  /** Unit quaternion `[w, x, y, z]` (normalized here); identity by default. */
+  rotation?: [number, number, number, number];
+  theme?: Theme;
+  /** `transparent` (the default) or a `#rrggbb` page colour behind the model. */
+  background?: string;
+  /** `full` (the default), or `turning`: the coarse mesh and flat tones the
+   * desktop draws while a model turns, several times faster. */
+  quality?: "full" | "turning";
+}
+
+/** One calculation's molecule and orbitals, kept with their meshes in the
+ * rendering worker until closed. */
+export interface Scene {
+  /** The index of the drawn result among the file's calculation results. */
+  result: number;
+  /** `single` for one geometry; `path` for a reaction path, drawn at its
+   * transition-state orbital sample. */
+  kind: "single" | "path";
+  atoms: number;
+  /** Canonical orbitals, then a path's localized orbitals. */
+  orbitals: SceneOrbital[];
+  /** Show one orbital, or none (`null`); builds its mesh once per isovalue. */
+  showOrbital(orbital: OrbitalPick | ShownOrbital | null): Promise<void>;
+  /** Show several orbitals together, depth-sorted in one picture. */
+  showOrbitals(orbitals: (OrbitalPick | ShownOrbital)[]): Promise<void>;
+  /** SVG of the model and its orbitals over a fixed square frame, so the
+   * picture keeps its place and size while it turns. */
+  render(view?: SceneView): Promise<string>;
+  /** Free the scene and its meshes. */
+  close(): Promise<void>;
+}
+
+export interface SceneOptions {
+  /** The index of a calculation result. By default the first with orbital
+   * coefficients: a single geometry, else a reaction path. */
+  result?: number;
+}
+
+/** Open a ReShiki drawing (`.rsk`) that keeps xTB orbital coefficients, to
+ * draw its orbitals as the desktop does at any rotation. Rejects with
+ * `failed` when the file has no orbital coefficients. */
+export function openScene(data: Input, options?: SceneOptions): Promise<Scene>;
 
 /** The canonical SMILES. */
 export function smiles(data: Input, format: InputFormat): Promise<string>;

@@ -166,7 +166,8 @@ export function createFigureWorker({
         return Promise.reject(failed("The rendering queue is full"));
       }
       // Queued jobs own their input. postMessage never transfers caller memory.
-      const owned = [new Uint8Array(args[0]), ...args.slice(1)];
+      const [first, ...rest] = args;
+      const owned = [first instanceof Uint8Array ? new Uint8Array(first) : first, ...rest];
       return new Promise((resolve, reject) => {
         const job = { id: ++next, operation, args: owned, fonts: fonts.length, resolve, reject };
         job.wait = setTimeout(() => {

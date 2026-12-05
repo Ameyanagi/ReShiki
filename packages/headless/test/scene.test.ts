@@ -1,0 +1,96 @@
+// Scenes through the built wasm (scripts/build_wasm.sh) on this thread. bun's
+// Worker can drop a message after an error reply, so the worker transport is
+// checked in a browser instead.
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import * as wasm from "../dist/wasm/reshiki_web.js";
+import { createApi } from "../src/api.js";
+import "./wasm.ts";
+
+const { openScene, renderSvg } = createApi({
+  load: async () => {},
+  wasm,
+  workerOptions: { available: () => false },
+});
+
+const fixture = (name: string) =>
+  readFileSync(new URL(`../../../crates/io/tests/fixtures/orbital-scene/${name}`, import.meta.url));
+// Each surface is a single-threaded mesh build of a few seconds.
+const MESHES = 60_000;
+const viewBox = (svg: string) => svg.match(/viewBox="([^"]+)"/)?.[1];
+
+describe("orbital scenes", () => {
+  test(
+    "a light save lists its levels and draws its placed HOMO at any rotation",
+    async () => {
+      const scene = await openScene(fixture("butadiene.rsk"));
+      expect([scene.result, scene.kind, scene.atoms]).toEqual([0, "single", 10]);
+      expect(scene.orbitals.filter((o) => o.available).map((o) => o.orbital)).toEqual([
+        "HOMO",
+        "LUMO",
+      ]);
+      const molecule = await scene.render();
+      await scene.showOrbital("HOMO");
+      const still = await scene.render();
+      const turning = await scene.render({ rotation: [0.9, 0.3, -0.2, 0.1], quality: "turning" });
+      expect(still).not.toBe(molecule);
+      expect(still).toContain("fill-rule");
+      expect(viewBox(turning)).toBe(viewBox(still));
+      expect(turning.length).toBeLessThan(still.length);
+      const dark = await scene.render({ theme: "dark", background: "#102030" });
+      expect(dark).toContain('fill="rgb(16,32,48)"');
+      await scene.close();
+      await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
+    },
+    MESHES,
+  );
+
+  test(
+    "several orbitals with their own colours and a path's localized orbitals",
+    async () => {
+      const scene = await openScene(fixture("butadiene.rsk"));
+      await scene.showOrbitals([
+        "HOMO",
+        { orbital: "LUMO", iso: 0.03, colors: ["#20c020", "#c020c0"] },
+      ]);
+      expect(await scene.render()).toMatch(/fill="rgb\(\d+,(1\d\d|2\d\d),\d+\)"/);
+      const path = await openScene(fixture("diels-alder-ts.rsk"));
+      expect(path.kind).toBe("path");
+      const pi = path.orbitals.find((o) => typeof o.orbital === "object" && o.orbital.ibo === 0);
+      expect(pi?.available).toBeTrue();
+      await path.showOrbital({ ibo: 0 });
+      expect(await path.render()).toContain("fill-rule");
+    },
+    MESHES,
+  );
+
+  test(
+    "rejects bad requests with the package's error codes",
+    async () => {
+      const scene = await openScene(fixture("butadiene.rsk"));
+      for (const shown of [{ orbital: "HOMO", iso: 0.3 }, "HOMO+1", { ibo: 0 }]) {
+        await expect(scene.showOrbital(shown)).rejects.toMatchObject({ code: "invalid_arguments" });
+      }
+      await expect(scene.render({ background: "red" })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+      await expect(scene.showOrbital("HOMO-1")).rejects.toMatchObject({ code: "failed" });
+      await expect(openScene("CCO")).rejects.toMatchObject({ code: "failed" });
+    },
+    MESHES,
+  );
+
+  test(
+    "renderSvg draws for a dark page",
+    async () => {
+      const light = await renderSvg("CCO", "smiles");
+      const dark = await renderSvg("CCO", "smiles", { theme: "dark" });
+      expect(light).toContain('fill="#000000"');
+      expect(dark).not.toBe(light);
+      await expect(renderSvg("CCO", "smiles", { theme: "dim" as never })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+    },
+    MESHES,
+  );
+});

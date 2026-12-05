@@ -8,9 +8,9 @@ use reshiki_io::{
     export,
     formats::{self, EXPORT_PNG_PIXELS, SvgText},
     nmr::{self, Nucleus},
-    preview,
+    orbital_scene, preview,
 };
-use reshiki_model::{document::Document, scene};
+use reshiki_model::{canvas_theme::CanvasTheme, document::Document, scene};
 use wasm_bindgen::prelude::*;
 
 /// The largest preview side, as the MCP `render` tool allows.
@@ -150,15 +150,24 @@ pub async fn convert(
 }
 
 /// The editor's SVG preview of `data` read as `format`; `svg_text` is
-/// `outline` (the default) or `live`.
+/// `outline` (the default) or `live`, and `theme` `light` (the default) or
+/// `dark`, the editor's dark canvas.
 #[wasm_bindgen(js_name = renderSvg)]
 pub async fn render_svg(
     data: Vec<u8>,
     format: String,
     svg_text_mode: Option<String>,
+    theme: Option<String>,
 ) -> Result<String, Error> {
     let mode = svg_text(svg_text_mode)?;
-    preview_svg(&document(data, &format).await?, mode)
+    let theme = match theme.as_deref() {
+        None | Some("light") => CanvasTheme::Light,
+        Some("dark") => CanvasTheme::Dark,
+        Some(_) => return Err(invalid("theme must be \"light\" or \"dark\"".to_owned())),
+    };
+    let mut doc = document(data, &format).await?;
+    doc.canvas_theme = theme;
+    preview_svg(&doc, mode)
 }
 
 /// The editor's PNG preview of `data` read as `format`, within
@@ -221,4 +230,49 @@ pub fn version() -> String {
 #[wasm_bindgen(js_name = workerModule)]
 pub fn worker_module() -> JsValue {
     wasm_bindgen::module()
+}
+
+/// One calculation's molecule and orbitals, with their meshes: the headless
+/// package's scenes ([`orbital_scene::Scene`]). The JavaScript wrapper keeps
+/// them in the rendering worker and passes requests as JSON.
+#[wasm_bindgen]
+pub struct Scene(orbital_scene::Scene);
+
+fn problem(problem: orbital_scene::Problem) -> Error {
+    match problem {
+        orbital_scene::Problem::Invalid(message) => invalid(message),
+        orbital_scene::Problem::Failed(message) => failed(message),
+    }
+}
+
+/// Open a native drawing's calculation `result` (by default the first with
+/// orbital coefficients) as a scene.
+#[wasm_bindgen(js_name = openScene)]
+pub fn open_scene(data: Vec<u8>, result: Option<u32>) -> Result<Scene, Error> {
+    let doc = Document::from_native_file(&data).map_err(failed)?;
+    orbital_scene::Scene::open(&doc, result.map(|r| r as usize))
+        .map(Scene)
+        .map_err(problem)
+}
+
+#[wasm_bindgen]
+impl Scene {
+    /// [`orbital_scene::Info`] as JSON.
+    pub fn info(&self) -> Result<String, Error> {
+        serde_json::to_string(&self.0.info()).map_err(|e| failed(e.to_string()))
+    }
+
+    /// Show the orbitals of a JSON list of [`orbital_scene::Shown`].
+    pub fn show(&mut self, shown: &str) -> Result<(), Error> {
+        let shown: Vec<orbital_scene::Shown> =
+            serde_json::from_str(shown).map_err(|e| invalid(e.to_string()))?;
+        self.0.show(&shown).map_err(problem)
+    }
+
+    /// The SVG at a JSON [`orbital_scene::View`].
+    pub fn render(&mut self, view: &str) -> Result<String, Error> {
+        let view: orbital_scene::View =
+            serde_json::from_str(view).map_err(|e| invalid(e.to_string()))?;
+        self.0.render(&view).map_err(problem)
+    }
 }

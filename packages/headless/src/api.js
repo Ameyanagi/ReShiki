@@ -1,4 +1,5 @@
 import { createFigureWorker } from "./figure-worker.js";
+import { createScenes, sceneOperations } from "./scenes.js";
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -9,11 +10,15 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   const fonts = [];
   let loading;
   let renderer;
+  let scenes;
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
   const figure = (operation, args) => {
     renderer ??= createFigureWorker({
       module: () => wasm.workerModule(),
-      direct: (name, values) => wasm[name](...values),
+      direct: (name, values) =>
+        sceneOperations.includes(name)
+          ? (scenes ??= createScenes(wasm))[name](...values)
+          : wasm[name](...values),
       fonts,
       createWorker,
       ...workerOptions,
@@ -45,7 +50,32 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
     },
     async renderSvg(data, format, options = {}) {
       await api.init();
-      return figure("renderSvg", [bytes(data), format, options.svgText]);
+      return figure("renderSvg", [bytes(data), format, options.svgText, options.theme]);
+    },
+    async openScene(data, options = {}) {
+      await api.init();
+      const { id, info } = await figure("openScene", [bytes(data), options.result]);
+      let closed = false;
+      const call = (operation, ...args) =>
+        closed
+          ? Promise.reject(
+              Object.assign(new Error("This scene is closed"), { code: "invalid_arguments" }),
+            )
+          : figure(operation, [id, ...args]);
+      const spec = (shown) =>
+        typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
+      return {
+        ...info,
+        showOrbital: (shown) =>
+          call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
+        showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
+        render: (view = {}) => call("renderScene", JSON.stringify(view)),
+        close() {
+          if (closed) return Promise.resolve();
+          closed = true;
+          return figure("closeScene", [id]);
+        },
+      };
     },
     async renderPng(data, format, options = {}) {
       await api.init();

@@ -241,19 +241,35 @@ pub fn register_path(key: String, meshes: Meshes) {
 
 thread_local! {
     static EXPORT_MESHES: std::cell::RefCell<Option<Meshes>> = const { std::cell::RefCell::new(None) };
+    /// Lobe colours of each orbital in the export meshes, when a scene gives them.
+    static EXPORT_COLORS: std::cell::RefCell<Vec<[[u8; 3]; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Resolve the export worker's figure without changing the canvas mesh generation.
 pub const EXPORT_ORBITAL: &str = "path:export";
 
 pub fn with_export_meshes<T>(meshes: Meshes, draw: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Meshes>);
+    with_scene_meshes(meshes, Vec::new(), draw)
+}
+
+/// [`with_export_meshes`] for meshes merging several orbitals
+/// ([`Mesh::orbital`]), with one positive and negative colour per orbital.
+pub fn with_scene_meshes<T>(
+    meshes: Meshes,
+    colors: Vec<[[u8; 3]; 2]>,
+    draw: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Meshes>, Vec<[[u8; 3]; 2]>);
     impl Drop for Restore {
         fn drop(&mut self) {
             EXPORT_MESHES.with_borrow_mut(|active| *active = self.0.take());
+            EXPORT_COLORS.with_borrow_mut(|active| *active = std::mem::take(&mut self.1));
         }
     }
-    let _restore = Restore(EXPORT_MESHES.replace(Some(meshes)));
+    let _restore = Restore(
+        EXPORT_MESHES.replace(Some(meshes)),
+        EXPORT_COLORS.replace(colors),
+    );
     draw()
 }
 
@@ -719,6 +735,25 @@ fn mesh_lines(
     lines
 }
 
+/// The phase colours of each orbital the model's meshes hold.
+pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[f32; 3]; 2]> {
+    let scene = model
+        .surface
+        .as_ref()
+        .is_some_and(|figure| figure.orbital.result == EXPORT_ORBITAL);
+    let colors = EXPORT_COLORS.with_borrow(|colors| {
+        colors
+            .iter()
+            .map(|pair| pair.map(|c| c.map(f32::from)))
+            .collect::<Vec<_>>()
+    });
+    if scene && !colors.is_empty() {
+        colors
+    } else {
+        vec![phase_colors(model, dark)]
+    }
+}
+
 pub(in crate::models3d) fn phase_colors(model: &Model3d, dark: bool) -> [[f32; 3]; 2] {
     if model.surface.is_none() && model.volume.as_ref().and_then(|v| v.placed).is_none() {
         demo_colors(dark)
@@ -770,7 +805,7 @@ pub(in crate::models3d) fn repaint_snapshot(
     let [old, new] = [&source, &target].map(|paint| float(paint.backdrop));
     let [old_colors, new_colors] = [&source, &target].map(|paint| phase_colors(model, paint.dark));
     let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
-    let counts = phase_tone_counts(look, old_colors, old, fade);
+    let counts = phase_tone_counts(look, &old_colors, old, fade);
     // Snapshots store RGB colors. Rebuild the original palette to recover
     // the phase and lightness used for each contour.
     let mut fills = HashMap::from([(source.backdrop, target.backdrop)]);
@@ -883,12 +918,7 @@ fn group_weight(alpha: f32, depth: usize) -> f32 {
     alpha * (1. - alpha).powi(depth as i32)
 }
 
-fn phase_tone_counts(
-    look: Look,
-    colors: [[f32; 3]; 2],
-    backdrop: [f32; 3],
-    fade: f32,
-) -> Vec<usize> {
+fn phase_tone_counts(look: Look, colors: &[[f32; 3]], backdrop: [f32; 3], fade: f32) -> Vec<usize> {
     let alpha = look.alpha();
     let groups = (1..MAX_GROUPS)
         .find(|&depth| group_weight(alpha, depth) < 1. / 50.)
@@ -898,8 +928,8 @@ fn phase_tone_counts(
         Fill::Solid | Fill::Outline => vec![1; groups],
         Fill::Shaded => {
             let levels = colors
-                .map(|base| Ramp::new(base, backdrop, fade).levels())
-                .into_iter()
+                .iter()
+                .map(|&base| Ramp::new(base, backdrop, fade).levels())
                 .fold(0., f32::max);
             (0..groups)
                 .map(|depth| {
@@ -913,7 +943,8 @@ fn phase_tone_counts(
 
 #[derive(PartialEq)]
 pub(in crate::models3d) struct SurfacePaint {
-    pub colors: [[f32; 3]; 2],
+    /// Positive and negative colour of each orbital in the meshes.
+    pub colors: Vec<[[f32; 3]; 2]>,
     pub backdrop: [f32; 3],
     pub fade: f32,
     pub painted: f32,
@@ -1027,7 +1058,7 @@ fn prepare(
 ) -> (Prepared, Option<Primitive>) {
     let prepared = Prepared::new(meshes, model, view, look, paint);
     let primitive = prepared.paint(
-        paint.colors,
+        &paint.colors,
         paint.backdrop,
         paint.fade,
         paint.outline,
@@ -1082,12 +1113,13 @@ impl Prepared {
         paint: &SurfacePaint,
     ) -> Self {
         let SurfacePaint {
-            colors,
+            ref colors,
             backdrop,
             fade,
             painted,
             ..
         } = *paint;
+        let colors: Vec<[f32; 3]> = colors.iter().flatten().copied().collect();
         let mesh = &meshes[usize::from(model.turning)];
         let rotated: Vec<[f32; 3]> = mesh
             .positions
@@ -1109,12 +1141,16 @@ impl Prepared {
         let l = [-0.38f32, 0.42, 0.82];
         let length = dot(l, l).sqrt();
         let light = l.map(|v| v / length);
-        // Tone coordinates even in colour, by each vertex's phase.
-        let ramps = colors.map(|base| Ramp::new(base, backdrop, fade));
+        // Tone coordinates even in colour, by each vertex's orbital and phase.
+        let ramps: Vec<_> = colors
+            .iter()
+            .map(|&base| Ramp::new(base, backdrop, fade))
+            .collect();
         let mut phase = vec![0; mesh.positions.len()];
-        for (t, &positive) in mesh.triangles.iter().zip(&mesh.positive) {
+        for (i, (t, &positive)) in mesh.triangles.iter().zip(&mesh.positive).enumerate() {
+            let orbital = usize::from(mesh.orbital.get(i).copied().unwrap_or(0));
             for &v in t {
-                phase[v as usize] = usize::from(!positive);
+                phase[v as usize] = 2 * orbital + usize::from(!positive);
             }
         }
         let esp = model
@@ -1139,7 +1175,7 @@ impl Prepared {
                 })
                 .collect()
         };
-        let mut tones = phase_tone_counts(look, colors, backdrop, fade);
+        let mut tones = phase_tone_counts(look, &colors, backdrop, fade);
         if mapped.is_some() {
             tones = vec![if model.turning { 12 } else { 33 }];
         } else if model.turning {
@@ -1166,6 +1202,7 @@ impl Prepared {
             positions: &positions,
             triangles: &mesh.triangles,
             positive: &mesh.positive,
+            orbital: &mesh.orbital,
             front: &front,
             lightness: &lightness,
             occluders: &occluders,
@@ -1200,6 +1237,7 @@ impl Prepared {
             positions: &self.positions,
             triangles: &self.triangles,
             positive: &[],
+            orbital: &[],
             front: &self.front,
             lightness: &[],
             occluders: &[],
@@ -1213,7 +1251,7 @@ impl Prepared {
     /// Fit the visible shapes and paint each depth as a group.
     pub(in crate::models3d) fn paint(
         &self,
-        colors: [[f32; 3]; 2],
+        colors: &[[[f32; 3]; 2]],
         backdrop: [f32; 3],
         fade: f32,
         outline: Option<Outline>,
@@ -1236,7 +1274,7 @@ impl Prepared {
                 |_, i| {
                     let first = i == 0 || {
                         let (a, b) = (&layers[i - 1], &layers[i]);
-                        (a.depth, a.positive) != (b.depth, b.positive)
+                        (a.depth, a.orbital, a.positive) != (b.depth, b.orbital, b.positive)
                     };
                     let error = if first { FIT_ERROR } else { TONE_FIT_ERROR };
                     fit::region(&layers[i].region, error, MIN_AREA, MIN_WIDTH)
@@ -1247,7 +1285,8 @@ impl Prepared {
         for (depth, &count) in self.tones.iter().enumerate().rev() {
             let mut fills = Vec::new();
             let mut strokes = Vec::new();
-            for (sign, (positive, base)) in [true, false].into_iter().zip(colors).enumerate() {
+            for (class, base) in colors.iter().flatten().copied().enumerate() {
+                let (orbital, positive) = ((class / 2) as u8, class % 2 == 0);
                 let ramp = Ramp::new(base, backdrop, fade);
                 let color = |tone: usize| {
                     if self.mapped {
@@ -1264,10 +1303,9 @@ impl Prepared {
                         Fill::Outline | Fill::None => rgb(backdrop),
                     }
                 };
-                let mut layers = layers
-                    .iter()
-                    .zip(&fitted)
-                    .filter(|(layer, _)| layer.depth == depth && layer.positive == positive);
+                let mut layers = layers.iter().zip(&fitted).filter(|(layer, _)| {
+                    (layer.depth, layer.orbital, layer.positive) == (depth, orbital, positive)
+                });
                 if let Some((first, region)) = layers.next()
                     && !region.is_empty()
                 {
@@ -1283,7 +1321,7 @@ impl Prepared {
                 }
                 if self.look.mesh {
                     let paths =
-                        fit::runs(&self.visible.lines[depth][sign], FIT_ERROR, MIN_MESH_RUN);
+                        fit::runs(&self.visible.lines[depth][class], FIT_ERROR, MIN_MESH_RUN);
                     if !paths.is_empty() {
                         strokes.push(SurfaceStroke {
                             paths,
