@@ -7,7 +7,7 @@ use iced::widget::{
     text_editor, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length};
-use reshiki::assistant::{self, codex, settings::effort_label};
+use reshiki::assistant::{self, settings::effort_label};
 use reshiki::document::Document;
 
 impl App {
@@ -171,12 +171,7 @@ impl App {
             "You can keep drawing"
         };
         let mut activity = column![
-            row![
-                text(&state.status).size(13).width(Length::Fill),
-                action("Stop", Action::Stop)
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            text(&state.status).size(13).width(Length::Fill),
             text(format!("Elapsed {seconds}s · {hint}"))
                 .size(11)
                 .wrapping(text::Wrapping::None)
@@ -328,7 +323,6 @@ impl App {
     fn assistant_footer(&self) -> Element<'_, Message> {
         let state = &self.assistant;
         let connected = state.account.as_ref().is_some_and(|a| a.connected);
-        let activity = self.assistant_status_line();
         let effort = state
             .model()
             .map(|m| effort_label(state.preferences.effort(m)))
@@ -352,7 +346,7 @@ impl App {
             tooltip::Position::Top,
         );
         column![
-            activity,
+            self.assistant_error(),
             composer,
             self.assistant_transfer_note(),
             row![
@@ -377,43 +371,16 @@ impl App {
         .spacing(5)
         .into()
     }
-    fn assistant_status_line(&self) -> Element<'_, Message> {
+    fn assistant_error(&self) -> Option<Element<'_, Message>> {
         let state = &self.assistant;
-        let mut activity = column![].spacing(6);
-        if state.busy {
-            let seconds = state.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
-            activity = activity.push(
-                text(format!(
-                    "{} · {seconds}s",
-                    if state.connection == super::setup::Connection::Checking {
-                        "Checking connection"
-                    } else if state.checking > 0 {
-                        "Checking draft"
-                    } else if let Some(pass) = state.preparation {
-                        match pass {
-                            codex::Pass::Preview => "Revising draft",
-                            codex::Pass::Final => "Preparing final draft",
-                        }
-                    } else if state.structures.is_some() {
-                        "Preparing structures"
-                    } else {
-                        "Preparing scheme"
-                    }
-                ))
-                .size(11)
-                .style(super::super::workspace::muted_text),
-            );
-        }
         // The setup card already explains a failed check.
         let repeated = self.assistant_setup_shown() && state.connection.repeats(&state.status);
-        if state.error && !repeated {
-            activity = activity.push(
-                text(&state.status)
-                    .size(11)
-                    .style(crate::appearance::text_color(Color::from_rgb8(175, 54, 54))),
-            );
-        }
-        activity.into()
+        (state.error && !repeated).then(|| {
+            text(&state.status)
+                .size(11)
+                .style(super::super::workspace::error_text)
+                .into()
+        })
     }
     fn assistant_composer(&self) -> Element<'_, Message> {
         let state = &self.assistant;

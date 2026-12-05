@@ -1,6 +1,7 @@
 //! The xTB results palette: docked in the inspector or above the status
 //! bar, with result tabs, the stale banner, energy labels,
 //! "Saved in file" and the large-results question on Save.
+use super::level::Level;
 use super::results::{self, RunInfo, View};
 use super::{Request, is, state, ts};
 use crate::app::shortcuts::undo_key;
@@ -28,6 +29,7 @@ pub(crate) enum Action {
     /// Move between the bottom dock and the inspector.
     Dock,
     View(View),
+    ReactionSpecies(u64, usize),
     /// Transient feedback for a Summary bond-order row.
     HoverBond(BondHover, bool),
     /// Preview this optimization step on the 3D model.
@@ -126,6 +128,8 @@ pub(crate) struct Palette {
     /// Arrow path choices for one drawing revision; freshness is too slow per frame.
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
+    /// The reaction and its species calculation level, if the overview has one.
+    reaction_energy: Option<(u64, Option<Level>)>,
 }
 
 struct Step {
@@ -173,7 +177,11 @@ impl Palette {
         if self.is_showing_ts() {
             self.ts_views.push(TsView {
                 result: std::mem::take(&mut self.result),
-                view: self.view,
+                view: if self.view == View::Reaction {
+                    View::Path
+                } else {
+                    self.view
+                },
                 profile: self.profile,
                 step: self.step.take().map(|step| Step {
                     preview: None,
@@ -185,6 +193,7 @@ impl Palette {
         self.profile = None;
         self.irc_playback = None;
         self.view = View::Summary;
+        self.reaction_energy = None;
         self.step = None;
         self.confirm.clear();
         self.hovered_bond = None;
@@ -207,6 +216,7 @@ impl Palette {
         self.open = true;
         self.previous = false;
         self.live_ts = None;
+        self.reaction_energy = None;
         let same = self.follows(result);
         if same && ts::is_ts(result) {
             return false;
@@ -371,6 +381,10 @@ impl App {
             .filter(|live| self.xtb_palette_follows_live_ts(live.request.arrow))
     }
 
+    pub(in crate::app) fn xtb_live_path_controls_visible(&self) -> bool {
+        self.xtb_palette_live_ts().is_some() && self.xtb_palette_body_visible()
+    }
+
     pub(super) fn xtb_palette_follows_live_ts(&self, arrow: u64) -> bool {
         self.tab.xtb.palette.open
             && self.tab.xtb.palette.live_ts == Some(arrow)
@@ -424,6 +438,17 @@ impl App {
             })
     }
 
+    pub(super) fn xtb_palette_path_energy(&self, arrow: u64) -> Option<(Shown<'_>, f64)> {
+        let shown = self.xtb_result(self.xtb_palette_result()?)?;
+        let result = &shown.stored.result;
+        if shown.arrow != Some(arrow) || !ts::is_ts(result) {
+            return None;
+        }
+        let presentation = ts::view::presentation(result, self.xtb_ts_refinement_session(result));
+        let energy = ts::view::path_endpoint_energy(result, &presentation)?;
+        Some((shown, energy))
+    }
+
     /// The identity of the result an open dock shows, for noticing that it changed:
     /// closing the dock counts as a change.
     pub(in crate::app) fn xtb_dock_result(&self) -> Option<*const CalcResult> {
@@ -441,7 +466,7 @@ impl App {
     }
 
     pub(super) fn xtb_shown_entry(&self) -> Option<(usize, &Stored)> {
-        if self.xtb_palette_live_ts().is_some() {
+        if self.xtb_palette_live_ts().is_some() || self.tab.xtb.palette.view == View::Reaction {
             return None;
         }
         let palette = &self.tab.xtb.palette;
@@ -539,6 +564,19 @@ impl App {
         }
     }
 
+    pub(in crate::app::xtb) fn xtb_show_reaction_energy(&mut self, arrow: u64, level: Level) {
+        self.xtb_end_preview();
+        let palette = &mut self.tab.xtb.palette;
+        palette.clear_result();
+        palette.reaction_energy = Some((arrow, Some(level)));
+        palette.view = View::Reaction;
+        palette.open = true;
+        palette.previous = false;
+        palette.collapsed = false;
+        self.xtb_palette_opened();
+        self.xtb_reveal_results_dock();
+    }
+
     /// Every change of the dock's shown result passes here, and so does its headline.
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
         self.xtb_follow_result_inner(result);
@@ -548,9 +586,24 @@ impl App {
     fn xtb_follow_result_inner(&mut self, result: &Arc<CalcResult>) {
         self.xtb_restore_single_path(result);
         self.xtb_clear_palette_status(Some(StatusKind::Mode));
-        if self.tab.xtb.palette.show(result)
-            && let Some(point) = self.xtb_current_step().map(|step| step.point)
+        let previous_energy = self.tab.xtb.palette.reaction_energy;
+        let restore_step = self.tab.xtb.palette.show(result);
+        if (ts::is_ts(result) || ts::wh::is_scan(result))
+            && let Some(arrow) = self
+                .xtb_palette_result()
+                .and_then(|stored| self.xtb_result(stored))
+                .and_then(|shown| shown.arrow)
         {
+            let level = previous_energy
+                .filter(|&(previous, _)| previous == arrow)
+                .and_then(|(_, level)| level)
+                .filter(|&level| self.xtb_reaction_energy_for_dock(arrow, level).is_some())
+                .or_else(|| self.xtb_available_reaction_energy_level(arrow));
+            self.tab.xtb.palette.reaction_energy = (level.is_some()
+                || self.xtb_palette_path_energy(arrow).is_some())
+            .then_some((arrow, level));
+        }
+        if restore_step && let Some(point) = self.xtb_current_step().map(|step| step.point) {
             let status = std::mem::take(&mut self.status);
             let error = self.error;
             let palette_status = self.tab.xtb.palette.status.take();
@@ -630,6 +683,11 @@ impl App {
         };
         match failed.ts() {
             Some(ts) => (arrow == Some(ts.arrow)).then_some(failed),
+            None if arrow.is_some()
+                && failed.request.as_ref().and_then(|request| request.reaction) == arrow =>
+            {
+                Some(failed)
+            }
             None => self.xtb_failed(),
         }
     }
@@ -652,6 +710,24 @@ impl App {
             .is_some()
     }
 
+    fn xtb_reopen_reaction_energy_level(&self, arrow: u64) -> Option<Level> {
+        let palette = &self.tab.xtb.palette;
+        let known = palette
+            .reaction_energy
+            .filter(|&(reaction, _)| reaction == arrow);
+        if palette.open && known.is_some()
+            || known.is_none() && self.xtb_arrow_result(arrow).is_some()
+        {
+            return None;
+        }
+        if let Some((_, Some(level))) = known
+            && self.xtb_reaction_energy_for_dock(arrow, level).is_some()
+        {
+            return Some(level);
+        }
+        self.xtb_available_reaction_energy_level(arrow)
+    }
+
     /// Whether Show results would show something new: the card's molecule
     /// has a newer result than the one on display, or the palette is closed
     /// on results.
@@ -666,6 +742,22 @@ impl App {
         let reaction = self.xtb_selected_reaction();
         if self.xtb_palette_failure(reaction).is_some() {
             return !open;
+        }
+        if open
+            && self
+                .tab
+                .xtb
+                .palette
+                .reaction_energy
+                .is_some_and(|(arrow, _)| Some(arrow) == reaction)
+        {
+            return false;
+        }
+        if reaction
+            .and_then(|arrow| self.xtb_reopen_reaction_energy_level(arrow))
+            .is_some()
+        {
+            return true;
         }
         let shown = self.xtb_shown_entry().map(|(index, _)| index);
         match self.xtb_newest() {
@@ -844,6 +936,8 @@ impl App {
         self.tab.xtb.palette.open
             && (self.xtb_scheme_palette_visible()
                 || self.xtb_palette_live_ts().is_some()
+                || self.tab.xtb.palette.view == View::Reaction
+                    && self.tab.xtb.palette.reaction_energy.is_some()
                 || self.xtb_shown_entry().is_some())
     }
 
@@ -1048,6 +1142,23 @@ impl App {
                 }
             }
             Action::View(_) if self.xtb_palette_live_ts().is_some() => {}
+            Action::View(View::Reaction) => {
+                if self.tab.xtb.palette.reaction_energy.is_some() {
+                    self.xtb_end_preview();
+                    self.tab.xtb.palette.view = View::Reaction;
+                    self.tab.xtb.palette.collapsed = false;
+                }
+            }
+            Action::ReactionSpecies(arrow, index) => {
+                if let Some((reaction, Some(level))) = self.tab.xtb.palette.reaction_energy
+                    && reaction == arrow
+                    && let Some(result) = self.xtb_reaction_species_result(arrow, level, index)
+                {
+                    self.xtb_show_result(&result);
+                    self.tab.xtb.palette.reaction_energy = Some((arrow, Some(level)));
+                    self.tab.xtb.palette.collapsed = false;
+                }
+            }
             Action::Show if self.xtb_scheme_result_selected() => {
                 self.tab.xtb.palette.open = true;
                 self.tab.xtb.palette.collapsed = false;
@@ -1074,7 +1185,16 @@ impl App {
                 if self.xtb_palette_failure(reaction).is_some() {
                     self.tab.xtb.palette.open = true;
                     self.tab.xtb.palette.collapsed = false;
+                    if self.tab.xtb.palette.view == View::Reaction {
+                        self.tab.xtb.palette.view = View::Summary;
+                    }
                     self.xtb_reveal_results_dock();
+                    return Task::none();
+                } else if let Some(arrow) = reaction
+                    && let Some(level) = self.xtb_reopen_reaction_energy_level(arrow)
+                {
+                    self.xtb_show_reaction_energy(arrow, level);
+                    return Task::none();
                 }
                 let result = self
                     .xtb_newest()

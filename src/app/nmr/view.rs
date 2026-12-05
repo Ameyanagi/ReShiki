@@ -421,7 +421,7 @@ fn site_row<'a>(
         |site| Cow::Borrowed(site.label.as_str()),
     );
     let shift = site.map_or_else(
-        || Cow::Owned(presentation::row_shift(item)),
+        || Cow::Owned(presentation::row_shift(report.nucleus, item)),
         |site| Cow::Borrowed(site.shift.as_str()),
     );
     let mut description = site.map_or_else(
@@ -445,18 +445,26 @@ fn site_row<'a>(
         .align_y(Alignment::Center)
     ]
     .spacing(3);
-    if let Some(limitation) = &item.limitation {
+    if let Some(limitation) = item.display_limitation(report.nucleus) {
         values = values.push(text(limitation).size(10).style(muted_text));
     }
     if state.details {
-        values = values.push(
-            text(site.map_or_else(
-                || Cow::Owned(presentation::row_details(item)),
-                |site| Cow::Borrowed(site.details.as_str()),
-            ))
-            .size(10)
-            .style(muted_text),
-        );
+        let details = text(site.map_or_else(
+            || Cow::Owned(presentation::row_details(item)),
+            |site| Cow::Borrowed(site.details.as_str()),
+        ))
+        .size(10)
+        .style(muted_text);
+        let detail: Element<'_, Message> = match presentation::row_method(report.nucleus, item) {
+            Some(method) => crate::app::workspace::hover_hint(
+                details,
+                method,
+                iced::widget::tooltip::Position::Top,
+            )
+            .into(),
+            None => details.into(),
+        };
+        values = values.push(detail);
     }
     reshiki::accessibility::button(
         format!(
@@ -627,16 +635,16 @@ pub(super) fn site_description(nucleus: Nucleus, row: &engine::Row, label: &str)
         },
         |s| {
             let mut description = format!(
-                "Predicted {:.3} ppm; shell {}; {} references; SD {:.3} ppm",
-                s.median,
+                "Predicted {} ppm; shell {}; {} references; SD {} ppm",
+                nucleus.format_ppm(s.median),
                 row.radius
                     .map_or_else(|| "—".into(), |radius| radius.to_string()),
                 s.support,
-                s.standard_deviation
+                nucleus.format_ppm(s.standard_deviation)
             );
-            if let Some(note) = &row.limitation {
+            if let Some(note) = row.display_limitation(nucleus) {
                 description.push_str(". ");
-                description.push_str(note);
+                description.push_str(&note);
             }
             description
         },

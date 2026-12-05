@@ -189,7 +189,7 @@ fn shift_and_combined_modes_follow_moved_atom_without_changing_predictions_or_ex
             bounds(),
         );
         let carbonyl = labels.iter().find(|l| l.atom_id == 4).unwrap();
-        assert!(carbonyl.text.contains("170.700 ppm"));
+        assert!(carbonyl.text.contains("170.7 ppm"));
         assert_eq!(carbonyl.text.contains("#4"), mode == LabelMode::Both);
         assert!(!carbonyl.text.contains("¹³C"));
     }
@@ -248,9 +248,11 @@ fn proton_assignments_name_the_parent_and_unresolved_group_not_individual_proton
         assert_eq!(
             label.text,
             format!(
-                "#{} · {:.3} ppm",
+                "#{} · {} ppm",
                 row.atom_id,
-                row.statistics.as_ref().unwrap().median
+                report
+                    .nucleus
+                    .format_ppm(row.statistics.as_ref().unwrap().median)
             )
         );
         assert!(row.hydrogen_count > 1);
@@ -679,7 +681,7 @@ async fn assignment_ink_is_legible_on_light_and_dark_pages_and_independent_of_ch
 
 #[test]
 fn overlay_labels_are_the_atom_numbers_scripts_write() {
-    use reshiki::nmr::LabelFormat;
+    use reshiki::nmr::{LabelFormat, default_decimals};
     let (doc, report) = fixture(Nucleus::C13);
     let rows: Vec<_> = report
         .rows
@@ -692,7 +694,13 @@ fn overlay_labels_are_the_atom_numbers_scripts_write() {
         (LabelMode::Both, LabelFormat::Both),
     ] {
         let mut written = doc.clone();
-        reshiki::nmr::write_labels(&mut written, &rows, format, 3).unwrap();
+        reshiki::nmr::write_labels(
+            &mut written,
+            &rows,
+            format,
+            default_decimals(Some(report.nucleus)),
+        )
+        .unwrap();
         let context = Context {
             report: &report,
             supported: None,

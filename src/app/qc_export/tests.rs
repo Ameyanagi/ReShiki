@@ -250,7 +250,7 @@ fn basis_presets_keep_supported_choices_on_program_switch() {
     let dialog = app.qc_export.as_ref().unwrap();
     assert_eq!(dialog.basis, "6-31G(d)");
     assert_eq!(
-        dialog.basis_note.as_deref(),
+        dialog.basis_note().as_deref(),
         Some("def2-TZVPP → 6-31G(d) for GAMESS")
     );
     assert!(
@@ -258,10 +258,22 @@ fn basis_presets_keep_supported_choices_on_program_switch() {
             .unwrap()
             .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
     );
+    send(&mut app, Action::Program(Program::Gamess));
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("! HF def2-TZVPP SP TightSCF")
+    );
+    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
+
+    send(&mut app, Action::Program(Program::Gamess));
     send(&mut app, Action::BasisPreset("cc-pVTZ"));
-    assert!(app.qc_export.as_ref().unwrap().basis_note.is_none());
+    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
     let input = preview(&app).unwrap();
     assert!(input.contains("GBASIS=CCT") && input.contains("ISPHER=1"));
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(preview(&app).unwrap().contains("! HF cc-pVTZ SP TightSCF"));
 }
 
 #[test]
@@ -1453,19 +1465,23 @@ fn wave_zero_switching_to_gamess_maps_def2_svp() {
 #[tokio::test]
 async fn wave_zero_input_save_is_visible_when_the_dialog_opens() {
     use crate::app::drawing_polish_qa::Ui;
-    let mut app = model_dialog();
-    let size = iced::Size::new(1024., 700.);
-    let _ = app.update(Message::WindowSize(size));
-    let mut ui = Ui::new(size, false).await;
-    let save = ui
-        .semantics(&app)
-        .nodes
-        .into_iter()
-        .find(|node| node.id == "qc-export-save")
-        .expect("Save button");
-    let visible = save.visible_bounds.expect("Save should be visible");
-    assert!((visible.width - save.bounds.width).abs() < 0.01);
-    assert!((visible.height - save.bounds.height).abs() < 0.01);
-    assert!(save.enabled);
-    assert_eq!(save.name, "Save .gjf…");
+    for size in [crate::MIN_DESKTOP_SIZE, iced::Size::new(1024., 700.)] {
+        let mut app = model_dialog();
+        let _ = app.update(Message::WindowSize(size));
+        let mut ui = Ui::new(size, false).await;
+        let save = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "qc-export-save")
+            .expect("Save button");
+        let visible = save.visible_bounds.expect("Save should be visible");
+        assert!((visible.width - save.bounds.width).abs() < 0.01, "{size:?}");
+        assert!(
+            (visible.height - save.bounds.height).abs() < 0.01,
+            "{size:?}"
+        );
+        assert!(save.enabled, "{size:?}");
+        assert_eq!(save.name, "Save .gjf…", "{size:?}");
+    }
 }

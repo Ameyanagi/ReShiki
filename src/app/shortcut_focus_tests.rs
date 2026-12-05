@@ -2632,7 +2632,7 @@ async fn view_menu_stays_above_its_anchor_without_resizing_the_canvas() {
         "view-arrange-controls",
         "view-page-setup",
     ];
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();

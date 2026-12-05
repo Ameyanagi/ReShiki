@@ -1,9 +1,10 @@
 //! The results palette's widgets: headline, key numbers, the stale banner,
 //! the result tabs, and the footer with file sizes.
+use super::super::level::Level;
 use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
 use super::super::ts::scheme::PathSource;
-use super::super::{Action as XtbAction, Failed, state};
+use super::super::{Action as XtbAction, Failed, ScfRetry, state};
 use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
@@ -170,18 +171,17 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
+        let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
         let height = if self.tab.xtb.palette.collapsed {
             Length::Shrink
         } else {
-            Length::Fixed(
-                if self.tab.xtb.palette.view == View::Path || self.xtb_scheme_palette_visible() {
-                    super::sizing::path_dock_height(self.window_size.height)
-                } else {
-                    super::sizing::dock_height(self.window_size.height)
-                },
-            )
+            Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
+                super::sizing::path_dock_height(self.window_size.height)
+            } else {
+                super::sizing::dock_height(self.window_size.height)
+            })
         };
         Some(
             container(card(container(content).padding(10).height(
@@ -268,18 +268,69 @@ impl App {
                 None,
             ));
         }
+        let drawing_name = || {
+            self.tab
+                .path
+                .as_deref()?
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
         if let Some(live) = self.xtb_palette_live_ts() {
-            let title = results::title(None, Some(&live.request.context.title));
+            let saved = live
+                .request
+                .display_title
+                .as_deref()
+                .unwrap_or(&live.request.context.title);
+            let title = results::title(Some(results::single_reaction_title(saved)));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
+            let progress = row![
+                container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                accessible_command(
+                    "xtb-path-cancel",
+                    "Cancel transition-state search",
+                    "Cancel"
+                )
+                .on_press(Message::Xtb(XtbAction::Cancel)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
             return Some((
                 if collapsed {
                     header
                 } else {
-                    let chart = self.xtb_ts_live_path(live);
-                    let body = if inspector {
-                        chart
+                    let path = if live.energies.is_empty() {
+                        line("Path appears after the first iteration", Tone::Muted)
                     } else {
-                        scrollable(chart).height(Length::Fill).into()
+                        let chart = self.xtb_ts_live_path(live);
+                        if inspector {
+                            chart
+                        } else {
+                            scrollable(chart).height(Length::Fill).into()
+                        }
+                    };
+                    column![header, progress, path].spacing(8).into()
+                },
+                None,
+            ));
+        }
+        if self.tab.xtb.palette.view == View::Reaction
+            && let Some((arrow, level)) = self.tab.xtb.palette.reaction_energy
+        {
+            let mut views = vec![View::Reaction];
+            if let Some((_, shown)) = self.xtb_palette_result() {
+                views.extend(View::available(&shown.result));
+            }
+            let title = self.xtb_reaction_label(arrow).title();
+            let header = self.xtb_palette_header(title, views, View::Reaction, inspector);
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    let body = self.xtb_reaction_energy_results(arrow, level);
+                    let body = if inspector {
+                        body
+                    } else {
+                        scrollable(body).height(Length::Fill).into()
                     };
                     column![header, body].spacing(8).into()
                 },
@@ -289,27 +340,44 @@ impl App {
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
         let failed = self.xtb_palette_failure(arrow);
-        let reaction = failed
-            .and_then(|failed| failed.ts())
-            .map(|request| request.context.title.clone())
-            .or_else(|| {
-                let shown = shown.as_ref()?;
-                super::ts::is_ts(&shown.stored.result).then(|| {
-                    if !shown.stale
-                        && let Some(arrow) = shown.arrow
-                    {
-                        self.xtb_reaction_label(arrow).title()
-                    } else {
-                        self.xtb_saved_reaction_title(&shown.stored.result, shown.arrow)
-                    }
+        let result_formula = || {
+            shown
+                .as_ref()
+                .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
+        };
+        let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
+            super::ts::saved_search(&shown.stored.result)
+                .and_then(|search| search.context.as_ref())
+                .map(|context| {
+                    let ends = shown.stored.result.endpoints.map_or([None; 2], |ends| {
+                        [ends.reactant, ends.product]
+                            .map(|frame| self.tab.doc.science.frame(&frame).map(AsRef::as_ref))
+                    });
+                    results::display_saved_reaction_title(&context.title, ends)
                 })
-            });
-        let title = results::title(
-            shown.as_ref().map(|shown| shown.stored.result.as_ref()),
-            reaction.as_deref(),
-        );
+                .or_else(result_formula)
+        } else {
+            arrow
+                .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
+                .or_else(|| {
+                    let shown = shown.as_ref()?;
+                    let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+                    super::ts::card::molecule_name(&self.tab.doc, &atoms)
+                        .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                        .map(str::to_owned)
+                })
+                .or_else(drawing_name)
+                .or_else(result_formula)
+        };
+        let title = results::title(name.as_deref());
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
-            let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
+            let views = self
+                .tab
+                .xtb
+                .palette
+                .reaction_energy
+                .map_or_else(Vec::new, |_| vec![View::Reaction, View::Summary]);
+            let header = self.xtb_palette_header(title, views, View::Summary, inspector);
             return Some((
                 if collapsed {
                     header
@@ -349,7 +417,10 @@ impl App {
             ));
         };
         let palette = &self.tab.xtb.palette;
-        let views = View::available(&shown.stored.result);
+        let mut views = View::available(&shown.stored.result);
+        if palette.reaction_energy.is_some() {
+            views.insert(0, View::Reaction);
+        }
         let view = effective_view(palette.view, &views);
         let header = self.xtb_palette_header(title, views, view, inspector);
         if collapsed {
@@ -401,7 +472,7 @@ impl App {
         // Play and the slider never scroll away.
         let mut transport = None;
         let body = match view {
-            View::Summary => summary(&shown, inspector, false),
+            View::Reaction | View::Summary => summary(&shown, inspector, false),
             View::Vibrations => self.xtb_vibrations(&shown, inspector),
             View::UvVis => self.xtb_uv_vis(&shown, inspector),
             View::Steps => self.xtb_steps(&shown, inspector),
@@ -530,6 +601,108 @@ impl App {
             .into()
     }
 
+    fn xtb_reaction_energy_results(
+        &self,
+        arrow: u64,
+        level: Option<Level>,
+    ) -> Element<'_, Message> {
+        let unit = self.appearance.energy_unit;
+        let numbers = |energy, gibbs: Option<f64>, stale| {
+            row![
+                text(format!("ΔE {}", unit.format(energy)))
+                    .size(22)
+                    .style(greyed(stale)),
+                gibbs.map(|gibbs| text(format!("ΔG {}", unit.format(gibbs)))
+                    .size(22)
+                    .style(greyed(stale))),
+            ]
+            .spacing(18)
+            .wrap()
+            .vertical_spacing(6)
+        };
+        let Some((species, inputs, totals)) =
+            level.and_then(|level| self.xtb_reaction_energy_for_dock(arrow, level))
+        else {
+            if let Some((shown, energy)) = self.xtb_palette_path_energy(arrow) {
+                let result = &shown.stored.result;
+                return column![]
+                    .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
+                    .push(numbers(
+                        energy,
+                        super::ts::view::reaction_gibbs_kcal(result),
+                        shown.stale,
+                    ))
+                    .push(line(
+                        format!(
+                            "{} · {}",
+                            super::ts::view::method_name(result),
+                            results::solvent(result),
+                        ),
+                        Tone::Muted,
+                    ))
+                    .spacing(6)
+                    .into();
+            }
+            let message = level.map_or_else(
+                || "Calculate again for current reaction energies.".into(),
+                |level| {
+                    format!(
+                        "No current reaction energy at {}. Calculate again for current energies.",
+                        level.label()
+                    )
+                },
+            );
+            return line(message, Tone::Muted);
+        };
+        let mut rows = column![
+            numbers(totals.energy, totals.gibbs, false),
+            line(totals.level.label(), Tone::Muted)
+        ]
+        .spacing(6);
+        for (index, (species, input)) in species.iter().zip(inputs).enumerate() {
+            let Some(frame) = input.frame(&self.tab.doc) else {
+                continue;
+            };
+            let formula = state::formula(&frame.numbers);
+            let role = if species.product {
+                "Product"
+            } else {
+                "Reactant"
+            };
+            let name = if species.coefficient > 1 {
+                format!("{role} · {} × {formula}", species.coefficient)
+            } else {
+                format!("{role} · {formula}")
+            };
+            let energy = input.result.energy_hartree.map_or_else(
+                || "Energy unavailable".into(),
+                |energy| format!("{energy:.6} Eh"),
+            );
+            let values = row![
+                text(name.clone()).size(13).width(Length::Fill),
+                text(energy.clone()).size(13)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            let can_open = input.attachment.is_some();
+            rows = rows.push(if can_open {
+                reshiki::accessibility::button(
+                    format!("xtb-reaction-species-{index}"),
+                    format!("Show {name}, {energy}"),
+                    values,
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(crate::app::workspace::control(false))
+                .on_press(send(Action::ReactionSpecies(arrow, index)))
+                .into()
+            } else {
+                Element::from(container(values).padding([5, 8]))
+            });
+        }
+        rows.into()
+    }
+
     /// The last run's failure and the actions available for it.
     fn xtb_failure_card(&self, failed: &Failed, inspector: bool) -> Element<'_, Message> {
         let retry = self.xtb_can_retry(failed);
@@ -544,6 +717,18 @@ impl App {
         let actions = match failed.failure.reason() {
             state::Failure::Scf(_) if retry => {
                 let mut actions = vec![];
+                for (retry, id, label) in [
+                    (
+                        ScfRetry::Iterations,
+                        "xtb-retry-500",
+                        "Retry with 500 SCF iterations",
+                    ),
+                    (ScfRetry::ForceField, "xtb-retry-gfn-ff", "Try GFN-FF"),
+                ] {
+                    if failed.supports_scf_retry(retry) {
+                        actions.push(button(id, label, label, XtbAction::RetryScf(retry)));
+                    }
+                }
                 if failed.scf_iteration_limit().is_some() {
                     actions.push(button(
                         "xtb-reset-retry",
@@ -872,6 +1057,7 @@ impl App {
             .style(control(false))
         };
         match view {
+            View::Reaction => {}
             View::Summary => {
                 actions = actions
                     .push(

@@ -278,6 +278,7 @@ fn request() -> crate::app::xtb::ts::Request {
             reactant: "Reactant".into(),
             endpoint_complex: Some(false),
         },
+        display_title: None,
         plan: TsPlan {
             start: Side::Reactant,
             start_atoms: vec![20, 90],
