@@ -184,7 +184,7 @@ fn controls(enabled: bool, first_id: &'static str) -> Element<'static, Message> 
 #[tokio::test]
 #[ignore = "Opt-in real renderer keyboard and focus-ring check"]
 async fn keyboard_and_native_actions_use_the_live_control_and_real_focus_state() {
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         let mut view = controls(true, "apply");
         let before = ui.pixels(&mut view);

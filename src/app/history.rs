@@ -1,8 +1,19 @@
 //! Undo and redo of drawing history.
 use super::{App, chemistry_changed, pages};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 impl App {
+    pub(super) fn history_command_name(&self, redo: bool) -> Cow<'static, str> {
+        let action = if redo { "Redo" } else { "Undo" };
+        if self.text_history_available(redo).is_some() {
+            return action.into();
+        }
+        self.tab.history.operation(redo).map_or_else(
+            || action.into(),
+            |operation| format!("{action} {operation}").into(),
+        )
+    }
+
     pub(super) fn step_history(&mut self, redo: bool) {
         self.tab.erase_stroke = false;
         let before = self.tab.doc.clone();

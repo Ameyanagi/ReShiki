@@ -659,7 +659,7 @@ async fn manual_table_editor_renderer_evidence() -> anyhow::Result<()> {
         &mut app,
         &mut renderer,
         "tlc-tool-minimum.png",
-        iced::Size::new(1040., 680.),
+        crate::MIN_DESKTOP_SIZE,
     );
     let _ = app.update(Message::Tool(Tool::Graphic(GraphicKind::Table)));
     capture(
@@ -713,7 +713,7 @@ async fn manual_table_editor_renderer_evidence() -> anyhow::Result<()> {
         &mut app,
         &mut renderer,
         "table-cell-minimum.png",
-        iced::Size::new(1040., 680.),
+        crate::MIN_DESKTOP_SIZE,
     );
     std::fs::write(
         output.join("table-editor.rsk"),

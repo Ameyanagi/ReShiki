@@ -587,7 +587,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
         let mut roomy_actions = None;
         for size in [
             Size::new(1280., 820.),
-            Size::new(1040., 680.),
+            crate::MIN_DESKTOP_SIZE,
             Size::new(480., 680.),
         ] {
             let mut before = None;

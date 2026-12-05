@@ -118,7 +118,7 @@ async fn selection_layout_and_double_click_regression() {
         .unwrap_or_else(|| std::env::temp_dir().join("reshiki-selection-canvas-qa"));
     std::fs::create_dir_all(&directory).unwrap();
     let baseline = std::env::var_os("RESHIKI_CANVAS_QA_BASELINE").is_some();
-    for (width, height) in [(1040, 680), (1280, 820), (1600, 1000)] {
+    for (width, height) in [crate::MIN_DESKTOP_PIXELS, (1280, 820), (1600, 1000)] {
         for inspector in [false, true] {
             for zoom in [0.7, 1., 1.7] {
                 let (mut app, _) = App::new();
@@ -212,7 +212,7 @@ async fn selection_layout_and_double_click_regression() {
     }
     // A different visible defect: selecting a caption automatically opens the
     // inspector. Compare the actual object position across the width change.
-    for (width, height) in [(1040, 680), (1280, 820)] {
+    for (width, height) in [crate::MIN_DESKTOP_PIXELS, (1280, 820)] {
         let (mut app, _) = App::new();
         app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
         let id = app.tab.doc.next_id();
