@@ -490,6 +490,11 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn modifiers_for_test(&mut self) -> &mut iced::keyboard::Modifiers {
+        &mut self.modifiers
+    }
+
     /// A gesture the canvas started at a press and has not yet ended, or a
     /// finger still on the drawing.
     fn pressed(&self) -> bool {

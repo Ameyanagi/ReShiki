@@ -345,7 +345,7 @@ fn smart_guides_scheme(app: &mut App) -> (World, World) {
 }
 
 /// The canvas widget: the leaf the size of the drawing viewport.
-pub(super) fn canvas_bounds(layout: Layout<'_>, size: Size) -> Option<Rectangle> {
+pub(in crate::app) fn canvas_bounds(layout: Layout<'_>, size: Size) -> Option<Rectangle> {
     if layout.bounds().size() == size && layout.children().next().is_none() {
         return Some(layout.bounds());
     }
