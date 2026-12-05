@@ -50,12 +50,12 @@ const ARROW_PX: f32 = 8.;
 /// Every frame of the shown path, ready to draw, and the view it opens with.
 pub(in crate::app::xtb) struct Frames {
     result: Weak<CalcResult>,
-    /// The result's identity: an edit that copies the result keeps it.
-    key: String,
+    key: Key,
     geometries: Arc<[EnergyProfileGeometry]>,
     /// The widest frame's reach: one scale for every frame.
     reach: f32,
     initial: View,
+    kept: Arc<std::sync::Mutex<Kept>>,
 }
 
 /// One period of the playing vibration, ready to draw, and the view it
@@ -63,9 +63,9 @@ pub(in crate::app::xtb) struct Frames {
 pub(in crate::app::xtb) struct Vibration {
     pub(in crate::app::xtb) result: Weak<CalcResult>,
     /// What the phases were made for: the attachment, the mode and its
-    /// amplitude. Two copies of a molecule share a result, not a view.
+    /// amplitude.
     pub(in crate::app::xtb) made_for: (u64, usize, f32),
-    key: String,
+    key: Key,
     geometries: Arc<[EnergyProfileGeometry]>,
     /// Each phase's positions (Å) and the mode's displacement vector.
     positions: Arc<[Vec<[f64; 3]>]>,
@@ -73,6 +73,7 @@ pub(in crate::app::xtb) struct Vibration {
     /// The widest phase's reach (Å), with room for the arrows past it.
     reach: f32,
     initial: View,
+    kept: Arc<std::sync::Mutex<Kept>>,
 }
 
 /// How far (Å) the displacement arrows reach past the atoms at
@@ -102,28 +103,18 @@ fn arrow_room(positions: &[[f64; 3]], vector: &[f64], amplitude: f32) -> f32 {
 }
 
 impl Vibration {
-    /// The key the box's view is kept under.
-    pub(in crate::app::xtb) fn camera(&self) -> &str {
-        &self.key
-    }
-
-    /// The view the box opened with, which Reset returns to.
-    pub(in crate::app::xtb) fn initial(&self) -> View {
-        self.initial
-    }
-
     /// The phases of `mode` (one displacement vector, frame order) at
-    /// `positions`, under the result row's `camera` key. The box opens at
-    /// `opened`, else as `model` shows the molecule.
+    /// `positions`, for the result row `row`. The box opens as the row's
+    /// box first did, else as `model` shows the molecule.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::app::xtb) fn new(
         result: &Arc<CalcResult>,
         made_for: (u64, usize, f32),
-        camera: String,
+        row: u64,
         geometries: Arc<[EnergyProfileGeometry]>,
         positions: Arc<[Vec<[f64; 3]>]>,
         vector: Arc<[f64]>,
-        opened: Option<View>,
+        opened: impl Fn(Key) -> Option<View>,
         model: Option<&reshiki::models3d::Model3d>,
     ) -> Option<Self> {
         let reach = geometries
@@ -131,7 +122,8 @@ impl Vibration {
             .filter_map(|g| frame_reach(g, Style::default()))
             .fold(0., f32::max);
         let first = geometries.first()?;
-        let initial = opened.unwrap_or_else(|| initial_view(model, first));
+        let key = (row, VIBRATION);
+        let initial = opened(key).unwrap_or_else(|| initial_view(model, first));
         // Room for the arrows whether they show or not: turning them on or
         // off never changes the molecule's size in the box.
         let reach = reach
@@ -141,24 +133,74 @@ impl Vibration {
         (reach > 0.).then(|| Self {
             result: Arc::downgrade(result),
             made_for,
-            key: camera,
+            key,
             geometries,
             positions,
             vector,
             reach,
             initial,
+            kept: Arc::default(),
         })
     }
 }
 
-/// The box's frames and the view chosen for each result this session, by result key.
+/// Whose camera: a stored result row (`Stored::row`) and which box, the
+/// path's or the vibration's.
+type Key = (u64, u8);
+const PATH: u8 = 0;
+const VIBRATION: u8 = 1;
+
+/// A box's camera: the view it first opened with, which Reset returns to,
+/// and the view now.
+#[derive(Clone, Copy)]
+struct Camera {
+    opening: View,
+    now: View,
+}
+
+/// The box's frames and each result row's camera this session.
 pub(in crate::app::xtb) struct State {
     frames: Option<Frames>,
-    pub(in crate::app::xtb) vibration: Option<Vibration>,
-    views: Vec<(String, View)>,
+    vibration: Option<Vibration>,
+    views: Vec<(Key, Camera)>,
     /// Whether the box is in the dock's or inspector's view: a vibration
     /// scrolled out of sight holds its phase.
     pub(in crate::app::xtb) shown: bool,
+}
+
+impl State {
+    /// The view `key`'s box first opened with, if it has opened.
+    pub(in crate::app::xtb) fn opening(&self, key: Key) -> Option<View> {
+        self.views
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, camera)| camera.opening)
+    }
+
+    /// The vibration the box plays; its row's camera opens as it does.
+    pub(in crate::app::xtb) fn set_vibration(&mut self, vibration: Option<Vibration>) {
+        if let Some(vibration) = &vibration {
+            self.open(vibration.key, vibration.initial);
+        }
+        self.vibration = vibration;
+    }
+
+    pub(in crate::app::xtb) fn vibration(&self) -> Option<&Vibration> {
+        self.vibration.as_ref()
+    }
+
+    /// Keep the view `key`'s box opens with, the first time it opens.
+    fn open(&mut self, key: Key, opening: View) {
+        if self.opening(key).is_none() {
+            self.views.push((
+                key,
+                Camera {
+                    opening,
+                    now: opening,
+                },
+            ));
+        }
+    }
 }
 
 impl Default for State {
@@ -222,15 +264,25 @@ impl App {
                 .iter()
                 .find(|m| m.linked_atoms.contains(atom))
         });
-        let Some(initial) = geometries.get(ts).map(|g| initial_view(model, g)) else {
+        // The row's box opens as it first did, whatever the model did since.
+        let key = (shown.stored.row, PATH);
+        let state = &mut self.tab.xtb.palette.irc_viewer;
+        let Some(initial) = state
+            .opening(key)
+            .or_else(|| geometries.get(ts).map(|g| initial_view(model, g)))
+        else {
             return;
         };
-        self.tab.xtb.palette.irc_viewer.frames = (reach > 0.).then(|| Frames {
+        if reach > 0. {
+            state.open(key, initial);
+        }
+        state.frames = (reach > 0.).then(|| Frames {
             result: Arc::downgrade(&result),
-            key: reshiki::science::result_key(&result),
+            key,
             geometries,
             reach,
             initial,
+            kept: Arc::default(),
         });
     }
 
@@ -245,16 +297,16 @@ impl App {
     /// The box's view of the shown path: the one chosen, else the drawing's.
     pub(in crate::app::xtb) fn xtb_irc_view(&self) -> Option<View> {
         let (frames, _) = self.xtb_irc_viewer_frames()?;
-        Some(self.xtb_box_view(&frames.key, frames.initial))
+        Some(self.xtb_box_view(frames.key, frames.initial))
     }
 
-    /// The view chosen this session for the result `key`, else `initial`.
-    fn xtb_box_view(&self, key: &str, initial: View) -> View {
+    /// The view of `key`'s box now, else `initial`.
+    fn xtb_box_view(&self, key: Key, initial: View) -> View {
         let views = &self.tab.xtb.palette.irc_viewer.views;
         views
             .iter()
-            .find(|(k, _)| k == key)
-            .map_or(initial, |(_, view)| *view)
+            .find(|(k, _)| *k == key)
+            .map_or(initial, |(_, camera)| camera.now)
     }
 
     /// The playing vibration's phases, while they belong to the shown result.
@@ -266,14 +318,14 @@ impl App {
     }
 
     /// The box the dock shows: the Vibrations tab's, else the Path tab's.
-    fn xtb_box_target(&self) -> Option<(String, View)> {
+    fn xtb_box_target(&self) -> Option<(Key, View)> {
         if self.tab.xtb.palette.view == crate::app::xtb::results::View::Vibrations
             && let Some(vibration) = self.xtb_vibration_box()
         {
-            return Some((vibration.key.clone(), vibration.initial));
+            return Some((vibration.key, vibration.initial));
         }
         let (frames, _) = self.xtb_irc_viewer_frames()?;
-        Some((frames.key.clone(), frames.initial))
+        Some((frames.key, frames.initial))
     }
 
     /// The box showing one phase of the playing vibration, with its arrows
@@ -286,28 +338,26 @@ impl App {
         playing: bool,
     ) -> Option<Viewer> {
         let vibration = self.xtb_vibration_box()?;
-        let geometry = vibration.geometries.get(phase)?.clone();
+        vibration.geometries.get(phase)?;
         Some(Viewer {
             // One scale for the whole period: the equilibrium sets the style's fit.
-            fit: (vibration.geometries.first()?.clone(), None),
-            arrows: arrows.and_then(|amplitude| {
-                Some(Arrows {
-                    positions: vibration.positions.get(phase)?.clone(),
-                    vector: vibration.vector.clone(),
-                    amplitude,
-                })
+            fit: (0, None),
+            arrows: arrows.map(|amplitude| Arrows {
+                positions: vibration.positions.clone(),
+                vector: vibration.vector.clone(),
+                amplitude,
             }),
-            geometry,
-            view: self.xtb_box_view(&vibration.key, vibration.initial),
+            geometries: vibration.geometries.clone(),
+            view: self.xtb_box_view(vibration.key, vibration.initial),
             // Room for the longest arrow (Å) past the atoms, so its tip shows.
             reach: vibration.reach,
             surface: None,
             moving: playing,
             frame: phase,
-            frames: vibration.geometries.len(),
             caption: Some(caption),
             margin: ARROW_PX,
             doc: self.xtb_box_document(),
+            kept: vibration.kept.clone(),
         })
     }
 
@@ -349,7 +399,7 @@ impl App {
         let Some((key, initial)) = self.xtb_box_target() else {
             return;
         };
-        let current = self.xtb_box_view(&key, initial);
+        let current = self.xtb_box_view(key, initial);
         let next = match action {
             Action::Turn(dx, dy) => View {
                 rotation: reshiki::models3d::turn(current.rotation, dx, dy, false),
@@ -363,7 +413,13 @@ impl App {
         };
         let views = &mut self.tab.xtb.palette.irc_viewer.views;
         views.retain(|(k, _)| *k != key);
-        views.push((key, next));
+        views.push((
+            key,
+            Camera {
+                opening: initial,
+                now: next,
+            },
+        ));
     }
 
     /// The box, or `None` when the shown result has no traced frames.
@@ -380,41 +436,66 @@ impl App {
             let orbital = self.tab.xtb.orbital_diagram.shown_on(path)?;
             App::xtb_path_figure(path, orbital, ts, self.tab.xtb.orbitals.appearance(), false)
         });
+        frames.geometries.get(frame)?;
         Some(Viewer {
-            geometry: frames.geometries.get(frame)?.clone(),
+            geometries: frames.geometries.clone(),
             view: self.xtb_irc_view()?,
             reach: frames.reach,
             surface,
-            fit: (frames.geometries.get(ts)?.clone(), fit),
+            fit: (ts, fit),
             moving: model.is_some_and(|m| m.turning) || self.xtb_irc_playing(),
             frame,
-            frames: frames.geometries.len(),
             caption: None,
             arrows: None,
             margin: 0.,
             doc: self.xtb_box_document(),
+            kept: frames.kept.clone(),
         })
     }
 }
 
 /// A vibration's displacement arrows on one phase.
 pub(crate) struct Arrows {
-    positions: Vec<[f64; 3]>,
+    /// Each phase's positions (Å).
+    positions: Arc<[Vec<[f64; 3]>]>,
     vector: Arc<[f64]>,
     amplitude: f32,
 }
 
+/// What a box keeps between draws of one path or vibration: the scratch
+/// model each frame only moves, and each frame's image at the view it was
+/// last drawn in.
+#[derive(Default)]
+pub(crate) struct Kept {
+    scratch: reshiki::graphics::path_animation::Scratch,
+    drawn: Option<Drawn>,
+    /// The drawing's themes and style the images were drawn in.
+    look: Document,
+    images: Vec<Option<crate::canvas::ModelImage>>,
+}
+
+/// What the kept images were drawn for: the view, the box's size, coarse
+/// or fine, the theme and the arrows' amplitude.
+#[derive(PartialEq)]
+struct Drawn {
+    view: View,
+    size: [u32; 2],
+    coarse: bool,
+    theme: reshiki::canvas_theme::CanvasTheme,
+    arrows: Option<u32>,
+}
+
 /// One frame of the path in the box's view, ready to draw.
 pub(crate) struct Viewer {
-    pub geometry: EnergyProfileGeometry,
+    geometries: Arc<[EnergyProfileGeometry]>,
     pub view: View,
     reach: f32,
     surface: Option<Figure>,
-    /// The saddle frame and its orbital, which set one scale for every frame.
-    fit: (EnergyProfileGeometry, Option<Figure>),
+    /// The frame that sets one scale for every frame (the saddle, or the
+    /// equilibrium), and its orbital.
+    fit: (usize, Option<Figure>),
     moving: bool,
     pub frame: usize,
-    frames: usize,
     /// What the box shows, when not an IRC frame: the vibration's mode.
     caption: Option<String>,
     arrows: Option<Arrows>,
@@ -422,20 +503,26 @@ pub(crate) struct Viewer {
     /// shortest visible length; kept whether arrows show or not.
     margin: f32,
     doc: Document,
+    kept: Arc<std::sync::Mutex<Kept>>,
 }
 
 impl Viewer {
+    /// The frame the box shows.
+    pub(crate) fn geometry(&self) -> Option<&EnergyProfileGeometry> {
+        self.geometries.get(self.frame)
+    }
+
     /// The text in the box's corner: the IRC frame, or the vibration's mode.
     fn caption(&self) -> String {
         self.caption
             .clone()
-            .unwrap_or_else(|| format!("Frame {} / {}", self.frame + 1, self.frames))
+            .unwrap_or_else(|| format!("Frame {} / {}", self.frame + 1, self.geometries.len()))
     }
 
     /// What a screen reader says for the box: what it shows and its keys.
     pub(crate) fn name(&self) -> String {
         let shows = self.caption.clone().map_or_else(
-            || format!("IRC frame {} of {}", self.frame + 1, self.frames),
+            || format!("IRC frame {} of {}", self.frame + 1, self.geometries.len()),
             |caption| format!("vibration {caption}"),
         );
         format!("3D view of {shows}. Arrow keys turn, plus and minus zoom, 0 or Esc resets")
@@ -443,13 +530,25 @@ impl Viewer {
 
     /// The frame's ink in a `width × height` box at the origin. A box being
     /// dragged draws the coarse turning mesh, as the canvas does while turning.
+    #[cfg(test)]
     pub(crate) fn ink(
         &self,
         width: f32,
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
-        let Some((mut ink, arrows)) = self.parts(width, height, dragged) else {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        self.ink_in(&mut kept.scratch, width, height, dragged)
+    }
+
+    fn ink_in(
+        &self,
+        scratch: &mut reshiki::graphics::path_animation::Scratch,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Vec<reshiki::scene::Primitive> {
+        let Some((mut ink, arrows)) = self.parts_in(scratch, width, height, dragged) else {
             return vec![];
         };
         // Only the arrows: the scratch drawing's atoms are its model's.
@@ -463,19 +562,32 @@ impl Viewer {
     }
 
     /// The frame's model ink and, for a vibration, its arrows.
+    #[cfg(all(test, feature = "xtb"))]
     pub(crate) fn parts(
         &self,
         width: f32,
         height: f32,
         dragged: bool,
     ) -> Option<(Vec<reshiki::scene::Primitive>, Vec<Graphic>)> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        self.parts_in(&mut kept.scratch, width, height, dragged)
+    }
+
+    fn parts_in(
+        &self,
+        scratch: &mut reshiki::graphics::path_animation::Scratch,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Option<(Vec<reshiki::scene::Primitive>, Vec<Graphic>)> {
+        let geometry = self.geometry()?;
         let animation = PathAnimation {
             link: OrbitalPathLink {
                 result: "viewer".into(),
                 attachment: 0,
             },
             path: PathFrames {
-                numbers: self.geometry.frame.numbers.clone(),
+                numbers: geometry.frame.numbers.clone(),
                 charge: 0,
                 multiplicity: 1,
                 positions: Arc::from([]),
@@ -491,7 +603,7 @@ impl Viewer {
                 self.reach / self.view.zoom * (radius + self.margin) / radius.max(1.)
             },
             still: StillFrame::Ts,
-            still_geometry: self.fit.0.clone(),
+            still_geometry: self.geometries.get(self.fit.0)?.clone(),
             rotation: self.view.rotation,
             style: self.view.style,
             orbital: None,
@@ -510,9 +622,10 @@ impl Viewer {
         );
         let animation = g.path_animation.as_deref()?;
         let (ink, doc) = frame_view(
+            scratch,
             &g,
             animation,
-            &self.geometry,
+            geometry,
             self.view.rotation,
             self.surface.as_ref(),
             self.moving || dragged,
@@ -522,15 +635,67 @@ impl Viewer {
         // in the box's own pixels so a small amplitude still shows.
         let arrows = self.arrows.as_ref().and_then(|arrows| {
             crate::app::xtb::vibrations::arrows(
-                &doc,
+                doc,
                 0,
-                &arrows.positions,
+                arrows.positions.get(self.frame)?,
                 &arrows.vector,
                 arrows.amplitude,
                 crate::app::xtb::vibrations::ArrowFit::Box(ARROW_PX),
             )
         });
         Some((ink, arrows.unwrap_or_default()))
+    }
+}
+
+impl Viewer {
+    /// The frame's image in a `width × height` box. Each frame is drawn once
+    /// per view, size, theme and look (a frame with an orbital, whose meshes
+    /// arrive later, every time); later loops show the kept image.
+    fn image(
+        &self,
+        width: f32,
+        height: f32,
+        dragged: bool,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) -> crate::canvas::ModelImage {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = &mut *kept;
+        let drawn = Drawn {
+            view: self.view,
+            size: [width.to_bits(), height.to_bits()],
+            coarse: self.moving || dragged,
+            theme,
+            arrows: self.arrows.as_ref().map(|a| a.amplitude.to_bits()),
+        };
+        let (look, doc) = (&kept.look, &self.doc);
+        let same_look = look.canvas_theme == doc.canvas_theme
+            && look.color_theme == doc.color_theme
+            && look.custom_theme == doc.custom_theme
+            && look.drawing_style == doc.drawing_style;
+        if !same_look {
+            kept.look = doc.clone();
+        }
+        if !same_look || kept.drawn.as_ref() != Some(&drawn) {
+            kept.images.clear();
+            kept.drawn = Some(drawn);
+        }
+        let keep = self.surface.is_none() && self.fit.1.is_none();
+        if keep && let Some(Some(image)) = kept.images.get(self.frame) {
+            return image.clone();
+        }
+        let image = crate::canvas::ModelImage::new(
+            self.ink_in(&mut kept.scratch, width, height, dragged),
+            reshiki::document::Point::new(0., 0.),
+            reshiki::document::Point::new(width, height),
+        );
+        let image = if dragged { image.turning() } else { image };
+        if keep {
+            kept.images.resize(self.geometries.len(), None);
+            if let Some(slot) = kept.images.get_mut(self.frame) {
+                *slot = Some(image.clone());
+            }
+        }
+        image
     }
 }
 
@@ -688,13 +853,8 @@ impl canvas::Program<Message> for Viewer {
         };
         // A dragged box draws the coarse mesh at the turning resolution.
         let dragged = pointer.last.is_some();
-        let image = crate::canvas::ModelImage::new(
-            self.ink(bounds.width, bounds.height, dragged),
-            reshiki::document::Point::new(0., 0.),
-            reshiki::document::Point::new(bounds.width, bounds.height),
-        );
-        let image = if dragged { image.turning() } else { image };
-        image.draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
+        self.image(bounds.width, bounds.height, dragged, canvas_theme)
+            .draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
         frame.fill_text(canvas::Text {
             content: self.caption(),
             position: Point::new(8., 6.),

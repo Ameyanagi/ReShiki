@@ -153,13 +153,16 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
     }
     fn diff(&self, tree: &mut Tree) {
         // Iced keeps a widget's state in the same place across tabs: a box
-        // for another drawing or another view starts unfocused.
+        // for another drawing or another view starts unfocused, and its
+        // pointer starts over (a click there is no double-click).
         let held = tree.state.downcast_mut::<Held>();
         if held.owner != self.owner {
             *held = Held {
                 owner: self.owner,
                 ..Held::default()
             };
+            tree.children = self.children();
+            return;
         }
         tree.diff_children(std::slice::from_ref(&self.content));
     }

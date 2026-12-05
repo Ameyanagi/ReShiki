@@ -82,7 +82,7 @@ thread_local! {
 /// the same SVG path as its canvas tiles and figure exports.
 #[derive(Clone, Debug)]
 pub(crate) struct ModelImage {
-    run: std::rc::Rc<[Primitive]>,
+    run: std::sync::Arc<[Primitive]>,
     lo: World,
     hi: World,
     key: u64,
@@ -108,6 +108,12 @@ impl ModelImage {
             key: hasher.finish(),
             oversample: OVERSAMPLE,
         }
+    }
+
+    /// Whether `other` is this very image, not one drawn again.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.run, &other.run)
     }
 
     /// Rasterized at the turning resolution while the image is dragged

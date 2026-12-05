@@ -189,7 +189,8 @@ struct Animation {
     /// The animated model in `doc`, and how many graphics `doc` has without arrows.
     model: usize,
     graphics: usize,
-    /// The model and arrows at each phase of one period.
+    /// The model and arrows at each phase of one period. The shown phase's
+    /// are in `doc`; its slot here holds what `doc` had before.
     frames: Vec<(reshiki::models3d::Model3d, Vec<Graphic>)>,
     shown: usize,
     /// Position in the period, 0 to 1.
@@ -201,22 +202,37 @@ impl Animation {
         self.attachment == stored.attachment && is(&self.result, &stored.result)
     }
 
-    /// Put the frame for the current phase into the preview document.
+    /// Put the frame for the current phase into the preview document: the
+    /// shown phase goes back to its slot and the next takes its place, moved,
+    /// not copied.
     fn show(&mut self) {
         let index = ((self.phase * self.frames.len() as f32) as usize)
             .min(self.frames.len().saturating_sub(1));
-        if index == self.shown {
+        if index == self.shown || index >= self.frames.len() {
             return;
         }
-        let (Some((model, arrows)), Some(slot)) =
-            (self.frames.get(index), self.doc.models.get_mut(self.model))
-        else {
+        let Some(slot) = self.doc.models.get_mut(self.model) else {
             return;
         };
-        *slot = model.clone();
-        self.doc.graphics.truncate(self.graphics);
-        self.doc.graphics.extend(arrows.iter().cloned());
+        for k in [self.shown, index] {
+            if let Some((model, arrows)) = self.frames.get_mut(k) {
+                std::mem::swap(slot, model);
+                // The arrows trade places too; each list keeps its buffer.
+                let old = self.doc.graphics.len() - self.graphics;
+                self.doc.graphics.append(arrows);
+                arrows.extend(self.doc.graphics.drain(self.graphics..self.graphics + old));
+            }
+        }
         self.shown = index;
+    }
+
+    /// Phase `k`'s model, wherever it is now.
+    fn frame(&self, k: usize) -> Option<&reshiki::models3d::Model3d> {
+        if k == self.shown {
+            self.doc.models.get(self.model)
+        } else {
+            self.frames.get(k).map(|(model, _)| model)
+        }
     }
 }
 
@@ -443,10 +459,9 @@ impl App {
             })
             .filter(|name| !name.trim().is_empty() && name.len() <= 64)
             .unwrap_or_else(|| state::formula(&shown.frame.numbers));
-        let frames = animation
-            .frames
-            .iter()
-            .map(|(model, _)| {
+        let frames = (0..animation.frames.len())
+            .filter_map(|k| animation.frame(k))
+            .map(|model| {
                 model
                     .atoms
                     .iter()
@@ -550,33 +565,10 @@ impl App {
             self.xtb_mode(count),
             self.tab.xtb.vibrations.amplitude,
         );
-        let previous = self.tab.xtb.palette.irc_viewer.vibration.as_ref();
+        let previous = self.tab.xtb.palette.irc_viewer.vibration();
         if previous.is_some_and(|v| v.made_for == made_for && is(&v.result, result)) {
             return None;
         }
-        // One camera per stored result row: repeated runs with the same
-        // inputs share a result key, so their order on the molecule tells
-        // them apart.
-        let key = reshiki::science::result_key(result);
-        let row = self.xtb_shown_entry().map_or(0, |(index, _)| {
-            self.tab
-                .doc
-                .science
-                .results
-                .iter()
-                .take(index)
-                .filter(|s| {
-                    s.attachment == shown.stored.attachment
-                        && reshiki::science::result_key(&s.result) == key
-                })
-                .count()
-        });
-        let camera = format!("{key}@{}#{row}", shown.stored.attachment);
-        // A box rebuilt for another amplitude or mode keeps the view it
-        // opened with, whatever the drawing's model did since.
-        let opened = previous
-            .filter(|v| v.camera() == camera)
-            .map(|v| v.initial());
         Some((|| {
             let vector: Arc<[f64]> = self
                 .xtb_modes(result)
@@ -606,7 +598,14 @@ impl App {
                     .find(|m| m.linked_atoms.contains(atom))
             });
             super::ts::irc::viewer::Vibration::new(
-                result, made_for, camera, geometries, positions, vector, opened, model,
+                result,
+                made_for,
+                shown.stored.row,
+                geometries,
+                positions,
+                vector,
+                |key| self.tab.xtb.palette.irc_viewer.opening(key),
+                model,
             )
         })())
     }
@@ -631,7 +630,7 @@ impl App {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let settings = &self.tab.xtb.vibrations;
         let Some(shown) = self.xtb_vibrations_live() else {
-            self.tab.xtb.palette.irc_viewer.vibration = None;
+            self.tab.xtb.palette.irc_viewer.set_vibration(None);
             self.xtb_vibrations_leave();
             return;
         };
@@ -653,7 +652,7 @@ impl App {
             .filter(|a| a.is_for(shown.stored));
         if previous.is_some_and(|a| a.key == key) {
             if let Some(rebuilt) = rebuilt {
-                self.tab.xtb.palette.irc_viewer.vibration = rebuilt;
+                self.tab.xtb.palette.irc_viewer.set_vibration(rebuilt);
             }
             return;
         }
@@ -666,7 +665,7 @@ impl App {
             animation.show();
         }
         if let Some(rebuilt) = rebuilt {
-            self.tab.xtb.palette.irc_viewer.vibration = rebuilt;
+            self.tab.xtb.palette.irc_viewer.set_vibration(rebuilt);
         }
         self.tab.xtb.vibrations.animation = animation;
     }
@@ -1620,4 +1619,4 @@ pub(in crate::app::xtb) fn arrows(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::app) mod tests;

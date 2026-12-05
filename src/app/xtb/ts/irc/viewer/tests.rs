@@ -50,7 +50,7 @@ fn the_box_shows_the_frame_animate_irc_is_on() {
         let viewer = app.xtb_irc_viewer().unwrap();
         assert_eq!(viewer.frame, frame);
         assert_eq!(
-            viewer.geometry.frame.positions_angstrom,
+            viewer.geometry().unwrap().frame.positions_angstrom,
             kept(&path.frame(frame).unwrap())
         );
         assert!(!viewer.ink(240., 200., false).is_empty());
@@ -98,6 +98,51 @@ fn the_box_view_outlives_an_edit_that_copies_the_result() {
     stored.result = Arc::new((*stored.result).clone());
     app.xtb_irc_viewer_sync();
     assert_eq!(app.xtb_irc_view(), Some(turned));
+}
+
+/// The path box reopens as it first opened, and Reset goes there, even
+/// after the drawing's model turned while another row showed.
+#[test]
+fn the_path_box_reopens_and_resets_to_its_own_opening_view() {
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let opening = app.xtb_irc_view().unwrap();
+    let a = app.tab.doc.science.results[0].result.clone();
+    let b = Arc::new((*a).clone());
+    let attachment = app.tab.doc.science.results[0].attachment;
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(attachment, false, b.clone()));
+    let show = |app: &mut App, result: &Arc<CalcResult>| {
+        app.tab.xtb.palette.show(result);
+        app.xtb_irc_viewer_sync();
+    };
+    let turned = reshiki::models3d::turn(opening.rotation, 60., 20., false);
+    for model in &mut app.tab.doc.models {
+        model.rotation = turned;
+    }
+    show(&mut app, &b);
+    assert_eq!(
+        app.xtb_irc_view().unwrap().rotation,
+        turned,
+        "B opens as the model is now"
+    );
+    show(&mut app, &a);
+    assert_eq!(
+        app.xtb_irc_view(),
+        Some(opening),
+        "untouched A reopens as it opened"
+    );
+    ts(&mut app, TsAction::IrcView(Action::Zoom(2.)));
+    show(&mut app, &b);
+    show(&mut app, &a);
+    ts(&mut app, TsAction::IrcView(Action::Reset));
+    assert_eq!(
+        app.xtb_irc_view(),
+        Some(opening),
+        "Reset returns to A's opening"
+    );
 }
 
 #[test]
@@ -251,18 +296,18 @@ async fn manual_irc_box_frames() {
         card: true,
     };
     let viewer = |frame: usize| Viewer {
-        geometry: frames[frame].clone(),
+        geometries: frames.clone(),
         view,
         reach,
         surface: None,
-        fit: (frames[path.ts_index].clone(), None),
+        fit: (path.ts_index, None),
         moving: true,
         frame,
-        frames: frames.len(),
         caption: None,
         margin: 0.,
         arrows: None,
         doc: Document::default(),
+        kept: Arc::default(),
     };
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
@@ -552,18 +597,18 @@ fn a_diffuse_orbital_stays_inside_the_box_at_one_scale() {
     };
     let (width, height) = (240., 200.);
     let viewer = |frame: usize, surface: Option<Figure>, fit: Option<Figure>| Viewer {
-        geometry: frames[frame].clone(),
+        geometries: frames.clone(),
         view,
         reach,
         surface,
-        fit: (frames[ts].clone(), fit),
+        fit: (ts, fit),
         moving: false,
         frame,
-        frames: frames.len(),
         caption: None,
         margin: 0.,
         arrows: None,
         doc: Document::default(),
+        kept: Arc::default(),
     };
     // The scale a frame draws at: its widest ball.
     let scale = |ink: &[Primitive]| {
@@ -643,13 +688,13 @@ fn a_long_molecule_at_a_small_amplitude_still_shows_its_arrows() {
     vector[14] = 0.01;
     let reach = frame_reach(&geometry, Style::default()).unwrap();
     let viewer = Viewer {
-        fit: (geometry.clone(), None),
+        fit: (0, None),
         arrows: Some(Arrows {
-            positions,
+            positions: Arc::from([positions]),
             vector: vector.into(),
             amplitude: 0.1,
         }),
-        geometry: geometry.clone(),
+        geometries: Arc::from([geometry.clone()]),
         view: View {
             rotation: opening_view(&geometry),
             zoom: 1.,
@@ -660,10 +705,10 @@ fn a_long_molecule_at_a_small_amplitude_still_shows_its_arrows() {
         surface: None,
         moving: false,
         frame: 0,
-        frames: 1,
         caption: Some("Mode 1".into()),
         margin: ARROW_PX,
         doc: Document::default(),
+        kept: Arc::default(),
     };
     let (_, arrows) = viewer.parts(200., 150., false).unwrap();
     assert_eq!(arrows.len(), 2, "both moving ends, not the still middle");
@@ -712,13 +757,13 @@ fn arrows_stretched_at_the_chain_ends_stay_inside_the_box() {
     // A square box: the chain spans 92% of it, 6 px short of each edge.
     let (width, height) = (150., 150.);
     let viewer = Viewer {
-        fit: (geometry.clone(), None),
+        fit: (0, None),
         arrows: Some(Arrows {
-            positions,
+            positions: Arc::from([positions]),
             vector: vector.into(),
             amplitude: 0.1,
         }),
-        geometry: geometry.clone(),
+        geometries: Arc::from([geometry.clone()]),
         view: View {
             // Unturned: the chain lies along the box's width, end to end.
             rotation: [1., 0., 0., 0.],
@@ -730,10 +775,10 @@ fn arrows_stretched_at_the_chain_ends_stay_inside_the_box() {
         surface: None,
         moving: false,
         frame: 0,
-        frames: 1,
         caption: Some("Mode 1".into()),
         margin: ARROW_PX,
         doc: Document::default(),
+        kept: Arc::default(),
     };
     let (_, arrows) = viewer.parts(width, height, false).unwrap();
     assert_eq!(arrows.len(), 2);
@@ -746,4 +791,85 @@ fn arrows_stretched_at_the_chain_ends_stay_inside_the_box() {
             "tip {tip:?} leaves the {width}×{height} box"
         );
     }
+}
+
+/// A click on another tab's box just after a click on this one is a single
+/// click there: the box's pointer starts over with its owner, and only a
+/// second click on the same box resets it.
+#[tokio::test]
+#[ignore = "Opt-in renderer focus check"]
+async fn a_click_on_another_tabs_box_is_not_a_double_click() {
+    use iced::advanced::renderer::Headless;
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    let size = iced::Size::new(400., 300.);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Headless renderer");
+    let (app, _) = super::super::super::tests::irc_profile::finished();
+    let mut cache = Cache::new();
+    let mut click = |owner: u64| {
+        let viewer = app.xtb_irc_viewer().expect("the box");
+        let mut ui = UserInterface::build(
+            element(viewer, iced::Length::Fixed(300.), 200., owner),
+            size,
+            std::mem::take(&mut cache),
+            &mut renderer,
+        );
+        let mut messages = vec![];
+        ui.update(
+            &[
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(Point::new(100., 100.)),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        messages
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    Message::Xtb(XtbAction::Ts(TsAction::IrcView(Action::Reset)))
+                )
+            })
+            .count()
+    };
+    assert_eq!(click(1), 0, "one click on box A");
+    assert_eq!(click(2), 0, "Ctrl+Tab, then one click on box B");
+    assert_eq!(click(2), 1, "a second click on B is a double-click");
+}
+
+/// A playing mode's phases are drawn once per view: the next loop shows each
+/// phase's kept image, and turning the box draws them again.
+#[test]
+fn the_box_keeps_each_phase_image_for_its_view() {
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    let images = |app: &App| {
+        (0..)
+            .map_while(|phase| app.xtb_vibration_viewer(phase, "Mode 1".into(), Some(0.4), true))
+            .map(|viewer| {
+                viewer.image(240., 180., false, reshiki::canvas_theme::CanvasTheme::Light)
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = images(&app);
+    assert!(first.len() > 10, "{} phases", first.len());
+    let again = images(&app);
+    assert!(
+        first.iter().zip(&again).all(|(a, b)| a.same(b)),
+        "the next loop draws no phase again"
+    );
+    ts(&mut app, TsAction::IrcView(Action::Turn(30., 0.)));
+    let turned = images(&app);
+    assert!(
+        first.iter().zip(&turned).all(|(a, b)| !a.same(b)),
+        "a turned box draws every phase again"
+    );
 }
