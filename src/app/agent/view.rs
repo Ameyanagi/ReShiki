@@ -3,11 +3,11 @@ use super::{Action, Connection, Sharing};
 use crate::app::{
     App, Message,
     document_tab::TabId,
-    workspace::{control, muted_text},
+    workspace::{control, muted_text, panel},
 };
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Theme,
-    widget::{Space, button, column, container, pick_list, row, scrollable, text},
+    widget::{Space, button, column, container, pick_list, row, rule, scrollable, stack, text},
 };
 use reshiki_agent::ops::policy::Access;
 
@@ -216,25 +216,19 @@ impl App {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            container(iced::widget::opaque(
+            let request_edge = rule::vertical(3).style(|theme: &Theme| rule::Style {
+                color: theme.palette().warning,
+                radius: 1.5.into(),
+                fill_mode: rule::FillMode::Padded(8),
+                snap: true,
+            });
+            container(iced::widget::opaque(stack![
                 container(bar)
                     .padding([8, 12])
                     .width(Length::Fill)
-                    .style(|theme: &Theme| {
-                        let amber = theme.palette().warning;
-                        container::Style {
-                            background: Some(
-                                crate::appearance::themed(theme, Color { a: 0.14, ..amber }).into(),
-                            ),
-                            border: Border {
-                                color: amber,
-                                width: 1.,
-                                radius: 10.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    }),
-            ))
+                    .style(banner_surface),
+                request_edge,
+            ]))
             .padding([10, 12])
             .width(Length::Fill)
             .into()
@@ -266,6 +260,12 @@ impl App {
     }
 }
 
+fn banner_surface(theme: &Theme) -> container::Style {
+    let mut style = panel(theme);
+    style.border.radius = 10.0.into();
+    style
+}
+
 /// A teal ring: a tab or row the agent may use. A ring, so it never reads as
 /// the tab's filled unsaved-changes dot.
 fn shared_mark<'a>() -> Element<'a, Message> {
@@ -295,5 +295,45 @@ fn outlined(theme: &Theme, status: button::Status) -> button::Style {
             radius: 7.0.into(),
         },
         ..base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{Mode, rgb};
+    use reshiki::{
+        canvas_theme::CanvasTheme,
+        color_contrast::{TEXT_MIN, contrast},
+    };
+
+    #[test]
+    fn banner_surface_is_opaque_and_readable_on_every_canvas() {
+        let (mut app, _) = App::new();
+        for mode in [Mode::Light, Mode::Dark] {
+            app.appearance.mode = mode;
+            for canvas in CanvasTheme::ALL {
+                app.tab.doc.canvas_theme = canvas;
+                let theme = app.theme();
+                let style = banner_surface(&theme);
+                let Some(iced::Background::Color(background)) = style.background else {
+                    panic!("{mode} interface, {canvas} canvas needs a solid banner background");
+                };
+                let context = format!("{mode} interface, {canvas} canvas");
+                assert_eq!(background.a, 1., "{context}: banner background opacity");
+                let ink = style.text_color.unwrap_or(theme.palette().text);
+                let ratio = contrast(rgb(ink), rgb(background));
+                assert!(
+                    ratio >= TEXT_MIN,
+                    "{context}: banner text contrast {ratio:.2}:1"
+                );
+                let button_ink = outlined(&theme, button::Status::Active).text_color;
+                let ratio = contrast(rgb(button_ink), rgb(background));
+                assert!(
+                    ratio >= TEXT_MIN,
+                    "{context}: outlined button text contrast {ratio:.2}:1"
+                );
+            }
+        }
     }
 }
