@@ -44,17 +44,14 @@ pub enum Action {
 /// One arrow choice, shared by the visual palette and command catalog.
 pub(super) struct ArrowOption {
     label: String,
+    tile_label: Option<&'static str>,
     preset: ArrowPreset,
     style: ArrowStyle,
     arc: Option<f32>,
 }
 impl ArrowOption {
     pub(super) fn command_name(&self) -> String {
-        if self.label == "Half arrow" {
-            self.label.clone()
-        } else {
-            format!("{} arrow", self.label)
-        }
+        format!("{} arrow", self.label)
     }
     pub(super) fn action(&self) -> Action {
         if let Some(sweep) = self.arc {
@@ -190,6 +187,11 @@ fn arrow_groups() -> [(&'static str, Vec<ArrowOption>); 2] {
             .iter()
             .map(|&preset| ArrowOption {
                 label: preset.to_string(),
+                tile_label: match preset {
+                    Curved => Some("Curved"),
+                    Bent => Some("Bent"),
+                    _ => None,
+                },
                 preset,
                 style: ArrowStyle::preset(preset),
                 arc: None,
@@ -199,6 +201,7 @@ fn arrow_groups() -> [(&'static str, Vec<ArrowOption>); 2] {
     let mut reaction = presets(&[Forward, Equilibrium, Resonance, Retro, NoGo]);
     reaction.push(ArrowOption {
         label: "Unequal equilibrium".into(),
+        tile_label: Some("Unequal"),
         preset: Equilibrium,
         style: ArrowStyle {
             equilibrium_ratio: 0.6,
@@ -210,7 +213,8 @@ fn arrow_groups() -> [(&'static str, Vec<ArrowOption>); 2] {
 
     let mut flow = presets(&[Dipole]);
     flow.push(ArrowOption {
-        label: "Half arrow".into(),
+        label: "Half".into(),
+        tile_label: None,
         preset: Forward,
         style: ArrowStyle {
             head: reshiki::arrows::Head::Left,
@@ -221,6 +225,7 @@ fn arrow_groups() -> [(&'static str, Vec<ArrowOption>); 2] {
     flow.extend(presets(&[Curved, Fishhook]));
     flow.push(ArrowOption {
         label: "Arc".into(),
+        tile_label: None,
         preset: Forward,
         style: ArrowStyle::default(),
         arc: Some(180.),
@@ -274,6 +279,7 @@ pub(super) fn arrow_options() -> Vec<ArrowOption> {
     ] {
         options.push(ArrowOption {
             label: label.into(),
+            tile_label: None,
             preset,
             style,
             arc: None,
@@ -284,6 +290,7 @@ pub(super) fn arrow_options() -> Vec<ArrowOption> {
         style.set_body(body);
         options.push(ArrowOption {
             label: body.to_string(),
+            tile_label: None,
             preset: ArrowPreset::Forward,
             style,
             arc: None,
@@ -743,13 +750,7 @@ impl App {
                 if let Some(sweep) = option.arc {
                     arrow.set_arc(sweep);
                 }
-                let label = match option.label.as_str() {
-                    "Curved / electron pair" => "Curved",
-                    "Bent / elbow" => "Bent",
-                    "Unequal equilibrium" => "Unequal",
-                    "Half arrow" => "Half",
-                    _ => option.label.as_str(),
-                };
+                let label = option.tile_label.unwrap_or(&option.label);
                 let command = option.command_name();
                 line = line.push(super::workspace::hover_hint(
                     reshiki::accessibility::button(
