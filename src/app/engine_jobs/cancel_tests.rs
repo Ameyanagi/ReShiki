@@ -321,7 +321,7 @@ async fn delayed_cancel_control_is_accessible_and_activates_cancellation() -> Re
     .ok_or("No renderer")?;
     let mut app = ready();
     let _ = pending(&mut app);
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     for shown in [false, true] {
         if shown {
             app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;

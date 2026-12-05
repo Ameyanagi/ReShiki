@@ -59,7 +59,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
     let refusal = format!(
         "Could not copy CDXML: CDXML/CDX cannot keep text label “MeO” yet · Try {shortcut} for an editable copy · Save as .rsk keeps everything · Clipboard unchanged"
     );
-    for width in [1040., 1279., 1280., 1600.] {
+    for width in [crate::MIN_DESKTOP_SIZE.width, 1279., 1280., 1600.] {
         let mut footer_height = None;
         let mut fit_bounds = None;
         for recovery in [false, true] {

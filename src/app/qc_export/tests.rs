@@ -250,7 +250,7 @@ fn basis_presets_keep_supported_choices_on_program_switch() {
     let dialog = app.qc_export.as_ref().unwrap();
     assert_eq!(dialog.basis, "6-31G(d)");
     assert_eq!(
-        dialog.basis_note.as_deref(),
+        dialog.basis_note().as_deref(),
         Some("def2-TZVPP → 6-31G(d) for GAMESS")
     );
     assert!(
@@ -258,10 +258,22 @@ fn basis_presets_keep_supported_choices_on_program_switch() {
             .unwrap()
             .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
     );
+    send(&mut app, Action::Program(Program::Gamess));
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("! HF def2-TZVPP SP TightSCF")
+    );
+    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
+
+    send(&mut app, Action::Program(Program::Gamess));
     send(&mut app, Action::BasisPreset("cc-pVTZ"));
-    assert!(app.qc_export.as_ref().unwrap().basis_note.is_none());
+    assert!(app.qc_export.as_ref().unwrap().basis_note().is_none());
     let input = preview(&app).unwrap();
     assert!(input.contains("GBASIS=CCT") && input.contains("ISPHER=1"));
+    send(&mut app, Action::Program(Program::Orca));
+    assert!(preview(&app).unwrap().contains("! HF cc-pVTZ SP TightSCF"));
 }
 
 #[test]

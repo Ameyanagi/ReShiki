@@ -199,7 +199,7 @@ async fn manual_atom_label_editor_layout_and_interaction_evidence() {
     std::fs::create_dir_all(&directory).unwrap();
     let baseline = std::env::var_os("RESHIKI_ATOM_LABEL_QA_BASELINE").is_some();
     let prefix = if baseline { "before" } else { "after" };
-    let mut ui = Ui::new(Size::new(1040., 680.)).await;
+    let mut ui = Ui::new(crate::MIN_DESKTOP_SIZE).await;
     // Same literal input and operation in each build, including the actual open menu.
     for dark in [false, true] {
         let (mut app, id) = new_app();
@@ -402,7 +402,7 @@ async fn manual_atom_label_editor_layout_and_interaction_evidence() {
     // every corner, with actual workspace offsets, rulers, inspector and sizing.
     if !baseline {
         for size in [
-            Size::new(1040., 680.),
+            crate::MIN_DESKTOP_SIZE,
             Size::new(1280., 820.),
             Size::new(1600., 1000.),
         ] {

@@ -22,7 +22,7 @@ fn paper(ui: &mut Ui, app: &App) -> Rectangle {
 #[ignore = "Opt-in real status chooser geometry, focus and selection check"]
 async fn style_chooser_keeps_footer_and_canvas_geometry_and_keyboard_focus() {
     use reshiki::document_styles::Preset;
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();
@@ -206,7 +206,7 @@ async fn style_chooser_keeps_footer_and_canvas_geometry_and_keyboard_focus() {
 #[ignore = "Opt-in real imported-theme footer and chooser layout check"]
 async fn long_embedded_theme_keeps_full_value_inside_a_bounded_status_chooser() {
     let mut ui = Ui::new().await;
-    ui.viewport = Rectangle::with_size(Size::new(1040., 680.));
+    ui.viewport = Rectangle::with_size(crate::MIN_DESKTOP_SIZE);
     for name in [
         "A deliberately long embedded theme name retained from another drawing".into(),
         "W".repeat(80),

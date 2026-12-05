@@ -50,6 +50,12 @@ static ALLOCATOR: allocation_metrics::MeasuredAllocator<reshiki_process_heap::Bo
 #[cfg(any(not(target_arch = "wasm32"), test))]
 const MIN_DESKTOP_SIZE: iced::Size = iced::Size::new(1024., 640.);
 
+#[cfg(test)]
+const MIN_DESKTOP_PIXELS: (u32, u32) = (
+    MIN_DESKTOP_SIZE.width as u32,
+    MIN_DESKTOP_SIZE.height as u32,
+);
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
     // Worker modes enter before graphics, AppKit/Office registration or Tokio.
