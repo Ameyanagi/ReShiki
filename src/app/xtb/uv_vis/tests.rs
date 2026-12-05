@@ -250,6 +250,18 @@ async fn place_spectrum_has_a_border_without_a_filled_background() {
             {
                 failures.push((size, theme));
             }
+
+            let details = "xtb-storage-details";
+            ui.activate(&mut app, details);
+            let snapshot = ui.semantics(&app);
+            let button = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == details)
+                .unwrap();
+            assert_eq!(button.expanded, Some(true));
+            let path = directory.join(format!("storage-details-{theme}-{}.png", size.width));
+            assert!(ui.capture(&app, Some(&path)), "storage panel should open");
         }
     }
     assert!(

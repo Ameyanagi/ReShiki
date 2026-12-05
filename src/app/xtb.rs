@@ -40,6 +40,8 @@ pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
+const PLACE_BUTTON_PADDING: [u16; 2] = [4, 8];
+
 #[cfg(test)]
 pub(super) use results::{Evaluation, headline, method_line, title as results_title};
 pub(super) use results::{View, size as result_size};

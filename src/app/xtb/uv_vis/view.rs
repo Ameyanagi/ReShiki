@@ -235,6 +235,7 @@ impl App {
                         "Place UV–vis spectrum",
                         Action::Place
                     )
+                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
                     .style(crate::appearance::outline),
                 ]
                 .spacing(4),

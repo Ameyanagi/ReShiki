@@ -248,6 +248,7 @@ impl App {
                 "Place the HOMO and LUMO side by side under the molecule",
                 "Place HOMO + LUMO figure",
             )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
             .style(crate::appearance::outline)
             .on_press_maybe(
                 (live && self.xtb_orbital_frontier_ready(target))
@@ -274,6 +275,7 @@ impl App {
                 "Place this orbital on the model",
                 "Place orbital",
             )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
             .style(crate::appearance::outline)
             .on_press_maybe(
                 (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
@@ -293,6 +295,7 @@ impl App {
                 "Place MO diagram",
                 "Place MO diagram",
             )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
             .style(crate::appearance::outline)
             .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(|| {
                 send(Action::PlaceDiagram {

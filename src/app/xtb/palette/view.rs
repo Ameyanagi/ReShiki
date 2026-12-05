@@ -903,6 +903,7 @@ impl App {
                             "Place the partial charges in the drawing as atom labels",
                             "Place partial charges",
                         )
+                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
                         .style(crate::appearance::outline)
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())

@@ -1912,6 +1912,7 @@ impl App {
                     "Place orbital correlation diagram",
                     Action::Place
                 )
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
                 .style(crate::appearance::outline),
                 command(
                     "xtb-orbitals-export-svg",

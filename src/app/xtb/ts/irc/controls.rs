@@ -70,6 +70,7 @@ pub(crate) fn view(
             "Place the path animation on the drawing",
             "Place path animation",
         )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
         .style(crate::appearance::outline)
         .on_press_maybe(state.enabled.then_some(message))
     });
