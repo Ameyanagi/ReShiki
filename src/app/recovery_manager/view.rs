@@ -55,8 +55,8 @@ impl App {
                     text(receipt).size(13).width(Length::Fill),
                     reshiki::accessibility::button(
                         "recovery-dismiss",
-                        "Dismiss",
-                        text("Dismiss").size(12),
+                        "Dismiss recovery confirmation",
+                        text("×").size(14),
                     )
                     .padding([5, 10])
                     .style(control(false))

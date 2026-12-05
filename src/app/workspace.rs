@@ -279,9 +279,9 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        let workspace = column![background(self.context_bar())]
-            .push(self.recovery_notice().map(background))
-            .push(paper)
+        // Keep the paper widget in the same slot when the recovery banner changes.
+        let recovery = column![].extend(self.recovery_notice().map(background));
+        let workspace = column![background(self.context_bar()), recovery, paper]
             .height(Length::Fill)
             .width(Length::Fill);
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);

@@ -160,7 +160,7 @@ async fn review_lists_real_drafts_and_restores_only_checked_drawings() {
 }
 
 #[tokio::test]
-async fn the_restore_receipt_survives_label_refresh_until_an_edit_or_tab_switch() {
+async fn the_restore_receipt_survives_label_refresh_and_edits_until_dismiss_or_tab_switch() {
     use iced::futures::StreamExt;
 
     for switch_tab in [false, true] {
@@ -196,10 +196,73 @@ async fn the_restore_receipt_survives_label_refresh_until_an_edit_or_tab_switch(
             let before = app.tab.doc.clone();
             app.tab.doc.add_atom("Cl", Point::new(70., 0.));
             app.changed(before);
+            assert!(app.recovery_notice().is_some());
+            let _ = app.update(Message::DismissRecovery);
         }
 
         assert!(app.recovery_notice().is_none());
     }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for recovery canvas state"]
+async fn editing_after_restore_keeps_canvas_bounds_and_state() {
+    use crate::app::workspace::layout_snapshots::pass;
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Tree, tree::State},
+    };
+    use iced::keyboard::Modifiers;
+
+    fn canvas_state(tree: &mut Tree) -> Option<&mut crate::canvas::State> {
+        if let State::Some(state) = &mut tree.state
+            && let Some(canvas) = state.downcast_mut::<crate::canvas::State>()
+        {
+            return Some(canvas);
+        }
+        tree.children.iter_mut().find_map(canvas_state)
+    }
+
+    let (_directory, _store, mut app) = seeded();
+    let task = app.update(Message::Restore);
+    finish_test_task(&mut app, task).await;
+    assert!(app.recovery_manager.restored.is_some());
+
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut tree = Tree::empty();
+    let mut layout = |app: &mut App, tree: &mut Tree| {
+        for message in pass(app, &mut renderer, tree, size, None) {
+            let _ = app.update(message);
+        }
+    };
+    layout(&mut app, &mut tree);
+    let bounds = app.viewport;
+    let marker = Modifiers::SHIFT;
+    *canvas_state(&mut tree).unwrap().modifiers_for_test() = marker;
+
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("Cl", Point::new(70., 0.));
+    app.changed(before);
+    layout(&mut app, &mut tree);
+    assert!(app.recovery_manager.restored.is_some());
+    assert_eq!(app.viewport, bounds);
+    assert_eq!(
+        *canvas_state(&mut tree).unwrap().modifiers_for_test(),
+        marker
+    );
+
+    let _ = app.update(Message::DismissRecovery);
+    layout(&mut app, &mut tree);
+    assert!(app.viewport.height > bounds.height);
+    assert_eq!(
+        *canvas_state(&mut tree).unwrap().modifiers_for_test(),
+        marker
+    );
 }
 
 #[test]
