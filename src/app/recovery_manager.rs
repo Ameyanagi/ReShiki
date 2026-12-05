@@ -24,6 +24,7 @@ pub enum Action {
     Discard,
     ConfirmDiscard,
     Close,
+    DismissReceipt,
     /// Show the folder that holds the drafts a newer ReShiki made.
     #[cfg(not(target_arch = "wasm32"))]
     OpenFolder,
@@ -462,6 +463,10 @@ impl App {
                 });
             }
             Action::Close => self.recovery_manager.close(),
+            Action::DismissReceipt => {
+                self.clear_recovery_receipt();
+                return super::focus_drawing();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Action::OpenFolder => {
                 if let Some(folder) = &self.tabs.recovery_root

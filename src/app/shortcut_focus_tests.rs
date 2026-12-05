@@ -31,11 +31,15 @@ struct Ui {
 
 impl Ui {
     async fn new() -> Self {
+        Self::with_backend(None).await
+    }
+
+    async fn with_backend(backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),

@@ -54,13 +54,13 @@ impl App {
                 row![
                     text(receipt).size(13).width(Length::Fill),
                     reshiki::accessibility::button(
-                        "recovery-dismiss",
+                        "recovery-receipt-dismiss",
                         "Dismiss recovery confirmation",
                         text("×").size(14),
                     )
                     .padding([5, 10])
                     .style(control(false))
-                    .on_press(Message::DismissRecovery),
+                    .on_press(Message::Recovery(Action::DismissReceipt)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
