@@ -40,6 +40,7 @@ enum AuditKind {
     PathAnimation,
     Group,
     Table,
+    TableAgainstInk,
     Tlc,
     Glassware,
     Image,
@@ -633,8 +634,15 @@ fn setup(
                 mode,
             )
         }
-        Table => {
+        Table | TableAgainstInk => {
             let (id, text, text_at) = audit_table(&mut doc, at);
+            if matches!(kind, TableAgainstInk) {
+                let mut cover = rectangle(&doc, text_at.offset(12., -10.), 48., 40.);
+                cover.style.fill = Some(reshiki::palette::Color::Custom([50, 120, 160]));
+                cover.style.effects.opacity = Some(0.55);
+                cover.layer = 2;
+                doc.graphics.push(cover);
+            }
             if mode == Mode::Member {
                 Probe::new(vec![text], text_at, mode)
             } else {
@@ -1620,6 +1628,15 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
             .copied(),
     )
     .await;
+    check_edit_pixels(
+        "tiny-skia",
+        true,
+        SOURCE_AND_CELL_EDITS
+            .iter()
+            .copied()
+            .chain([(TableAgainstInk, Mode::Member)]),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1760,6 +1777,14 @@ async fn check_edit_pixels(
                     }
                 }
                 panic!("{kind:?} {mode:?} at {dx}, busy={busy}");
+            }
+            if busy && matches!(kind, Table | TableAgainstInk) {
+                let route = if matches!(kind, TableAgainstInk) {
+                    4
+                } else {
+                    3
+                };
+                assert_eq!(routes[route], 1, "{kind:?} paint route at {dx}: {routes:?}");
             }
         }
         let at = state.cursor.unwrap();
