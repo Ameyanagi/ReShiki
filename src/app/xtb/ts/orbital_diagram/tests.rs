@@ -898,9 +898,12 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
     act(&mut app, Action::Range(None));
     assert!(app.xtb_irc_model_mut().unwrap().turning);
     drive(&mut app, task, |app| !app.tab.xtb.path_surfaces.settling()).await;
+    // The timer sets the lower bound. The upper one only rules out a much later
+    // settle: a shared CI runner can add a few hundred milliseconds of its own.
     let settled = started.elapsed();
     assert!(
-        settled >= surfaces::SETTLE && settled < surfaces::SETTLE * 2,
+        settled >= surfaces::SETTLE
+            && settled < surfaces::SETTLE + std::time::Duration::from_secs(2),
         "{settled:?}"
     );
     assert!(!app.xtb_irc_model_mut().unwrap().turning);

@@ -691,6 +691,17 @@ fn the_real_diels_alder_irc_is_allowed() {
     let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     let d: WalshDiagram = serde_json::from_value(v["diagram"].clone()).unwrap();
     let path: IrcPath = serde_json::from_value(v["path"].clone()).unwrap();
+    // The fixture is CLI output, whose trace starts and ends on the relaxed minima;
+    // the app keeps those out of the trace. Read the path as the app stores it.
+    let last = path.steps() - 1;
+    let frames = d.frames.into_iter();
+    let mut d = WalshDiagram::new(
+        frames
+            .filter(|f| f.path_index != 0 && f.path_index != last)
+            .collect(),
+    );
+    d.follow(|k| Some(path.frame(k)?.positions_angstrom), || false)
+        .unwrap();
     let forming = [[0, 5], [3, 4]];
     let mirrors = d.path_mirrors(&path, &forming, 0.25);
     let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
@@ -710,6 +721,10 @@ fn the_real_diels_alder_irc_is_allowed() {
         range.contains(&saddle) && range.end() > range.start(),
         "{range:?}"
     );
+    let light = d
+        .path_verdict(&labels, &all, saddle, Configuration::Photoexcited)
+        .verdict;
+    assert!(matches!(light, Verdict::Forbidden { .. }), "{light:?}");
 }
 
 #[test]
@@ -737,6 +752,10 @@ fn a_saddle_that_loses_its_mirror_gives_no_verdict() {
 
 /// The [2+2] scan fixture read as a relaxed path, after `edit`, with its path verdict.
 fn edited_path_verdict(edit: impl FnOnce(&mut WalshDiagram)) -> Verdict {
+    edited_path_verdict_in(Configuration::Thermal, edit)
+}
+
+fn edited_path_verdict_in(config: Configuration, edit: impl FnOnce(&mut WalshDiagram)) -> Verdict {
     let (path, mut d) = replay(include_bytes!(
         "../../../tests/fixtures/wh-ethylene-ethylene.json.zlib"
     ));
@@ -746,7 +765,7 @@ fn edited_path_verdict(edit: impl FnOnce(&mut WalshDiagram)) -> Verdict {
     let mirrors = d.path_mirrors(&path, &forming, 0.25);
     let labels = d.label_path(&path, &mirrors, &forming, || false).unwrap();
     let all: Vec<usize> = (0..mirrors.len()).collect();
-    d.path_verdict(&labels, &all, d.frames.len() / 2, Configuration::Thermal)
+    d.path_verdict(&labels, &all, d.frames.len() / 2, config)
         .verdict
 }
 
@@ -950,4 +969,54 @@ fn which_orbitals_react_does_not_depend_on_a_degenerate_rotation() {
         reacting
     };
     assert_eq!(degenerate(0.), degenerate(45.));
+}
+
+#[test]
+fn an_exchange_on_a_broken_unreadable_step_gives_no_verdict() {
+    // The frontier pair swaps on a step neither line carries over, into a sample
+    // whose labels cannot be read: nothing past the stretch may hide it.
+    let verdict = edited_path_verdict(|d| {
+        let k = frontier_exchange(d);
+        for t in [11, 12] {
+            d.tracks[t].steps = vec![1.; d.frames.len()];
+            d.tracks[t].steps[k] = 0.4;
+        }
+        mix_frontier(d, k..k + 1);
+    });
+    assert!(matches!(verdict, Verdict::Unknown { .. }), "{verdict:?}");
+}
+
+#[test]
+fn light_checks_ties_between_its_own_fillings() {
+    // HOMO−1 (two electrons under light) and HOMO (one) tied at the reactant end:
+    // which holds the single electron is a coin toss, whatever the row order.
+    for swap in [false, true] {
+        let verdict = edited_path_verdict_in(Configuration::Photoexcited, |d| {
+            let last = 0;
+            let homo = d.frames[last].channels[0]
+                .occupations
+                .iter()
+                .filter(|&&q| q > 1.)
+                .count()
+                - 1;
+            let [ta, tb] = [homo - 1, homo].map(|level| {
+                d.tracks
+                    .iter()
+                    .position(|t| t.levels[last] as usize == level)
+                    .unwrap()
+            });
+            let s = &mut d.frames[last].channels[0];
+            let mean = (s.energies_hartree[homo - 1] + s.energies_hartree[homo]) / 2.;
+            s.energies_hartree[homo - 1] = mean;
+            s.energies_hartree[homo] = mean;
+            if swap {
+                d.tracks[ta].levels[last] = homo as u32;
+                d.tracks[tb].levels[last] = (homo - 1) as u32;
+            }
+        });
+        assert!(
+            matches!(verdict, Verdict::Unknown { .. }),
+            "swap {swap}: {verdict:?}"
+        );
+    }
 }

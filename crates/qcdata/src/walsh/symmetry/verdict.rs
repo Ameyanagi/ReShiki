@@ -206,8 +206,8 @@ impl WalshDiagram {
     /// The Woodward–Hoffmann verdict on a relaxed path: the scan's rule, read on the
     /// stretch around the saddle where every reacting orbital keeps one resolved label
     /// over `mirrors` and carries over from frame to frame. Whatever that stretch
-    /// cannot settle is [`PathVerdict::rigid`]: reacting orbitals that change order
-    /// beyond it, or a filled and an empty one tied at one of its ends.
+    /// cannot settle is [`PathVerdict::rigid`]: reacting orbitals of different filling
+    /// that change order beyond it, or that are tied at one of its ends.
     pub fn path_verdict(
         &self,
         symmetry: &PathSymmetry,
@@ -285,21 +285,13 @@ impl WalshDiagram {
         if first == saddle || last == saddle {
             return undecided("Symmetry holds only at the saddle", range, true);
         }
-        // The carried path around the stretch, labels or not.
-        let mut start = first;
-        while start > 0 && carried(start) {
-            start -= 1;
-        }
-        let mut end = last;
-        while end + 1 < samples && carried(end + 1) {
-            end += 1;
-        }
-        // Reacting orbitals that differ in filling at the stretch's start.
-        let filled = |t: usize| self.tracks[t].levels[first] < h as u32;
+        // Reacting orbitals that differ in filling at the stretch's start, in the
+        // configuration read.
+        let q = |t: usize| config.occupation(self.tracks[t].levels[first] as usize, h);
         let pairs: Vec<(usize, usize)> = active
             .iter()
             .flat_map(|&a| active.iter().map(move |&b| (a, b)))
-            .filter(|&(a, b)| filled(a) && !filled(b))
+            .filter(|&(a, b)| q(a) > q(b))
             .collect();
         let below =
             |a: usize, b: usize, k: usize| self.tracks[a].levels[k] < self.tracks[b].levels[k];
@@ -318,19 +310,12 @@ impl WalshDiagram {
                 true,
             );
         }
-        // An exchange beyond the stretch, where the labels cannot be read, is hidden.
-        let hidden = pairs.iter().any(|&(a, b)| {
-            below(a, b, first) != below(a, b, start) || below(a, b, last) != below(a, b, end)
-        }) || (start > 0
-            && kept(start - 1)
-            && pairs
+        // Any exchange outside the stretch is one its labels cannot read.
+        let hidden = (1..=first).chain(last + 1..samples).any(|k| {
+            pairs
                 .iter()
-                .any(|&(a, b)| below(a, b, start) != below(a, b, start - 1)))
-            || (end + 1 < samples
-                && kept(end + 1)
-                && pairs
-                    .iter()
-                    .any(|&(a, b)| below(a, b, end) != below(a, b, end + 1)));
+                .any(|&(a, b)| below(a, b, k - 1) != below(a, b, k))
+        });
         if hidden {
             return undecided(
                 "The reacting orbitals exchange where their symmetry cannot be read",

@@ -540,8 +540,9 @@ fn place_and_export_follow_the_shown_view() {
 }
 
 /// A real GFN2-xTB path from `reshiki --cli ts`: the frames of an XYZ file in fixture
-/// atom order, the saddle at the frame marked TS or else the highest image.
-fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
+/// atom order, the saddle at the frame marked TS or else the highest image. An IRC
+/// file starts and ends on the relaxed minima, which the app keeps out of the trace.
+fn real_path(file: &std::path::Path, numbers: &[u8], irc: bool) -> IrcPath {
     let text = std::fs::read_to_string(file).unwrap();
     let mut lines = text.lines();
     let (mut positions, mut energies, mut ts) = (vec![], vec![], None);
@@ -580,6 +581,16 @@ fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
         .iter()
         .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].average_mass_amu())
         .collect();
+    let mut ends = [(0., vec![]), (0., vec![])];
+    let ts = if irc {
+        let width = 3 * numbers.len();
+        let last = positions.split_off(positions.len() - width);
+        let first = positions.drain(..width).collect();
+        ends = [(energies.remove(0), first), (energies.pop().unwrap(), last)];
+        ts - 1
+    } else {
+        ts
+    };
     let trajectory = Trajectory {
         numbers: numbers.to_vec(),
         isotopes: vec![],
@@ -598,10 +609,12 @@ fn real_path(file: &std::path::Path, numbers: &[u8]) -> IrcPath {
         ts,
         [IrcEndpoint::Reactant, IrcEndpoint::Product],
         [true; 2],
-        std::array::from_fn(|_| reshiki::qcdata::IrcRelaxedEnd {
-            energy_hartree: 0.,
-            positions_angstrom: vec![],
-        }),
+        ends.map(
+            |(energy_hartree, positions_angstrom)| reshiki::qcdata::IrcRelaxedEnd {
+                energy_hartree,
+                positions_angstrom,
+            },
+        ),
     )
     .unwrap()
 }
@@ -644,7 +657,7 @@ async fn real_paths_in_both_views() {
         ),
     ] {
         let f = fixture(example);
-        let path = real_path(&runs.join(file), &f.numbers);
+        let path = real_path(&runs.join(file), &f.numbers, name == "4+2");
         let settings: reshiki::qcdata::XtbSettings =
             serde_json::from_value(serde_json::json!({"method":"gfn2_xtb"})).unwrap();
         let started = std::time::Instant::now();
@@ -1760,5 +1773,35 @@ fn placed_product_bars_take_their_own_labels_color() {
     assert!(
         right.iter().any(|c| !left.contains(c)),
         "a product bar keeps the reactant color: {left:?} {right:?}"
+    );
+}
+
+#[test]
+fn the_wh_figure_keys_no_highlights() {
+    // An orbital selected and pinned in Energy is not drawn in WH: its figure keys
+    // neither.
+    let (mut app, result) = path_of(ScanExample::Cycloaddition, |_, _| {});
+    let tracks = frontier(&chart(&app, &result).plot);
+    for action in [
+        DiagramAction::Select(Some(tracks[0])),
+        DiagramAction::Pin,
+        DiagramAction::Select(Some(tracks[1])),
+    ] {
+        send(&mut app, TsAction::OrbitalDiagram(action));
+    }
+    correlation(&mut app);
+    let plot = chart(&app, &result).plot;
+    let names = [tracks[0], tracks[1]].map(|t| plot.track_name(t));
+    let before = app.tab.doc.annotations.len();
+    send(&mut app, TsAction::OrbitalDiagram(DiagramAction::Place));
+    let texts: Vec<_> = app.tab.doc.annotations[before..]
+        .iter()
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| !texts.iter().any(|t| t.starts_with(&format!("{n} · ")))),
+        "{names:?} in {texts:?}"
     );
 }

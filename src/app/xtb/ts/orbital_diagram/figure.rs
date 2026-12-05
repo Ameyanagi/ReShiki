@@ -178,8 +178,12 @@ pub(crate) fn build(
         .iter()
         .map(|(_, text)| layout(text, &tick_format).width)
         .fold(0., f32::max);
+    // The correlation view draws its own diagram, with the verdict as its caption.
+    let correlation = view.correlation.then(|| plot.correlation(light)).flatten();
+    // It draws no highlights, so it keys none.
     let legend: Vec<_> = [(view.selected, Hue::Blue), (view.pinned, Hue::Amber)]
         .into_iter()
+        .filter(|_| correlation.is_none())
         .filter_map(|(id, hue)| Some((plot.track_name(id?), id?, hue)))
         .collect();
     let (width, pad) = (pt(WIDTH_PT), pt(PAD_PT));
@@ -192,8 +196,6 @@ pub(crate) fn build(
     let scan = plot.is_scan();
     let colored = plot.colored();
     let key = plot.legend().filter(|_| colored);
-    // The correlation view draws its own diagram, with the verdict as its caption.
-    let correlation = view.correlation.then(|| plot.correlation(light)).flatten();
     let mut caption = vec![];
     if let Some(c) = &correlation {
         let verdict = plot.correlation_text(c, light);
