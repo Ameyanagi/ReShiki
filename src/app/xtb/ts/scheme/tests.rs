@@ -609,6 +609,55 @@ fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
     assert!(app.xtb_cycle_setup_error().is_none());
 }
 
+#[test]
+fn continuing_a_cycle_warning_opens_its_setup_error_card() {
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind};
+
+    let (mut app, cycle, structure) = cycle_with_text_intermediate();
+    let doc = &mut app.tab.doc;
+    let atom = doc.atom_mut(structure).unwrap();
+    atom.element = "N".into();
+    let position = atom.position;
+    let zinc = doc.add_atom("Zn", position.offset(22., 0.));
+    doc.add_bond(structure, zinc, 5, "dashed");
+    let part = doc
+        .graphics
+        .iter_mut()
+        .find(|g| g.id == cycle)
+        .unwrap()
+        .cycle
+        .as_mut()
+        .unwrap()
+        .intermediates
+        .iter_mut()
+        .find(|part| part.contains(&structure))
+        .unwrap();
+    part.push(zinc);
+    let mut bracket = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Brackets,
+        position.offset(-12., -16.),
+        position.offset(34., 16.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    bracket.superscript = Some("‡".into());
+    doc.graphics.push(bracket);
+
+    app.inspector_open = false;
+    let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
+    let _ = app.update(command);
+    assert!(app.ts_review_visible(), "{}", app.status);
+    assert!(app.xtb_cycle_setup_error().is_none());
+    let _ = app.update(Message::Xtb(xtb::Action::Ts(TsAction::ReviewSheet(
+        review::Action::Accept,
+    ))));
+    assert!(!app.ts_review_visible());
+    assert!(app.nmr_xtb_page_shown());
+    assert_eq!(app.xtb_cycle_setup_error(), Some(CYCLE_TEXT_NOTICE));
+}
+
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
 async fn cycle_setup_notice_appears_in_the_calculate_card() {

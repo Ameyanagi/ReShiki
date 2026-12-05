@@ -741,30 +741,9 @@ impl App {
         let mut plan = match plan {
             Ok(plan) => plan,
             Err(reason) if endpoint_warning => {
-                return self.xtb_warn_before_endpoint_error("Review scheme", reason);
+                return self.xtb_warn_before_endpoint_error("Review scheme", reason, cycle);
             }
-            Err(reason) => {
-                self.status = reason;
-                self.error = true;
-                if let Some(cycle) = cycle {
-                    self.tab.xtb.cycle_setup_error = Some(CycleSetupError {
-                        cycle,
-                        epoch: self.tab.file_epoch,
-                        revision: self.tab.revision,
-                        reason: self.status.clone(),
-                    });
-                    let width = self.inspector_width();
-                    let viewport = self.viewport;
-                    self.xtb.page = Page::Xtb;
-                    let _ = self.show_inspector_tab(InspectorTab::Predict);
-                    self.preserve_inspector_page_position(width, viewport);
-                    return iced::widget::operation::snap_to(
-                        "inspector-content",
-                        iced::widget::operation::RelativeOffset::START,
-                    );
-                }
-                return Task::none();
-            }
+            Err(reason) => return self.xtb_scheme_setup_failed(cycle, reason),
         };
         if cycle.is_some() {
             self.tab.xtb.cycle_setup_error = None;
@@ -812,6 +791,33 @@ impl App {
         self.error = false;
         self.show_inspector_tab(InspectorTab::Predict)
             .unwrap_or_else(Task::none)
+    }
+
+    pub(super) fn xtb_scheme_setup_failed(
+        &mut self,
+        cycle: Option<u64>,
+        reason: String,
+    ) -> Task<Message> {
+        self.status = reason;
+        self.error = true;
+        let Some(cycle) = cycle else {
+            return Task::none();
+        };
+        self.tab.xtb.cycle_setup_error = Some(CycleSetupError {
+            cycle,
+            epoch: self.tab.file_epoch,
+            revision: self.tab.revision,
+            reason: self.status.clone(),
+        });
+        let width = self.inspector_width();
+        let viewport = self.viewport;
+        self.xtb.page = Page::Xtb;
+        let _ = self.show_inspector_tab(InspectorTab::Predict);
+        self.preserve_inspector_page_position(width, viewport);
+        iced::widget::operation::snap_to(
+            "inspector-content",
+            iced::widget::operation::RelativeOffset::START,
+        )
     }
 
     pub(in crate::app::xtb) fn xtb_scheme_action(&mut self, action: Action) -> Task<Message> {

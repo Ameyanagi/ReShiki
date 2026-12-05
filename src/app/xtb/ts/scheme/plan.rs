@@ -218,9 +218,12 @@ impl Plan {
 
     pub(super) fn has_endpoint_warning(doc: &Document, arrows: &[u64], cycle: Option<u64>) -> bool {
         if let Some(cycle) = cycle {
-            return reshiki::cycles::steps::calculation_reactions(doc, cycle).is_ok_and(
-                |(drawing, arrows)| Self::has_endpoint_warning(&drawing, &arrows, None),
-            );
+            // The projected cycle steps do not carry bracket graphics.
+            return reshiki::cycles::steps::reactions(doc, cycle).is_ok_and(|(drawing, _)| {
+                drawing.reactions.iter().any(|reaction| {
+                    super::super::review::species::has_drawn_transition_state(doc, reaction)
+                })
+            });
         }
         arrows
             .iter()

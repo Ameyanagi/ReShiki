@@ -35,6 +35,7 @@ pub(in crate::app::xtb) struct EndpointWarning {
     at: (u64, u64),
     title: &'static str,
     reason: String,
+    cycle: Option<u64>,
 }
 
 pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
@@ -1862,11 +1863,13 @@ impl App {
         &mut self,
         title: &'static str,
         reason: String,
+        cycle: Option<u64>,
     ) -> Task<Message> {
         self.tab.xtb.ts_endpoint_warning = Some(EndpointWarning {
             at: self.review_stamp(),
             title,
             reason,
+            cycle,
         });
         self.error = false;
         Task::none()
@@ -1935,7 +1938,7 @@ impl App {
             // until Run selects the reaction.
             Ok((dialog, task)) => self.show_prepared_review(dialog, task),
             Err(reason) if endpoint_warning => {
-                self.xtb_warn_before_endpoint_error("Review reaction", reason)
+                self.xtb_warn_before_endpoint_error("Review reaction", reason, None)
             }
             Err(reason) => self.review_error(reason),
         }
@@ -2164,12 +2167,16 @@ impl App {
                     let Some(warning) = self.tab.xtb.ts_endpoint_warning.take() else {
                         return Task::none();
                     };
-                    let reason = if warning.at == at {
-                        warning.reason
+                    let error = if warning.at != at {
+                        self.review_error(
+                            "The drawing changed. Open the reaction review again.".into(),
+                        )
+                    } else if warning.cycle.is_some() {
+                        self.xtb_scheme_setup_failed(warning.cycle, warning.reason)
                     } else {
-                        "The drawing changed. Open the reaction review again.".into()
+                        self.review_error(warning.reason)
                     };
-                    self.review_error(reason)
+                    crate::app::focus_drawing().chain(error)
                 }
                 _ => Task::none(),
             };

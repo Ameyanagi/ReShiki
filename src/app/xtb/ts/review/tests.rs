@@ -112,7 +112,8 @@ async fn mechanism_plates_warn_only_for_the_arrow_that_uses_the_drawn_transition
             }
             if calculate && let Some(warning) = &app.tab.xtb.ts_endpoint_warning {
                 let reason = warning.reason.clone();
-                let _ = app.update(send(Action::Accept));
+                let task = app.update(send(Action::Accept));
+                assert!(first_focuses_the_drawing(task).await, "{name}");
                 assert_eq!(app.status, reason, "{name}");
                 assert!(app.error && !app.xtb_running(), "{name}");
             } else {
