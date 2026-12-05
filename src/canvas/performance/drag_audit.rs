@@ -946,7 +946,9 @@ pub(in crate::canvas) fn in_one_canvas_generation<T>(mut sample: impl FnMut() ->
             return measured;
         }
     }
-    panic!("mesh or font registration interrupted 32 consecutive drag samples");
+    panic!(
+        "mesh or font generation changed during all 32 drag samples. The canvas draw itself or another test may be registering meshes or fonts"
+    );
 }
 
 fn warm_drag_work(

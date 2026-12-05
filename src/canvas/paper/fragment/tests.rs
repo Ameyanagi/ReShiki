@@ -581,16 +581,24 @@ fn figure_member_and_peers_keep_the_drawing_shading_budget() {
 /// disjoint member remains separable even when its entire group is not.
 #[test]
 fn changing_contact_keeps_overlapping_stationary_peers_together() {
-    use reshiki::graphics::GraphicKind;
+    use reshiki::graphics::{GraphicKind, GraphicStyle};
+    use reshiki::palette::Color;
     let mut base = Document::default();
-    for (id, x) in [(1, -350.), (2, 200.), (3, 215.)] {
+    for (id, x, fill) in [
+        (1, -350., Color::Ink),
+        (2, 200., Color::Custom([40, 95, 175])),
+        (3, 215., Color::Custom([205, 80, 35])),
+    ] {
         let at = World::new(x, 0.);
         base.graphics.push(Graphic::dragged(
             id,
             GraphicKind::Ellipse,
             at,
             at.offset(70., 65.),
-            Default::default(),
+            GraphicStyle {
+                fill: Some(fill),
+                ..Default::default()
+            },
             Default::default(),
             false,
         ));
@@ -610,6 +618,34 @@ fn changing_contact_keeps_overlapping_stationary_peers_together() {
     )
     .unwrap();
     assert!(!moved.scene.is_empty());
+    let mut retained = moved.remainder.scene.to_vec();
+    if let Some(peers) = &moved.peers {
+        retained.extend_from_slice(&peers.scene);
+    }
+    retained.extend_from_slice(&moved.scene);
+    let full = scene::primitives(&draft);
+    let (lo, hi) = scene::bounds(&full);
+    let pixels = |ink: &[Primitive]| {
+        let tree = reshiki::export::parse_svg(scene::svg_part(ink, lo, hi)).unwrap();
+        let size = tree.size().to_int_size();
+        let mut image = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(&tree, Default::default(), &mut image.as_mut());
+        image
+    };
+    let different = pixels(&retained)
+        .pixels()
+        .iter()
+        .zip(pixels(&full).pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        different, 0,
+        "stationary overlap differs from the full scene"
+    );
+    assert!(
+        moved.peers.is_none(),
+        "both stationary graphics share a layer"
+    );
     assert_eq!(
         EDIT_COPIES.get(),
         1,
