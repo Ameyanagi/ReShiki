@@ -260,6 +260,7 @@ async fn manual_irc_box_frames() {
         frame,
         frames: frames.len(),
         caption: None,
+        margin: 0.,
         arrows: None,
         doc: Document::default(),
     };
@@ -560,6 +561,7 @@ fn a_diffuse_orbital_stays_inside_the_box_at_one_scale() {
         frame,
         frames: frames.len(),
         caption: None,
+        margin: 0.,
         arrows: None,
         doc: Document::default(),
     };
@@ -660,6 +662,7 @@ fn a_long_molecule_at_a_small_amplitude_still_shows_its_arrows() {
         frame: 0,
         frames: 1,
         caption: Some("Mode 1".into()),
+        margin: ARROW_PX,
         doc: Document::default(),
     };
     let (_, arrows) = viewer.parts(200., 150., false).unwrap();
@@ -679,5 +682,68 @@ fn a_long_molecule_at_a_small_amplitude_still_shows_its_arrows() {
         let heads = arrow.heads.unwrap();
         assert!((0.5..=5.).contains(&heads.head_length_pt), "{heads:?}");
         assert!(heads.head_width_pt >= 0.25, "{heads:?}");
+    }
+}
+
+/// A straight 100-carbon chain fills the box end to end; its end atoms'
+/// arrows, stretched to the shortest visible length, still end inside it.
+#[test]
+fn arrows_stretched_at_the_chain_ends_stay_inside_the_box() {
+    let positions: Vec<[f64; 3]> = (0..100).map(|i| [1.5 * f64::from(i), 0., 0.]).collect();
+    let geometry = EnergyProfileGeometry {
+        frame: reshiki::qcdata::Frame {
+            numbers: vec![6; 100],
+            positions_angstrom: positions.clone(),
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        },
+        bonds: (0..99).map(|i| [i, i + 1]).collect(),
+        forming: vec![],
+        breaking: vec![],
+    };
+    // The end atoms move outward along the chain.
+    let mut vector = vec![0.; 300];
+    vector[0] = -1.;
+    vector[297] = 1.;
+    let reach = frame_reach(&geometry, Style::default()).unwrap();
+    // A square box: the chain spans 92% of it, 6 px short of each edge.
+    let (width, height) = (150., 150.);
+    let viewer = Viewer {
+        fit: (geometry.clone(), None),
+        arrows: Some(Arrows {
+            positions,
+            vector: vector.into(),
+            amplitude: 0.1,
+        }),
+        geometry: geometry.clone(),
+        view: View {
+            // Unturned: the chain lies along the box's width, end to end.
+            rotation: [1., 0., 0., 0.],
+            zoom: 1.,
+            style: Style::default(),
+            card: true,
+        },
+        reach,
+        surface: None,
+        moving: false,
+        frame: 0,
+        frames: 1,
+        caption: Some("Mode 1".into()),
+        margin: ARROW_PX,
+        doc: Document::default(),
+    };
+    let (_, arrows) = viewer.parts(width, height, false).unwrap();
+    assert_eq!(arrows.len(), 2);
+    for arrow in &arrows {
+        let Some(reshiki::graphics::PathCommand::Line(tip)) = arrow.path.last() else {
+            panic!("{:?}", arrow.path);
+        };
+        assert!(
+            (0.0..=width).contains(&tip.x) && (0.0..=height).contains(&tip.y),
+            "tip {tip:?} leaves the {width}×{height} box"
+        );
     }
 }

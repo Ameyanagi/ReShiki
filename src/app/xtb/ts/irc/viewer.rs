@@ -306,6 +306,7 @@ impl App {
             frame: phase,
             frames: vibration.geometries.len(),
             caption: Some(caption),
+            margin: ARROW_PX,
             doc: self.xtb_box_document(),
         })
     }
@@ -390,6 +391,7 @@ impl App {
             frames: frames.geometries.len(),
             caption: None,
             arrows: None,
+            margin: 0.,
             doc: self.xtb_box_document(),
         })
     }
@@ -416,6 +418,9 @@ pub(crate) struct Viewer {
     /// What the box shows, when not an IRC frame: the vibration's mode.
     caption: Option<String>,
     arrows: Option<Arrows>,
+    /// Room (box pixels) left past the atoms for arrows stretched to the
+    /// shortest visible length; kept whether arrows show or not.
+    margin: f32,
     doc: Document,
 }
 
@@ -479,7 +484,12 @@ impl Viewer {
             source: String::new(),
             ts: 0,
             ends: [IrcEndpoint::Other; 2],
-            reach: self.reach / self.view.zoom,
+            // The widest frame fills 92% of the short side; the margin
+            // shrinks that so stretched arrows still end inside the box.
+            reach: {
+                let radius = 0.46 * width.min(height);
+                self.reach / self.view.zoom * (radius + self.margin) / radius.max(1.)
+            },
             still: StillFrame::Ts,
             still_geometry: self.fit.0.clone(),
             rotation: self.view.rotation,

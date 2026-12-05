@@ -27,6 +27,10 @@ const DOCK_CHART_HEIGHT: f32 = 128.;
 const BOX_WIDTH: f32 = 200.;
 const DOCK_BOX_HEIGHT: f32 = 150.;
 const BOX_HEIGHT: f32 = 200.;
+/// A slider's name and value columns, and its shortest usable track.
+const NAME_WIDTH: f32 = 76.;
+const VALUE_WIDTH: f32 = 52.;
+const MIN_TRACK: f32 = 120.;
 /// The window width from which the box fits beside the chart in the dock.
 const BOX_BESIDE_WIDTH: f32 = 1280.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
@@ -249,18 +253,18 @@ impl App {
             .wrap()
             .vertical_spacing(4),
         );
+        let (amplitude, speed) = (settings.amplitude, settings.speed);
         controls = controls.push(labelled_slider(
+            "xtb-vibration-amplitude-track",
             "Amplitude",
-            format!("{:.2} Å", settings.amplitude),
-            slider(0.1..=0.6, settings.amplitude, |v| {
-                send(Action::Amplitude(v))
-            })
-            .step(0.05_f32),
+            format!("{amplitude:.2} Å"),
+            move || slider(0.1..=0.6, amplitude, |v| send(Action::Amplitude(v))).step(0.05_f32),
         ));
         controls = controls.push(labelled_slider(
+            "xtb-vibration-speed-track",
             "Speed",
-            format!("{:.2}×", settings.speed),
-            slider(0.25..=2., settings.speed, |v| send(Action::Speed(v))).step(0.25_f32),
+            format!("{speed:.2}×"),
+            move || slider(0.25..=2., speed, |v| send(Action::Speed(v))).step(0.25_f32),
         ));
         controls = controls.push(
             accessible_command(
@@ -282,18 +286,35 @@ impl App {
     }
 }
 
+/// A slider with its name and value beside it, or above it when that would
+/// leave the track shorter than [`MIN_TRACK`]: a narrow dock keeps a usable
+/// track. The track's container is `id`.
 fn labelled_slider<'a>(
+    id: &'static str,
     name: &'static str,
     value: String,
-    slider: iced::widget::Slider<'a, f32, Message>,
+    slider: impl Fn() -> iced::widget::Slider<'a, f32, Message> + 'a,
 ) -> Element<'a, Message> {
-    row![
-        text(name).size(12).width(76),
-        slider.width(Length::Fill),
-        text(value).size(12).style(muted_text).width(52),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
+    let track = move || {
+        container(slider().width(Length::Fill))
+            .id(id)
+            .width(Length::Fill)
+    };
+    iced::widget::responsive(move |size| {
+        let name = text(name).size(12);
+        let value = text(value.clone()).size(12).style(muted_text);
+        if size.width >= NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK {
+            row![name.width(NAME_WIDTH), track(), value.width(VALUE_WIDTH)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![row![name.width(Length::Fill), value].spacing(6), track()]
+                .spacing(2)
+                .into()
+        }
+    })
+    .height(Length::Shrink)
     .into()
 }
 

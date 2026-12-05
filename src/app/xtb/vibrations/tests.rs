@@ -2238,3 +2238,51 @@ async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
     assert!(app.xtb_vibration_box_viewer().is_some(), "the box plays");
     assert!(median < 16., "a frame takes {median:.2} ms");
 }
+
+/// At the window width where the box first sits beside the chart (1280 px)
+/// and just under it, both playback sliders keep a usable track.
+#[tokio::test]
+#[ignore = "Opt-in renderer layout check"]
+async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
+    use iced::advanced::{renderer::Headless, widget::Id, widget::Operation};
+    use iced::{Rectangle, Size};
+    #[derive(Default)]
+    struct Tracks(Vec<(String, Rectangle)>);
+    impl Operation for Tracks {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            for track in ["xtb-vibration-amplitude-track", "xtb-vibration-speed-track"] {
+                if id == Some(&Id::new(track)) {
+                    self.0.push((track.into(), bounds));
+                }
+            }
+        }
+    }
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for width in [1279., 1280., 1440.] {
+        let size = Size::new(width, 820.);
+        let mut app = opened();
+        app.window_size = size;
+        app.xtb.dock.inspector = false;
+        let mut ui =
+            iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+        let mut tracks = Tracks::default();
+        ui.operate(&renderer, &mut tracks);
+        assert_eq!(tracks.0.len(), 2, "both tracks at {width} px");
+        for (track, bounds) in tracks.0 {
+            assert!(
+                bounds.width >= 120.,
+                "{track} is {} px at {width} px",
+                bounds.width
+            );
+        }
+    }
+}
