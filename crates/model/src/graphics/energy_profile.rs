@@ -1313,7 +1313,7 @@ impl Layout {
                             .collect(),
                         self.line_width_pt,
                     );
-                    if curve.endpoint_only {
+                    if curve.endpoint_only && part.style.pattern == LinePattern::Solid {
                         part.style.pattern = LinePattern::Dashed;
                     }
                     part

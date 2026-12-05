@@ -444,6 +444,23 @@ fn endpoint_only_profile_draws_a_straight_dashed_connector() {
 }
 
 #[test]
+fn endpoint_only_profile_preserves_a_custom_connector_pattern() {
+    let mut graphic = placed(profile(&[0., -8.6]));
+    for pattern in [LinePattern::Dotted, LinePattern::Wavy] {
+        graphic.style.pattern = pattern;
+        let (parts, _) = graphic.energy_profile_parts(&style::DEFAULT);
+        let connector = parts
+            .iter()
+            .find(|part| {
+                matches!(part.commands.as_slice(),
+                    [PathCommand::Move(from), PathCommand::Line(to)] if from.x < to.x && from.y < to.y)
+            })
+            .expect("straight connector between unequal endpoints");
+        assert_eq!(connector.style.pattern, pattern);
+    }
+}
+
+#[test]
 fn short_equal_bars_and_connectors_span_evenly_spaced_levels() {
     for energies in [&[0., -6.][..], &[0., 18., -6.], &[0., 18., -6., 12., -17.]] {
         let p = profile(energies);
