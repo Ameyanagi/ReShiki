@@ -1023,6 +1023,7 @@ impl App {
         arrow: u64,
         level: Level,
     ) -> Option<(&[Species], &[Input], Totals)> {
+        // On reopen without a newer search, the newest summary at each level wins.
         let (summary, result) = self
             .xtb_dock_energy_candidates(arrow, None)
             .into_iter()

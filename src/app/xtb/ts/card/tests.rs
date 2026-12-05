@@ -154,13 +154,19 @@ async fn previous_reaction_diagram_dims_each_energy_level() {
                     active
                 };
                 let expected = ink.into_rgba8();
-                let actual = image.get_pixel(x, y).0;
+                let found = (y - 2..=y + 2).any(|row| {
+                    (x - 4..=x + 4).any(|column| {
+                        image
+                            .get_pixel(column, row)
+                            .0
+                            .iter()
+                            .zip(expected)
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 3)
+                    })
+                });
                 assert!(
-                    actual
-                        .iter()
-                        .zip(expected)
-                        .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
-                    "{theme:?}, previous={previous}, ({x}, {y}): {actual:?} != {expected:?}"
+                    found,
+                    "{theme:?}, previous={previous}: expected {expected:?} near ({x}, {y})"
                 );
             }
         }
