@@ -1,4 +1,17 @@
 use super::*;
+
+#[test]
+fn saved_reaction_title_formats_formula_counts_but_preserves_compound_names() {
+    assert_eq!(
+        display_saved_reaction_title("C2H4 + C4H6 → C6H10"),
+        "C₂H₄ + C₄H₆ → C₆H₁₀"
+    );
+    assert_eq!(
+        display_saved_reaction_title("2 C2H4 + 1a → isomer 2"),
+        "2 C₂H₄ + 1a → isomer 2"
+    );
+    assert_eq!(display_saved_reaction_title("C5H8O → C5H8O"), "C₅H₈O");
+}
 use reshiki::qcdata::{self, Provenance, Source, Trajectory, XtbSettings};
 
 const START: [[f64; 3]; 3] = [[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]];

@@ -178,6 +178,37 @@ pub(in crate::app) fn title(name: Option<&str>) -> String {
     name.map_or_else(|| "Results".into(), |name| format!("Results · {name}"))
 }
 
+pub(super) fn display_saved_reaction_title(title: &str) -> String {
+    let title = title
+        .split_once(" → ")
+        .filter(|(left, right)| left == right)
+        .map_or(title, |(side, _)| side);
+    title
+        .split(" → ")
+        .map(|side| {
+            side.split(" + ")
+                .map(|name| {
+                    let (coefficient, formula) = name
+                        .split_once(' ')
+                        .filter(|(count, _)| {
+                            !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
+                        })
+                        .map_or(("", name), |(count, formula)| {
+                            (&name[..count.len() + 1], formula)
+                        });
+                    if reshiki::typography::is_formula(formula) {
+                        format!("{coefficient}{}", display_formula(formula))
+                    } else {
+                        name.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" + ")
+        })
+        .collect::<Vec<_>>()
+        .join(" → ")
+}
+
 /// Set atom counts as subscripts while retaining isotope numbers in brackets.
 pub(super) fn display_formula(formula: &str) -> String {
     let mut isotope = false;

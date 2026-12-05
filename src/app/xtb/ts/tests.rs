@@ -2586,6 +2586,34 @@ async fn stale_reaction_result_uses_one_formula_when_both_endpoints_match() {
 }
 
 #[tokio::test]
+async fn fresh_result_title_uses_a_custom_molecule_name() {
+    use crate::app::xtb::{
+        CalcTask,
+        tests::{MOVED, START, event, optimized, water},
+    };
+
+    let (mut app, atom) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let before = app.tab.doc.clone();
+    reshiki::linked_properties::rename(
+        &mut app.tab.doc,
+        &[atom],
+        "Sample 2",
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(!app.xtb_shown().unwrap().stale);
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · Sample 2"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
 async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
     use crate::app::xtb::{
         CalcTask,

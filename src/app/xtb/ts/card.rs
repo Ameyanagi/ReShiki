@@ -273,7 +273,7 @@ pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Op
         })
 }
 
-pub(super) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
+pub(in crate::app::xtb) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
     authored_molecule_name(doc, atoms).or_else(|| {
         reshiki::linked_properties::caption(doc, atoms)
             .filter(|link| !link.needs_name())
@@ -652,7 +652,6 @@ impl App {
                                     reshiki::reactions::legacy_species_caption(
                                         doc, reaction, &atoms,
                                     )
-                                    .and_then(|caption| nonempty(&caption.text))
                                 })
                                 .or_else(|| self.xtb_existing_molecule_name(&atoms))
                                 .map(str::to_owned);

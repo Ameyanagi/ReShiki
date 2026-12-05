@@ -218,27 +218,49 @@ fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
     });
     let mut reaction = Reaction::new(arrow);
     reaction.annotations.push(caption);
+    reaction.reactants.push(Participant {
+        atoms: vec![atom],
+        coefficient: 1,
+    });
 
     let place_text = |doc: &mut Document, text: &str| {
         let annotation = &mut doc.annotations[0];
         annotation.text = text.into();
         annotation.position.x = -annotation.size().0 / 2.;
     };
-    for note in ["85%", "85 %", "1.2 equiv", "1.2 equiv.", "2 eq"] {
+    for note in [
+        "85%",
+        "85 %",
+        "1.2 equiv",
+        "1.2 equiv.",
+        "2 eq",
+        "0.5 mmol",
+        "25 mg",
+        "quant.",
+        "85% yield",
+        "(1.2 equiv)",
+        "rt, 2 h",
+        "25 mg\n85% yield",
+    ] {
         place_text(&mut doc, note);
         assert!(
             legacy_species_caption(&doc, &reaction, &[atom]).is_none(),
             "{note}"
         );
+        assert!(condition_text(&doc, &reaction).next().is_none(), "{note}");
     }
-    for name in ["Methane", "1a", "2-methylbutane"] {
+    for (name, expected) in [
+        ("Methane", "Methane"),
+        ("1a", "1a"),
+        ("2-methylbutane", "2-methylbutane"),
+        ("25 mg\nAllyl ether\n85% yield", "Allyl ether"),
+    ] {
         place_text(&mut doc, name);
         assert_eq!(
-            legacy_species_caption(&doc, &reaction, &[atom])
-                .unwrap()
-                .text,
-            name
+            legacy_species_caption(&doc, &reaction, &[atom]),
+            Some(expected),
         );
+        assert!(condition_text(&doc, &reaction).next().is_none(), "{name}");
     }
 }
 

@@ -280,20 +280,10 @@ impl App {
                 .xtb_reaction_label(live.request.arrow)
                 .distinct_title()
                 .or_else(drawing_name)
-                .or_else(|| {
-                    live.request
-                        .context
-                        .title
-                        .split_once(" → ")
-                        .map(|(left, right)| {
-                            if left == right {
-                                left.to_owned()
-                            } else {
-                                live.request.context.title.clone()
-                            }
-                        })
+                .unwrap_or_else(|| {
+                    results::display_saved_reaction_title(&live.request.context.title)
                 });
-            let title = results::title(title.as_deref());
+            let title = results::title(Some(&title));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
             return Some((
                 if collapsed {
@@ -321,13 +311,7 @@ impl App {
         let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
             super::ts::saved_search(&shown.stored.result)
                 .and_then(|search| search.context.as_ref())
-                .map(|context| &context.title)
-                .filter(|title| {
-                    title
-                        .split_once(" → ")
-                        .is_none_or(|(left, right)| left != right)
-                })
-                .cloned()
+                .map(|context| results::display_saved_reaction_title(&context.title))
                 .or_else(result_formula)
         } else {
             arrow
@@ -335,9 +319,9 @@ impl App {
                 .or_else(|| {
                     let shown = shown.as_ref()?;
                     let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
-                    reshiki::molecule_names::label(&self.tab.doc, &atoms)
-                        .map(|name| name.text.clone())
-                        .or_else(|| self.xtb_existing_molecule_name(&atoms).map(str::to_owned))
+                    super::ts::card::molecule_name(&self.tab.doc, &atoms)
+                        .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                        .map(str::to_owned)
                 })
                 .or_else(drawing_name)
                 .or_else(result_formula)

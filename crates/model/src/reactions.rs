@@ -244,29 +244,17 @@ pub fn legacy_species_caption<'a>(
     doc: &'a Document,
     reaction: &Reaction,
     atoms: &[u64],
-) -> Option<&'a crate::document::Annotation> {
+) -> Option<&'a str> {
     if reaction.annotations.is_empty() {
         return None;
     }
     let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow)?;
-    let mut points = atoms
-        .iter()
-        .filter_map(|&id| doc.atom(id).map(|atom| atom.position));
-    let first = points.next()?;
-    let (left, right, bottom) = points.fold(
-        (first.x, first.x, first.y),
-        |(left, right, bottom), point| (left.min(point.x), right.max(point.x), bottom.max(point.y)),
-    );
-    let centre = (left + right) / 2.;
+    let area = SpeciesCaptionArea::of(doc, atoms)?;
     let bond = doc.drawing_style.bond_length_world;
     doc.annotations
         .iter()
         .filter_map(|text| {
-            let label = text.text.trim();
             if !reaction.annotations.contains(&text.id)
-                || label.is_empty()
-                || label == "+"
-                || reaction_amount(label)
                 || crate::molecule_names::is_caption(doc, text.id)
                 || doc
                     .arrow_labels
@@ -276,25 +264,125 @@ pub fn legacy_species_caption<'a>(
             {
                 return None;
             }
-            let gap = text.position.y - bottom;
-            let horizontal = (text.centre().x - centre).abs();
-            ((0.0..=2. * bond).contains(&gap) && horizontal <= bond)
-                .then_some((horizontal, gap, text))
+            let (horizontal, gap) = area.distance(text, bond)?;
+            let label = text
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|label| !label.is_empty() && *label != "+" && !reaction_note(label))?;
+            Some((horizontal, gap, label))
         })
         .min_by(|(left_x, left_y, _), (right_x, right_y, _)| {
             left_x
                 .total_cmp(right_x)
                 .then_with(|| left_y.total_cmp(right_y))
         })
-        .map(|(_, _, text)| text)
+        .map(|(_, _, label)| label)
 }
 
-fn reaction_amount(label: &str) -> bool {
-    let amount = label.strip_suffix('%').or_else(|| {
-        let (number, unit) = label.rsplit_once(char::is_whitespace)?;
-        matches!(unit.trim_end_matches('.'), "eq" | "equiv" | "equivalents").then_some(number)
-    });
-    amount.is_some_and(|value| value.trim_end().parse::<f64>().is_ok())
+struct SpeciesCaptionArea {
+    centre: f32,
+    bottom: f32,
+}
+
+impl SpeciesCaptionArea {
+    fn of(doc: &Document, atoms: &[u64]) -> Option<Self> {
+        let mut points = atoms
+            .iter()
+            .filter_map(|&id| doc.atom(id).map(|atom| atom.position));
+        let first = points.next()?;
+        let (left, right, bottom) = points.fold(
+            (first.x, first.x, first.y),
+            |(left, right, bottom), point| {
+                (left.min(point.x), right.max(point.x), bottom.max(point.y))
+            },
+        );
+        Some(Self {
+            centre: (left + right) / 2.,
+            bottom,
+        })
+    }
+
+    fn distance(&self, text: &crate::document::Annotation, bond: f32) -> Option<(f32, f32)> {
+        let gap = text.position.y - self.bottom;
+        if !(0.0..=2. * bond).contains(&gap) {
+            return None;
+        }
+        let horizontal = (text.centre().x - self.centre).abs();
+        (horizontal <= bond).then_some((horizontal, gap))
+    }
+}
+
+fn reaction_note(label: &str) -> bool {
+    label.split([',', ';']).any(|part| {
+        let lower = part
+            .trim()
+            .trim_matches(['(', ')'])
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let part = lower.as_str();
+        if matches!(
+            part,
+            "yield"
+                | "quant"
+                | "quantitative"
+                | "trace"
+                | "rt"
+                | "r.t"
+                | "room temperature"
+                | "room temp"
+                | "reflux"
+                | "heat"
+                | "overnight"
+        ) || part.starts_with("yield:")
+            || part.starts_with("yield ")
+        {
+            return true;
+        }
+        let part = part.strip_suffix(" yield").unwrap_or(part);
+        if let Some(percent) = part.strip_suffix('%') {
+            return percent.trim_end().parse::<f64>().is_ok();
+        }
+        part.split_once(char::is_whitespace)
+            .is_some_and(|(number, unit)| {
+                number.parse::<f64>().is_ok()
+                    && matches!(
+                        unit.trim(),
+                        "eq" | "equiv"
+                            | "equivalent"
+                            | "equivalents"
+                            | "mol"
+                            | "mmol"
+                            | "µmol"
+                            | "μmol"
+                            | "umol"
+                            | "kg"
+                            | "g"
+                            | "mg"
+                            | "µg"
+                            | "μg"
+                            | "ug"
+                            | "ng"
+                            | "l"
+                            | "ml"
+                            | "µl"
+                            | "μl"
+                            | "ul"
+                            | "m"
+                            | "mm"
+                            | "°c"
+                            | "c"
+                            | "k"
+                            | "s"
+                            | "sec"
+                            | "min"
+                            | "h"
+                            | "hr"
+                            | "d"
+                    )
+            })
+    })
 }
 
 /// Condition annotations assigned to the reaction or placed directly above
@@ -311,16 +399,27 @@ pub fn condition_text<'a>(
         .next()
         .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
     let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
-    let captions: HashSet<_> = reaction
+    let caption_areas: Vec<_> = reaction
         .reactants
         .iter()
         .chain(&reaction.products)
         .flat_map(|species| molecules(doc, &species.atoms))
-        .filter_map(|atoms| legacy_species_caption(doc, reaction, &atoms).map(|text| text.id))
+        .filter_map(|atoms| SpeciesCaptionArea::of(doc, &atoms))
         .collect();
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow);
+    let bond = doc.drawing_style.bond_length_world;
     doc.annotations.iter().filter_map(move |text| {
+        let under_species = text.text.trim() != "+"
+            && !doc
+                .arrow_labels
+                .iter()
+                .any(|label| label.annotation == text.id)
+            && arrow.is_none_or(|arrow| crate::arrow_labels::slot(doc, arrow, text).is_none())
+            && caption_areas
+                .iter()
+                .any(|area| area.distance(text, bond).is_some());
         (Some(text.id) != legend
-            && !captions.contains(&text.id)
+            && !under_species
             && !crate::molecule_names::is_caption(doc, text.id)
             && !doc
                 .compound_numbers
