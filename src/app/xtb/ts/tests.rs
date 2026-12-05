@@ -72,6 +72,7 @@ fn append_reaction(doc: &mut Document, name: &str) -> u64 {
 fn start() -> (App, u64) {
     let (doc, arrow) = card::tests::claisen();
     let mut app = reaction_app(doc, arrow);
+    app.tab.xtb.ts_card.reaction_energy = false;
     calculate(&mut app, arrow);
     let plan = ts_plan::plan(&app.tab.doc, arrow).unwrap();
     assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, plan.start_atoms);
@@ -126,11 +127,87 @@ fn finish_model(app: &mut App) {
 
 #[test]
 fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
-    let (mut app, arrow) = start();
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
     assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     complete(&mut app);
     rerun_with_failed_barrier(&mut app, arrow);
+}
+
+#[tokio::test]
+async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_search() {
+    use iced::futures::StreamExt;
+    use std::path::PathBuf;
+
+    let bytes = include_bytes!("../../../../tests/fixtures/octatriene-energy-profile.rsk");
+    let opened = crate::app::files::prepare_contents(
+        PathBuf::from("octatriene-energy-profile.rsk"),
+        Ok(bytes.to_vec()),
+    )
+    .await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    let arrow = app.tab.doc.arrows[0].id;
+    select(&mut app, arrow);
+    let task = app.update(Message::Xtb(XtbAction::Ts(Action::Calculate(arrow))));
+    let mut mapping = iced_runtime::task::into_stream(task).unwrap();
+    while !app.ts_review_visible() {
+        let action = mapping.next().await.expect("atom mapping opens review");
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    send(
+        &mut app,
+        XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+    );
+    let atoms = app.model_atoms();
+    let mut positions: Vec<_> = atoms
+        .iter()
+        .map(|id| {
+            let atom = app.tab.doc.atom(*id).unwrap();
+            Point3 {
+                x: f64::from(atom.position.x) / 15.,
+                y: f64::from(atom.position.y) / 15.,
+                z: 0.,
+            }
+        })
+        .collect();
+    let mut parents = Vec::new();
+    for (index, id) in atoms.into_iter().enumerate() {
+        for h in 0..app.tab.doc.atom(id).unwrap().explicit_h {
+            let point = positions[index];
+            positions.push(Point3 {
+                z: f64::from(h) + 1.,
+                ..point
+            });
+            parents.push(index);
+        }
+    }
+    let _ = app.finish_model(positions, parents);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let mut report = example_report(run.launch.as_ref().unwrap());
+    let unverified = Arc::make_mut(&mut report);
+    unverified.extras.connects = false;
+    unverified.result.status = Status::NotConverged {
+        reason: "saddle refinement did not converge".into(),
+    };
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(report))),
+    );
+
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert!(!answer.presentation.as_ref().unwrap().reliable());
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    assert_eq!(
+        app.xtb_energy_result(arrow, answer.result).1,
+        Some("The transition-state refinement did not converge."),
+    );
 }
 
 #[test]

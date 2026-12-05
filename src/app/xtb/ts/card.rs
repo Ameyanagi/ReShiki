@@ -1121,7 +1121,10 @@ impl App {
         {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(reason.clone(), Tone::Muted))
+                .push(
+                    (barrier_refusal.as_ref() != Some(reason))
+                        .then(|| line(reason.clone(), Tone::Muted)),
+                )
                 .push(xtb::available().then(|| {
                     failure_actions(
                         view.recovery,
