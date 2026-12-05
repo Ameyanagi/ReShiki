@@ -181,6 +181,7 @@ impl Frame {
             positions: &self.positions,
             triangles: &mesh.triangles,
             positive: &mesh.positive,
+            orbital: &[],
             front: &self.front,
             lightness: &self.lightness,
             occluders: &self.occluders,
@@ -708,6 +709,7 @@ fn ray_oracle_rejects_a_false_hole_inside_a_uniformly_visible_square() {
         normals: vec![[0., 0., 1.]; 4],
         triangles: vec![[0, 2, 1], [0, 3, 2]],
         positive: vec![true; 2],
+        orbital: vec![],
         esp: None,
         truncated: false,
     };
@@ -726,6 +728,7 @@ fn ray_oracle_rejects_a_false_hole_inside_a_uniformly_visible_square() {
     let mut result = Visible {
         layers: vec![Layer {
             positive: true,
+            orbital: 0,
             depth: 0,
             tone: 0,
             region: vec![square],
@@ -812,6 +815,7 @@ fn depth_ray_oracle_rejects_a_false_hole_in_a_rear_layer() {
         mesh.positive.extend([positive; 2]);
         result.layers.push(Layer {
             positive,
+            orbital: 0,
             depth,
             tone: 0,
             region: vec![square.clone()],
@@ -1160,6 +1164,7 @@ fn cap_facets_cannot_leak_either_phase_just_inside_the_analytic_ball() {
         positions: &mesh.positions,
         triangles: &mesh.triangles,
         positive: &mesh.positive,
+        orbital: &[],
         front: &[true, true],
         lightness: &[0.7; 6],
         occluders: &occluders,
@@ -1183,6 +1188,7 @@ fn cap_tangent_planes_clip_a_straddling_triangle() {
         positions: &[[59., -1., 80.], [61., -1., 80.], [60., 1., 80.]],
         triangles: &[[0, 1, 2]],
         positive: &[true],
+        orbital: &[],
         front: &[true],
         lightness: &[0.7; 3],
         occluders: &[Occluder::Ball {
@@ -1212,6 +1218,7 @@ fn cyclic_long_thin_triangles_are_visible_without_a_global_depth_order() {
         normals: Vec::new(),
         triangles: Vec::new(),
         positive: Vec::new(),
+        orbital: vec![],
         esp: None,
         truncated: false,
     };

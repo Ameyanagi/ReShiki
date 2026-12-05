@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { createApi } from "../src/api.js";
 import { createFigureWorker } from "../src/figure-worker.js";
 import { createWorkerHandler } from "../src/worker-handler.js";
+import type { SceneView } from "../src/index.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -11,11 +12,13 @@ const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const coded = (message: string, code = "invalid_arguments") =>
   Object.assign(new Error(message), { code });
 
-function setup(options: Record<string, unknown> = {}) {
+function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   const workers: any[] = [];
   const modules: unknown[] = [];
   const direct: unknown[] = [];
   const initialized: unknown[] = [];
+  const freed: string[] = [];
+  const views: string[] = [];
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -37,6 +40,19 @@ function setup(options: Record<string, unknown> = {}) {
       convert: (...args: unknown[]) => invoke("convert", ...args),
       renderSvg: (...args: unknown[]) => invoke("renderSvg", ...args),
       renderPng: (...args: unknown[]) => invoke("renderPng", ...args),
+      // A scene draws the text it was opened from.
+      openScene(data: Uint8Array) {
+        const text = decoder.decode(data);
+        return {
+          info: () => JSON.stringify({ text }),
+          show: () => {},
+          render: (view: string) => {
+            views.push(view);
+            return text;
+          },
+          free: () => freed.push(text),
+        };
+      },
     };
   };
   class FakeWorker {
@@ -73,6 +89,7 @@ function setup(options: Record<string, unknown> = {}) {
     },
     wasm: wasmFor(true),
     createWorker: () => {
+      if (failedStarts-- > 0) throw new Error("CSP");
       const worker = new FakeWorker();
       workers.push(worker);
       return worker;
@@ -86,6 +103,8 @@ function setup(options: Record<string, unknown> = {}) {
     module,
     direct,
     initialized,
+    freed,
+    views,
     setOperation: (value: typeof operation) => {
       operation = value;
     },
@@ -280,4 +299,143 @@ test("pending count and queue wait are bounded", async () => {
   await expect(second).rejects.toThrow("waited too long");
   release!();
   await first;
+});
+
+test("a scene opened before a worker restart never reaches a scene opened after it", async () => {
+  const run = setup({ jobTimeout: 5 });
+  const a = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toThrow("time limit");
+  run.setOperation(undefined);
+  const b = await run.api.openScene("B");
+  expect(run.workers).toHaveLength(2);
+  await expect(a.render()).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: expect.stringContaining("open it again"),
+  });
+  await a.close();
+  expect(await b.render()).toBe("B");
+  expect(run.freed).toEqual([]);
+});
+
+test("a scene's close retries after the queue turns it away and is shared while in flight", async () => {
+  const run = setup({ maxPending: 1, jobTimeout: 1000 });
+  const scene = await run.api.openScene("A");
+  let release: (() => void) | undefined;
+  run.setOperation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(new Uint8Array([1]));
+      }),
+  );
+  const busy = run.api.renderPng("CC", "smiles");
+  await pause();
+  await expect(scene.close()).rejects.toThrow("queue is full");
+  release!();
+  await busy;
+  run.setOperation(undefined);
+  const closing = scene.close();
+  expect(scene.close()).toBe(closing);
+  await closing;
+  expect(run.freed).toEqual(["A"]);
+  await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
+});
+
+test("a scene opened on the calling thread stays there once a worker starts", async () => {
+  const run = setup({}, 1);
+  const scene = await run.api.openScene("A");
+  expect(run.workers).toHaveLength(0);
+  await run.api.renderSvg("CC", "smiles");
+  expect(run.workers).toHaveLength(1);
+  expect(await scene.render()).toBe("A");
+  await scene.close();
+  expect(run.freed).toEqual(["A"]);
+});
+
+test("a stale scene hears that its worker restarted even when the queue is full", async () => {
+  const run = setup({ maxPending: 1, jobTimeout: 5 });
+  const scene = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toThrow("time limit");
+  let release: (() => void) | undefined;
+  run.setOperation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(new Uint8Array([1]));
+      }),
+  );
+  const busy = run.api.renderPng("CC", "smiles");
+  await pause();
+  expect(run.workers).toHaveLength(2);
+  await expect(scene.render()).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: expect.stringContaining("restarted"),
+  });
+  await scene.close();
+  release!();
+  await busy;
+});
+
+test("queued scene calls hear that their worker restarted before their queue wait ends", async () => {
+  const run = setup({ jobTimeout: 30, queueTimeout: 50 });
+  const scene = await run.api.openScene("A");
+  run.setOperation(() => new Promise(() => {}));
+  const stopping = run.api.renderPng("CC", "smiles");
+  await pause();
+  // This one takes the replacement worker and holds it past the scene calls' wait.
+  const holding = run.api.renderPng("CC", "smiles");
+  await pause();
+  const [render, close, first, second] = await Promise.allSettled([
+    scene.render(),
+    scene.close(),
+    stopping,
+    holding,
+  ]);
+  expect(render).toMatchObject({
+    status: "rejected",
+    reason: { code: "invalid_arguments", message: expect.stringContaining("restarted") },
+  });
+  expect(close.status).toBe("fulfilled");
+  expect(first).toMatchObject({ reason: { message: "Rendering reached its time limit" } });
+  expect(second).toMatchObject({ reason: { message: "Rendering reached its time limit" } });
+});
+
+test("a bad idPrefix rejects only its own call; the worker and its scenes stay", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  const bad: unknown[] = [Symbol("fig"), 7, "1fig", "a b", "x".repeat(65)];
+  for (const idPrefix of bad) {
+    await expect(
+      run.api.renderSvg("CC", "smiles", { idPrefix } as { idPrefix: string }),
+    ).rejects.toMatchObject({ code: "invalid_arguments" });
+    await expect(scene.render({ idPrefix } as SceneView)).rejects.toMatchObject({
+      code: "invalid_arguments",
+    });
+  }
+  // Nor does any other argument the worker cannot receive.
+  await expect(
+    run.api.renderSvg("CC", "smiles", { theme: Symbol("dark") } as unknown as { theme: "dark" }),
+  ).rejects.toMatchObject({ code: "invalid_arguments" });
+  expect(run.workers).toHaveLength(1);
+  expect(run.workers[0].terminated).toBeFalse();
+  expect(await scene.render()).toBe("A");
+});
+
+test("a scene's render sends its own idPrefix whatever the view serializes to", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  const view = { rotation: [1, 0, 0, 0], idPrefix: "fig", toJSON: () => ({}) };
+  await scene.render(view as SceneView);
+  expect(JSON.parse(run.views[0])).toEqual({ rotation: [1, 0, 0, 0], idPrefix: "fig" });
+});
+
+test("default ID prefixes carry at least 10 random characters", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  await scene.render();
+  await scene.render();
+  const [a, b] = run.views.map((view) => JSON.parse(view).idPrefix);
+  expect(a).toMatch(/^r[0-9a-z]{11,}$/);
+  expect(a.slice(0, -1)).toBe(b.slice(0, -1));
+  expect(a).not.toBe(b);
 });

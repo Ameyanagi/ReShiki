@@ -21,7 +21,7 @@ mod saddle;
 #[cfg(test)]
 mod tests;
 
-pub use endpoint::{bonds, build_endpoint};
+pub use endpoint::{bonds, bonds_at_most, build_endpoint};
 pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};

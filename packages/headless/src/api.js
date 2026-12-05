@@ -1,4 +1,9 @@
 import { createFigureWorker } from "./figure-worker.js";
+import { createScenes, sceneOperations } from "./scenes.js";
+
+const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
+// The rule the renderer checks, so a bad prefix fails here, before it is sent.
+const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -9,16 +14,33 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   const fonts = [];
   let loading;
   let renderer;
+  let local;
+  let scenes = 0;
+  // A fresh ID prefix per picture, so copies inlined in one page never share
+  // definitions; 64 random bits keep it apart from other copies of the package
+  // (other frames or workers) without any coordination.
+  const session = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+    byte.toString(36).padStart(2, "0"),
+  ).join("");
+  let pictures = 0;
+  const idPrefix = (prefix) => {
+    if (prefix == null) return `r${session}${(++pictures).toString(36)}`;
+    if (typeof prefix === "string" && PREFIX.test(prefix)) return prefix;
+    throw invalid("idPrefix must be a letter followed by up to 63 letters, digits, - or _");
+  };
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
-  const figure = (operation, args) => {
+  const figure = (operation, args, options) => {
     renderer ??= createFigureWorker({
       module: () => wasm.workerModule(),
-      direct: (name, values) => wasm[name](...values),
+      direct: (name, values) =>
+        sceneOperations.includes(name)
+          ? (local ??= createScenes(wasm))[name](...values)
+          : wasm[name](...values),
       fonts,
       createWorker,
       ...workerOptions,
     });
-    return renderer.run(operation, args);
+    return renderer.run(operation, args, options);
   };
   const api = {
     init(module) {
@@ -45,7 +67,53 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
     },
     async renderSvg(data, format, options = {}) {
       await api.init();
-      return figure("renderSvg", [bytes(data), format, options.svgText]);
+      return figure("renderSvg", [
+        bytes(data),
+        format,
+        options.svgText,
+        options.theme,
+        idPrefix(options.idPrefix),
+      ]);
+    },
+    async openScene(data, options = {}) {
+      await api.init();
+      const id = ++scenes;
+      // The scene lives where it opened: that worker, or this thread.
+      const [info, pin] = await figure("openScene", [id, bytes(data), options.result], {
+        report: true,
+      });
+      let closing;
+      const call = (operation, ...args) =>
+        closing
+          ? Promise.reject(invalid("This scene is closed"))
+          : figure(operation, [id, ...args], { pin });
+      const spec = (shown) =>
+        typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
+      return {
+        ...info,
+        showOrbital: (shown) =>
+          call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
+        showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
+        render: async (view = {}) =>
+          call(
+            "renderScene",
+            JSON.stringify({
+              rotation: view.rotation,
+              theme: view.theme,
+              background: view.background,
+              quality: view.quality,
+              idPrefix: idPrefix(view.idPrefix),
+            }),
+          ),
+        // One close at a time; a close the queue turned away can be retried.
+        // A scene whose worker stopped is already gone.
+        close: () =>
+          (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+            if (error.lost) return;
+            closing = undefined;
+            throw error;
+          })),
+      };
     },
     async renderPng(data, format, options = {}) {
       await api.init();

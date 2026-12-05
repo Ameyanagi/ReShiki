@@ -62,7 +62,8 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 | -------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
 | `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
-| `renderSvg(data, format, { svgText })`             | The editor's SVG preview, with a transparent surround.                        |
+| `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
+| `openScene(data, { result })`                      | A calculation's molecule and orbitals, drawn at any rotation (below).         |
 | `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
 | `smiles(data, format)`                             | The canonical SMILES.                                                         |
 | `inchi(data, format)`                              | The standard InChI.                                                           |
@@ -85,7 +86,16 @@ SVG from `convert` and `renderSvg` draws text as outlines, so it looks the
 same in every viewer. Pass `{ svgText: "live" }` to keep `<text>` elements,
 which a viewer without the drawing's font draws with a substitute. This is the
 `svg_text` option of the MCP tools, the command line and the Python package,
-with the same default.
+with the same default. `renderSvg` takes `{ theme: "dark" }` for a dark page:
+it draws with the editor's dark-canvas ink and colours. Without `theme`, a
+drawing keeps the theme it was saved with (light for other formats).
+
+Each call's SVG gets a fresh prefix on its gradient, clip and mask IDs (and on
+the references to them), so pictures inlined in one page, identical copies
+included, never borrow each other's definitions. Pass `{ idPrefix: "fig1" }` (a
+letter, then up to 63 letters, digits, `-` or `_`) for byte-identical output,
+and give each inlined copy its own. Selectors written for unprefixed IDs such
+as `#reshiki-3d-1` can match the end instead: `[id$="-reshiki-3d-1"]`.
 
 Failures reject with an `Error` that carries the app's message and a `code`,
 the [error code](https://reshiki.com/developer/agent-api/#error-codes) the MCP
@@ -114,6 +124,55 @@ const { drawing, warnings } = await read("C~C", "smiles");
 for (const warning of warnings) console.warn(warning);
 const mol = await convert(drawing, "rsk", "mol");
 ```
+
+## Orbitals
+
+`openScene` opens a ReShiki drawing (`.rsk`) with xTB results and draws its
+orbitals as the desktop does: the same mesher, lobe colours, banded shading,
+outline and stick model. Each orbital is meshed once per isovalue in the
+rendering worker; `render` then redraws at any rotation.
+
+```js
+import { openScene } from "@ameyanagi/reshiki-headless";
+
+const rsk = new Uint8Array(await (await fetch("reaction.rsk")).arrayBuffer());
+const scene = await openScene(rsk);
+console.log(
+  scene.kind,
+  scene.orbitals.filter((o) => o.available).map((o) => o.label),
+);
+await scene.showOrbital({ orbital: "HOMO", iso: 0.05 });
+figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" });
+```
+
+- The scene draws one calculation result: `{ result }` picks it by index, or
+  the first with orbital coefficients is used, a single geometry before a
+  reaction path. A path is drawn at its transition-state orbital sample, with
+  its canonical orbitals and its IBO-style localized orbitals (`{ ibo: 0 }`).
+- `scene.orbitals` lists every level with its label, energy and whether the
+  file keeps its coefficients. A light save keeps only the rows of placed
+  orbitals; save with **Keep full results** to draw the others.
+- `showOrbital(orbital)` takes an index, a name such as `"HOMO"`, `"LUMO+1"`
+  or `"HOMO-2"`, `{ ibo: rank }`, or `{ orbital, spin, iso, colors }`.
+  `showOrbitals([...])` shows several in one depth-sorted picture, each with
+  its own `colors: ["#rrggbb", "#rrggbb"]` (positive, negative) if given.
+- `render({ rotation, theme, background, quality })` returns SVG over a fixed
+  square frame, so the picture keeps its place while it turns. `rotation` is a
+  `[w, x, y, z]` quaternion, `background` is `transparent` or `#rrggbb`, and
+  `quality: "turning"` draws the coarse mesh the desktop shows while a model
+  turns; draw `full` once the turning stops.
+- `close()` frees the scene. A scene lives where it was opened: in the
+  rendering worker, or on the calling thread when no module worker can start
+  (for example under a restrictive CSP), and its calls always go there. If its
+  worker stops (a request reached its time limit), the scene's calls reject with
+  `invalid_arguments`; open it again. `close()` on such a scene resolves.
+- A scene draws geometries of up to 1000 atoms: twice the desktop's xTB limit.
+  Imported geometries can be larger, but meshing them in a single-threaded
+  browser build would take minutes, so they are refused. A geometry with an
+  atom of more than 12 bonded neighbours is refused too, whatever its size:
+  atoms piled on one another, but also dense metal clusters (in a 15-atom
+  caesium cluster each atom has 14).
+- `render` takes `idPrefix` too, as `renderSvg` does.
 
 ## Predict NMR
 
