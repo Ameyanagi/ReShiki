@@ -622,6 +622,13 @@ impl App {
                     self.figure_exporting = false;
                     Task::none()
                 }
+                Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(
+                    _,
+                    export,
+                )) if matches!(export.kind, super::figure_export::Kind::Figure) => {
+                    self.figure_exporting = false;
+                    Task::none()
+                }
                 Message::CopyAsPrepared(..)
                 | Message::CopyAsWritten(..)
                 | Message::IrFigure(super::ir_figure::Action::CaptionCopied(..))

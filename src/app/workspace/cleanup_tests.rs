@@ -27,7 +27,7 @@ async fn cleanup_split_button_fits_and_clicks_in_default_workspaces() {
     )
     .await
     .unwrap();
-    for size in [Size::new(1040., 680.), Size::new(1280., 820.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(1280., 820.)] {
         for busy in [false, true] {
             for id in ["header-cleanup", "header-cleanup-options"] {
                 let mut app = app(busy);
@@ -111,7 +111,7 @@ async fn cleanup_cycle_menu_item_is_contextual_and_applies_immediately() {
     )
     .await
     .unwrap();
-    for size in [Size::new(1040., 680.), Size::new(1280., 820.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(1280., 820.)] {
         for context in ["none", "molecule", "empty cycle", "part", "cycle", "busy"] {
             let mut app = app(false);
             app.viewport = size;

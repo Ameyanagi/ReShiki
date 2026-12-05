@@ -94,8 +94,8 @@ struct Case {
     script: &'static [Script],
 }
 
-const BOTH: &[(u32, u32)] = &[(1280, 820), (1040, 680)];
-const MINIMUM: &[(u32, u32)] = &[(1040, 680)];
+const BOTH: &[(u32, u32)] = &[(1280, 820), crate::MIN_DESKTOP_PIXELS];
+const MINIMUM: &[(u32, u32)] = &[crate::MIN_DESKTOP_PIXELS];
 const PALETTE_SCROLL: &[Script] = &[Script::Wheel {
     x: PALETTE_WIDTH / 2.,
     y: 400.,

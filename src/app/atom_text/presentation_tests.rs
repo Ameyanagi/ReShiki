@@ -67,7 +67,7 @@ fn prepare(ui: &mut Ui) -> (App, u64, Point, Vec<u8>) {
 #[tokio::test]
 #[ignore = "Opt-in real renderer pointer/focus/IME and 450 ms frame checks"]
 async fn delayed_editor_real_pointer_focus_keyboard_and_ime() {
-    let mut ui = Ui::new(Size::new(1040., 680.)).await;
+    let mut ui = Ui::new(crate::MIN_DESKTOP_SIZE).await;
     // Exercise hidden opacity directly too: anchored layouts intentionally
     // place the real dialog away from its opening atom, so the canvas target
     // below need not lie inside that layout's popup rectangle.

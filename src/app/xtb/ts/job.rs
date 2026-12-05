@@ -540,14 +540,11 @@ fn endpoints(
     Ok((reactant, product))
 }
 
-/// The ALPB solvent a level's potentials and results use; g-xTB adds the
-/// GFN2-xTB solvation energy.
+/// The ALPB solvent a level's potentials and results use.
 fn alpb(level: Level) -> Option<qcdata::Solvent> {
-    level.solvent().map(|name| {
-        let mut solvent = reshiki_xtb_jobs::method::solvent(qcdata::SolventModel::Alpb, name);
-        solvent.correction = reshiki_xtb_jobs::method::solvent_correction(level.method);
-        solvent
-    })
+    level
+        .solvent()
+        .map(|name| reshiki_xtb_jobs::method::alpb(level.method, name))
 }
 
 /// Every potential in the pool retains this level for the lifetime of the search.

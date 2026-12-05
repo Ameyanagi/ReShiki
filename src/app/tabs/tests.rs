@@ -566,7 +566,7 @@ fn background_pasted_text_starts_its_follow_up_in_the_same_tab() {
     assert!(task.units() > 0);
     front.assert_unchanged(&app);
     assert!(app.tabs.background[0].busy);
-    assert_eq!(app.tabs.background[0].status, "Working…");
+    assert_eq!(app.tabs.background[0].status, "Inserting structure…");
     let _ = app.update(Message::Tab(
         id,
         Box::new(Message::EngineDone {

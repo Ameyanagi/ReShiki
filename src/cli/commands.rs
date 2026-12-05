@@ -758,8 +758,8 @@ const TS: CommandSpec = CommandSpec {
     summary: "Search for or refine a transition state with xTB",
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]",
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]",
     options: &[
         OptionSpec {
             default: Some(|| json!("gfn2")),
@@ -806,6 +806,11 @@ const TS: CommandSpec = CommandSpec {
         ),
         CHARGE_OPTION,
         UHF_OPTION,
+        ts_option(
+            "--alpb",
+            Some("NAME"),
+            "Run every step in this ALPB solvent, as the app's Level block does.",
+        ),
         OptionSpec {
             default: Some(|| json!(reshiki_optimize::ts::TsOptions::default().images)),
             ..ts_option(
@@ -1378,7 +1383,10 @@ fn calc_help() -> String {
 fn ts_help() -> String {
     format!(
         "Usage: {}\n\n\
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.\n\
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
+phase or, with --alpb, in implicit solvent. The app's solvents are\n\
+{}.\n\
+g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.\n\
 Each structure must have 2 to {} atoms. With two files, atom order\n\
@@ -1395,8 +1403,10 @@ Examples:\n  \
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results\n  \
 reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json\n  \
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz\n  \
+reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1\n  \
 reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         TS.usage,
+        crate::science::SOLVENTS.join(", "),
         reshiki_optimize::ts::MAX_ATOMS,
         option_help(&TS, 28),
     )
