@@ -47,6 +47,9 @@ pub(crate) use reshiki_process_heap::allocation_metrics;
 static ALLOCATOR: allocation_metrics::MeasuredAllocator<reshiki_process_heap::BoundedHeap> =
     allocation_metrics::MeasuredAllocator::new(reshiki_process_heap::BoundedHeap);
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const MIN_DESKTOP_SIZE: iced::Size = iced::Size::new(1024., 640.);
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
     // Worker modes enter before graphics, AppKit/Office registration or Tokio.
@@ -180,7 +183,7 @@ fn main() -> iced::Result {
             size: iced::Size::new(1280.0, 820.0),
             // Windows fits the hidden real HWND before publishing its accessible
             // tree/showing it. A fixed logical minimum would defeat that fit.
-            min_size: (!cfg!(windows)).then_some(iced::Size::new(1040.0, 680.0)),
+            min_size: (!cfg!(windows)).then_some(MIN_DESKTOP_SIZE),
             icon: branding::window_icon(),
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {

@@ -559,3 +559,32 @@ async fn manual_prepare_rotation_polish_fixture() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[tokio::test]
+async fn wave_zero_arrow_palette_fits_at_1024_by_700() {
+    let (mut app, _) = App::new();
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Palette(palettes::Action::Open(Tool::Arrow)));
+    let mut ui = Ui::new(size, false).await;
+    let tiles: Vec<_> = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .filter(|node| node.id.starts_with("arrow-preset-"))
+        .collect();
+    assert_eq!(tiles.len(), 12);
+    for tile in tiles {
+        let visible = tile.visible_bounds.expect("Arrow tile should be visible");
+        assert!(
+            (visible.width - tile.bounds.width).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+        assert!(
+            (visible.height - tile.bounds.height).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+    }
+}

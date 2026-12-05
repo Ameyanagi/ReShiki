@@ -44,17 +44,14 @@ pub enum Action {
 /// One arrow choice, shared by the visual palette and command catalog.
 pub(super) struct ArrowOption {
     label: String,
+    tile_label: Option<&'static str>,
     preset: ArrowPreset,
     style: ArrowStyle,
     arc: Option<f32>,
 }
 impl ArrowOption {
     pub(super) fn command_name(&self) -> String {
-        if self.label == "Half arrow" {
-            self.label.clone()
-        } else {
-            format!("{} arrow", self.label)
-        }
+        format!("{} arrow", self.label)
     }
     pub(super) fn action(&self) -> Action {
         if let Some(sweep) = self.arc {
@@ -183,10 +180,64 @@ pub(super) fn bond_tool(preset: BondPreset) -> Tool {
         _ => Tool::StyledBond(preset),
     }
 }
+fn arrow_groups() -> [(&'static str, Vec<ArrowOption>); 2] {
+    use ArrowPreset::*;
+    let presets = |choices: &[ArrowPreset]| {
+        choices
+            .iter()
+            .map(|&preset| ArrowOption {
+                label: preset.to_string(),
+                tile_label: match preset {
+                    Curved => Some("Curved"),
+                    Bent => Some("Bent"),
+                    _ => None,
+                },
+                preset,
+                style: ArrowStyle::preset(preset),
+                arc: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut reaction = presets(&[Forward, Equilibrium, Resonance, Retro, NoGo]);
+    reaction.push(ArrowOption {
+        label: "Unequal equilibrium".into(),
+        tile_label: Some("Unequal"),
+        preset: Equilibrium,
+        style: ArrowStyle {
+            equilibrium_ratio: 0.6,
+            ..ArrowStyle::preset(Equilibrium)
+        },
+        arc: None,
+    });
+    reaction.extend(presets(&[Bent]));
+
+    let mut flow = presets(&[Dipole]);
+    flow.push(ArrowOption {
+        label: "Half".into(),
+        tile_label: None,
+        preset: Forward,
+        style: ArrowStyle {
+            head: reshiki::arrows::Head::Left,
+            ..ArrowStyle::default()
+        },
+        arc: None,
+    });
+    flow.extend(presets(&[Curved, Fishhook]));
+    flow.push(ArrowOption {
+        label: "Arc".into(),
+        tile_label: None,
+        preset: Forward,
+        style: ArrowStyle::default(),
+        arc: Some(180.),
+    });
+    [("Reaction", reaction), ("Electron flow", flow)]
+}
+
 pub(super) fn arrow_options() -> Vec<ArrowOption> {
-    let mut options: Vec<_> = ArrowPreset::ALL
-        .iter()
-        .map(|&preset| (preset.to_string(), preset, ArrowStyle::preset(preset), None))
+    // The command catalog also keeps direct shortcuts to these styles.
+    let mut options: Vec<_> = arrow_groups()
+        .into_iter()
+        .flat_map(|(_, options)| options)
         .collect();
     for (label, preset, style) in [
         (
@@ -218,14 +269,6 @@ pub(super) fn arrow_options() -> Vec<ArrowOption> {
             },
         ),
         (
-            "Unequal equilibrium",
-            ArrowPreset::Equilibrium,
-            ArrowStyle {
-                equilibrium_ratio: 0.6,
-                ..ArrowStyle::preset(ArrowPreset::Equilibrium)
-            },
-        ),
-        (
             "Angled",
             ArrowPreset::Forward,
             ArrowStyle {
@@ -233,38 +276,27 @@ pub(super) fn arrow_options() -> Vec<ArrowOption> {
                 ..ArrowStyle::default()
             },
         ),
-        (
-            "Half arrow",
-            ArrowPreset::Forward,
-            ArrowStyle {
-                head: reshiki::arrows::Head::Left,
-                ..ArrowStyle::default()
-            },
-        ),
     ] {
-        options.push((label.into(), preset, style, None));
+        options.push(ArrowOption {
+            label: label.into(),
+            tile_label: None,
+            preset,
+            style,
+            arc: None,
+        });
     }
     for body in [Body::Block, Body::Hollow, Body::Chevron, Body::Gradient] {
         let mut style = ArrowStyle::default();
         style.set_body(body);
-        options.push((body.to_string(), ArrowPreset::Forward, style, None));
-    }
-    // One arc preset keeps the palette on screen; Sweep (°) sets any angle.
-    options.push((
-        "Arc".into(),
-        ArrowPreset::Forward,
-        ArrowStyle::default(),
-        Some(180.),
-    ));
-    options
-        .into_iter()
-        .map(|(label, preset, style, arc)| ArrowOption {
-            label,
-            preset,
+        options.push(ArrowOption {
+            label: body.to_string(),
+            tile_label: None,
+            preset: ArrowPreset::Forward,
             style,
-            arc,
-        })
-        .collect()
+            arc: None,
+        });
+    }
+    options
 }
 pub(super) fn graphic_options(family: Family) -> Vec<(String, GraphicOption)> {
     use GraphicKind as G;
@@ -467,7 +499,7 @@ impl App {
             Family::Atoms => "Choose an element",
             Family::Bonds => "Other bonds",
             Family::Rings => "Rings",
-            Family::Arrows => "Reaction & electron-flow arrows",
+            Family::Arrows => "Arrows",
             Family::Rectangles => "Rectangles",
             Family::Ellipses => "Ellipses & circles",
             Family::Brackets => "Brackets",
@@ -502,7 +534,11 @@ impl App {
             body.into()
         };
         let popup = container(body)
-            .width(if family == Family::Atoms { 590 } else { 360 })
+            .width(match family {
+                Family::Atoms => 590,
+                Family::Arrows => 744,
+                _ => 360,
+            })
             .padding(14)
             .style(|theme| {
                 crate::appearance::container(
@@ -696,59 +732,55 @@ impl App {
         &'a self,
         mut body: iced::widget::Column<'a, Message>,
     ) -> iced::widget::Column<'a, Message> {
-        for presets in arrow_options().chunks(3) {
-            let mut line = row![].spacing(8);
-            for option in presets {
-                let ArrowOption {
-                    label,
-                    preset,
-                    style,
-                    arc,
-                } = option;
+        for (group, options) in arrow_groups() {
+            let mut line = row![].spacing(6);
+            for option in options {
+                let (start, end) = if option.arc.is_some() {
+                    (20., 60.)
+                } else {
+                    (0., 80.)
+                };
                 let mut arrow = Arrow::new(
                     1,
-                    Point::new(0., 0.),
-                    Point::new(80., 0.),
-                    *preset,
-                    style.clone(),
+                    Point::new(start, 0.),
+                    Point::new(end, 0.),
+                    option.preset,
+                    option.style.clone(),
                 );
-                if let Some(sweep) = arc {
-                    arrow = Arrow::new(
-                        1,
-                        Point::new(20., 0.),
-                        Point::new(60., 0.),
-                        *preset,
-                        style.clone(),
-                    );
-                    arrow.set_arc(*sweep);
+                if let Some(sweep) = option.arc {
+                    arrow.set_arc(sweep);
                 }
+                let label = option.tile_label.unwrap_or(&option.label);
+                let command = option.command_name();
                 line = line.push(super::workspace::hover_hint(
-                    button(
+                    reshiki::accessibility::button(
+                        format!("arrow-preset-{label}"),
+                        command.clone(),
                         column![
                             canvas(PalettePreview(Document {
                                 arrows: vec![arrow],
                                 ..Document::default()
                             }))
-                            .width(94)
-                            .height(50),
-                            text(label.clone()).size(10).center().width(94)
+                            .width(88)
+                            .height(44),
+                            text(label.to_owned()).size(11).center().width(88)
                         ]
                         .align_x(Alignment::Center),
                     )
-                    .padding(6)
+                    .padding(4)
                     .style(super::workspace::control(
-                        self.tab.arrow_style == *preset
-                            && self.tab.arrows.style == *style
-                            && self.tab.arrows.arc == *arc,
+                        self.tab.arrow_style == option.preset
+                            && self.tab.arrows.style == option.style
+                            && self.tab.arrows.arc == option.arc,
                     ))
                     .on_press(Message::Palette(option.action())),
-                    format!("{}\n{}", option.command_name(), preset.meaning()),
+                    format!("{command}\n{}", option.preset.meaning()),
                     tooltip::Position::Bottom,
                 ));
             }
-            body = body.push(line);
+            body = body.push(column![text(group).size(12), line].spacing(4));
         }
-        body = body.push(text("Click to place or change an arrow. Click the same type again to switch direction or half-head side. Drag to draw; drag the middle handle to bend.").size(11));
+        body = body.push(text("Drag to draw. Click the same type again to reverse it. Use Properties for line and body styles.").size(11));
         body
     }
     fn graphic_palette<'a>(
