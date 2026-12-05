@@ -410,7 +410,7 @@ explains how the crates and modules fit together.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
-- `src/cli/ts.rs`: Gas-phase transition-state searches using the isolated xTB worker.
+- `src/cli/ts.rs`: Transition-state searches, in the gas phase or ALPB solvent, using the isolated xTB worker.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.

@@ -98,8 +98,8 @@ own limits do.
 
 `reshiki --mcp --attach --help` prints the usage to stderr and exits 0. A
 usage error, such as `--attach` with another option, prints one line and the
-usage and exits 2. Any other stop prints one `reshiki --mcp --attach: …`
-message without the usage. When several windows are listening, that message
+usage and exits 2. A clean exit (0) prints nothing to stderr. Any other error
+prints one `reshiki --mcp --attach: …` message without the usage. When several windows are listening, that message
 spans several lines: one line asking for `--instance`, then one line per
 window with its ID, title and process ID.
 
