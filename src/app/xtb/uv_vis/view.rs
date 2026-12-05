@@ -43,15 +43,20 @@ impl App {
             .selected
             .filter(|&i| i < result.excited_states.len());
         let plot = |height| {
-            crate::app::workspace::hover_hint(
-                canvas(ChartView {
-                    chart: Arc::clone(&chart),
-                    selected,
-                })
-                .width(Length::Fill)
-                .height(height),
-                "Sticks show oscillator strength (right axis). The curve shows molar absorptivity (left axis).",
-                iced::widget::tooltip::Position::Top,
+            let description = "Sticks show oscillator strength (right axis). The curve shows molar absorptivity (left axis).";
+            reshiki::accessibility::image(
+                "xtb-uv-plot",
+                description,
+                crate::app::workspace::hover_hint(
+                    canvas(ChartView {
+                        chart: Arc::clone(&chart),
+                        selected,
+                    })
+                    .width(Length::Fill)
+                    .height(height),
+                    description,
+                    iced::widget::tooltip::Position::Top,
+                ),
             )
         };
         let controls = self.xtb_uv_controls(&chart);

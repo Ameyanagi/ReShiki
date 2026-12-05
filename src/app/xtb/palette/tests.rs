@@ -609,7 +609,16 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                         .find(|node| node.id == id)
                         .unwrap()
                 };
-                let keep = node("xtb-keep-full").bounds;
+                let storage = node("xtb-keep-full");
+                let detail = storage
+                    .value
+                    .as_deref()
+                    .expect("storage details on the control");
+                assert!(detail.contains("Saved in file:") && detail.contains("full data:"));
+                if view == View::Vibrations {
+                    assert!(detail.contains("Normal modes are recomputed"));
+                }
+                let keep = storage.bounds;
                 let found = (node("xtb-results-summary").bounds.y, keep);
                 if let Some(before) = before {
                     assert_eq!(found, before, "{size:?}, {view:?}");

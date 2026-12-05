@@ -112,7 +112,7 @@ fn toggle<'a>(
     checked: bool,
     action: Action,
     inspector: bool,
-) -> Element<'a, Message> {
+) -> reshiki::accessibility::Button<'a, Message> {
     let message = send(action);
     reshiki::accessibility::button(
         id,
@@ -134,7 +134,6 @@ fn toggle<'a>(
         text_color: theme.palette().text,
         ..Default::default()
     })
-    .into()
 }
 
 fn wrapping(inspector: bool) -> text::Wrapping {
@@ -940,6 +939,11 @@ impl App {
             }
             _ => "Keep the complete calculation data in the drawing file.",
         };
+        let storage_details = format!(
+            "{storage}\nSaved in file: {} · full data: {}",
+            results::size(saved),
+            results::size(full)
+        );
         let sizes = hover_hint(
             toggle(
                 "xtb-keep-full",
@@ -947,12 +951,9 @@ impl App {
                 keep,
                 Action::KeepFull(!keep),
                 inspector,
-            ),
-            format!(
-                "{storage}\nSaved in file: {} · full data: {}",
-                results::size(saved),
-                results::size(full)
-            ),
+            )
+            .value(storage_details.clone()),
+            storage_details,
             tooltip::Position::Top,
         );
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
