@@ -384,6 +384,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Predict(..)
                 | Action::ToggleCollapsed
                 | Action::ToggleDetails
+                | Action::ToggleSources
                 | Action::TogglePlot
                 | Action::ToggleLabels
                 | Action::LabelMode(..)

@@ -261,51 +261,66 @@ fn nucleus_switch(state: &State) -> Row<'_, Message> {
 fn label_controls(state: &State) -> Element<'_, Message> {
     // Iced draws the real checkbox; the enclosing named control supplies
     // the application's keyboard/native activation and checked semantics.
-    let labels = reshiki::accessibility::button(
+    let toggle = |id, name, label, checked, action| {
+        let enabled = state.job.result.is_some();
+        reshiki::accessibility::button(
+            id,
+            name,
+            checkbox(checked)
+                .label(label)
+                .size(15)
+                .text_size(12)
+                .spacing(6)
+                .style(move |theme, _| {
+                    checkbox::primary(
+                        theme,
+                        if enabled {
+                            checkbox::Status::Active {
+                                is_checked: checked,
+                            }
+                        } else {
+                            checkbox::Status::Disabled {
+                                is_checked: checked,
+                            }
+                        },
+                    )
+                }),
+        )
+        .checked(checked)
+        .padding([3, 0])
+        .style(quiet)
+        .on_press_maybe(enabled.then_some(Message::Nmr(action)))
+    };
+    let labels = toggle(
         "nmr.labels",
         "Show NMR assignment labels on the drawing",
-        checkbox(state.labels.visible)
-            .label("Show labels")
-            .size(15)
-            .text_size(12)
-            .spacing(7)
-            .style(move |theme, _| {
-                checkbox::primary(
-                    theme,
-                    if state.job.result.is_some() {
-                        checkbox::Status::Active {
-                            is_checked: state.labels.visible,
-                        }
-                    } else {
-                        checkbox::Status::Disabled {
-                            is_checked: state.labels.visible,
-                        }
-                    },
-                )
-            }),
-    )
-    .checked(state.labels.visible)
-    .padding([3, 0])
-    .style(quiet)
-    .on_press_maybe(
-        state
-            .job
-            .result
-            .is_some()
-            .then_some(Message::Nmr(Action::ToggleLabels)),
+        "Show labels",
+        state.labels.visible,
+        Action::ToggleLabels,
+    );
+    let plot = toggle(
+        "nmr.plot",
+        "Show the predicted chemical-shift plot",
+        "Plot",
+        state.plot,
+        Action::TogglePlot,
     );
     let toggle_menu = Message::Nmr(Action::LabelMenu(!state.labels.menu));
     let anchor = crate::app::popover::choice_anchor(
         "nmr.labels.mode",
         "NMR assignment label format".into(),
-        label_mode_name(state.labels.mode).into(),
-        12.,
+        match state.labels.mode {
+            LabelMode::Atom => "Numbers",
+            _ => label_mode_name(state.labels.mode),
+        }
+        .into(),
+        11.,
         [5, 7],
         state.labels.menu,
         toggle_menu.clone(),
     )
     .value(label_mode_name(state.labels.mode))
-    .width(132)
+    .width(84)
     .on_press_maybe(state.labels.visible.then_some(toggle_menu));
     let popup = state.labels.menu.then(|| {
         let choices = [
@@ -328,17 +343,17 @@ fn label_controls(state: &State) -> Element<'_, Message> {
         });
         palette::menu(
             container(column(choices))
-                .width(Length::Fill)
+                .width(132)
                 .padding(5)
                 .style(surface),
         )
     });
     let dropdown = Element::new(
         crate::app::popover::popover(anchor, popup, Message::Nmr(Action::LabelMenu(false)))
-            .fit_anchor(),
+            .align_end(),
     );
-    row![labels, dropdown]
-        .spacing(12)
+    row![labels, plot, dropdown]
+        .spacing(6)
         .align_y(Alignment::Center)
         .into()
 }
@@ -484,17 +499,7 @@ fn details_section<'a>(
     placement: Placement,
 ) -> Column<'a, Message> {
     if state.details {
-        let mut options = row![
-            named_command(
-                "nmr.plot",
-                "Show or hide the predicted chemical-shift plot",
-                if state.plot { "Hide plot" } else { "Show plot" },
-                Action::TogglePlot,
-                true,
-            )
-            .expanded(state.plot)
-        ]
-        .spacing(4);
+        let mut options = row![].spacing(4);
         if placement == Placement::Floating {
             options = options.push(named_command(
                 "nmr.position.reset",
@@ -528,15 +533,32 @@ fn details_section<'a>(
                     state.palette.width < MAX_SIZE.width || state.palette.height < MAX_SIZE.height,
                 ));
         }
-        let source = provenance(state.job.result.as_deref());
         body = body
-            .push(options)
-            .push(text(engine::PLOT_NOTES.join(" ")).size(11))
-            .push(text(source.method).size(11))
-            .push(text(source.data_version).size(11))
-            .push(text(source.conditions).size(11))
-            .push(text(source.limitations).size(11))
-            .push(text(source.attribution).size(10));
+            .push(text("Method · HOSE environments").size(11))
+            .push(text(format!("Solvent · {}", engine::SOLVENT_LABEL)).size(11))
+            .push(
+                named_command(
+                    "nmr.sources",
+                    "Show NMR sources and limitations",
+                    "Sources",
+                    Action::ToggleSources,
+                    true,
+                )
+                .expanded(state.sources),
+            );
+        if placement == Placement::Floating {
+            body = body.push(options);
+        }
+        if state.sources {
+            let source = provenance(state.job.result.as_deref());
+            body = body
+                .push(text(engine::PLOT_NOTES.join(" ")).size(11))
+                .push(text(source.method).size(11))
+                .push(text(source.data_version).size(11))
+                .push(text(source.conditions).size(11))
+                .push(text(source.limitations).size(11))
+                .push(text(source.attribution).size(10));
+        }
     }
     body
 }
