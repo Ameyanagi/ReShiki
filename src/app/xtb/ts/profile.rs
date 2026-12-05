@@ -778,22 +778,39 @@ impl App {
         false
     }
 
-    pub(super) fn xtb_follow_energy_batch_profile(&mut self, arrow: u64) {
+    pub(super) fn xtb_follow_energy_batch_profile(
+        &mut self,
+        arrow: u64,
+        unverified_search: Option<&Arc<CalcResult>>,
+    ) {
         let doc = &self.tab.doc;
-        if let Some(reaction) = linked_reaction(doc, arrow)
-            && let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch
-        {
-            let fresh = self.xtb_endpoint_energy_profile(doc, &reaction, batch);
-            let before = doc.clone();
-            let reset = refresh(&mut self.tab.doc, fresh);
-            if self.tab.doc != before {
-                let status = self.status.clone();
-                self.changed(before);
-                if !self.error {
-                    self.status = status;
-                    if reset {
-                        self.note_profile_zero_reset();
-                    }
+        let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch else {
+            return;
+        };
+        let mut next = doc.clone();
+        if let Some(search) = unverified_search {
+            next.science.record_independent_endpoints(
+                search,
+                batch.totals.energy,
+                batch.totals.gibbs,
+                batch.frames.clone(),
+            );
+        }
+        let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
+            refresh(
+                &mut next,
+                self.xtb_endpoint_energy_profile(doc, &reaction, batch),
+            )
+        });
+        if next != *doc {
+            let status = self.status.clone();
+            self.xtb_follow_results(&next);
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed(before);
+            if !self.error {
+                self.status = status;
+                if reset {
+                    self.note_profile_zero_reset();
                 }
             }
         }

@@ -547,6 +547,46 @@ impl Science {
         self.frames.retain(|f| kept.contains(&f.hash()));
     }
 
+    /// Save independently optimized endpoints alongside the search they answer.
+    pub fn record_independent_endpoints(
+        &mut self,
+        source: &Arc<CalcResult>,
+        energy_kcal: f64,
+        gibbs_kcal: Option<f64>,
+        frames: [Vec<Arc<Frame>>; 2],
+    ) {
+        let Some(index) = self
+            .results
+            .iter()
+            .position(|stored| Arc::ptr_eq(&stored.result, source))
+        else {
+            return;
+        };
+        let mut result = (**source).clone();
+        let Some(search) = result
+            .run
+            .as_mut()
+            .and_then(|run| run.transition_state.as_mut())
+        else {
+            return;
+        };
+        let old_frame_count = self.frames.len();
+        search.independent_endpoints = Some(reshiki_qcdata::IndependentEndpoints {
+            energy_kcal,
+            gibbs_kcal,
+            frames: frames.map(|side| {
+                side.into_iter()
+                    .map(|frame| self.insert_frame(frame))
+                    .collect()
+            }),
+        });
+        let old = std::mem::replace(&mut self.results[index].result, Arc::new(result));
+        if self.check_budget().is_err() {
+            self.results[index].result = old;
+            self.frames.truncate(old_frame_count);
+        }
+    }
+
     fn insert_frame(&mut self, frame: Arc<Frame>) -> FrameHash {
         let hash = frame.hash();
         if self.frame(&hash).is_none() {
@@ -652,6 +692,14 @@ fn referenced(result: &CalcResult) -> impl Iterator<Item = FrameHash> + '_ {
                 .endpoints
                 .iter()
                 .flat_map(|e| [e.reactant, e.product]),
+        )
+        .chain(
+            result
+                .run
+                .iter()
+                .filter_map(|run| run.transition_state.as_deref())
+                .filter_map(|search| search.independent_endpoints.as_ref())
+                .flat_map(|endpoints| endpoints.frames.iter().flatten().copied()),
         )
 }
 

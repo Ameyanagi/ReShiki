@@ -164,6 +164,88 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
         &mut app,
         XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
     );
+    finish_octatriene_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let mut report = example_report(run.launch.as_ref().unwrap());
+    let unverified = Arc::make_mut(&mut report);
+    unverified.extras.connects = false;
+    unverified.result.status = Status::NotConverged {
+        reason: "saddle refinement did not converge".into(),
+    };
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(report))),
+    );
+
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert!(!answer.presentation.as_ref().unwrap().reliable());
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let pending_search_energy = answer.endpoint_energy;
+    let search_energy = view::reaction_energy_kcal(answer.result.unwrap()).unwrap();
+    let refusal = Some("The transition-state refinement did not converge.");
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+
+    for _ in 0..2 {
+        if app.tab.model_job.is_some() {
+            finish_octatriene_model(&mut app);
+        }
+        let positions = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .unwrap()
+            .launch
+            .as_ref()
+            .unwrap()
+            .frame
+            .positions_angstrom
+            .clone();
+        app.xtb_test_finish_optimization(&positions, &positions);
+        // The synthetic geometry cannot establish the wedge stereochemistry.
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(&mut app, XtbAction::ApplyAnyway);
+        }
+    }
+    assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    let independent_energy = answer.batch.unwrap().totals.energy;
+    assert_eq!(independent_energy, 0.);
+    assert_ne!(independent_energy, search_energy);
+    app.xtb_place_energy_profile(Some(arrow));
+    assert_octatriene_profile(&app, independent_energy);
+
+    let bytes = app.tab.doc.file_json().unwrap();
+    let opened =
+        crate::app::files::prepare_contents(PathBuf::from("octatriene-saved.rsk"), Ok(bytes)).await;
+    let (mut reopened, _) = App::new();
+    let _ = reopened.update(Message::FilePrepared(opened));
+    assert!(!reopened.error, "{}", reopened.status);
+    select(&mut reopened, arrow);
+    let answer = reopened.xtb_resolve_reaction(&reopened.tab.doc, arrow, None);
+    assert_eq!(answer.presentation.unwrap().reason.as_deref(), refusal);
+    let reopened_energy = answer
+        .batch
+        .map(|batch| batch.totals.energy)
+        .or(answer.endpoint_energy);
+    assert_eq!(reopened_energy, Some(independent_energy));
+
+    // Remove the existing figure so placement must read the saved result.
+    reopened
+        .tab
+        .doc
+        .graphics
+        .retain(|graphic| graphic.energy_profile.is_none());
+    reopened.xtb_place_energy_profile(Some(arrow));
+    assert_octatriene_profile(&reopened, independent_energy);
+    assert_eq!(pending_search_energy, None);
+}
+
+fn finish_octatriene_model(app: &mut App) {
     let atoms = app.model_atoms();
     let mut positions: Vec<_> = atoms
         .iter()
@@ -188,26 +270,39 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
         }
     }
     let _ = app.finish_model(positions, parents);
-    let run = app.tab.xtb.run.as_ref().unwrap();
-    let serial = run.serial;
-    let mut report = example_report(run.launch.as_ref().unwrap());
-    let unverified = Arc::make_mut(&mut report);
-    unverified.extras.connects = false;
-    unverified.result.status = Status::NotConverged {
-        reason: "saddle refinement did not converge".into(),
-    };
-    send(
-        &mut app,
-        XtbAction::TsEvent(serial, Event::Done(Ok(report))),
-    );
+}
 
+fn assert_octatriene_profile(app: &App, energy: f64) {
+    let profile = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(profile.steps.len(), 1);
+    assert!(profile.steps[0].transition.is_none());
+    assert_eq!(profile.states.last().unwrap().energy_kcal, energy);
+}
+
+#[test]
+fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    complete(&mut app);
+
+    assert!(!app.tab.xtb.energy_state.in_progress());
+    assert!(!app.xtb_running());
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
-    assert!(!answer.presentation.as_ref().unwrap().reliable());
-    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    assert!(answer.presentation.unwrap().reliable());
+    assert!(answer.batch.is_none());
     assert_eq!(
-        app.xtb_energy_result(arrow, answer.result).1,
-        Some("The transition-state refinement did not converge."),
+        answer.endpoint_energy,
+        view::reaction_energy_kcal(answer.result.unwrap())
     );
+    assert!(answer.endpoint_energy.is_some());
 }
 
 #[test]

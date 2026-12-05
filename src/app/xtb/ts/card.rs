@@ -771,17 +771,16 @@ impl App {
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
         let endpoint_energy = result
             .zip(presentation.as_ref())
-            .filter(|(result, view)| {
-                view.reliable()
-                    || super::saved_search(result).is_none_or(|s| s.refined_from.is_none())
-            })
+            .filter(|(_, view)| view.reliable())
             .and_then(|(result, _)| view::reaction_energy_kcal(result));
-        let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
-            doc,
-            arrow,
-            result.filter(|_| endpoint_energy.is_some()),
-            finishing_serial,
-        );
+        let (batch, batch_refusal, other_levels) =
+            self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
+        let batch = batch.or_else(|| {
+            if stale || finishing_serial.is_some() {
+                return None;
+            }
+            super::energy::EndpointResult::from_search(doc, result?)
+        });
         ReactionAnswer {
             result,
             stale,
@@ -996,7 +995,10 @@ impl App {
             .map(|totals| totals.energy)
             .or(endpoint_energy);
         let reaction_gibbs = batch.as_ref().map_or_else(
-            || result.and_then(|result| view::reaction_gibbs_kcal(result)),
+            || {
+                endpoint_energy
+                    .and_then(|_| result.and_then(|result| view::reaction_gibbs_kcal(result)))
+            },
             |totals| totals.gibbs,
         );
         let barrier_gibbs =

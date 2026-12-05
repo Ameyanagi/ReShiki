@@ -1151,6 +1151,7 @@ impl App {
                         ));
                     }
                     summary.transition_state = Some(Box::new(TransitionStateRun {
+                        independent_endpoints: None,
                         method: request.method,
                         refined_from: request.refined_from(),
                         arrow: Some(request.arrow),
@@ -1212,6 +1213,17 @@ impl App {
                     && !self.error
                     && let Some((species, reason)) = fallback
                 {
+                    let search = self
+                        .tab
+                        .doc
+                        .science
+                        .results
+                        .last()
+                        .filter(|stored| {
+                            saved_search(&stored.result)
+                                .is_some_and(|search| search.arrow == Some(request.arrow))
+                        })
+                        .map(|stored| Arc::clone(&stored.result));
                     return Task::batch([
                         orbitals,
                         self.xtb_reaction_energy_begin_at_level(
@@ -1220,6 +1232,7 @@ impl App {
                             endpoint_task,
                             Some(reason),
                             level,
+                            search,
                         ),
                     ]);
                 }
@@ -1250,6 +1263,7 @@ impl App {
                         task,
                         Some(reason),
                         level,
+                        None,
                     );
                 }
                 return Task::none();
