@@ -988,6 +988,8 @@ async fn the_access_list_revokes_disconnects_and_escape_returns_to_the_drawing()
 #[ignore = "Writes PNG evidence to RESHIKI_AGENT_QA_DIR"]
 async fn consent_ui_evidence() {
     use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
     let directory = std::env::var_os("RESHIKI_AGENT_QA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("reshiki-agent-qa"));
@@ -1000,7 +1002,7 @@ async fn consent_ui_evidence() {
     let mut agent = Agent::new(doc);
     let app = &mut agent.app;
     app.recovered.clear();
-    app.appearance.mode = crate::appearance::Mode::Light;
+    app.appearance.mode = Mode::Light;
     app.tab.path = Some("Esterification.rsk".into());
     app.tab.saved = app.tab.doc.clone();
     app.tab.labels_dirty = false;
@@ -1026,6 +1028,23 @@ async fn consent_ui_evidence() {
                 asked = true;
                 std::thread::sleep(ACTIVATION + Duration::from_millis(100));
                 ui.capture(app, Some(&directory.join("3-asking.png")));
+                let original_canvas = app.tab.doc.canvas_theme;
+                for (mode, interface) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+                    app.appearance.mode = mode;
+                    for (canvas, paper) in
+                        [(CanvasTheme::Light, "light"), (CanvasTheme::Dark, "dark")]
+                    {
+                        app.tab.doc.canvas_theme = canvas;
+                        app.tab.saved.canvas_theme = canvas;
+                        let variant =
+                            directory.join(format!("interface-{interface}-canvas-{paper}"));
+                        std::fs::create_dir_all(&variant).unwrap();
+                        ui.capture(app, Some(&variant.join("3-asking.png")));
+                    }
+                }
+                app.appearance.mode = Mode::Light;
+                app.tab.doc.canvas_theme = original_canvas;
+                app.tab.saved.canvas_theme = original_canvas;
                 let _ = app.update(Message::Agent(Action::Banner(Some(Access::Edit))));
             }
         })
