@@ -3252,7 +3252,10 @@ impl App {
                         .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
                 );
         }
-        if self.xtb_running() && !self.xtb_live_path_controls_visible() {
+        if self.xtb_running()
+            && !self.xtb_live_path_controls_visible()
+            && !self.xtb_reaction_card_shows_live_search()
+        {
             status = status.push(hover_hint(
                 accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")
                     .on_press(Message::Xtb(super::xtb::Action::Cancel)),

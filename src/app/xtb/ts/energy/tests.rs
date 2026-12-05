@@ -775,29 +775,28 @@ mod execution {
         assert_eq!(app.tab.xtb.palette.view, View::Reaction);
     }
 
-    #[tokio::test]
-    async fn opening_a_saved_path_leaves_the_reaction_tab_available() {
-        use crate::app::xtb::{palette::Action, results::View};
-
-        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
-        let (mut app, arrow, _) = energies_at(&[level]);
-        app.xtb.dock.inspector = true;
+    fn store_path(
+        app: &mut App,
+        arrow: u64,
+        endpoint_energies: Option<[f64; 2]>,
+    ) -> Arc<CalcResult> {
         let mut stored = app.tab.doc.science.results[0].clone();
         let result = Arc::make_mut(&mut stored.result);
         result.task = qcdata::Task::TransitionState;
+        result.trajectory = None;
         result.endpoints = Some(qcdata::Endpoints {
             reactant: result.frame,
             product: app.tab.doc.science.results[1].result.frame,
         });
         result.run.as_mut().unwrap().transition_state =
             Some(Box::new(qcdata::TransitionStateRun {
-                method: level.method,
+                method: qcdata::XtbMethod::Gfn2Xtb,
                 refined_from: None,
                 irc: None,
                 arrow: Some(arrow),
                 context: None,
                 free_energy: false,
-                endpoint_energies_hartree: None,
+                endpoint_energies_hartree: endpoint_energies,
                 endpoint_thermo: None,
                 reached_positions_angstrom: vec![],
                 saddle_converged: true,
@@ -816,6 +815,17 @@ mod execution {
             }));
         let path = Arc::clone(&stored.result);
         app.tab.doc.science.results.push(stored);
+        path
+    }
+
+    #[tokio::test]
+    async fn opening_a_saved_path_leaves_the_reaction_tab_available() {
+        use crate::app::xtb::{palette::Action, results::View};
+
+        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let (mut app, arrow, _) = energies_at(&[level]);
+        app.xtb.dock.inspector = true;
+        let path = store_path(&mut app, arrow, None);
 
         let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
             .await
@@ -846,6 +856,52 @@ mod execution {
             ))));
             assert_eq!(app.tab.xtb.palette.view, View::Summary);
             assert!(!app.xtb_can_show());
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_new_path_uses_its_own_reaction_energy() {
+        use crate::app::xtb::{palette::Action, results::View, ts};
+
+        let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let (mut app, arrow, _) = energies_at(&[level]);
+        app.xtb.dock.inspector = true;
+        let previous = app.xtb_reaction_energy_for_dock(arrow, level).unwrap().2;
+        let path = store_path(&mut app, arrow, Some([-5., -5.1]));
+        let energy = ts::view::reaction_energy_kcal(&path).unwrap();
+        let unit = app.appearance.energy_unit;
+        assert_ne!(unit.format(energy), unit.format(previous.energy));
+
+        let ui = ts::card::tests::ViewHarness::new().await.at_width(330.);
+        for (action, view) in [
+            (Action::Path(path.clone()), View::Path),
+            (Action::Show, View::Reaction),
+        ] {
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::Close)));
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(action)));
+            assert_eq!(app.tab.xtb.palette.view, view);
+            let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
+                View::Reaction,
+            ))));
+            assert_eq!(app.tab.xtb.palette.view, View::Reaction);
+            let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
+            assert!(
+                snapshot
+                    .texts
+                    .contains(&format!("ΔE {}", unit.format(energy)))
+            );
+            assert!(
+                !snapshot
+                    .texts
+                    .contains(&format!("ΔE {}", unit.format(previous.energy)))
+            );
+            assert!(
+                snapshot
+                    .semantics
+                    .nodes
+                    .iter()
+                    .all(|n| !n.id.starts_with("xtb-reaction-species-"))
+            );
         }
     }
 

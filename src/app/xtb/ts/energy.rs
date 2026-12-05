@@ -1024,7 +1024,7 @@ impl App {
         level: Level,
     ) -> Option<(&[Species], &[Input], Totals)> {
         let (summary, result) = self
-            .xtb_energy_candidates(&self.tab.doc, arrow, None)
+            .xtb_dock_energy_candidates(arrow)
             .into_iter()
             .find(|(summary, _)| summary.level == level)?;
         Some((&summary.species, &summary.inputs, result.totals))
@@ -1034,9 +1034,16 @@ impl App {
         &self,
         arrow: u64,
     ) -> Option<Level> {
-        self.xtb_energy_candidates(&self.tab.doc, arrow, None)
+        self.xtb_dock_energy_candidates(arrow)
             .first()
             .map(|(summary, _)| summary.level)
+    }
+
+    fn xtb_dock_energy_candidates(&self, arrow: u64) -> Vec<(&Summary, EndpointResult)> {
+        let newer_ts = self
+            .xtb_palette_path_energy(arrow)
+            .map(|(shown, _)| &shown.stored.result);
+        self.xtb_energy_candidates(&self.tab.doc, arrow, newer_ts)
     }
 
     /// `others`: the levels with energies the card can show instead, after

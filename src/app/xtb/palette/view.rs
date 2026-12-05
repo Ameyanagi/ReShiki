@@ -286,17 +286,17 @@ impl App {
                 if collapsed {
                     header
                 } else {
-                    column![header, progress]
-                        .push((!live.energies.is_empty()).then(|| {
-                            let chart = self.xtb_ts_live_path(live);
-                            if inspector {
-                                chart
-                            } else {
-                                scrollable(chart).height(Length::Fill).into()
-                            }
-                        }))
-                        .spacing(8)
-                        .into()
+                    let path = if live.energies.is_empty() {
+                        line("Path appears after the first iteration", Tone::Muted)
+                    } else {
+                        let chart = self.xtb_ts_live_path(live);
+                        if inspector {
+                            chart
+                        } else {
+                            scrollable(chart).height(Length::Fill).into()
+                        }
+                    };
+                    column![header, progress, path].spacing(8).into()
                 },
                 None,
             ));
@@ -578,28 +578,57 @@ impl App {
             .into()
     }
 
-    fn xtb_reaction_energy_results(&self, arrow: u64, level: Level) -> Element<'_, Message> {
-        let Some((species, inputs, totals)) = self.xtb_reaction_energy_for_dock(arrow, level)
-        else {
-            return line(
-                format!(
-                    "No current reaction energy at {}. Calculate again for current energies.",
-                    level.label()
-                ),
-                Tone::Muted,
-            );
-        };
+    fn xtb_reaction_energy_results(
+        &self,
+        arrow: u64,
+        level: Option<Level>,
+    ) -> Element<'_, Message> {
         let unit = self.appearance.energy_unit;
-        let numbers = row![
-            text(format!("ΔE {}", unit.format(totals.energy))).size(22),
-            totals
-                .gibbs
-                .map(|gibbs| text(format!("ΔG {}", unit.format(gibbs))).size(22)),
+        let numbers = |energy, gibbs: Option<f64>, stale| {
+            row![
+                text(format!("ΔE {}", unit.format(energy)))
+                    .size(22)
+                    .style(greyed(stale)),
+                gibbs.map(|gibbs| text(format!("ΔG {}", unit.format(gibbs)))
+                    .size(22)
+                    .style(greyed(stale))),
+            ]
+            .spacing(18)
+            .wrap()
+            .vertical_spacing(6)
+        };
+        let Some((species, inputs, totals)) =
+            level.and_then(|level| self.xtb_reaction_energy_for_dock(arrow, level))
+        else {
+            if let Some((shown, energy)) = self.xtb_palette_path_energy(arrow) {
+                let result = &shown.stored.result;
+                return column![]
+                    .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
+                    .push(numbers(
+                        energy,
+                        super::ts::view::reaction_gibbs_kcal(result),
+                        shown.stale,
+                    ))
+                    .push(line(super::ts::view::method_name(result), Tone::Muted))
+                    .spacing(6)
+                    .into();
+            }
+            let message = level.map_or_else(
+                || "Calculate again for current reaction energies.".into(),
+                |level| {
+                    format!(
+                        "No current reaction energy at {}. Calculate again for current energies.",
+                        level.label()
+                    )
+                },
+            );
+            return line(message, Tone::Muted);
+        };
+        let mut rows = column![
+            numbers(totals.energy, totals.gibbs, false),
+            line(totals.level.label(), Tone::Muted)
         ]
-        .spacing(18)
-        .wrap()
-        .vertical_spacing(6);
-        let mut rows = column![numbers, line(totals.level.label(), Tone::Muted)].spacing(6);
+        .spacing(6);
         for (index, (species, input)) in species.iter().zip(inputs).enumerate() {
             let Some(frame) = input.frame(&self.tab.doc) else {
                 continue;

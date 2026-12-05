@@ -542,6 +542,16 @@ pub(in crate::app::xtb) fn reaction_energy_kcal(result: &CalcResult) -> Option<f
     kcal.is_finite().then_some(kcal)
 }
 
+pub(in crate::app::xtb) fn path_endpoint_energy(
+    result: &CalcResult,
+    presentation: &Presentation,
+) -> Option<f64> {
+    (presentation.reliable()
+        || super::saved_search(result).is_none_or(|search| search.refined_from.is_none()))
+    .then(|| reaction_energy_kcal(result))
+    .flatten()
+}
+
 pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
     let delta = super::saved_search(result)?.reaction_gibbs_hartree()? * KCAL_PER_HARTREE;
     delta.is_finite().then_some(delta)
