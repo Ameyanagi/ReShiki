@@ -904,6 +904,56 @@ fn audit_moves(
     }
 }
 
+/// A worker mesh or newly loaded font legitimately invalidates the scene.
+/// Measure an uninterrupted gesture, including both distinct warm positions.
+fn in_one_canvas_generation<T>(mut sample: impl FnMut() -> T) -> T {
+    let resources = || {
+        (
+            reshiki::models3d::surface::draw::generation(),
+            reshiki::style::font_generation(),
+        )
+    };
+    for _ in 0..32 {
+        let before = resources();
+        let measured = sample();
+        if resources() == before {
+            return measured;
+        }
+    }
+    panic!("mesh or font registration interrupted 32 consecutive drag samples");
+}
+
+fn warm_drag_work(
+    canvas: &MoleculeCanvas<'_>,
+    renderer: &Renderer,
+    bounds: Rectangle,
+    gesture: impl Fn() -> Gesture,
+    steps: [f32; 3],
+    mut position: impl FnMut(f32) -> World,
+) -> [(f32, [usize; 10], [usize; 5]); 2] {
+    in_one_canvas_generation(|| {
+        let mut state = State {
+            gesture: Some(gesture()),
+            ..Default::default()
+        };
+        let [_, second, third] = steps.map(|dx| {
+            let at = canvas.camera.screen(position(dx), bounds);
+            state.cursor = Some(at);
+            take_work();
+            DRAG_ROUTES.set([0; 5]);
+            black_box(canvas.draw(
+                &state,
+                renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(at),
+            ));
+            (dx, take_work(), DRAG_ROUTES.replace([0; 5]))
+        });
+        [second, third]
+    })
+}
+
 /// Exercise distinct warm pointer positions, including the editor's selection
 /// and guide overlays, on the same crowded drawings as the release audit.
 #[tokio::test]
@@ -930,27 +980,21 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
             center: lo.lerp(hi, 0.5),
             zoom: 1.,
         };
-        let mut state = State {
-            gesture: Some(Gesture::Move {
+        let steps = [12., 18., 24.];
+        let warm = warm_drag_work(
+            &canvas,
+            &renderer,
+            bounds,
+            || Gesture::Move {
                 start: probe.point,
                 ids: probe.ids.clone(),
                 clicked: probe.ids.clone(),
-            }),
-            ..Default::default()
-        };
-        for dx in [12., 18., 24.] {
-            let at = canvas.camera.screen(probe.point.offset(dx, 9.), bounds);
-            state.cursor = Some(at);
-            take_work();
-            black_box(canvas.draw(
-                &state,
-                &renderer,
-                &Theme::Light,
-                bounds,
-                mouse::Cursor::Available(at),
-            ));
-            let work = take_work();
-            if dx > 12. && work[..6] != [0; 6] {
+            },
+            steps,
+            |dx| probe.point.offset(dx, 9.),
+        );
+        for (dx, work, _) in warm {
+            if work[..6] != [0; 6] {
                 failures.push((kind, dx, work));
             }
         }
@@ -958,6 +1002,40 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
     assert!(
         failures.is_empty(),
         "scene/layout builds on warm moves: {failures:?}"
+    );
+}
+
+/// Run the real writers and both audits in one libtest process, even under
+/// nextest. The extra, precisely timed registration is private to that process.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn drag_audits_share_a_process_with_mesh_publishers() {
+    let cases = [
+        "canvas::performance::drag_audit::busy_rigid_drags_reuse_scene_and_layouts",
+        "canvas::performance::drag_audit::busy_dependent_edits_redraw_only_local_ink",
+        "app::cube::tests::a_placed_panel_reveals_its_legend_when_the_mesh_arrives",
+        #[cfg(feature = "xtb")]
+        "app::xtb::ts::orbital_diagram::tests::the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnails",
+    ];
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(cases)
+        .args([
+            "--exact",
+            "--test-threads=4",
+            "--format=pretty",
+            "--color=never",
+        ])
+        .env("RESHIKI_TEST_PUBLISH_DURING_DRAG", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && cases
+                .iter()
+                .all(|name| stdout.contains(&format!("test {name} ... ok"))),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -977,6 +1055,7 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
     let orbital = placed_orbital_diagram();
     let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
     let mut failures = vec![];
+    let mut publish_mesh = std::env::var_os("RESHIKI_TEST_PUBLISH_DURING_DRAG").is_some();
     for (kind, mode, max_vectors) in [
         (Arrow, Mode::ArrowEnd, 2),
         (Curly, Mode::ArrowControl, 2),
@@ -1011,43 +1090,46 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
             center: probe.point,
             zoom: 1.,
         };
-        let mut state = State {
-            gesture: Some(probe.edit_gesture()),
-            ..Default::default()
-        };
         let dy = if matches!(kind, Ir | Uv | Correlation) {
             1100.
         } else {
             9.
         };
-        let steps: &[f32] = if mode == Mode::Member {
-            &[12., 18., 250.]
+        let steps = if mode == Mode::Member {
+            [12., 18., 250.]
         } else {
-            &[12., 18., 24.]
+            [12., 18., 24.]
         };
-        for &dx in steps {
-            let at = canvas.camera.screen(probe.point.offset(dx, dy), bounds);
-            state.cursor = Some(at);
-            take_work();
-            DRAG_ROUTES.set([0; 5]);
-            black_box(canvas.draw(
-                &state,
-                &renderer,
-                &Theme::Light,
-                bounds,
-                mouse::Cursor::Available(at),
-            ));
-            let work = take_work();
-            if dx != 12.
-                && (DRAG_ROUTES.get()[3] != 1
-                    || work[0] != 1
-                    || work[3..7] != [0; 4]
-                    || work[7] > max_vectors)
-            {
+        let warm = warm_drag_work(
+            &canvas,
+            &renderer,
+            bounds,
+            || probe.edit_gesture(),
+            steps,
+            |dx| {
+                if publish_mesh
+                    && matches!((kind, mode), (BondedLonePair, Mode::ArrowEnd))
+                    && dx == 18.
+                {
+                    reshiki::models3d::surface::draw::register_path(
+                        "path:drag-audit-regression".into(),
+                        Default::default(),
+                    );
+                    publish_mesh = false;
+                }
+                probe.point.offset(dx, dy)
+            },
+        );
+        for (dx, work, routes) in warm {
+            if routes[3] != 1 || work[0] != 1 || work[3..7] != [0; 4] || work[7] > max_vectors {
                 failures.push((kind, mode, dx, work));
             }
         }
     }
+    assert!(
+        !publish_mesh,
+        "the regression must publish on the bonded-arrow move"
+    );
     assert!(failures.is_empty(), "warm edit work: {failures:?}");
 }
 
