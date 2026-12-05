@@ -1174,7 +1174,8 @@ path's orbitals at another level. Rerun `ts` for another level, for example
 
 Without `--diagram`, a path with mirror planes through its forming bonds at the
 saddle opens on `wh`, and any other path on `energy`; `symmetry.reason` says why
-there are no labels.
+there are no labels. `--diagram wh` on such a path also shows `energy`, with a note
+on stderr, so `--light` is then ignored.
 
 The SVG is what the Path tab's Export writes from a new document, so it matches
 the app's export when both use the same appearance:

@@ -51,6 +51,26 @@ pub fn plot(path: &IrcPath, forming: &[[usize; 2]], view: View) -> Option<(Plot,
     Some((plot, off))
 }
 
+/// The view `path-orbitals` reports: `requested`, or `wh` as the Path tab opens a
+/// labelled path. A path without labels falls back from `wh` to `energy`; the reason
+/// comes back with it.
+pub fn resolve(
+    path: &IrcPath,
+    forming: &[[usize; 2]],
+    requested: Option<View>,
+) -> Option<(Plot, Option<String>, View)> {
+    let view = requested.unwrap_or(View::Wh);
+    match plot(path, forming, view)? {
+        (plot, None) => Some((plot, None, view)),
+        (plot, off) if view == View::Symmetry => Some((plot, off, view)),
+        (_, off) => Some((
+            self::plot(path, forming, View::Energy)?.0,
+            off,
+            View::Energy,
+        )),
+    }
+}
+
 /// `path-orbitals --svg`: the Path tab's Export of `shown` from a new document, so in
 /// the default drawing style, with the app's default export settings: outlined text,
 /// the canvas background, the editable drawing inside, 1200 dpi.

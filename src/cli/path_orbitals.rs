@@ -76,20 +76,14 @@ pub(super) async fn run(
     .map_err(CliError::Failed)?;
     path.orbitals.publish(Arc::new(diagram));
     let failed = || CliError::Failed("the path's orbitals cannot be plotted".into());
-    let (plot, off, view) = match command.view {
-        Some(view) => {
-            let (plot, off) = report::plot(&path, &forming, view).ok_or_else(failed)?;
-            (plot, off, view)
-        }
-        // As the Path tab opens a labelled path: on its correlation diagram.
-        None => match report::plot(&path, &forming, View::Wh).ok_or_else(failed)? {
-            (plot, None) => (plot, None, View::Wh),
-            (_, off) => {
-                let (plot, _) = report::plot(&path, &forming, View::Energy).ok_or_else(failed)?;
-                (plot, off, View::Energy)
-            }
-        },
-    };
+    let (plot, off, view) = report::resolve(&path, &forming, command.view).ok_or_else(failed)?;
+    if command.view == Some(View::Wh) && view != View::Wh {
+        let _ = writeln!(
+            err,
+            "reshiki: this path has no wh view; showing the {} view",
+            view.key()
+        );
+    }
     // Only the WH view draws a promoted configuration, so --light changes nothing else.
     let light = report::lit(view, command.light);
     if command.light && !light {
@@ -141,8 +135,9 @@ fn resolved(path: &Path) -> std::path::PathBuf {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    // Case-folded: on a case-insensitive volume `result` and `RESULT` are one file.
     match (parent.canonicalize(), path.file_name()) {
-        (Ok(parent), Some(name)) => parent.join(name),
+        (Ok(parent), Some(name)) => parent.join(name.to_string_lossy().to_lowercase()),
         _ => path.to_path_buf(),
     }
 }

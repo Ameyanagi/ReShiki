@@ -1872,6 +1872,21 @@ fn the_cli_reports_why_a_path_has_no_symmetry_labels() {
         status(View::Energy),
         (serde_json::json!("not_requested"), None)
     );
+    // --diagram wh falls back to the energy view, as the default does, so
+    // --light draws and reports the ground state it shows.
+    for requested in [None, Some(View::Wh)] {
+        let (plot, off, view) = report::resolve(path, bonds.0, requested).unwrap();
+        assert_eq!((view, off.is_some()), (View::Energy, true));
+        assert!(!report::shown(view, true).light);
+        let value = report::json(&plot, path, bonds, (view, true, off.as_deref()), false);
+        assert_eq!(
+            (&value["view"], &value["light"]),
+            (&"energy".into(), &false.into())
+        );
+        assert_eq!(value["symmetry"]["reason"], serde_json::json!(off));
+    }
+    let (_, off, view) = report::resolve(path, bonds.0, Some(View::Symmetry)).unwrap();
+    assert_eq!((view, off.is_some()), (View::Symmetry, true));
 }
 
 /// The localized orbitals headlessly, as the Path tab lists them: along the Diels–Alder

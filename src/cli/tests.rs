@@ -4795,28 +4795,30 @@ async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().to_str().unwrap();
     let json = dir.path().join("out");
-    let svg = dir.path().join(".").join("out");
-    let (code, out, err) = call(&[
-        "path-orbitals",
-        "--from",
-        from,
-        "--json",
-        json.to_str().unwrap(),
-        "--svg",
-        svg.to_str().unwrap(),
-    ])
-    .await;
-    assert_eq!(code, FAILURE);
-    assert!(out.is_empty());
-    // Refused before reading the (missing) source, so before the worker.
-    assert_eq!(
-        err,
-        format!(
-            "reshiki: error: --json and --svg both name {}\n",
-            svg.display()
-        )
-    );
-    assert!(!json.exists());
+    // The same file through `.`, and through a case-insensitive volume.
+    for svg in [dir.path().join(".").join("out"), dir.path().join("OUT")] {
+        let (code, out, err) = call(&[
+            "path-orbitals",
+            "--from",
+            from,
+            "--json",
+            json.to_str().unwrap(),
+            "--svg",
+            svg.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        // Refused before reading the (missing) source, so before the worker.
+        assert_eq!(
+            err,
+            format!(
+                "reshiki: error: --json and --svg both name {}\n",
+                svg.display()
+            )
+        );
+        assert!(!json.exists());
+    }
 }
 
 #[cfg(feature = "xtb")]
