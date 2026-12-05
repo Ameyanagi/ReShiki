@@ -257,6 +257,14 @@ pub enum Edit {
     SelectAt(Vec<u64>, World),
     /// A direct bond pick keeps its identity distinct from two selected atoms.
     SelectBond(u64, u64, World),
+    /// Updates selection immediately while leaving the pointer's click sequence alone.
+    SelectBeforeInspector {
+        ids: Vec<u64>,
+        bond: Option<(u64, u64)>,
+        point: World,
+    },
+    /// The pending click remained a single click, so Properties can open.
+    RevealSelection(World),
     /// Select the shown model independently of its linked 2D drawing.
     SelectModelView(u64),
     /// Move the shown model in drawing units, leaving its atoms in place.
@@ -479,6 +487,7 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    selection_reveal: Option<SelectionReveal>,
     /// The raw hit and pointer position that started the current selection move.
     selection_press: Option<(hit::SelectionTarget, Point)>,
     shift_click: Option<ShiftClick>,
@@ -521,6 +530,7 @@ pub(crate) fn reset_menu_pointer(tree: &mut iced::advanced::widget::Tree) {
         state.tube_bend_capture = None;
         state.cursor = None;
         state.last_click = None;
+        state.selection_reveal = None;
         state.selection_press = None;
         state.shift_click = None;
         state.last_transform_click = None;
@@ -550,6 +560,12 @@ impl State {
 }
 
 const DOUBLE_CLICK_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(450);
+
+struct SelectionReveal {
+    at: iced::time::Instant,
+    ids: Vec<u64>,
+    point: World,
+}
 
 struct ShiftClick {
     at: iced::time::Instant,
@@ -903,6 +919,8 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
+    /// Width to keep clear when opening a compact inspector, including its reveal margin.
+    pub(crate) selection_inspector_inset: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
@@ -981,6 +999,7 @@ impl<'a> MoleculeCanvas<'a> {
     ) -> Self {
         Self {
             pointer: None,
+            selection_inspector_inset: 0.,
             nmr: None,
             locant_highlight: &[],
             problem_atom: None,

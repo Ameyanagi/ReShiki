@@ -1230,6 +1230,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         std::sync::LazyLock::new(GraphicStyle::default);
     MoleculeCanvas {
         pointer: None,
+        selection_inspector_inset: 0.,
         nmr: None,
         locant_highlight: &[],
         problem_atom: None,

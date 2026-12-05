@@ -465,6 +465,15 @@ impl App {
                 self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
                 return;
             }
+            Edit::SelectBeforeInspector { ids, bond, .. } => {
+                self.set_selection(ids);
+                self.tab.selected_bond = bond.map(|pair| (pair, self.tab.file_epoch));
+                return;
+            }
+            Edit::RevealSelection(point) => {
+                self.reveal_canvas_selection(Some(point));
+                return;
+            }
             Edit::Move(mut ids, dx, dy) => {
                 if let Some(snapped) = editing::snap_ring(
                     &mut self.tab.doc,
@@ -589,6 +598,14 @@ impl App {
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
         let inspector_width = self.inspector_docked_width();
         self.set_selection(ids);
+        self.reveal_canvas_selection(point);
+        // A docked Properties panel keeps the drawing anchored to the window.
+        let width_change = inspector_width - self.inspector_docked_width();
+        self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
+        self.viewport.width += width_change;
+    }
+
+    fn reveal_canvas_selection(&mut self, point: Option<Point>) {
         if self.compact_inspector() && !self.inspector_open && !self.tab.selected.is_empty() {
             let _ = self.show_inspector_tab(crate::app::InspectorTab::Properties);
             let anchor = point.or_else(|| {
@@ -599,10 +616,6 @@ impl App {
                 self.pan_inspector_covered_anchor(anchor);
             }
         }
-        // A docked Properties panel keeps the drawing anchored to the window.
-        let width_change = inspector_width - self.inspector_docked_width();
-        self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
-        self.viewport.width += width_change;
     }
     fn erase_segment(&mut self, from: Point, to: Point) {
         let before = self.tab.doc.clone();

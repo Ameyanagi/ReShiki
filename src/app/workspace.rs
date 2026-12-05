@@ -337,6 +337,13 @@ impl App {
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
+            selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
+                self.inspector_preferred_width
+                    .min(self.max_inspector_width())
+                    + INSPECTOR_REVEAL_MARGIN
+            } else {
+                0.
+            },
             nmr: self.nmr_canvas(),
             locant_highlight: self
                 .pulse_atoms()
@@ -2208,7 +2215,8 @@ impl App {
     /// Keep the clicked point 16 px inside the paper when a panel covers it.
     pub(super) fn pan_inspector_covered_anchor(&mut self, anchor: reshiki::document::Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-        let right = (paper.width - self.inspector_overlay_width() - 16.).max(0.);
+        let right =
+            (paper.width - self.inspector_overlay_width() - INSPECTOR_REVEAL_MARGIN).max(0.);
         let x = self.tab.camera.screen(anchor, paper).x;
         self.tab.camera.center.x += (x - right).max(0.) / self.tab.camera.zoom;
     }
@@ -3583,6 +3591,7 @@ fn template_tile<'a>(
 
 const PALETTE_WIDTH: f32 = 104.;
 pub(super) const INSPECTOR_WIDTH: f32 = 320.;
+const INSPECTOR_REVEAL_MARGIN: f32 = 16.;
 /// The inspector's tab strip: a segmented control. Equal segments cannot fit
 /// "Properties" at 12 px, so each grows with its label.
 const INSPECTOR_TABS: [(&str, InspectorTab); 4] = [

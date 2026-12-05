@@ -1663,7 +1663,10 @@ impl App {
                     .map(|(point, _)| point),
             ),
             Message::Canvas(
-                Edit::Click(point) | Edit::SelectAt(_, point) | Edit::SelectBond(_, _, point),
+                Edit::Click(point)
+                | Edit::SelectAt(_, point)
+                | Edit::SelectBond(_, _, point)
+                | Edit::SelectBeforeInspector { point, .. },
             ) => Some(Some(*point)),
             _ => None,
         };
