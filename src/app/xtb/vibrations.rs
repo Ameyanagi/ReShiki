@@ -470,13 +470,20 @@ impl App {
                     .collect()
             })
             .collect();
+        // The export shows the mode as the Vibrations tab's box does.
+        let mut doc = animation.doc.clone();
+        let view = self.xtb_vibration_box_viewer().map(|viewer| viewer.view);
+        if let Some(view) = view {
+            super::ts::irc::viewer::apply(view, doc.models.get_mut(animation.model)?);
+        }
         Some(Source {
             name: format!("{name}-mode-{}", animation.key.mode + 1),
-            doc: animation.doc.clone(),
+            doc,
             model: animation.model,
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,
             speed: self.tab.xtb.vibrations.speed.clamp(0.25, 2.),
+            zoom: view.map_or(1., |v| v.zoom),
         })
     }
 
@@ -509,8 +516,14 @@ impl App {
     /// dock or the inspector, it holds its phase.
     pub(in crate::app) fn xtb_vibrations_ticking(&self) -> bool {
         self.tab.xtb.vibrations.playing
-            && self.tab.xtb.palette.irc_viewer.shown
+            && self.xtb_vibration_in_view()
             && self.xtb_vibration_preview().is_some()
+    }
+
+    /// Where the playing mode shows is in view: the canvas's box when it
+    /// plays there, else the dock's box.
+    fn xtb_vibration_in_view(&self) -> bool {
+        self.xtb_plays_on_canvas() || self.tab.xtb.palette.irc_viewer.shown
     }
 
     pub(in crate::app) fn xtb_vibrations_visible(&self) -> bool {
@@ -825,7 +838,7 @@ impl App {
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
                 // A tick queued before the box scrolled away leaves it be.
-                let shown = self.tab.xtb.palette.irc_viewer.shown;
+                let shown = self.xtb_vibration_in_view();
                 let settings = &mut self.tab.xtb.vibrations;
                 if settings.playing
                     && shown

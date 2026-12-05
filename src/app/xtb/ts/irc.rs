@@ -39,6 +39,8 @@ impl App {
     pub(in crate::app) fn xtb_irc_leave(&mut self) {
         self.tab.xtb.palette.irc_playback = None;
         self.tab.xtb.palette.irc_viewer.leave();
+        // A tab left behind keeps no canvas box frames.
+        self.xtb_canvas_preview_leave();
     }
 
     pub(super) fn xtb_profile(&self, result: &CalcResult) -> Profile {
@@ -275,6 +277,11 @@ impl App {
         let samples = (0..path.steps())
             .map(|frame| PathSample::from_irc(path, reference, frame))
             .collect::<Option<_>>()?;
+        // The export shows the path as the Path tab's box does.
+        let view = self.xtb_irc_view();
+        if let Some(view) = view {
+            viewer::apply(view, doc.models.get_mut(model)?);
+        }
         Some(Source {
             name: source.stem(reshiki::qc_input::Job::Irc),
             doc,
@@ -287,6 +294,7 @@ impl App {
             },
             mode: self.appearance.playback_mode,
             speed: self.appearance.playback_speed.factor(),
+            zoom: view.map_or(1., |v| v.zoom),
         })
     }
 

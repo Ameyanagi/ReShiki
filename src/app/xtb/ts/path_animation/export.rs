@@ -9,6 +9,8 @@ pub(in crate::app) struct PathSource {
     unit: EnergyUnit,
     orbital: Option<(Arc<CalcResult>, super::super::orbital_diagram::Plot)>,
     appearance: (f32, reshiki::models3d::surface::Look),
+    /// The Path box's zoom, applied after the frames and orbitals are fitted.
+    pub(in crate::app) zoom: f32,
 }
 
 impl App {
@@ -61,14 +63,19 @@ impl App {
             .frame(ts)
             .and_then(geometry)
             .ok_or("The transition-state frame could not be read.")?;
+        // As the Path tab's box shows the path, else as the drawing's model.
         let model = self.xtb_irc_model();
-        let rotation = model.map_or_else(|| opening_view(&still), |model| model.rotation);
-        let style = match model.map_or(Style::default(), |model| model.style) {
-            // These styles intentionally hide surfaces in the dock. An
-            // orbital export needs its selected surfaces to remain visible.
-            Style::Wireframe | Style::Ellipsoids => Style::BallStick,
-            style => style,
-        };
+        let view = self.xtb_irc_view();
+        let rotation = view
+            .map(|v| v.rotation)
+            .unwrap_or_else(|| model.map_or_else(|| opening_view(&still), |model| model.rotation));
+        let style =
+            match view.map_or_else(|| model.map_or(Style::default(), |m| m.style), |v| v.style) {
+                // These styles intentionally hide surfaces in the dock. An
+                // orbital export needs its selected surfaces to remain visible.
+                Style::Wireframe | Style::Ellipsoids => Style::BallStick,
+                style => style,
+            };
         let reach = stored_reach(&frames, &still, &self.tab.doc)
             .ok_or("The path frames could not be drawn.")?;
         if reach <= 0. {
@@ -107,6 +114,7 @@ impl App {
                     unit: self.appearance.energy_unit,
                     orbital: Some((result.clone(), plot.clone())),
                     appearance: self.tab.xtb.orbitals.appearance(),
+                    zoom: view.map_or(1., |v| v.zoom),
                 },
             })
             .collect();
@@ -127,6 +135,7 @@ impl App {
             motion: Motion::Orbitals(panels),
             speed: self.appearance.playback_speed.factor(),
             mode: self.appearance.playback_mode,
+            zoom: 1.,
         })
     }
 
@@ -165,9 +174,11 @@ impl App {
                 unit: self.appearance.energy_unit,
                 orbital,
                 appearance: self.path_animation_look(animation),
+                zoom: 1.,
             })),
             speed: self.appearance.playback_speed.factor(),
             mode: self.appearance.playback_mode,
+            zoom: 1.,
         })
     }
 }

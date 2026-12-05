@@ -1027,7 +1027,7 @@ fn changing_results_clears_animation_selection_even_when_they_share_a_diagram() 
 }
 
 #[test]
-fn orbital_animation_source_snapshots_frames_coefficients_and_the_dock_view() {
+fn orbital_animation_source_snapshots_frames_coefficients_and_the_box_view() {
     use crate::app::gif_export::Motion;
     use reshiki::models3d::Style;
 
@@ -1036,9 +1036,11 @@ fn orbital_animation_source_snapshots_frames_coefficients_and_the_dock_view() {
         let _ = app.update(select_for_export(surfaces::Orbital::Canonical(id), true));
     }
     let camera = reshiki::models3d::turn([1., 0., 0., 0.], 27., -13., false);
-    let model = app.xtb_irc_model_mut().unwrap();
-    model.rotation = camera;
-    model.style = Style::Stick;
+    // The export shows the path as the dock's box does.
+    app.xtb_set_box_view(|view| {
+        view.rotation = camera;
+        view.style = Style::Stick;
+    });
     app.tab.doc.canvas_theme = reshiki::canvas_theme::CanvasTheme::Dark;
     let before = app.tab.doc.clone();
     let revision = app.tab.revision;
@@ -1090,31 +1092,23 @@ fn orbital_animation_source_snapshots_frames_coefficients_and_the_dock_view() {
 }
 
 #[test]
-fn orbital_animation_without_a_dock_preview_uses_the_paths_initial_view() {
+fn orbital_animation_without_a_preview_uses_the_box_view() {
     use crate::app::gif_export::Motion;
 
     let (mut app, _, _) = surface_app();
     let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
-    app.xtb_irc_leave();
+    app.tab.xtb.palette.irc_playback = None;
     assert!(app.xtb_irc_model().is_none());
     let source = app.orbital_export_source().unwrap();
     let Motion::Orbitals(panels) = source.motion else {
         panic!("Expected an orbital animation")
     };
     let path = &panels[0].path;
-    let points: Vec<_> = path
-        .geometry(path.animation.ts)
-        .unwrap()
-        .frame
-        .positions_angstrom
-        .iter()
-        .map(|point| point.map(|v| v as f32))
-        .collect();
-    assert_eq!(
-        path.animation.rotation,
-        reshiki::models3d::initial_rotation(&points)
-    );
-    assert_eq!(path.animation.style, reshiki::models3d::Style::default());
+    // Nothing plays: the box still shows the path, as the drawing's model
+    // is turned, else from the saddle's broadest side.
+    let view = app.xtb_irc_view().unwrap();
+    assert_eq!(path.animation.rotation, view.rotation);
+    assert_eq!(path.animation.style, view.style);
 }
 
 #[test]
@@ -1139,7 +1133,7 @@ fn stored_xyz_animation_reach_uses_ball_and_stick_units_in_every_style() {
     let (mut app, _, _) = surface_app();
     let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
     for style in Style::ALL {
-        app.xtb_irc_model_mut().unwrap().style = style;
+        app.xtb_set_box_view(|view| view.style = style);
         let source = app.orbital_export_source().unwrap();
         let Motion::Orbitals(panels) = source.motion else {
             panic!("Expected an orbital animation")

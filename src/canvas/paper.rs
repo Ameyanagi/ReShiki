@@ -545,6 +545,7 @@ impl MoleculeCanvas<'_> {
         if let Some(drawing) = bond_preview {
             draw_document(frame, drawing, self.camera, bounds);
         }
+        self.draw_play_preview(frame, bounds);
         models3d::end();
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);

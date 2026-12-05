@@ -533,6 +533,7 @@ impl App {
             },
             mode: self.appearance.playback_mode,
             speed: self.appearance.playback_speed.factor(),
+            zoom: 1.,
         })
     }
 }

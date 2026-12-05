@@ -45,6 +45,8 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const KEY_TURN: f32 = 16.;
 /// One scroll line, or one + or − key.
 const ZOOM_STEP: f32 = 1.1;
+/// The canvas's temporary box, in bond lengths.
+const CANVAS_BOX: (f32, f32) = (6., 4.5);
 /// The box's shortest displacement arrow, in its pixels.
 const ARROW_PX: f32 = 8.;
 
@@ -169,6 +171,42 @@ pub(in crate::app::xtb) struct State {
     /// Whether the box is in the dock's or inspector's view: a vibration
     /// scrolled out of sight holds its phase.
     pub(in crate::app::xtb) shown: bool,
+    /// What plays on the canvas instead, in Play in: Canvas.
+    canvas: Option<CanvasPreview>,
+    /// Play in: Canvas found no room on the canvas, so the dock plays.
+    canvas_blocked: bool,
+}
+
+/// Where the canvas's box was placed for: the tab and file, revision,
+/// attachment and arrow, the camera and the paper's size.
+#[derive(Clone, PartialEq)]
+pub(in crate::app::xtb) struct CanvasPlace {
+    owner: u64,
+    revision: u64,
+    attachment: u64,
+    arrow: Option<u64>,
+    camera: [u32; 3],
+    paper: [u32; 2],
+}
+
+/// The canvas's temporary box: the playing frame beside the reaction
+/// arrow or the molecule. Never part of the drawing; no undo step.
+pub(in crate::app::xtb) struct CanvasPreview {
+    lo: reshiki::document::Point,
+    hi: reshiki::document::Point,
+    /// Each frame's image and what it was drawn from, made the first time
+    /// the frame shows, so a frame change only picks one.
+    images: Vec<Option<(u64, iced::widget::image::Handle)>>,
+    /// How many frames keep an image. A loop too long for the budget keeps
+    /// its first frames and draws each other one as it shows, into `spare`.
+    kept: usize,
+    spare: Option<(usize, u64, iced::widget::image::Handle)>,
+    frame: usize,
+    /// Raster pixels per drawing unit, the same for every frame.
+    scale: f32,
+    /// What it was placed and drawn for: drawn again only when they change.
+    place: CanvasPlace,
+    drawn: (View, reshiki::canvas_theme::CanvasTheme),
 }
 
 impl State {
@@ -213,6 +251,37 @@ impl State {
     }
 }
 
+impl CanvasPreview {
+    /// `frame`'s image and what it was drawn from, kept or spare.
+    fn image(&self, frame: usize) -> Option<(u64, &iced::widget::image::Handle)> {
+        match self.images.get(frame) {
+            Some(Some((made, image))) => Some((*made, image)),
+            _ => self
+                .spare
+                .as_ref()
+                .filter(|(k, ..)| *k == frame)
+                .map(|(_, made, image)| (*made, image)),
+        }
+    }
+}
+
+/// Bytes of frame images one canvas box keeps, its spare included.
+const CANVAS_BUDGET: usize = 32 << 20;
+/// Bytes of one frame image: iced uploads an image under 2 MiB in the frame
+/// that first draws it, a larger one later, leaving the box empty meanwhile.
+const CANVAS_UPLOAD: f32 = 1.9 * 1024. * 1024.;
+
+/// Raster pixels per drawing unit for `frames` images of a `width × height`
+/// box at `zoom`: one per screen point when they fit the budget, else less,
+/// down to a quarter; never past the single-upload size. Screen points, not
+/// device pixels: on a high-DPI screen the box is a little soft.
+fn canvas_scale(width: f32, height: f32, zoom: f32, frames: usize) -> f32 {
+    let bytes = 4. * width * height;
+    let fit = (CANVAS_BUDGET as f32 / (bytes * frames.max(1) as f32)).sqrt();
+    let upload = (CANVAS_UPLOAD / bytes).sqrt();
+    zoom.min(fit.max(zoom / 4.)).min(upload)
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -220,8 +289,24 @@ impl Default for State {
             vibration: None,
             views: vec![],
             shown: true,
+            canvas: None,
+            canvas_blocked: false,
         }
     }
+}
+
+/// Show `model` as the box shows it: turned, styled and on its card or not.
+/// Exports draw from this, so they match the box.
+pub(in crate::app::xtb) fn apply(view: View, model: &mut reshiki::models3d::Model3d) {
+    model.rotation = view.rotation;
+    model.style = view.style;
+    // The box draws without perspective.
+    model.perspective = 0.;
+    model.background = if view.card {
+        Background::Card
+    } else {
+        Background::None
+    };
 }
 
 /// The view the drawing shows: as `model` is turned and styled, else the
@@ -395,6 +480,290 @@ impl App {
         let mut hasher = std::hash::DefaultHasher::new();
         (self.tab.id, self.tab.file_epoch, kind).hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// What plays on the canvas now, in Play in: Canvas while a path or a
+    /// mode plays: which box, its frame and view, what it sits beside and
+    /// what its frames are drawn from.
+    fn xtb_canvas_target(&self) -> Option<(CanvasPlace, usize, View, u64)> {
+        use crate::app::xtb::results::View as Tab;
+        if self.appearance.play_in != crate::app::animation::PlayIn::Canvas {
+            return None;
+        }
+        let tab = self.tab.xtb.palette.view;
+        let shown = self.xtb_shown()?;
+        let (kind, frame, view) = if tab == Tab::Vibrations
+            && self.tab.xtb.vibrations.playing
+            && self.xtb_vibration_preview().is_some()
+        {
+            let vibration = self.xtb_vibration_box()?;
+            let view = self.xtb_box_view(vibration.key, vibration.initial);
+            (1, self.xtb_vibration_phase(), view)
+        } else if tab == Tab::Path && self.xtb_irc_playing() {
+            (0, self.xtb_irc_shown_frame()?, self.xtb_irc_view()?)
+        } else {
+            return None;
+        };
+        let camera = self.tab.camera;
+        let paper = self.xtb_canvas_paper();
+        let place = CanvasPlace {
+            owner: self.xtb_box_owner(kind),
+            revision: self.tab.revision,
+            attachment: shown.stored.attachment,
+            arrow: shown.arrow.filter(|_| kind == 0),
+            camera: [camera.center.x, camera.center.y, camera.zoom].map(f32::to_bits),
+            paper: [paper.width, paper.height].map(f32::to_bits),
+        };
+        Some((place, frame, view, self.xtb_canvas_content(kind == 1)))
+    }
+
+    /// The canvas's paper: the canvas less its rulers.
+    fn xtb_canvas_paper(&self) -> iced::Size {
+        self.guides
+            .paper(Rectangle::with_size(self.viewport))
+            .size()
+    }
+
+    /// What a frame's ink is drawn from besides its index and the view: the
+    /// vibration's result, mode, amplitude and arrows, or the path's result,
+    /// the frame's orbital surface, the orbital that sets the fit and the
+    /// meshes built so far. A frame drawn from anything else is drawn again.
+    fn xtb_canvas_content(&self, vibration: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        if vibration {
+            if let Some(v) = self.xtb_vibration_box() {
+                let (attachment, mode, amplitude) = v.made_for;
+                (
+                    v.result.as_ptr() as usize,
+                    attachment,
+                    mode,
+                    amplitude.to_bits(),
+                )
+                    .hash(&mut hasher);
+            }
+            let settings = &self.tab.xtb.vibrations;
+            (settings.arrows.then_some(settings.amplitude.to_bits())).hash(&mut hasher);
+        } else {
+            if let Some((frames, result)) = self.xtb_irc_viewer_frames() {
+                (frames.result.as_ptr() as usize).hash(&mut hasher);
+                let surface = self.xtb_irc_model().and_then(|m| m.surface.as_ref());
+                format!("{surface:?}").hash(&mut hasher);
+                if surface.is_some() {
+                    let fit = super::saved(&result)
+                        .and_then(|path| self.tab.xtb.orbital_diagram.shown_on(path));
+                    format!("{fit:?} {:?}", self.tab.xtb.orbitals.appearance()).hash(&mut hasher);
+                    // A mesh arriving redraws the frames that showed none.
+                    reshiki::models3d::surface::draw::generation().hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Where the canvas's box goes: under or over the reaction arrow, else
+    /// right of, left of, under or over the molecule; the first spot inside
+    /// the visible canvas. `None` when none fits.
+    fn xtb_canvas_spot(
+        &self,
+        place: &CanvasPlace,
+    ) -> Option<(reshiki::document::Point, reshiki::document::Point)> {
+        use reshiki::document::Point;
+        let doc = &self.tab.doc;
+        let bond = doc.drawing_style.bond_length_world;
+        let (width, height) = (CANVAS_BOX.0 * bond, CANVAS_BOX.1 * bond);
+        let gap = bond * 0.75;
+        let corners = if let Some(arrow) = place
+            .arrow
+            .and_then(|id| doc.arrows.iter().find(|a| a.id == id))
+        {
+            let x = (arrow.start.x + arrow.end.x) / 2. - width / 2.;
+            let (top, bottom) = (
+                arrow.start.y.min(arrow.end.y),
+                arrow.start.y.max(arrow.end.y),
+            );
+            vec![
+                Point::new(x, bottom + gap),
+                Point::new(x, top - gap - height),
+            ]
+        } else {
+            let atoms: Vec<u64> = self.xtb_shown()?.atoms.iter().flatten().copied().collect();
+            let (lo, hi) = reshiki::scene::selection_bounds(doc, &atoms)?;
+            let middle = (lo.x + hi.x) / 2. - width / 2.;
+            vec![
+                Point::new(hi.x + bond, lo.y),
+                Point::new(lo.x - bond - width, lo.y),
+                Point::new(middle, hi.y + gap),
+                Point::new(middle, lo.y - gap - height),
+            ]
+        };
+        let camera = self.tab.camera;
+        let paper = self.xtb_canvas_paper();
+        let (half_w, half_h) = (
+            paper.width / 2. / camera.zoom,
+            paper.height / 2. / camera.zoom,
+        );
+        let fits = |lo: Point| {
+            lo.x >= camera.center.x - half_w
+                && lo.y >= camera.center.y - half_h
+                && lo.x + width <= camera.center.x + half_w
+                && lo.y + height <= camera.center.y + half_h
+        };
+        let lo = corners.into_iter().find(|&lo| fits(lo))?;
+        Some((lo, lo.offset(width, height)))
+    }
+
+    /// After every message, last: draw the canvas's temporary box again
+    /// only when its spot, frame, view or content changed, or drop it when
+    /// nothing plays there. With no room on the canvas, the dock keeps playing.
+    pub(in crate::app) fn xtb_canvas_preview_sync(&mut self) {
+        let target = self.xtb_canvas_target();
+        let previous = self.tab.xtb.palette.irc_viewer.canvas.take();
+        self.tab.xtb.palette.irc_viewer.canvas_blocked = false;
+        let Some((place, frame, view, content)) = target else {
+            return;
+        };
+        let drawn = (view, self.tab.doc.canvas_theme);
+        let mut preview = match previous.filter(|p| p.place == place) {
+            Some(previous) if previous.drawn == drawn => previous,
+            // Turned or another theme: the same spot, every frame drawn again.
+            Some(previous) => CanvasPreview {
+                images: vec![],
+                kept: 0,
+                spare: None,
+                drawn,
+                ..previous
+            },
+            None => {
+                let Some((lo, hi)) = self.xtb_canvas_spot(&place) else {
+                    self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
+                    return;
+                };
+                CanvasPreview {
+                    lo,
+                    hi,
+                    images: vec![],
+                    kept: 0,
+                    spare: None,
+                    frame,
+                    scale: 0.,
+                    place,
+                    drawn,
+                }
+            }
+        };
+        preview.frame = frame;
+        if preview
+            .image(frame)
+            .is_some_and(|(made, _)| made == content)
+        {
+            self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
+            return;
+        }
+        // The target plays a mode only from the Vibrations tab.
+        let viewer = if self.tab.xtb.palette.view == crate::app::xtb::results::View::Vibrations {
+            self.xtb_vibration_box_viewer()
+        } else {
+            self.xtb_irc_viewer()
+        };
+        let Some(viewer) = viewer else {
+            return;
+        };
+        let (lo, hi) = (preview.lo, preview.hi);
+        let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+        if preview.images.is_empty() {
+            preview.images = vec![None; viewer.geometries.len().max(frame + 1)];
+            preview.scale = canvas_scale(width, height, self.tab.camera.zoom, preview.images.len());
+        }
+        let center = reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        let ink = viewer.ink_at(center, width, height, false);
+        let Some((image, bytes)) =
+            crate::canvas::raster(&ink, lo, hi, preview.scale, self.tab.doc.canvas_theme)
+        else {
+            // Zoomed out until the box rounds to no pixels: the dock plays
+            // and says why.
+            self.tab.xtb.palette.irc_viewer.canvas_blocked = true;
+            return;
+        };
+        // As many images as the budget holds at their real size; a loop
+        // longer than that keeps one fewer, for the spare.
+        let fit = CANVAS_BUDGET / bytes.max(1);
+        let room = if preview.images.len() > fit {
+            fit.saturating_sub(1)
+        } else {
+            fit
+        };
+        match preview.images.get_mut(frame) {
+            Some(slot) if slot.is_some() || preview.kept < room => {
+                preview.kept += usize::from(slot.is_none());
+                *slot = Some((content, image));
+            }
+            _ => preview.spare = Some((frame, content, image)),
+        }
+        self.tab.xtb.palette.irc_viewer.canvas = Some(preview);
+    }
+
+    /// Drop the canvas's box and its frames, as when leaving the tab.
+    pub(in crate::app::xtb) fn xtb_canvas_preview_leave(&mut self) {
+        self.tab.xtb.palette.irc_viewer.canvas = None;
+    }
+
+    /// The canvas's temporary box, while a path or a mode plays there.
+    pub(in crate::app) fn xtb_canvas_preview(&self) -> Option<crate::canvas::PlayPreview<'_>> {
+        let preview = self.tab.xtb.palette.irc_viewer.canvas.as_ref()?;
+        Some(crate::canvas::PlayPreview {
+            lo: preview.lo,
+            hi: preview.hi,
+            image: preview.image(preview.frame)?.1,
+        })
+    }
+
+    /// Bytes of the frame images the canvas box holds, its spare included.
+    #[cfg(test)]
+    pub(in crate::app) fn xtb_canvas_retained(&self) -> usize {
+        let Some(preview) = &self.tab.xtb.palette.irc_viewer.canvas else {
+            return 0;
+        };
+        let bytes = |image: &iced::widget::image::Handle| match image {
+            iced::widget::image::Handle::Rgba { pixels, .. } => pixels.len(),
+            _ => 0,
+        };
+        let kept = preview
+            .images
+            .iter()
+            .flatten()
+            .map(|(_, image)| bytes(image));
+        kept.chain(preview.spare.iter().map(|(.., image)| bytes(image)))
+            .sum()
+    }
+
+    /// Whether Play in: Canvas found no room on the canvas, so the dock plays.
+    pub(in crate::app::xtb) fn xtb_canvas_blocked(&self) -> bool {
+        self.tab.xtb.palette.irc_viewer.canvas_blocked
+    }
+
+    /// Whether the dock shows "Playing on the canvas" in place of its box.
+    pub(in crate::app::xtb) fn xtb_plays_on_canvas(&self) -> bool {
+        self.tab.xtb.palette.irc_viewer.canvas.is_some()
+    }
+
+    /// Change the shown box's view, as turning it or choosing its style would.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(in crate::app) fn xtb_set_box_view(&mut self, change: impl FnOnce(&mut View)) {
+        let Some((key, initial)) = self.xtb_box_target() else {
+            return;
+        };
+        let mut now = self.xtb_box_view(key, initial);
+        change(&mut now);
+        let views = &mut self.tab.xtb.palette.irc_viewer.views;
+        views.retain(|(k, _)| *k != key);
+        views.push((
+            key,
+            Camera {
+                opening: initial,
+                now,
+            },
+        ));
     }
 
     /// The drawing's look for the box: themes and style, nothing drawn.
@@ -572,18 +941,32 @@ impl Viewer {
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
+        let center = reshiki::document::Point::new(width / 2., height / 2.);
+        self.ink_at(center, width, height, dragged)
+    }
+
+    /// [`Self::ink`] in a `width × height` box centred at `center`, in
+    /// drawing units: the canvas's temporary preview box.
+    pub(crate) fn ink_at(
+        &self,
+        center: reshiki::document::Point,
+        width: f32,
+        height: f32,
+        dragged: bool,
+    ) -> Vec<reshiki::scene::Primitive> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        self.ink_in(&mut kept.scratch, width, height, dragged)
+        self.ink_in(&mut kept.scratch, center, width, height, dragged)
     }
 
     fn ink_in(
         &self,
         scratch: &mut reshiki::graphics::path_animation::Scratch,
+        center: reshiki::document::Point,
         width: f32,
         height: f32,
         dragged: bool,
     ) -> Vec<reshiki::scene::Primitive> {
-        let Some((mut ink, arrows)) = self.parts_in(scratch, width, height, dragged) else {
+        let Some((mut ink, arrows)) = self.parts_in(scratch, center, width, height, dragged) else {
             return vec![];
         };
         // Only the arrows: the scratch drawing's atoms are its model's.
@@ -605,12 +988,14 @@ impl Viewer {
         dragged: bool,
     ) -> Option<(Vec<reshiki::scene::Primitive>, Vec<Graphic>)> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        self.parts_in(&mut kept.scratch, width, height, dragged)
+        let center = reshiki::document::Point::new(width / 2., height / 2.);
+        self.parts_in(&mut kept.scratch, center, width, height, dragged)
     }
 
     fn parts_in(
         &self,
         scratch: &mut reshiki::graphics::path_animation::Scratch,
+        center: reshiki::document::Point,
         width: f32,
         height: f32,
         dragged: bool,
@@ -648,13 +1033,7 @@ impl Viewer {
             still_only: false,
             repaired: false,
         };
-        let g = Graphic::path_animation(
-            0,
-            reshiki::document::Point::new(width / 2., height / 2.),
-            width,
-            height,
-            animation,
-        );
+        let g = Graphic::path_animation(0, center, width, height, animation);
         let animation = g.path_animation.as_deref()?;
         let (ink, doc) = frame_view(
             scratch,
@@ -728,7 +1107,13 @@ impl Viewer {
             return turning(image.clone());
         }
         let image = crate::canvas::ModelImage::new(
-            self.ink_in(&mut kept.scratch, width, height, dragged),
+            self.ink_in(
+                &mut kept.scratch,
+                reshiki::document::Point::new(width / 2., height / 2.),
+                width,
+                height,
+                dragged,
+            ),
             reshiki::document::Point::new(0., 0.),
             reshiki::document::Point::new(width, height),
         );
@@ -757,6 +1142,46 @@ impl Viewer {
     }
 }
 
+/// What the dock shows in place of its box while the path or the mode
+/// plays on the canvas.
+pub(crate) fn on_canvas() -> iced::Element<'static, Message> {
+    reshiki::accessibility::image(
+        "xtb-plays-on-canvas",
+        ON_CANVAS,
+        iced::widget::text(ON_CANVAS)
+            .size(12)
+            .style(crate::app::workspace::muted_text),
+    )
+}
+
+/// The dock's box where the path or the mode plays: "Playing on the canvas"
+/// in its place, or the box itself, noting when the canvas had no room.
+pub(crate) fn in_dock(
+    on_canvas: bool,
+    blocked: bool,
+    element: impl FnOnce() -> iced::Element<'static, Message>,
+) -> iced::Element<'static, Message> {
+    if on_canvas {
+        return self::on_canvas();
+    }
+    if blocked {
+        return iced::widget::column![
+            iced::widget::text(NO_ROOM)
+                .size(11)
+                .style(crate::app::workspace::muted_text),
+            element()
+        ]
+        .spacing(4)
+        .into();
+    }
+    element()
+}
+
+/// What the dock says while the path or the mode plays on the canvas.
+pub(crate) const ON_CANVAS: &str = "Playing on the canvas";
+/// What the dock says when the canvas has no room in view for the box.
+pub(crate) const NO_ROOM: &str = "No room on the canvas in view · playing here";
+
 /// The box as the dock shows it, `width` wide and `height` tall: focusable,
 /// named for screen readers, with how to turn it under it.
 pub(crate) fn element(
@@ -784,7 +1209,7 @@ pub(crate) fn element(
     );
     column![
         model,
-        text("Drag to turn · scroll to zoom · double-click resets").size(11)
+        text("Export uses this view · double-click resets").size(11)
     ]
     .spacing(4)
     .into()

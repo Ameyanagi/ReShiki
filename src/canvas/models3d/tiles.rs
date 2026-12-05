@@ -249,6 +249,27 @@ fn held(primitive: &Primitive) -> usize {
         }
 }
 
+/// `run` from `lo` to `hi` at `scale` raster pixels per drawing unit, as
+/// figure export renders it: the image and its bytes. Uncached; the caller
+/// keeps it.
+pub(crate) fn raster(
+    run: &[Primitive],
+    lo: World,
+    hi: World,
+    scale: f32,
+    theme: reshiki::canvas_theme::CanvasTheme,
+) -> Option<(Handle, usize)> {
+    let width = ((hi.x - lo.x) * scale).round();
+    let height = ((hi.y - lo.y) * scale).round();
+    if !scale.is_finite() || !(1. ..=4096.).contains(&width) || !(1. ..=4096.).contains(&height) {
+        return None;
+    }
+    let (width, height) = (width as u32, height as u32);
+    let pixels = pixels_on(run, lo, scale, width, height, theme)?;
+    let bytes = pixels.len();
+    Some((Handle::from_rgba(width, height, pixels), bytes))
+}
+
 /// Models render coarser while one turns or morphs.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
     HAS_RASTER_RUN.set(false);

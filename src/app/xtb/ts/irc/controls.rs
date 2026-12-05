@@ -1,6 +1,6 @@
 //! Reusable transport controls for reaction-path animations.
 use crate::app::Message;
-use crate::app::animation::{PathSample, PlaybackMode, PlaybackSpeed};
+use crate::app::animation::{PathSample, PlayIn, PlaybackMode, PlaybackSpeed};
 use crate::app::workspace::accessible_command;
 use crate::appearance::EnergyUnit;
 use iced::widget::{column, row, slider, text};
@@ -16,6 +16,31 @@ pub(crate) struct Actions {
     pub speed: fn(PlaybackSpeed) -> Message,
 }
 
+/// "Play in: Dock · Canvas": where the path or the mode plays, remembered.
+pub(crate) fn play_in(current: PlayIn) -> Element<'static, Message> {
+    let choice = |choice: PlayIn| -> Element<'static, Message> {
+        let on = current == choice;
+        let (id, name) = match choice {
+            PlayIn::Dock => ("xtb-play-in-dock", "Play in the dock's box"),
+            PlayIn::Canvas => ("xtb-play-in-canvas", "Play on the canvas"),
+        };
+        accessible_command(id, name, choice.to_string())
+            .checked(on)
+            .style(crate::app::workspace::control(on))
+            .on_press(Message::Xtb(crate::app::xtb::Action::Ts(
+                crate::app::xtb::ts::Action::PlayIn(choice),
+            )))
+            .into()
+    };
+    row![
+        text("Play in").size(12),
+        row(PlayIn::ALL.map(choice)).spacing(2)
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
 pub(crate) struct State {
     pub frame: usize,
     pub len: usize,
@@ -25,6 +50,7 @@ pub(crate) struct State {
     pub initial_label: &'static str,
     pub mode: PlaybackMode,
     pub speed: PlaybackSpeed,
+    pub play_in: PlayIn,
 }
 
 /// The readout, frame slider and Play row, pinned under the path's plots.
@@ -79,6 +105,7 @@ pub(crate) fn view(
     let transport = transport
         .push(mode)
         .push(speed)
+        .push(play_in(state.play_in))
         .spacing(6)
         .align_y(iced::Alignment::Center)
         .wrap();

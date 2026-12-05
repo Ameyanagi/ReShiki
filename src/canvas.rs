@@ -34,7 +34,7 @@ mod input;
 pub mod layered;
 mod markers;
 mod models3d;
-pub(crate) use models3d::ModelImage;
+pub(crate) use models3d::{ModelImage, raster};
 mod movement;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
@@ -66,7 +66,7 @@ pub(crate) use bond_text_tests::bond_text_drag_edits;
 #[cfg(test)]
 pub(crate) mod label_click_tests;
 #[cfg(test)]
-mod performance;
+pub(crate) mod performance;
 #[cfg(test)]
 pub(crate) use performance::{
     linked_mo_release, mo_thumbnail_pixels, placed_figure_releases, placed_figures,
@@ -755,6 +755,8 @@ pub struct GraphicOptions<'a> {
     pub revision: u64,
     pub(crate) profile_animation: Option<ProfileAnimation<'a>>,
     pub(crate) path_animation: Option<PathAnimationView<'a>>,
+    /// A path or a mode playing on the canvas in a temporary box.
+    pub(crate) play_preview: Option<PlayPreview<'a>>,
     /// The speed a path animation's bar shows.
     pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
 }
@@ -763,6 +765,16 @@ pub struct GraphicOptions<'a> {
 pub(crate) struct ProfileAnimation<'a> {
     pub hidden_picture: Option<(u64, usize)>,
     pub ink: &'a [reshiki::scene::Primitive],
+}
+
+/// A path or a mode playing on the canvas (Play in: Canvas): its frame's
+/// image in a temporary box from `lo` to `hi`, which is not part of the
+/// drawing. The app keeps each frame's image.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlayPreview<'a> {
+    pub lo: World,
+    pub hi: World,
+    pub image: &'a iced::widget::image::Handle,
 }
 
 /// A placed path animation's session: the frame drawn in place of its still.
@@ -795,6 +807,7 @@ impl Default for GraphicOptions<'_> {
             revision: 0,
             profile_animation: None,
             path_animation: None,
+            play_preview: None,
             playback_speed: Default::default(),
         }
     }
