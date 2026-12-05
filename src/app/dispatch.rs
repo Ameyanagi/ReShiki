@@ -8,6 +8,7 @@ impl App {
         matches!(
             message,
             Message::Inspector(_)
+                | Message::Canvas(Edit::RevealSelection(_))
                 | Message::InsertTemplate(_)
                 | Message::Tool(
                     Tool::Arrow

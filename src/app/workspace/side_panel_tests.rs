@@ -417,7 +417,15 @@ fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
     let target = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
     let atom = app.tab.doc.add_atom("O", target);
 
-    let _ = app.update(Message::Canvas(Edit::SelectAt(vec![atom], target)));
+    let _ = app.update(Message::Canvas(Edit::SelectBeforeInspector {
+        ids: vec![atom],
+        bond: None,
+        point: target,
+    }));
+    assert_eq!(app.tab.selected, [atom]);
+    assert!(!app.inspector_open);
+    assert_eq!(app.tab.camera.center, camera.center);
+    let _ = app.update(Message::Canvas(Edit::RevealSelection(target)));
 
     let edge = paper.width - app.inspector_overlay_width();
     assert!(point.x > edge);
@@ -426,6 +434,96 @@ fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
     assert_eq!(revealed.y, point.y);
     assert_eq!(app.viewport, viewport);
     assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
+fn assert_compact_object_reveal(
+    add: impl Fn(&mut reshiki::document::Document, u64, reshiki::document::Point),
+) {
+    for deferred in [false, true] {
+        let (mut app, _) = App::new();
+        let size = iced::Size::new(1024., 700.);
+        let _ = app.update(Message::WindowSize(size));
+        let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+        let _ = app.update(Message::Viewport(viewport));
+        let camera = app.tab.camera;
+        let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+        let point = iced::Point::new(paper.width - 100., 170.);
+        let anchor = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
+        let id = app.tab.doc.next_id();
+        add(&mut app.tab.doc, id, anchor);
+
+        if deferred {
+            let _ = app.update(Message::Canvas(Edit::SelectBeforeInspector {
+                ids: vec![id],
+                bond: None,
+                point: anchor,
+            }));
+            assert_eq!(app.tab.selected, [id]);
+            assert!(
+                !app.inspector_open,
+                "Selection must wait before opening Properties"
+            );
+            assert_eq!(app.tab.camera.center, camera.center);
+            let _ = app.update(Message::Canvas(Edit::RevealSelection(anchor)));
+        } else {
+            let _ = app.update(Message::Canvas(Edit::SelectAt(vec![id], anchor)));
+        }
+
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, InspectorTab::Properties);
+        assert_eq!(app.tab.selected, [id]);
+        let edge = paper.width - app.inspector_overlay_width();
+        let revealed = app.tab.camera.screen(anchor, paper);
+        assert!(
+            revealed.x <= edge - 16.,
+            "Selected point {revealed:?}, edge {edge}"
+        );
+        assert_eq!(revealed.y, point.y);
+        assert_eq!(app.viewport, viewport);
+        assert_eq!(app.tab.camera.zoom, camera.zoom);
+    }
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_arrow() {
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.arrows.push(reshiki::document::Arrow::new(
+            id,
+            anchor.offset(-80., 0.),
+            anchor.offset(40., 0.),
+            Default::default(),
+            Default::default(),
+        ));
+    });
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_shape() {
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind};
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.graphics.push(Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            anchor.offset(-70., 0.),
+            anchor.offset(35., 40.),
+            Default::default(),
+            BracketSides::Both,
+            false,
+        ));
+    });
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_caption() {
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.annotations.push(reshiki::document::Annotation {
+            id,
+            position: anchor.offset(-20., -2.),
+            text: "Rate-limiting step".into(),
+            format: Default::default(),
+            angle: 0.,
+        });
+    });
 }
 
 #[test]
@@ -612,6 +710,21 @@ async fn selected_atom_labels_keep_font_and_size_controls_visible() {
             assert!((visible.height - node.bounds.height).abs() < 0.01);
         }
     }
+}
+
+#[test]
+fn two_selected_atom_labels_activate_text_formatting() {
+    let (mut app, _) = App::new();
+    assert_eq!(app.tool, Tool::Select);
+    assert!(!app.text_style_active());
+    let oxygen = app.tab.doc.add_atom("O", Default::default());
+    let nitrogen = app
+        .tab
+        .doc
+        .add_atom("N", reshiki::document::Point::new(42., 0.));
+    app.tab.doc.add_bond(oxygen, nitrogen, 1, "plain");
+    let _ = app.update(Message::Canvas(Edit::Select(vec![oxygen, nitrogen])));
+    assert!(app.text_style_active());
 }
 
 #[tokio::test]

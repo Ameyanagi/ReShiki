@@ -180,6 +180,76 @@ async fn compact_edge_waits_for_a_single_click_and_preserves_a_double_click() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in renderer, pointer input, and matched caption captures"]
+async fn compact_edge_double_click_edits_the_caption_in_place() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1024., 700.);
+    let capture = std::env::var_os("RESHIKI_CAPTION_CLICK_QA").map(std::path::PathBuf::from);
+    let baseline = std::env::var_os("RESHIKI_CAPTION_CLICK_BASELINE").is_some();
+    for (mode, theme) in [
+        (crate::appearance::Mode::Light, "light"),
+        (crate::appearance::Mode::Dark, "dark"),
+    ] {
+        let (mut app, _) = App::new();
+        app.appearance.mode = mode;
+        let _ = app.update(Message::WindowSize(size));
+        let mut tree = Tree::empty();
+        let bounds = frame(&mut app, &mut renderer, &mut tree, size, None, None);
+        let paper = app.guides.paper(bounds);
+        let point = Point::new(paper.x + paper.width - 175., paper.y + 160.);
+        let local = Point::new(point.x - paper.x, point.y - paper.y);
+        let anchor = app
+            .tab
+            .camera
+            .pointer(local - Rectangle::with_size(paper.size()).center());
+        let id = app.tab.doc.next_id();
+        app.tab.doc.annotations.push(reshiki::document::Annotation {
+            id,
+            position: anchor.offset(-5., -6.),
+            text: "Rate-limiting step".into(),
+            format: Default::default(),
+            angle: 0.,
+        });
+        let camera = app.tab.camera;
+
+        click(&mut app, &mut renderer, &mut tree, size, point);
+        assert_eq!(app.tab.selected, [id]);
+        let opened_on_first_click = app.inspector_open;
+        click(&mut app, &mut renderer, &mut tree, size, point);
+        if let Some(directory) = &capture {
+            std::fs::create_dir_all(directory).unwrap();
+            let output = directory.join(format!("right-edge-caption-{theme}-1024.png"));
+            frame(
+                &mut app,
+                &mut renderer,
+                &mut tree,
+                size,
+                None,
+                Some(&output),
+            );
+        }
+        if baseline {
+            assert!(opened_on_first_click && app.inline_label_id().is_none());
+        } else {
+            assert!(
+                !opened_on_first_click,
+                "Properties intercepted the caption's second click"
+            );
+            assert_eq!(app.inline_label_id(), Some(id));
+            assert!(!app.inspector_open);
+            assert_eq!(app.tab.camera.center, camera.center);
+            assert_eq!(app.tab.camera.zoom, camera.zoom);
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in GPU layout/input regression and matched snapshots"]
 async fn selection_layout_and_double_click_regression() {
     let mut renderer = <iced::Renderer as Headless>::new(
