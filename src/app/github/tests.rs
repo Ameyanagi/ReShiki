@@ -2335,13 +2335,28 @@ async fn the_history_clock_follows_the_tab_track_on_github_drawings() -> Result<
 
     let _ = app.update(Message::Inspector(InspectorTab::Assistant));
     let (nodes, ..) = tree(&app, None);
-    assert_eq!(header(&nodes)[4].checked, Some(true));
-    assert!(nodes.iter().any(|node| node.id == "inspector-page-close"));
+    assert!(
+        header(&nodes)
+            .iter()
+            .all(|node| node.checked == Some(false))
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "inspector-page-close" && node.name == "Close Assistant")
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "inspector-page-back" && node.name == "Back to History")
+    );
     let _ = app.update(Message::InspectorAction(
         crate::app::inspector::Action::BackPage,
     ));
     assert_eq!(app.inspector_tab, InspectorTab::Versions);
     assert!(app.inspector_open);
+    let (nodes, ..) = tree(&app, None);
+    assert_eq!(header(&nodes)[4].checked, Some(true));
 
     app.add_tab();
     app.inspector_tab = InspectorTab::Properties;

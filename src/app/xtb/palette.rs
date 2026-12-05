@@ -114,8 +114,8 @@ pub(crate) struct Palette {
     /// The Conformers tab's overlay choice and its table.
     pub(super) ensemble: super::conformers::Ensemble,
     status: Option<(StatusKind, String)>,
-    /// Save asked about large results once for this document.
-    size_asked: bool,
+    /// Save already checked whether this document's large results can shrink.
+    size_checked: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -1531,7 +1531,7 @@ impl App {
     /// Save asks once per document when its results exceed [`science::LIGHTER_BYTES`]
     /// and can get smaller. `then` is the save that goes on after.
     pub(in crate::app) fn xtb_size_question(&mut self, then: Message) -> bool {
-        if self.tab.xtb.palette.size_asked {
+        if self.tab.xtb.palette.size_checked {
             return false;
         }
         let pins = self.tab.doc.orbital_pins();
@@ -1539,6 +1539,7 @@ impl App {
         if bytes <= science::LIGHTER_BYTES {
             return false;
         }
+        self.tab.xtb.palette.size_checked = true;
         let mut lighter = self.tab.doc.science.clone();
         let results = lighter.make_lighter_with_pins(&pins);
         if results == 0 {
@@ -1548,7 +1549,6 @@ impl App {
         if after >= bytes {
             return false;
         }
-        self.tab.xtb.palette.size_asked = true;
         self.prompt = Some(crate::app::prompt::Prompt::LargeResults {
             tab: self.tab.id,
             epoch: self.tab.file_epoch,

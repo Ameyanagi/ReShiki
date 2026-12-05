@@ -3601,14 +3601,19 @@ async fn wheel_over_the_docked_report_scrolls_the_inspector() {
 }
 
 #[test]
-fn wave_zero_switching_to_xtb_clears_only_nmr_status() {
+fn wave_zero_switching_to_xtb_clears_only_nmr_status_when_xtb_is_shown() {
     let (mut app, _) = App::new();
     let _ = app.update(Message::Nmr(Action::Dock));
     assert_eq!(app.status, EMPTY_STATUS);
     let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
         super::super::xtb::Page::Xtb,
     )));
-    assert!(app.status.is_empty());
+    let expected = if super::super::xtb::available() {
+        ""
+    } else {
+        EMPTY_STATUS
+    };
+    assert_eq!(app.status, expected);
     let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
         super::super::xtb::Page::Nmr,
     )));

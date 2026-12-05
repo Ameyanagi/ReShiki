@@ -83,7 +83,8 @@ impl App {
     }
 
     pub(super) fn nmr_xtb_page_shown(&self) -> bool {
-        self.inspector_open
+        super::xtb::available()
+            && self.inspector_open
             && self.inspector_tab == InspectorTab::Predict
             && self.xtb.page == super::xtb::Page::Xtb
     }
@@ -202,7 +203,9 @@ impl App {
 
     fn nmr_predict(&mut self, nucleus: Nucleus, keep_labels: bool) -> Task<Message> {
         // An explicit NMR action selects NMR; restoring a dock does not.
-        self.xtb.page = super::xtb::Page::Nmr;
+        if super::xtb::available() {
+            self.xtb.page = super::xtb::Page::Nmr;
+        }
         if !keep_labels {
             self.tab.nmr.labels.visible = false;
         }

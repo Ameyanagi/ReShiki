@@ -1261,4 +1261,5 @@ fn wave_zero_save_skips_the_question_when_results_would_not_get_smaller() {
     let _ = app.update(Message::Save);
     assert!(app.prompt.is_none());
     assert!(app.file_io.saving);
+    assert!(app.tab.xtb.palette.size_checked);
 }
