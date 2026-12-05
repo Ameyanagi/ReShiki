@@ -1169,7 +1169,10 @@ impl super::App {
                 self.error = true;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Ok(Prepared::Gbw(bytes)) => return self.start_gbw(path, bytes),
+            Ok(Prepared::Gbw(bytes)) => {
+                self.clear_file_open_error();
+                return self.start_gbw(path, bytes);
+            }
             Ok(Prepared::Cube(cube)) => return self.open_cube(&path, *cube),
             // Side by side, as an unsaved drawing with the file's name: Save
             // cannot write an SD file back.
@@ -1227,6 +1230,7 @@ impl super::App {
                 }
             }
             Ok(Prepared::Frames(file)) => {
+                self.clear_file_open_error();
                 // One sheet at a time: files opened together wait their turn.
                 if self.frames_import.is_some() || !self.frames_queue.is_empty() {
                     self.frames_queue.push_back((path, *file));

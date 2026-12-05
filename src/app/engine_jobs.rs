@@ -110,13 +110,14 @@ impl App {
         }
     }
 
-    pub(super) fn engine_progress(&self) -> Option<(Key, String)> {
+    pub(super) fn engine_progress(&self) -> Option<(Key, String, bool)> {
         let job = self.tab.engine_job.as_ref()?;
         let elapsed = job.started.elapsed();
         (elapsed >= PROGRESS_DELAY).then(|| {
             (
                 job.key,
                 format!("{} · {} s", job.kind.progress_label(), elapsed.as_secs()),
+                !self.error && self.status.strip_suffix('…') == Some(job.kind.progress_label()),
             )
         })
     }

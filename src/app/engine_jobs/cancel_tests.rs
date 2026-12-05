@@ -362,3 +362,47 @@ async fn delayed_cancel_control_is_accessible_and_activates_cancellation() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unrelated_error_remains_visible_during_chemistry_progress() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation},
+    };
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct FooterText(Vec<String>);
+    impl Operation for FooterText {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, content: &str) {
+            self.0.push(content.into());
+        }
+    }
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut app = ready();
+    let _ = app.start_engine_job(Job::Analyze, future::pending());
+    app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;
+    app.status = "Clipboard is busy".into();
+    app.error = true;
+    let mut ui = iced_runtime::UserInterface::build(
+        app.view(),
+        Size::new(1024., 700.),
+        Default::default(),
+        &mut renderer,
+    );
+    let mut text = FooterText::default();
+    ui.operate(&renderer, &mut text);
+    assert!(text.0.iter().any(|line| line == "Clipboard is busy"));
+    assert!(
+        text.0
+            .iter()
+            .any(|line| line.starts_with("Checking drawing · "))
+    );
+}

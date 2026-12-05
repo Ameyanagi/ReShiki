@@ -214,3 +214,71 @@ async fn feedback_export_reveals_the_written_file() {
             .any(|node| node.id == "file-feedback-action")
     );
 }
+
+#[tokio::test]
+async fn file_result_stays_inside_the_drawing_workspace() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    #[derive(Default)]
+    struct Toast(Option<Rectangle>);
+    impl Operation for Toast {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::new("file-feedback-toast")) {
+                self.0 = Some(bounds);
+            }
+        }
+    }
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut app.tab.doc);
+    app.recovered.clear();
+    app.inspector_open = true;
+    app.xtb.dock.inspector = false;
+    app.file_open_failed("Esterification.rsk is unreadable");
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        let _ = app.update(Message::WindowSize(size));
+        let mut ui =
+            iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+        let mut toast = Toast::default();
+        ui.operate(&renderer, &mut toast);
+        let toast = toast.0.unwrap();
+        assert!(toast.x >= PALETTE_WIDTH);
+        assert!(toast.x + toast.width <= size.width - app.inspector_width());
+        drop(ui);
+
+        if let Some(dir) = std::env::var_os("RESHIKI_FILE_FEEDBACK_REVIEW_QA") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.set_viewport(Size::new(
+                size.width - PALETTE_WIDTH - app.inspector_width(),
+                size.height - 180.,
+            ));
+            let _ = app.update(Message::Fit);
+            for (theme, mode, canvas) in [
+                ("light", Mode::Light, CanvasTheme::Light),
+                ("dark", Mode::Dark, CanvasTheme::Dark),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = canvas;
+                let mut ui = Ui::new(size, false).await;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("file-toast-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+    }
+}

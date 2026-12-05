@@ -5,7 +5,7 @@ use super::{Message, Task};
 use crate::app::{App, figure_export::Prepared, workspace};
 use iced::futures::{Stream, stream};
 use iced::time::{Duration, Instant};
-use iced::widget::{container, opaque, row, text};
+use iced::widget::{container, mouse_area, opaque, row, text};
 use iced::{Alignment, Element, Length, Subscription};
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub enum Action {
     Activate,
     Dismiss,
+    Hover(bool),
     Expired(Instant),
     #[cfg(not(target_arch = "wasm32"))]
     Revealed(Result<(), String>),
@@ -28,8 +29,24 @@ pub(in crate::app) enum FollowUp {
 
 pub(in crate::app) struct Feedback {
     text: String,
-    expires: Option<Instant>,
+    lifetime: Lifetime,
     follow_up: Option<FollowUp>,
+}
+
+#[derive(Clone, Copy)]
+enum Lifetime {
+    Error,
+    Expires(Instant),
+    Paused(Duration),
+}
+
+impl Lifetime {
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Expires(when) => Some(when),
+            _ => None,
+        }
+    }
 }
 
 fn expiration(when: &Instant) -> impl Stream<Item = Message> + use<> {
@@ -70,7 +87,11 @@ impl App {
     ) {
         self.file_feedback = Some(Feedback {
             text,
-            expires: (!error).then(|| Instant::now() + Duration::from_secs(8)),
+            lifetime: if error {
+                Lifetime::Error
+            } else {
+                Lifetime::Expires(Instant::now() + Duration::from_secs(8))
+            },
             follow_up,
         });
     }
@@ -78,7 +99,7 @@ impl App {
     pub(in crate::app) fn file_feedback_subscription(&self) -> Subscription<Message> {
         self.file_feedback
             .as_ref()
-            .and_then(|feedback| feedback.expires)
+            .and_then(|feedback| feedback.lifetime.deadline())
             .map_or_else(Subscription::none, |when| {
                 Subscription::run_with(when, expiration)
             })
@@ -87,11 +108,23 @@ impl App {
     pub(in crate::app) fn file_feedback_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Dismiss => self.file_feedback = None,
+            Action::Hover(hovering) => {
+                if let Some(feedback) = &mut self.file_feedback {
+                    let now = Instant::now();
+                    feedback.lifetime = match (feedback.lifetime, hovering) {
+                        (Lifetime::Expires(when), true) => {
+                            Lifetime::Paused(when.saturating_duration_since(now))
+                        }
+                        (Lifetime::Paused(remaining), false) => Lifetime::Expires(now + remaining),
+                        (lifetime, _) => lifetime,
+                    };
+                }
+            }
             Action::Expired(when) => {
                 if self
                     .file_feedback
                     .as_ref()
-                    .and_then(|feedback| feedback.expires)
+                    .and_then(|feedback| feedback.lifetime.deadline())
                     == Some(when)
                 {
                     self.file_feedback = None;
@@ -191,10 +224,21 @@ impl App {
         self.file_feedback(message, true, Some(FollowUp::Open));
     }
 
+    pub(super) fn clear_file_open_error(&mut self) {
+        if self
+            .file_feedback
+            .as_ref()
+            .is_some_and(|feedback| matches!(feedback.follow_up, Some(FollowUp::Open)))
+        {
+            self.file_feedback = None;
+        }
+    }
+
     pub(in crate::app) fn file_feedback_view(&self) -> Option<Element<'_, Message>> {
         let feedback = self.file_feedback.as_ref()?;
         let message = text(&feedback.text).size(13).width(Length::Fill);
-        let message = if feedback.expires.is_none() {
+        let error = matches!(feedback.lifetime, Lifetime::Error);
+        let message = if error {
             message.style(workspace::error_text)
         } else {
             message
@@ -227,20 +271,25 @@ impl App {
             )
             .spacing(8)
             .align_y(Alignment::Center);
+        let card = opaque(
+            container(controls)
+                .id("file-feedback-toast")
+                .width(Length::Fill)
+                .max_width(440)
+                .padding([8, 10])
+                .style(workspace::panel),
+        );
+        let mut card = mouse_area(card);
+        if !error {
+            card = card
+                .on_enter(Message::FileFeedback(Action::Hover(true)))
+                .on_exit(Message::FileFeedback(Action::Hover(false)));
+        }
         Some(
-            container(opaque(
-                container(controls)
-                    .width(440)
-                    .padding([8, 10])
-                    .style(workspace::panel),
-            ))
-            .align_bottom(Length::Fill)
-            .padding(iced::Padding {
-                left: 14.,
-                bottom: 54.,
-                ..Default::default()
-            })
-            .into(),
+            container(card)
+                .align_bottom(Length::Fill)
+                .padding(14)
+                .into(),
         )
     }
 }
@@ -270,11 +319,71 @@ mod tests {
     fn an_old_expiration_leaves_newer_feedback_in_place() {
         let (mut app, _) = App::new();
         app.file_feedback("Exported drawing.svg".into(), false, None);
-        let expires = app.file_feedback.as_ref().unwrap().expires.unwrap();
+        let expires = app
+            .file_feedback
+            .as_ref()
+            .unwrap()
+            .lifetime
+            .deadline()
+            .unwrap();
         app.file_feedback("Folder is read-only".into(), true, None);
         let _ = app.update(Message::FileFeedback(Action::Expired(expires)));
         let receipt = app.file_feedback.as_ref().unwrap();
         assert_eq!(receipt.text, "Folder is read-only");
-        assert!(receipt.expires.is_none());
+        assert!(matches!(receipt.lifetime, Lifetime::Error));
+    }
+
+    #[tokio::test]
+    async fn successful_cube_open_replaces_a_failed_open_receipt() {
+        let (mut app, _) = App::new();
+        app.file_open_failed("The previous file was unreadable");
+        let contents = b"Density\nOne atom\n1 0 0 0\n2 1 0 0\n2 0 1 0\n2 0 0 1\n6 6 0 0 0\n1 .8 .7 .6 .5 .4 .3 .2\n";
+        let opened =
+            super::super::prepare_contents("density.cube".into(), Ok(contents.to_vec())).await;
+        let _ = app.update(Message::FilePrepared(opened));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(
+            app.file_feedback.as_ref().unwrap().text,
+            "Opened density.cube"
+        );
+    }
+
+    #[test]
+    fn a_hovered_receipt_keeps_its_remaining_time() {
+        let (mut app, _) = App::new();
+        app.file_feedback("Exported drawing.svg".into(), false, None);
+        let deadline = app
+            .file_feedback
+            .as_ref()
+            .unwrap()
+            .lifetime
+            .deadline()
+            .unwrap();
+        let _ = app.update(Message::FileFeedback(Action::Hover(true)));
+        let receipt = app.file_feedback.as_ref().unwrap();
+        assert!(
+            matches!(receipt.lifetime, Lifetime::Paused(remaining) if remaining > Duration::ZERO)
+        );
+        let _ = app.update(Message::FileFeedback(Action::Expired(deadline)));
+        let _ = app.update(Message::FileFeedback(Action::Hover(false)));
+        let resumed = app
+            .file_feedback
+            .as_ref()
+            .unwrap()
+            .lifetime
+            .deadline()
+            .unwrap();
+        assert!(resumed >= deadline);
+    }
+
+    #[tokio::test]
+    async fn choosing_a_multiframe_file_clears_a_failed_open_receipt() {
+        let (mut app, _) = App::new();
+        app.file_open_failed("The previous file was unreadable");
+        let contents = include_bytes!("../../../tests/fixtures/qc/cclib/example_MEP_trj.xyz");
+        let opened = super::super::prepare_contents("path.xyz".into(), Ok(contents.to_vec())).await;
+        let _ = app.update(Message::FilePrepared(opened));
+        assert!(app.frames_import.is_some());
+        assert!(app.file_feedback.is_none());
     }
 }

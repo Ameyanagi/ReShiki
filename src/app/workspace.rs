@@ -279,11 +279,11 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        #[cfg(target_arch = "wasm32")]
         // The stack stays when the notice goes, so the canvas keeps its state.
-        let paper: Element<'_, Message> = iced::widget::Stack::with_children([paper])
-            .extend(self.recovery_notice())
-            .into();
+        let paper = iced::widget::Stack::with_children([paper])
+            .extend(self.file_feedback_view().map(background));
+        #[cfg(target_arch = "wasm32")]
+        let paper = paper.extend(self.recovery_notice());
         let workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -300,9 +300,7 @@ impl App {
             content = content.push(background(results));
         }
         content = content.push(background(self.status_bar()));
-        iced::widget::Stack::with_children([content.height(Length::Fill).into()])
-            .extend(self.file_feedback_view().map(background))
-            .into()
+        content.height(Length::Fill).into()
     }
 
     fn drawing_canvas(&self) -> Element<'_, Edit> {
@@ -1428,11 +1426,7 @@ impl App {
         if self.tab.joining.is_some() {
             return context_frame(self.join_bar(), 46.);
         }
-        let height = if self.tool == Tool::Atom && self.custom_element_invalid {
-            58.
-        } else {
-            46.
-        };
+        let height = if self.tool == Tool::Atom { 58. } else { 46. };
         context_frame(
             responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
             height,
@@ -3267,21 +3261,28 @@ impl App {
         if self.recovery_banner_shown() {
             status = status.push(self.recovery_banner());
         }
-        status = if let Some((key, progress)) = self.engine_progress() {
-            status.push(
-                row![
-                    container(text(progress).size(11).style(muted_text)).id("status-message"),
-                    hover_hint(
-                        accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
-                            .on_press(Message::CancelEngine(key)),
-                        "Cancel this operation · Esc",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
+        status = if let Some((key, progress, owns_status)) = self.engine_progress() {
+            let id = if owns_status {
+                "status-message"
+            } else {
+                "engine-progress"
+            };
+            let controls = row![
+                container(text(progress).size(11).style(muted_text)).id(id),
+                hover_hint(
+                    accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
+                        .on_press(Message::CancelEngine(key)),
+                    "Cancel this operation · Esc",
+                    tooltip::Position::Top,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if owns_status {
+                status.push(controls.width(Length::Fill))
+            } else {
+                status.push(line).push(controls)
+            }
         } else {
             status.push(line)
         };
