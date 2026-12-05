@@ -524,6 +524,11 @@ impl App {
                 .spacing(3)
                 .align_y(Alignment::Center)
                 .wrap(),
+                review_required.then(|| {
+                    text("This example waits for Apply.")
+                        .size(11)
+                        .style(super::super::workspace::muted_text)
+                }),
                 text(SEND_SHARING)
                     .size(11)
                     .style(super::super::workspace::muted_text),

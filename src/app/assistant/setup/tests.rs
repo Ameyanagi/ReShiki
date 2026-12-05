@@ -67,18 +67,22 @@ async fn composer_shows_scope_and_effective_edit_mode() {
     let size = Size::new(1024., 700.);
     let _ = app.update(Message::WindowSize(size));
     let mut ui = Ui::new(size, false).await;
-    for requires_apply in [false, true] {
+    for (guided_example, requires_apply) in [(false, false), (true, false), (false, true)] {
+        app.assistant.guided_example = guided_example;
         app.assistant.requires_apply = requires_apply;
+        app.assistant.replace = !app.assistant.replace;
+        let review_required = guided_example || requires_apply;
         let snapshot = ui.semantics(&app);
         let node = |id| snapshot.nodes.iter().find(|node| node.id == id).unwrap();
         let scope = node("assistant-replace-selection");
         assert!(scope.enabled && scope.visible_bounds.is_some());
         assert_eq!(scope.name, "Replace selection");
+        assert_eq!(scope.checked, Some(app.assistant.replace));
         let review = node("assistant-edit-mode-review-first");
         let automatic = node("assistant-edit-mode-apply-automatically");
-        assert_eq!(review.checked, Some(requires_apply));
-        assert_eq!(automatic.checked, Some(!requires_apply));
-        assert_eq!(automatic.enabled, !requires_apply);
+        assert_eq!(review.checked, Some(review_required));
+        assert_eq!(automatic.checked, Some(!review_required));
+        assert_eq!(automatic.enabled, !review_required);
         assert!(app.assistant.preferences.auto_apply);
     }
 }
