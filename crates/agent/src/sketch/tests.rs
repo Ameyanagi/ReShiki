@@ -19,6 +19,16 @@ fn sketch_bond_displays_use_the_partial_bond_presets() {
         }))
         .unwrap();
         let doc = sketch.render(&DrawingSettings::default()).unwrap();
+        if preset == BondPreset::DashedDouble {
+            let xml = crate::exchange::drawing::write(&doc, Default::default()).unwrap();
+            assert!(xml.contains("Order=\"1.5\""), "{xml}");
+            assert!(xml.contains("Display2=\"Dash\""), "{xml}");
+            let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+                .unwrap()
+                .document;
+            assert_eq!(reopened.bonds[0].order, 7);
+            assert_eq!(BondPreset::of(&reopened.bonds[0]), Some(preset));
+        }
         assert_eq!(
             BondPreset::of(&doc.bonds[0]),
             Some(preset),
