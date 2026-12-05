@@ -314,9 +314,14 @@ impl App {
                         (current && !state.busy).then_some(Message::Assistant(Action::Apply))
                     )
                     .style(crate::appearance::primary),
-                (!state.error).then(|| action("Improve layout", Action::Improve).on_press_maybe(
+                super::super::workspace::accessible_command(
+                    "assistant-improve-draft",
+                    "Improve retained layout",
+                    "Improve layout",
+                )
+                .on_press_maybe(
                     (current && !state.busy).then_some(Message::Assistant(Action::Improve))
-                )),
+                ),
                 action("Discard", Action::Reject)
                     .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Reject)))
                     .style(crate::appearance::destructive)
