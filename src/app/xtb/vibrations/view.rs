@@ -71,13 +71,15 @@ impl App {
             shown.stale,
             inspector,
         );
-        let left = column![list, thermochemistry(settings, shown)]
-            .spacing(8)
-            .width(if inspector {
-                Length::Fill
-            } else {
-                Length::Fixed(LIST_WIDTH)
-            });
+        let thermo = result
+            .thermo
+            .as_ref()
+            .map(|saved| thermochemistry(settings, shown, saved));
+        let left = column![list, thermo].spacing(8).width(if inspector {
+            Length::Fill
+        } else {
+            Length::Fixed(LIST_WIDTH)
+        });
         let spectrum = Spectrum::new(result, settings, selected);
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
@@ -272,7 +274,11 @@ fn labelled_slider<'a>(
 }
 
 /// The collapsed Thermochemistry block: T and p fields and the values at them.
-fn thermochemistry<'a>(settings: &'a State, shown: &Shown<'a>) -> Element<'a, Message> {
+fn thermochemistry<'a>(
+    settings: &'a State,
+    shown: &Shown<'a>,
+    saved: &Thermo,
+) -> Element<'a, Message> {
     let toggle = accessible_command(
         "xtb-thermochemistry",
         "Show or hide the thermochemistry",
@@ -284,10 +290,10 @@ fn thermochemistry<'a>(settings: &'a State, shown: &Shown<'a>) -> Element<'a, Me
     )
     .expanded(settings.thermo)
     .on_press(send(Action::Thermo));
-    let result = &shown.stored.result;
-    let Some(saved) = result.thermo.as_ref().filter(|_| settings.thermo) else {
+    if !settings.thermo {
         return toggle.into();
-    };
+    }
+    let result = &shown.stored.result;
     let field = |id: &'static str,
                  name: &'static str,
                  unit: &'static str,
