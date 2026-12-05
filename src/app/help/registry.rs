@@ -256,7 +256,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         entry(
             "[ / ] / Esc",
             "Mark / connect atoms",
-            "Mark an atom, then connect the active atom to it with a single bond. Escape clears the mark.",
+            "Mark an atom, then connect the active atom to it with a single bond. Esc clears the mark.",
             KeyboardDrawing,
             &["bond between", "link", "close ring"],
         ),

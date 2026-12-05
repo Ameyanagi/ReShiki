@@ -1,1 +1,6 @@
-At narrow window widths, Properties and other inspector tabs overlay the drawing so the canvas keeps its width. Bottom calculation results sit below the canvas, leaving the tool rail and docked inspector at full height. Drawing tabs stay readable and the overflow menu shows all open drawings. Text formatting shares the context bar when text is active, and keyboard drawing keeps the next step visible.
+---
+section: Changes
+issues: []
+---
+
+- At narrow window widths, Properties and other inspector tabs overlay the drawing so the canvas keeps its width. Bottom calculation results sit below the canvas, leaving the tool rail and docked inspector at full height. Drawing tabs stay readable and the overflow menu shows all open drawings. Text formatting shares the context bar when text is active, and keyboard drawing keeps the next step visible.
