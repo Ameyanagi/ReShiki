@@ -587,7 +587,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
         let mut roomy_actions = None;
         // Exercise wrapping with roughly 480 px for the dock after the tool rail.
         let narrow = Size::new(600., 680.);
-        for size in [Size::new(1280., 820.), Size::new(1040., 680.), narrow] {
+        for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE, narrow] {
             let _ = app.update(Message::WindowSize(size));
             if app.tab.xtb.palette.collapsed {
                 palette(&mut app, Action::Collapse);

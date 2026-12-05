@@ -34,7 +34,7 @@ fn assert_fully_visible(node: &reshiki::accessibility::Node) {
 #[ignore = "Opt-in real header layout and pointer dispatch check"]
 async fn search_header_fits_and_opens_a_focused_palette() {
     use crate::appearance::Mode;
-    for size in [Size::new(1040., 680.), Size::new(1280., 820.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(1280., 820.)] {
         for mode in [Mode::Light, Mode::Dark] {
             let mut ui = Ui::new().await;
             ui.viewport = Rectangle::with_size(size);

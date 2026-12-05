@@ -1215,6 +1215,69 @@ fn retry_runs_the_failed_request_at_1000_k() {
 }
 
 #[test]
+fn scf_retry_can_raise_the_limit_or_use_closed_shell_force_field() {
+    for retry in [ScfRetry::Iterations, ScfRetry::ForceField] {
+        let (mut app, _) = water(CalcTask::Optimize);
+        let drawing_level = level::Level {
+            method: qcdata::XtbMethod::Gfn2Xtb,
+            solvent: Some("water"),
+        };
+        app.xtb_set_level(drawing_level);
+        app.xtb.settings.iterations = "120".into();
+        event(
+            &mut app,
+            Event::Done(Err(state::Failure::Scf("not converged".into()))),
+        );
+        send(&mut app, Action::RetryScf(retry));
+        let run = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .expect("one action starts the retry");
+        assert_eq!(run.config.task, CalcTask::Optimize);
+        match retry {
+            ScfRetry::Iterations => {
+                assert_eq!(run.config.max_iterations, Some(500));
+                event(&mut app, optimized(&START, &MOVED));
+            }
+            ScfRetry::ForceField => {
+                assert_eq!(run.config.method, qcdata::XtbMethod::GfnFf);
+                assert!(run.config.solvent.is_none() && run.config.max_iterations.is_none());
+                let mut answer = optimized(&START, &MOVED);
+                let Event::Done(Ok(report)) = &mut answer else {
+                    unreachable!()
+                };
+                let computed = &mut Arc::get_mut(report).unwrap().computed;
+                computed.method = reshiki_xtb_jobs::run::worker_method(qcdata::XtbMethod::GfnFf);
+                computed.settings.gfnff = Some(reshiki_xtb_worker::protocol::GfnFfSettings {
+                    reference_positions_bohr: START
+                        .iter()
+                        .map(|xyz| xyz.map(|v| v / qcdata::ANGSTROM_PER_BOHR))
+                        .collect(),
+                    fragment_charges: vec![0],
+                });
+                event(&mut app, answer);
+                let shown = app.xtb_shown().expect("the retry opens its own result");
+                assert!(shown.method().contains("GFN-FF"));
+            }
+        }
+        assert_eq!(app.xtb.settings.iterations, "120");
+        assert_eq!(app.xtb_level(), drawing_level);
+        send(&mut app, Action::Run);
+        let next = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .expect("another calculation starts");
+        assert_eq!(next.config.max_iterations, Some(120));
+        assert_eq!(next.config.method, drawing_level.method);
+        assert_eq!(next.config.solvent, drawing_level.solvent());
+    }
+}
+
+#[test]
 fn an_edit_during_the_run_retires_retry() {
     let (mut app, _) = water(CalcTask::Energy);
     app.tab.doc.add_atom("C", Point::new(40., 0.));

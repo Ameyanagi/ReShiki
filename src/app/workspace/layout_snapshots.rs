@@ -508,8 +508,7 @@ async fn manual_ui_layout_snapshots() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("reshiki-ui-qa"));
     std::fs::create_dir_all(&directory).unwrap();
-    let minimum = crate::MIN_DESKTOP_SIZE;
-    for (width, height) in [(1280, 820), (minimum.width as u32, minimum.height as u32)] {
+    for (width, height) in [(1280, 820), crate::MIN_DESKTOP_PIXELS] {
         for (name, setup) in STATES {
             let (mut app, _) = App::new();
             app.appearance.mode = crate::appearance::Mode::Light;
@@ -666,7 +665,7 @@ async fn the_insert_menu_closes_like_the_other_menus() {
     )
     .await
     .unwrap();
-    let size = Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let (mut app, _) = App::new();
     import_menu(&mut app);
     assert!(app.imports.menu);
@@ -859,7 +858,7 @@ async fn compact_search_header_keeps_readable_tabs_with_each_shortcut_hint() {
     let (mut app, _) = App::new();
     many_tabs(&mut app);
     let _ = app.update(Message::Tabs(crate::app::tabs::Action::Menu(false)));
-    let size = Size::new(1040., 54.);
+    let size = Size::new(crate::MIN_DESKTOP_SIZE.width, 54.);
     let viewport = Rectangle::with_size(size);
     for keys in ["⌘K", "Ctrl+K"] {
         let mut ui = UserInterface::build(

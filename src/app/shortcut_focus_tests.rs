@@ -426,7 +426,6 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
             .and_then(|node| node.value)
             .unwrap()
     };
-    let first = Preset::ALL[0].to_string();
     let second = Preset::ALL[1].to_string();
     let message = |ui: &mut Ui, app: &App, id: &str, name: &str| {
         let mut set = reshiki::accessibility::SetValue::<Message>::new(id, name.into());
@@ -447,9 +446,9 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
     let task = app.update(Message::StatusStyle(super::status_style::Action::Toggle));
     ui.run_task(&mut app, task).await;
     // By name: an option name chooses it; any other name does nothing.
-    let chosen = message(&mut ui, &app, "journal-preset", &first).expect("a preset");
+    let chosen = message(&mut ui, &app, "journal-preset", "JACS").expect("a preset");
     apply(&mut app, vec![chosen]);
-    assert_eq!(value(&mut ui, &app, "journal-preset"), first);
+    assert_eq!(value(&mut ui, &app, "journal-preset"), "JACS");
     assert!(message(&mut ui, &app, "journal-preset", "Manage styles…").is_none());
     assert!(message(&mut ui, &app, "color-theme", "Manage themes…").is_none());
 
@@ -480,7 +479,7 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
         mouse::Cursor::Unavailable,
     );
     apply(&mut app, messages);
-    assert_eq!(value(&mut ui, &app, "journal-preset"), first);
+    assert_eq!(value(&mut ui, &app, "journal-preset"), "JACS");
 
     // A click on the color theme moves focus to it.
     let theme = ui.bounds(&app, "color-theme").center();
@@ -2650,7 +2649,7 @@ async fn view_menu_stays_above_its_anchor_without_resizing_the_canvas() {
         "view-arrange-controls",
         "view-page-setup",
     ];
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();
