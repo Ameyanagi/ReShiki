@@ -379,3 +379,398 @@ fn inspector_tab_labels_fit_their_segments() {
         }
     }
 }
+
+#[test]
+fn compact_inspector_opens_without_resizing_the_drawing() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    assert!(!app.inspector_open);
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let atom = app.tab.doc.add_atom("O", Default::default());
+    let _ = app.update(Message::Canvas(Edit::Select(vec![atom])));
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    assert!(viewport.width - app.inspector_width() >= size.width * 0.6);
+    assert_eq!(app.tab.camera.center, camera.center);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+    let _ = app.update(Message::ToggleInspector);
+    assert!(!app.inspector_open);
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    assert_eq!(app.viewport, viewport);
+}
+
+#[test]
+fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let point = iced::Point::new(paper.width - 30., 170.);
+    let target = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
+    let atom = app.tab.doc.add_atom("O", target);
+
+    let _ = app.update(Message::Canvas(Edit::SelectBeforeInspector {
+        ids: vec![atom],
+        bond: None,
+        point: target,
+    }));
+    assert_eq!(app.tab.selected, [atom]);
+    assert!(!app.inspector_open);
+    assert_eq!(app.tab.camera.center, camera.center);
+    let _ = app.update(Message::Canvas(Edit::RevealSelection(target)));
+
+    let edge = paper.width - app.inspector_overlay_width();
+    assert!(point.x > edge);
+    let revealed = app.tab.camera.screen(target, paper);
+    assert!(revealed.x <= edge - 16., "{revealed:?}, edge {edge}");
+    assert_eq!(revealed.y, point.y);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
+fn assert_compact_object_reveal(
+    add: impl Fn(&mut reshiki::document::Document, u64, reshiki::document::Point),
+) {
+    for deferred in [false, true] {
+        let (mut app, _) = App::new();
+        let size = iced::Size::new(1024., 700.);
+        let _ = app.update(Message::WindowSize(size));
+        let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+        let _ = app.update(Message::Viewport(viewport));
+        let camera = app.tab.camera;
+        let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+        let point = iced::Point::new(paper.width - 100., 170.);
+        let anchor = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
+        let id = app.tab.doc.next_id();
+        add(&mut app.tab.doc, id, anchor);
+
+        if deferred {
+            let _ = app.update(Message::Canvas(Edit::SelectBeforeInspector {
+                ids: vec![id],
+                bond: None,
+                point: anchor,
+            }));
+            assert_eq!(app.tab.selected, [id]);
+            assert!(
+                !app.inspector_open,
+                "Selection must wait before opening Properties"
+            );
+            assert_eq!(app.tab.camera.center, camera.center);
+            let _ = app.update(Message::Canvas(Edit::RevealSelection(anchor)));
+        } else {
+            let _ = app.update(Message::Canvas(Edit::SelectAt(vec![id], anchor)));
+        }
+
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, InspectorTab::Properties);
+        assert_eq!(app.tab.selected, [id]);
+        let edge = paper.width - app.inspector_overlay_width();
+        let revealed = app.tab.camera.screen(anchor, paper);
+        assert!(
+            revealed.x <= edge - 16.,
+            "Selected point {revealed:?}, edge {edge}"
+        );
+        assert_eq!(revealed.y, point.y);
+        assert_eq!(app.viewport, viewport);
+        assert_eq!(app.tab.camera.zoom, camera.zoom);
+    }
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_arrow() {
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.arrows.push(reshiki::document::Arrow::new(
+            id,
+            anchor.offset(-80., 0.),
+            anchor.offset(40., 0.),
+            Default::default(),
+            Default::default(),
+        ));
+    });
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_shape() {
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind};
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.graphics.push(Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            anchor.offset(-70., 0.),
+            anchor.offset(35., 40.),
+            Default::default(),
+            BracketSides::Both,
+            false,
+        ));
+    });
+}
+
+#[test]
+fn compact_properties_reveals_a_selected_caption() {
+    assert_compact_object_reveal(|doc, id, anchor| {
+        doc.annotations.push(reshiki::document::Annotation {
+            id,
+            position: anchor.offset(-20., -2.),
+            text: "Rate-limiting step".into(),
+            format: Default::default(),
+            angle: 0.,
+        });
+    });
+}
+
+#[test]
+fn compact_inspector_reveals_the_clicked_edge_of_a_wide_group() {
+    let (mut app, _) = App::new();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let viewport = iced::Size::new(size.width - PALETTE_WIDTH, 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let center = iced::Rectangle::with_size(paper.size()).center();
+    let left = iced::Point::new(48., 170.);
+    let clicked = iced::Point::new(paper.width - 30., left.y);
+    let anchor = camera.pointer(clicked - center);
+    let a = app.tab.doc.add_atom("O", camera.pointer(left - center));
+    let b = app.tab.doc.add_atom("N", anchor);
+    let members = app.tab.doc.group_selection(&[a, b]).unwrap();
+
+    let _ = app.update(Message::Canvas(Edit::SelectAt(members, anchor)));
+
+    let edge = paper.width - app.inspector_overlay_width();
+    assert!(app.inspector_open && (clicked.x + left.x) / 2. < edge && clicked.x > edge);
+    let revealed = app.tab.camera.screen(anchor, paper);
+    assert!(
+        revealed.x <= edge - 16.,
+        "Clicked point {revealed:?}, edge {edge}"
+    );
+    assert_eq!(revealed.y, clicked.y);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn compact_inspector_owns_wheel_and_hover_input() {
+    use iced::advanced::{clipboard, renderer::Headless};
+    use iced::mouse::{Cursor, Event as MouseEvent, ScrollDelta};
+    use iced::{Event, Point, Size};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1024., 700.);
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    let edge = size.width - app.inspector_width();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    for (x, on_paper) in [(edge - 20., true), (edge + 20., false)] {
+        let position = Point::new(x, 435.);
+        let mut messages = Vec::new();
+        ui.update(
+            &[
+                Event::Mouse(MouseEvent::CursorMoved { position }),
+                Event::Mouse(MouseEvent::WheelScrolled {
+                    delta: ScrollDelta::Lines { x: 0., y: 1. },
+                }),
+            ],
+            Cursor::Available(position),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        assert_eq!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::Canvas(Edit::Hover(Some(_)) | Edit::PointerHover(Some(_)))
+            )),
+            on_paper,
+            "hover at {position:?}: {messages:?}",
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::Canvas(Edit::Navigate(..)))),
+            on_paper,
+            "wheel at {position:?}: {messages:?}",
+        );
+        if !on_paper {
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, Message::Canvas(Edit::Hover(None)))),
+                "Entering the inspector clears the old drawing hover",
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn canvas_menu_and_submenu_fit_beside_the_overlay_inspector() {
+    use crate::app::{context_menu, drawing_polish_qa::Ui};
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::ToggleInspector);
+    assert!(app.inspector_open);
+    let inspector_left = size.width - app.inspector_width();
+    app.context_menu = Some(context_menu::State::new(
+        iced::Point::new(inspector_left - PALETTE_WIDTH - 8., 100.),
+        context_menu::Page::Main,
+    ));
+    let _ = app.context_action(context_menu::Action::Page(context_menu::Page::CopyAs));
+    let snapshot = ui.semantics(&app);
+    for prefix in ["menu-Main-", "menu-CopyAs-"] {
+        let mut rows = snapshot.nodes.iter().filter(|n| n.id.starts_with(prefix));
+        assert!(rows.clone().next().is_some(), "No rows for {prefix}");
+        assert!(rows.all(|row| row.bounds.x + row.bounds.width <= inspector_left));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in workspace with a real renderer"]
+async fn selected_arrow_keeps_a_context_color_button_without_text_tools() {
+    use crate::app::{color_popover, drawing_polish_qa::Ui};
+    use reshiki::document::{Arrow, Point};
+    for size in [iced::Size::new(1024., 700.), iced::Size::new(1280., 820.)] {
+        let mut ui = Ui::new(size, false).await;
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::WindowSize(size));
+        app.tool = Tool::Select;
+        let before = app.tab.doc.clone();
+        let id = app.tab.doc.next_id();
+        app.tab.doc.arrows.push(Arrow::new(
+            id,
+            Point::default(),
+            Point::new(90., 0.),
+            Default::default(),
+            Default::default(),
+        ));
+        app.changed(before);
+        let _ = app.update(Message::Canvas(Edit::Select(vec![id])));
+        let snapshot = ui.semantics(&app);
+        let color = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "style-color-menu")
+            .expect("The selected arrow has a color button");
+        assert!(color.enabled);
+        let visible = color.visible_bounds.expect("The color button is visible");
+        assert!((visible.width - color.bounds.width).abs() < 0.01);
+        assert!((visible.height - color.bounds.height).abs() < 0.01);
+        assert!(snapshot.nodes.iter().all(|n| n.id != "text-style-font"));
+        ui.activate(&mut app, "style-color-menu");
+        assert!(matches!(
+            app.style_menu,
+            Some(color_popover::Menu::Color { .. })
+        ));
+        assert!(ui.capture(&app, None));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check of bulk selection formatting"]
+async fn selected_atom_labels_keep_font_and_size_controls_visible() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::document::Point;
+    for size in [iced::Size::new(1024., 700.), iced::Size::new(1280., 820.)] {
+        let mut ui = Ui::new(size, false).await;
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::WindowSize(size));
+        let oxygen = app.tab.doc.add_atom("O", Point::default());
+        let nitrogen = app.tab.doc.add_atom("N", Point::new(42., 0.));
+        app.tab.doc.add_bond(oxygen, nitrogen, 1, "plain");
+        let _ = app.update(Message::Canvas(Edit::Select(vec![oxygen, nitrogen])));
+        let snapshot = ui.semantics(&app);
+        for id in ["text-style-font", "text-style-size"] {
+            let node = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("Missing bulk formatting control {id}"));
+            let visible = node.visible_bounds.unwrap();
+            assert!(node.enabled && (visible.width - node.bounds.width).abs() < 0.01);
+            assert!((visible.height - node.bounds.height).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn two_selected_atom_labels_activate_text_formatting() {
+    let (mut app, _) = App::new();
+    assert_eq!(app.tool, Tool::Select);
+    assert!(!app.text_style_active());
+    let oxygen = app.tab.doc.add_atom("O", Default::default());
+    let nitrogen = app
+        .tab
+        .doc
+        .add_atom("N", reshiki::document::Point::new(42., 0.));
+    app.tab.doc.add_bond(oxygen, nitrogen, 1, "plain");
+    let _ = app.update(Message::Canvas(Edit::Select(vec![oxygen, nitrogen])));
+    assert!(app.text_style_active());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in compact workspace with a real renderer"]
+async fn compact_text_tools_share_the_context_row() {
+    use crate::app::drawing_polish_qa::Ui;
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .all(|node| !node.id.starts_with("text-style-")),
+        "A fresh drawing must make the whole row available to the canvas"
+    );
+    for tool in [Tool::Text, Tool::Select] {
+        app.tool = tool;
+        if tool == Tool::Select {
+            let before = app.tab.doc.clone();
+            let id = app
+                .tab
+                .doc
+                .add_atom("O", reshiki::document::Point::default());
+            app.changed(before);
+            app.set_selection(vec![id]);
+        }
+        let snapshot = ui.semantics(&app);
+        let font = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "text-style-font")
+            .expect("Text tools for the Text tool or a selected atom label");
+        let new = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "header-new")
+            .unwrap();
+        let visible = font.visible_bounds.unwrap();
+        assert!((visible.width - font.bounds.width).abs() < 0.01);
+        assert!((visible.height - font.bounds.height).abs() < 0.01);
+        let context_center = 2. * new.bounds.center_y() + CONTEXT_HEIGHT / 2.;
+        assert!(
+            (font.bounds.center_y() - context_center).abs() < 0.5,
+            "{font:?}"
+        );
+    }
+}

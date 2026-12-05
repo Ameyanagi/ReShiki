@@ -493,7 +493,7 @@ impl App {
             crate::canvas::TransformField::Width => Field::Width,
             crate::canvas::TransformField::Height => Field::Height,
         };
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         self.inspector_open = true;
         self.inspector_tab = super::InspectorTab::Properties;
         self.tab
@@ -503,7 +503,7 @@ impl App {
                 true,
             ));
         // Revealing the panel must not move the handle the user just clicked.
-        let width_change = old_width - self.inspector_width();
+        let width_change = old_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;
         self.sync_numeric_transforms();

@@ -17,6 +17,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
 const FOOTER_LINE_HEIGHT: f32 = 32.;
+const CONFORMER_FOOTER_WRAP_WIDTH: f32 = 900.;
 /// Failure details and the previous result scroll within this height.
 const DETAILS_HEIGHT: f32 = 150.;
 const LABEL_WIDTH: f32 = 130.;
@@ -171,13 +172,16 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
-        let view = self.tab.xtb.palette.view;
-        // The Path figure needs a taller budget for molecular thumbnails;
-        // the middle still scrolls between the pinned header and footer.
+        // Give stacked spectra and Path thumbnails room above their pinned footer.
         let height = if self.tab.xtb.palette.collapsed {
             Length::Shrink
         } else {
-            Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
+            let tall_uv_vis = self.tab.xtb.palette.view == View::UvVis
+                && !self.compact_inspector()
+                && self.xtb_uv_vis_stacks_in_dock();
+            Length::Fixed(if tall_uv_vis {
+                super::sizing::stacked_spectrum_dock_height(self.window_size.height)
+            } else if self.tab.xtb.palette.view == View::Path || self.xtb_scheme_palette_visible() {
                 super::sizing::path_dock_height(self.window_size.height)
             } else {
                 super::sizing::dock_height(self.window_size.height)
@@ -1156,9 +1160,11 @@ impl App {
                 .extend(note)
                 .into();
         };
-        // The Summary commands need two lines in a narrow dock. Reserve the
-        // same space on its other tabs without taking a row from a wide table.
-        let action_height = if width < 760. && view != View::Path {
+        // Reserve space for the wrapping Summary and Conformers commands on every tab.
+        let wraps = width < 760.
+            || (shown.stored.result.task == reshiki::qcdata::Task::Conformers
+                && width < CONFORMER_FOOTER_WRAP_WIDTH);
+        let action_height = if wraps && view != View::Path {
             2. * FOOTER_LINE_HEIGHT + 4.
         } else {
             FOOTER_LINE_HEIGHT

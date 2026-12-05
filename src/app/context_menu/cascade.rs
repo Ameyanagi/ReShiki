@@ -37,6 +37,7 @@ pub(super) struct Cascade<'a> {
     base: Element<'a, Message>,
     panels: Vec<Panel<'a>>,
     menu: Option<&'a State>,
+    right_inset: f32,
 }
 
 struct Pages {
@@ -72,8 +73,14 @@ impl<'a> Cascade<'a> {
         base: Element<'a, Message>,
         panels: Vec<Panel<'a>>,
         menu: Option<&'a State>,
+        right_inset: f32,
     ) -> Self {
-        Self { base, panels, menu }
+        Self {
+            base,
+            panels,
+            menu,
+            right_inset,
+        }
     }
 }
 
@@ -148,11 +155,12 @@ impl Widget<Message, Theme, Renderer> for Cascade<'_> {
             .as_widget_mut()
             .layout(base_state, renderer, limits);
         let size = base.size();
+        let menu_area = Size::new((size.width - self.right_inset).max(0.), size.height);
         let panel_limits = layout::Limits::new(
             Size::ZERO,
             Size::new(
-                (size.width - MARGIN * 2.).max(1.),
-                (size.height - MARGIN * 2.).max(1.),
+                (menu_area.width - MARGIN * 2.).max(1.),
+                (menu_area.height - MARGIN * 2.).max(1.),
             ),
         );
         let mut nodes = vec![base];
@@ -227,8 +235,8 @@ impl Widget<Message, Theme, Renderer> for Cascade<'_> {
                 );
             }
             let position = match anchor {
-                Some((parent, row)) => child_position(parent, row, node.size(), size),
-                None => clamp(menu.position, node.size(), size),
+                Some((parent, row)) => child_position(parent, row, node.size(), menu_area),
+                None => clamp(menu.position, node.size(), menu_area),
             };
             nodes.push(node.move_to(position));
         }

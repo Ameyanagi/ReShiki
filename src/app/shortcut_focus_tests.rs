@@ -1,5 +1,6 @@
 //! Real widget dispatch, followed by the same ignored-key routing as the app.
 use super::{App, InspectorTab, Message, assistant, shortcuts, updates};
+use crate::canvas::Tool;
 use iced::advanced::{
     Layout, Shell, layout, mouse,
     renderer::Headless,
@@ -133,6 +134,7 @@ impl Ui {
         }
     }
 
+    #[track_caller]
     fn input(&mut self, app: &App, target: &'static str) -> (Rectangle, bool) {
         struct Find(Id, Option<(Rectangle, bool)>);
         impl Operation for Find {
@@ -147,7 +149,13 @@ impl Ui {
         }
         let mut find = Find(Id::new(target), None);
         self.inspect(app, &mut find);
-        find.1.expect("input in the real app view")
+        let Some(result) = find.1 else {
+            panic!(
+                "input {target} missing from {:?} at {:?}",
+                app.inspector_tab, self.viewport
+            )
+        };
+        result
     }
 
     fn input_value(&mut self, app: &App, target: &'static str) -> String {
@@ -347,6 +355,13 @@ async fn tabs_style_buttons_and_canvas_theme_are_named_controls() {
     app.add_tab();
     app.tab.path = Some("aldol.rsk".into());
     let second = app.tab.id.0;
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "text-style-bold")
+    );
+    let _ = app.update(Message::Tool(Tool::Text));
     let snapshot = ui.semantics(&app);
     assert!(snapshot.duplicate_ids.is_empty());
     let node = |id: String| {
@@ -363,7 +378,7 @@ async fn tabs_style_buttons_and_canvas_theme_are_named_controls() {
         node(format!("document-tab-close-{second}")).name,
         "Close aldol.rsk"
     );
-    assert_eq!(node("document-tab-new".into()).name, "New tab");
+    assert!(node("header-new".into()).name.starts_with("New"));
     let properties = node("inspector-tab-Properties".into());
     assert_eq!(
         (properties.name.as_str(), properties.checked),
@@ -404,6 +419,7 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     let value = |ui: &mut Ui, app: &App, id: &str| {
         (ui.semantics(app).nodes.into_iter())
             .find(|node| node.id == id)
@@ -479,6 +495,7 @@ async fn tab_reaches_the_font_search_field_and_arrows_move_its_list() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     ui.focus_control(&mut app, "text-style-size").await;
     ui.key(
         &mut app,
@@ -3293,13 +3310,14 @@ async fn add_name_and_smiles_return_focus_only_after_a_successful_insert() {
     let pending = app.update(Message::Templates(template_library::Action::InsertQuery));
     let _ = app.update(Message::ToggleInspector);
     assert!(!app.inspector_open);
-    ui.focus_control(&mut app, "text-style-size").await;
-    assert!(ui.input(&app, "text-style-size").1);
+    let _ = app.update(Message::Settings(super::settings_page::Action::Open(None)));
+    ui.focus_control(&mut app, "settings-search").await;
+    assert!(ui.input(&app, "settings-search").1);
     ui.run_task(&mut app, pending).await;
     assert_eq!(app.tab.doc.atoms.len(), 3, "{}", app.status);
     assert!(
-        ui.input(&app, "text-style-size").1,
-        "A completion behind hidden Add leaves the STYLE draft focused"
+        ui.input(&app, "settings-search").1,
+        "A completion behind hidden Add leaves the Settings search focused"
     );
 
     let (mut app, _) = App::new();
@@ -3613,6 +3631,7 @@ async fn symbol_starting_a_caption_leaves_the_drawing_alone() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     click_running_tasks(&mut ui, &mut app, "text-style-symbols").await;
     click_running_tasks(&mut ui, &mut app, "symbol-conditions-light").await;
     assert!(app.style_menu.is_none());

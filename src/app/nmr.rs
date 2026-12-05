@@ -66,6 +66,7 @@ fn identity_current(
 }
 
 mod palette;
+pub(super) use palette::blocking_surface;
 mod panel;
 mod plot;
 mod presentation;
@@ -416,7 +417,7 @@ impl App {
     }
 
     fn place_nmr_inspector(&mut self, dock: bool) {
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         if dock {
             if self.inspector_tab != InspectorTab::Predict {
                 self.tab.nmr.dock.dock_return = Some((self.inspector_open, self.inspector_tab));

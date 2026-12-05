@@ -1935,6 +1935,11 @@ impl App {
                 })
             })
             .collect();
-        Element::new(cascade::Cascade::new(base, panels, menu))
+        Element::new(cascade::Cascade::new(
+            base,
+            panels,
+            menu,
+            self.inspector_overlay_width(),
+        ))
     }
 }

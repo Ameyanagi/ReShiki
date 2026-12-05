@@ -793,7 +793,7 @@ async fn tab_strip_clicks_switch_and_close_tabs() {
         })
     };
     /// Header controls of this height, left to right: tabs are 30 high, the
-    /// + and ▾ buttons 28.
+    /// ▾ button is 28.
     fn layout_row(layout: Layout<'_>, height: f32, found: &mut Vec<Rectangle>) {
         let bounds = layout.bounds();
         if bounds.y < 54. && bounds.height == height && (20. ..=200.).contains(&bounds.width) {
@@ -826,15 +826,15 @@ async fn tab_strip_clicks_switch_and_close_tabs() {
     );
     let _ = app.update(Message::Tabs(Action::Close(Some(ids[2]))));
     assert_eq!(app.strip().count(), 2);
-    // At the minimum window, the ▾ list holds the tabs that do not fit.
+    // At the minimum window, the ▾ lists all open tabs.
     let size = crate::MIN_DESKTOP_SIZE;
     let (mut app, _) = App::new();
     many_tabs(&mut app);
     let _ = app.update(Message::Tabs(Action::Menu(false)));
     let found = tabs_in(&app, size);
     assert!(
-        found[0].len() >= 3,
-        "Compact header leaves room for at least three tabs: {found:?}"
+        !found[0].is_empty() && found[0].iter().all(|tab| tab.width >= 130.),
+        "Compact header keeps the tabs readable: {found:?}"
     );
     let more = found[1][0];
     assert_eq!(
@@ -845,7 +845,7 @@ async fn tab_strip_clicks_switch_and_close_tabs() {
 
 #[tokio::test]
 #[ignore = "Opt-in compact header with both platform shortcut hints"]
-async fn compact_search_header_keeps_three_tabs_with_each_shortcut_hint() {
+async fn compact_search_header_keeps_readable_tabs_with_each_shortcut_hint() {
     use iced::advanced::widget::operation;
     use iced_runtime::{UserInterface, user_interface::Cache};
     let mut renderer = <iced::Renderer as Headless>::new(
@@ -879,9 +879,16 @@ async fn compact_search_header_keeps_three_tabs_with_each_shortcut_hint() {
                     .is_some_and(|suffix| suffix.parse::<u64>().is_ok())
             })
             .collect();
-        assert!(tabs.len() >= 3, "{keys}: {tabs:?}");
+        assert!(!tabs.is_empty(), "{keys}: {tabs:?}");
+        assert!(snapshot.nodes.iter().any(|node| node.id == "header-new"));
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.id != "document-tab-new")
+        );
         for tab in tabs {
-            assert!(tab.bounds.width >= 84., "{keys}: {tab:?}");
+            assert!(tab.bounds.width >= 130., "{keys}: {tab:?}");
         }
         for node in &snapshot.nodes {
             assert!(
@@ -889,6 +896,33 @@ async fn compact_search_header_keeps_three_tabs_with_each_shortcut_hint() {
                 "{keys}: {node:?}"
             );
         }
+    }
+
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Menu(true)));
+    let mut ui = UserInterface::build(
+        app.command_bar_at(size.width, "⌘K"),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut collect));
+    for tab in app.strip() {
+        let id = format!("document-tab-menu-{}", tab.id.0);
+        let node = collect
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap();
+        assert_eq!(node.checked, Some(tab.id == app.tab.id), "{node:?}");
+        let visible = node.visible_bounds.unwrap();
+        assert!((visible.width - node.bounds.width).abs() < 0.01, "{node:?}");
+        assert!(
+            (visible.height - node.bounds.height).abs() < 0.01,
+            "{node:?}"
+        );
     }
 }
 
@@ -934,11 +968,12 @@ async fn every_context_row_fits_the_minimum_window() {
         Some(InspectorTab::DrawingStyle),
         Some(InspectorTab::Assistant),
     ];
+    let (mut app, _) = App::new();
+    let default_tab = app.inspector_tab;
     for tool in tools {
         for (tab, (selected, reset)) in tabs.into_iter().flat_map(|tab| {
             [(0, false), (0, true), (1, true), (2, true), (6, true)].map(|case| (tab, case))
         }) {
-            let (mut app, _) = App::new();
             open(&mut app, benzene());
             app.tool = tool;
             app.tab.selected = app.tab.doc.all_ids().into_iter().take(selected).collect();
@@ -954,7 +989,7 @@ async fn every_context_row_fits_the_minimum_window() {
             }
             app.tab.bond_drawing.fixed_angles = !reset;
             app.inspector_open = tab.is_some();
-            app.inspector_tab = tab.unwrap_or(app.inspector_tab);
+            app.inspector_tab = tab.unwrap_or(default_tab);
             let width = crate::MIN_DESKTOP_SIZE.width
                 - PALETTE_WIDTH
                 - app.inspector_width()

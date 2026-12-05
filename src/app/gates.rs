@@ -507,6 +507,9 @@ impl App {
                 self.optimization_action(optimization::Action::Cancel)
             } else if self.inspector_tab == InspectorTab::Templates && self.cancel_add_name() {
                 Task::none()
+            } else if self.keyboard_drawing_active() && self.tab.keyboard_drawing.marked().is_some()
+            {
+                self.keyboard_drawing_action(super::keyboard_drawing::Action::ClearMark)
             } else if self.tab.engine_job.is_some() {
                 self.cancel_engine_job();
                 Task::none()

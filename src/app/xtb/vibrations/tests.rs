@@ -622,6 +622,81 @@ fn placing_the_spectrum_fits_after_properties_opens() {
     assert!(!app.tab.fit_to_view);
 }
 
+#[tokio::test]
+async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
+    let size = iced::Size::new(1024., 700.);
+    for (zoom, should_pan) in [(0.65, true), (1., false)] {
+        let mut app = opened();
+        app.inspector_open = false;
+        app.inspector_tab = InspectorTab::Predict;
+        app.xtb.dock.inspector = false;
+        app.guides.rulers = true;
+        let _ = app.update(Message::WindowSize(size));
+        let viewport = iced::Size::new(app.canvas_column_width(), 490.);
+        let _ = app.update(Message::Viewport(viewport));
+        let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+        let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        app.tab.camera.zoom = zoom;
+        app.tab.camera.center = Point::new(hi.x - 0.3 * paper.width / zoom, (lo.y + hi.y) / 2.);
+        app.tab.fit_to_view = false;
+        let camera = app.tab.camera;
+
+        vibrations(&mut app, Action::PlaceSpectrum);
+
+        assert!(!app.error, "{}", app.status);
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, InspectorTab::Properties);
+        assert_eq!(app.viewport, viewport);
+        assert!(
+            app.tab
+                .doc
+                .graphics
+                .iter()
+                .any(|graphic| graphic.ir.is_some())
+        );
+        let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        let visible = iced::Rectangle::with_size(iced::Size::new(
+            paper.width - app.inspector_overlay_width(),
+            paper.height,
+        ));
+        if should_pan && let Some(dir) = std::env::var_os("RESHIKI_COMPACT_PLACEMENT_QA") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            for (mode, theme) in [
+                (crate::appearance::Mode::Light, "light"),
+                (crate::appearance::Mode::Dark, "dark"),
+            ] {
+                app.appearance.mode = mode;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("placed-ir-spectrum-{theme}-1024.png"))),
+                );
+            }
+        }
+        for point in [lo, hi] {
+            let screen = app.tab.camera.screen(point, paper);
+            assert!(
+                visible.contains(screen),
+                "The placed spectrum must stay outside Properties: {screen:?} vs {visible:?}"
+            );
+        }
+        assert!(camera.screen(hi, paper).x > visible.width);
+        let fits = (hi.x - lo.x) * zoom <= visible.width && (hi.y - lo.y) * zoom <= visible.height;
+        assert_eq!(fits, should_pan, "spectrum fit at zoom {zoom}");
+        if should_pan {
+            assert_eq!(app.tab.camera.zoom, zoom);
+            let margin = 40.0_f32.min((visible.width - (hi.x - lo.x) * zoom) / 2.);
+            assert!((app.tab.camera.screen(hi, paper).x - (visible.width - margin)).abs() < 0.01);
+        } else {
+            assert!(
+                app.tab.camera.zoom < zoom,
+                "Zoom out to fit the whole spectrum"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_spectrum_clears_a_2d_component_extended_after_calculation() {
     let mut app = opened();
