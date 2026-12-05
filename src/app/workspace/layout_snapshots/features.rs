@@ -1037,6 +1037,38 @@ fn xtb_running(app: &mut App, _: &Driver<'_>) {
     });
 }
 
+/// Frequencies on an opened SN2 saddle XYZ whose chloride is not bonded:
+/// g-xTB, charge −1, Run. With `RESHIKI_XTB_EXECUTABLE` set, the real
+/// worker answers.
+fn xtb_complex_frequencies(app: &mut App, _: &Driver<'_>) {
+    use crate::app::xtb::{Action, CalcTask, Page};
+    let xyz = include_str!("../../../../tests/fixtures/xtb/sn2_saddle_gxtb.xyz");
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let _ = app.update(Message::Fit);
+    select(app, vec![app.tab.doc.atoms[0].id]);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    for action in [
+        Action::Page(Page::Xtb),
+        Action::Method(reshiki_qcdata::XtbMethod::GXtb),
+        Action::Task(CalcTask::Frequencies),
+        Action::Charge("-1".into()),
+        Action::Run,
+    ] {
+        let _ = app.update(Message::Xtb(action));
+    }
+    let Some(executable) = std::env::var_os("RESHIKI_XTB_EXECUTABLE") else {
+        return;
+    };
+    let Some(job) = app.xtb_job() else {
+        return;
+    };
+    let cancel = reshiki_xtb_worker::client::Cancel::default();
+    let report = reshiki_xtb_jobs::run::run(executable.as_ref(), job, &cancel, |_| {});
+    app.xtb_answer(crate::app::xtb::RunEvent::Done(
+        report.map(std::sync::Arc::new),
+    ));
+}
+
 /// The finished optimization mirrored the centre: the stereo warning card.
 fn xtb_stereo(app: &mut App, _: &Driver<'_>) {
     let start = xtb_halocarbon(app);
@@ -1168,6 +1200,7 @@ async fn manual_xtb_layout_snapshots() {
             xtb_results_inspector_steps as Scene,
         ),
         ("xtb-size-prompt", xtb_size_prompt as Scene),
+        ("xtb-complex-frequencies", xtb_complex_frequencies as Scene),
     ] {
         let (mut app, _) = App::new();
         app.tab.busy = false;

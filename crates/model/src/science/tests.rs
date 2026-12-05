@@ -2316,8 +2316,11 @@ fn tetrahedral_stereo_keeps_defined_and_undefined_centres_separate() {
     assert_eq!(drawn.undefined[0].cip, None);
 }
 
+/// An opened XYZ of a complex (an ion pair, a saddle with a non-bonded
+/// leaving group) is one 3D model of several whole molecules: a
+/// calculation runs on all its atoms, and its result belongs to them all.
 #[test]
-fn launch_refuses_a_model_of_several_molecules() {
+fn launch_runs_a_model_of_several_whole_molecules() {
     let mut doc = Document::default();
     let first = doc.add_atom("O", Point::new(0., 0.));
     let second = doc.add_atom("O", Point::new(80., 0.));
@@ -2335,10 +2338,28 @@ fn launch_refuses_a_model_of_several_molecules() {
         Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
     doc.models.push(model);
     crate::models3d::require_version(&mut doc);
-    assert!(matches!(
-        launch(&doc, first, 0, 1),
-        Err(ScienceError::Fragments)
-    ));
+    let start = launch(&doc, first, 0, 1).unwrap();
+    assert_eq!(start.frame.numbers, [8, 8]);
+    assert_eq!(start.atoms, [Some(first), Some(second)]);
+    // An ion pair's drawn charges and radicals are the whole model's.
+    doc.atom_mut(second).unwrap().charge = -1;
+    doc.atom_mut(second).unwrap().radical_electrons = 1;
+    assert_eq!(drawn_state(&doc, first), (-1, 2));
+    doc.atom_mut(second).unwrap().charge = 0;
+    doc.atom_mut(second).unwrap().radical_electrons = 0;
+    assert_eq!(
+        launch(&doc, second, 0, 1).unwrap().atoms,
+        start.atoms,
+        "either molecule launches the whole model"
+    );
+    let attached = add_result(&mut doc, &start, result(&start.frame, Task::Hessian, false));
+    let attachment = doc
+        .science
+        .attachments
+        .iter()
+        .find(|a| a.id == attached.attachment)
+        .unwrap();
+    assert_eq!(attachment.freshness(&doc), Freshness::Current);
 }
 
 #[test]

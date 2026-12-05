@@ -826,7 +826,7 @@ fn atomic_number(symbol: &str) -> Option<u8> {
 }
 
 /// Whether `ids` are whole molecules: every atom bonded to one of them is
-/// one of them. A calculation is for one molecule, a file's result can be
+/// one of them. A model, and so a calculation or a file's result, can be
 /// for a complex of several.
 fn closed(doc: &Document, ids: &[u64]) -> bool {
     let set: HashSet<u64> = ids.iter().copied().collect();
@@ -843,36 +843,31 @@ fn closed(doc: &Document, ids: &[u64]) -> bool {
     })
 }
 
-fn model_baseline(
-    doc: &Document,
-    atom: u64,
-    atoms: &[Option<u64>],
-) -> Result<String, ScienceError> {
+/// The chemistry of a model's atoms, which must be whole molecules: one,
+/// or a complex of several (a dimer, an ion pair, a saddle whose leaving
+/// group is not bonded).
+fn model_baseline(doc: &Document, atoms: &[Option<u64>]) -> Result<String, ScienceError> {
     let ids: Vec<u64> = atoms.iter().flatten().copied().collect();
-    let molecule: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .filter(|id| {
-            doc.atom(*id)
-                .is_some_and(|a| a.attachment != Some(crate::attachments::Kind::MultiCenter))
-        })
-        .collect();
-    if ids.iter().copied().collect::<HashSet<_>>() != molecule {
-        return Err(if ids.iter().all(|id| doc.atom(*id).is_some()) {
-            ScienceError::Fragments
-        } else {
-            ScienceError::StaleModel
-        });
+    if !closed(doc, &ids) {
+        return Err(ScienceError::StaleModel);
     }
     Ok(baseline(doc, &ids))
 }
 
 /// The total charge and multiplicity the drawing gives the molecule of
-/// `atom`: its formal charges, and one unpaired electron per radical
-/// electron except on singlet atoms.
+/// `atom`, with every other molecule its 3D model holds (an ion pair): their
+/// formal charges, and one unpaired electron per radical electron except
+/// on singlet atoms.
 pub fn drawn_state(doc: &Document, atom: u64) -> (i32, u32) {
-    let ids: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .collect();
+    let model = model_of(doc, atom)
+        .and_then(|index| doc.models.get(index))
+        .map_or(&[][..], |model| &model.linked_atoms);
+    let mut ids = HashSet::new();
+    for &atom in std::iter::once(&atom).chain(model) {
+        if !ids.contains(&atom) {
+            ids.extend(crate::molecule_names::component(doc, atom));
+        }
+    }
     let atoms = doc.atoms.iter().filter(|a| ids.contains(&a.id));
     atoms.fold((0i32, 1u32), |(charge, multiplicity), a| {
         let unpaired = if a.singlet {
@@ -992,9 +987,10 @@ fn linked_bonds(doc: &Document, linked: &HashMap<u64, usize>) -> Vec<(usize, usi
         .collect()
 }
 
-/// The calculation input for the molecule of `atom`: its 3D model's
-/// geometry in model order, then the model's added hydrogens. A model that
-/// still shows a frame stored for this molecule exactly (an applied
+/// The calculation input for the 3D model showing `atom`, which may hold a
+/// complex of several molecules: its geometry in model order, then the
+/// model's added hydrogens. A model that still shows a frame stored for it
+/// exactly (an applied
 /// optimization) starts from that frame, so chained calculations keep full
 /// precision.
 pub fn launch(
@@ -1041,7 +1037,7 @@ pub fn launch(
         drawing_atoms: vec![],
     };
     frame.validate()?;
-    let baseline = model_baseline(doc, atom, &atoms)?;
+    let baseline = model_baseline(doc, &atoms)?;
     let shown = |stored: &Frame| {
         stored.numbers == frame.numbers
             && stored.isotopes == frame.isotopes
