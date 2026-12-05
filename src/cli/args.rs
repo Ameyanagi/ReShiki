@@ -60,6 +60,17 @@ pub(crate) struct Calc {
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) thermo_temperature_k: Option<f64>,
     pub(crate) threads: u32,
+    pub(crate) cube: Option<CubeRequest>,
+}
+
+/// `calc --task orbitals --cube DIR`: which orbitals, how finely sampled.
+#[derive(Debug, PartialEq)]
+pub(crate) struct CubeRequest {
+    pub(crate) dir: PathBuf,
+    /// HOMO, LUMO, HOMO-n, LUMO+n or 1-based MO numbers.
+    pub(crate) orbitals: Vec<String>,
+    /// Grid spacing in bohr; the default coarsens to fit the app's cube reader.
+    pub(crate) spacing: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,6 +514,46 @@ fn calc(options: &Options) -> Result<Command, String> {
         })
         .transpose()?
         .unwrap_or(1);
+    let dir = options
+        .cube
+        .as_deref()
+        .map(|dir| {
+            (!dir.is_empty() && dir != "-")
+                .then(|| PathBuf::from(dir))
+                .ok_or("--cube needs a directory path")
+        })
+        .transpose()?;
+    let cube = match dir {
+        None if options.orbitals.is_some() || options.spacing.is_some() => {
+            return Err("--orbitals and --spacing need --cube DIR".into());
+        }
+        None => None,
+        Some(_) if task != CalcTask::Orbitals => {
+            return Err("--cube needs --task orbitals".into());
+        }
+        Some(dir) => Some(CubeRequest {
+            dir,
+            orbitals: match options.orbitals.as_deref() {
+                None => vec!["HOMO".into(), "LUMO".into()],
+                Some(list) => list
+                    .to_str()
+                    .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
+                    .filter(|names: &Vec<String>| names.iter().all(|name| !name.is_empty()))
+                    .ok_or("--orbitals must be a comma-separated list such as HOMO,LUMO+1,7")?,
+            },
+            spacing: options
+                .spacing
+                .as_deref()
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|value| (0.05..=1.).contains(value))
+                        .ok_or("--spacing must be from 0.05 to 1 bohr")
+                })
+                .transpose()?,
+        }),
+    };
     Ok(Command::Calc(Calc {
         file,
         task,
@@ -516,6 +567,7 @@ fn calc(options: &Options) -> Result<Command, String> {
         scf,
         thermo_temperature_k,
         threads,
+        cube,
     }))
 }
 
@@ -973,6 +1025,9 @@ struct Options {
     remap_hydrogens: bool,
     keep_endpoints: bool,
     out_dir: Option<OsString>,
+    cube: Option<OsString>,
+    orbitals: Option<OsString>,
+    spacing: Option<OsString>,
     json_file: Option<OsString>,
     solvent: Option<OsString>,
     convergence: Option<OsString>,
@@ -1078,6 +1133,9 @@ fn parse_options(
                 "--images" => options.images = Some(value),
                 "--workers" => options.workers = Some(value),
                 "--out-dir" => options.out_dir = Some(value),
+                "--cube" => options.cube = Some(value),
+                "--orbitals" => options.orbitals = Some(value),
+                "--spacing" => options.spacing = Some(value),
                 "--json" => options.json_file = Some(value),
                 "--solvent" => options.solvent = Some(value),
                 "--convergence" => options.convergence = Some(value),
