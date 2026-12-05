@@ -1426,10 +1426,9 @@ impl App {
         if self.tab.joining.is_some() {
             return context_frame(self.join_bar(), 46.);
         }
-        let height = if self.tool == Tool::Atom { 58. } else { 46. };
         context_frame(
             responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
-            height,
+            46.,
         )
     }
 
@@ -1816,16 +1815,21 @@ impl App {
                     }
                     style
                 });
+                let hint = || {
+                    text("Not an element · try Si, Fe, Na")
+                        .size(11)
+                        .style(error_text)
+                };
+                let field = if scope == "properties" {
+                    column![field].push(invalid.then(hint)).spacing(3).into()
+                } else {
+                    let hint =
+                        invalid.then(|| container(hint()).padding([4, 8]).style(panel).into());
+                    Element::new(super::popover::popover(field, hint, Message::Escape).passive())
+                };
                 vec![
                     text(format!("Element: {}", self.element)).size(12).into(),
-                    column![field]
-                        .push(invalid.then(|| {
-                            text("Not an element · try Si, Fe, Na")
-                                .size(11)
-                                .style(error_text)
-                        }))
-                        .spacing(3)
-                        .into(),
+                    field,
                     accessible_command(format!("{scope}-apply-element"), "Use element", "Use")
                         .on_press(Message::ApplyElement)
                         .into(),

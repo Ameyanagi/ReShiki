@@ -1492,7 +1492,10 @@ impl App {
     /// Handle them before tab routing, modal gates and the routing tail; their
     /// tasks must not acquire a document tag.
     fn update_untagged(&mut self, message: Message) -> ControlFlow<Task<Message>, Message> {
-        if let Message::FileFeedback(action @ files::feedback::Action::Expired(_)) = message {
+        if let Message::FileFeedback(
+            action @ (files::feedback::Action::Expired(_) | files::feedback::Action::Hover(_)),
+        ) = message
+        {
             return ControlFlow::Break(self.file_feedback_action(action));
         }
         let message = match message {

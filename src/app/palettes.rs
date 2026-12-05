@@ -873,6 +873,7 @@ impl App {
     pub(super) fn select_tool(&mut self, tool: Tool) {
         if self.tool != tool {
             self.tab.inspector_ui.clear_requested_molecule();
+            self.custom_element_invalid = false;
         }
         self.tab.connect = None;
         self.clear_bond_text_hint();

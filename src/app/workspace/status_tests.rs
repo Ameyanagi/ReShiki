@@ -184,10 +184,41 @@ fn feedback_invalid_element_preserves_the_status_and_accepts_a_correction() {
     assert_eq!(app.status, "Ready to draw");
     assert!(!app.error);
     assert!(app.custom_element_invalid);
+    let _ = app.update(Message::Tool(Tool::Select));
+    let _ = app.update(Message::Tool(Tool::Atom));
+    assert!(!app.custom_element_invalid);
     let _ = app.update(Message::CustomElement("Si".into()));
     assert!(!app.custom_element_invalid);
     let _ = app.update(Message::ApplyElement);
     assert_eq!(app.element, "Si");
+}
+
+#[tokio::test]
+async fn atom_tool_feedback_does_not_resize_the_drawing() {
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.fit_to_view = false;
+    app.inspector_open = false;
+    app.recovered.clear();
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("atom-tool.png");
+    let settle = |app: &mut App, renderer: &mut _| {
+        super::layout_snapshots::snapshot(app, renderer, size, &image);
+        app.viewport
+    };
+    let _ = app.update(Message::Tool(Tool::Select));
+    let original = settle(&mut app, &mut renderer);
+    let _ = app.update(Message::Tool(Tool::Atom));
+    assert_eq!(settle(&mut app, &mut renderer), original);
+    let _ = app.update(Message::CustomElement("?".into()));
+    let _ = app.update(Message::ApplyElement);
+    assert!(app.custom_element_invalid);
+    assert_eq!(settle(&mut app, &mut renderer), original);
 }
 
 #[tokio::test]

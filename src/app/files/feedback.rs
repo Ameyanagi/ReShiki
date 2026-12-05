@@ -376,6 +376,19 @@ mod tests {
         assert!(resumed >= deadline);
     }
 
+    #[test]
+    fn hovering_a_receipt_does_not_close_the_open_color_picker() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.update(Message::StyleMenu(crate::app::color_popover::Action::Color));
+        assert!(app.style_menu.is_some());
+        app.file_feedback("Exported drawing.svg".into(), false, None);
+        for hovering in [true, false] {
+            let _ = app.update(Message::FileFeedback(Action::Hover(hovering)));
+            assert!(app.style_menu.is_some());
+        }
+    }
+
     #[tokio::test]
     async fn choosing_a_multiframe_file_clears_a_failed_open_receipt() {
         let (mut app, _) = App::new();
