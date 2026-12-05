@@ -457,8 +457,6 @@ pub struct State {
     scene: std::cell::RefCell<cache::SceneCache>,
     geometry: std::cell::RefCell<paper::SceneGeometryCache>,
     object_outlines: std::cell::RefCell<paper::SceneGeometryCache>,
-    /// What a preview keeps of the drawing, retained apart from `geometry`.
-    fragment: std::cell::RefCell<paper::SceneGeometryCache>,
     /// The scene split around a live path animation, and the part above it.
     path_slot: std::cell::RefCell<path_animation::LiveSlot>,
     /// The last frame's panned layers, for [`layered::LayeredCanvas::shifted`].
@@ -1101,7 +1099,6 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
             state.scene.take();
             state.geometry.take();
             state.object_outlines.take();
-            state.fragment.take();
             state.text.take();
         }
         let _frame = cache::Frame::begin(&state.scene, self.doc);

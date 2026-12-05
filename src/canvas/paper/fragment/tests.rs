@@ -426,3 +426,102 @@ fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
         );
     }
 }
+
+#[test]
+fn moving_a_linked_name_keeps_the_compound_number_in_the_edit() {
+    let mut doc = Document::default();
+    let at = World::new(40., 40.);
+    let atom = doc.add_atom("C", at);
+    let name = reshiki::molecule_names::show(
+        &mut doc,
+        &[atom],
+        "methane".into(),
+        "C".into(),
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    reshiki::compound_numbers::number(&mut doc, &[atom], Default::default()).unwrap();
+    let number = doc.compound_numbers[0].annotation;
+    doc.add_atom("O", World::new(600., 0.));
+    let mut moved = doc.clone();
+    moved.translate(&[name], 0., 16.);
+    reshiki::compound_numbers::preview_layout(&mut moved, &doc);
+    let position = |doc: &Document| {
+        doc.annotations
+            .iter()
+            .find(|a| a.id == number)
+            .unwrap()
+            .position
+    };
+    assert_ne!(position(&doc), position(&moved));
+    let plan = EditPlan::new(&doc, name).expect("a numbered name has a local edit plan");
+    let camera = Camera {
+        center: at,
+        zoom: 1.,
+    };
+    let fragment = plan
+        .at(&doc, &moved, camera)
+        .expect("the number travels with its caption");
+    fn number_at(scene: &[Primitive]) -> World {
+        scene
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { position, text, .. } if text == "1" => Some(*position),
+                _ => None,
+            })
+            .expect("painted compound number")
+    }
+    assert_eq!(
+        number_at(&fragment.scene),
+        number_at(&scene::primitives(&moved))
+    );
+}
+
+#[test]
+fn figure_member_and_peers_keep_the_drawing_shading_budget() {
+    use reshiki::graphics::{BracketSides, GraphicKind, GraphicStyle};
+    let mut doc = Document::default();
+    for i in 0..900_u64 {
+        let kind = if i < 2 {
+            GraphicKind::Ellipse
+        } else {
+            GraphicKind::Rectangle
+        };
+        let at = World::new(i as f32 * 800., 0.);
+        let mut style = GraphicStyle::default();
+        style.effects.shaded = true;
+        style.fill = (i < 2).then_some(reshiki::palette::Color::Ink);
+        doc.graphics.push(Graphic::dragged(
+            i + 1,
+            kind,
+            at,
+            at.offset(260., 220.),
+            style,
+            BracketSides::Both,
+            false,
+        ));
+    }
+    doc.group_selection(&[1, 2]).unwrap();
+    let mut moved = doc.clone();
+    moved.translate(&[1], 20., 10.);
+    let plan = EditPlan::contact(&doc, &moved, 1).unwrap();
+    EDIT_COPIES.set(0);
+    let fragment = plan.at(&doc, &moved, Camera::default()).unwrap();
+    let peer = fragment
+        .peers
+        .expect("member has cleared the other ellipse");
+    let reference = |id| {
+        let mut part = Document::default();
+        part.graphics
+            .push(moved.graphics.iter().find(|g| g.id == id).unwrap().clone());
+        scene::drag_component(&moved, &part).unwrap().len()
+    };
+    let mut alone = Document::default();
+    alone.graphics.push(moved.graphics[0].clone());
+    assert!(reference(1) < scene::drag_component(&alone, &alone).unwrap().len());
+    assert_eq!(
+        (fragment.scene.len(), peer.scene.len(), EDIT_COPIES.get()),
+        (reference(1), reference(2), 1)
+    );
+}

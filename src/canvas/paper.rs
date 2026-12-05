@@ -344,9 +344,31 @@ impl MoleculeCanvas<'_> {
                         && self.graphics.profile_animation.is_none()
                         && self.joining.is_none()
                         && self.hidden_annotation.is_none()
-                        && let Some(plan) = cache.edit_plan(self.doc, id)
                     {
-                        return plan.at(self.doc, preview, self.camera);
+                        let grouped = self.doc.groups.iter().any(|g| g.members.contains(&id));
+                        if (grouped || cache.has_contact_plan(id))
+                            && let Some(fragment) = cache
+                                .contact_plan(self.doc, preview, id)
+                                .and_then(|plan| plan.at(self.doc, preview, self.camera))
+                        {
+                            return Some(fragment);
+                        }
+                        if let Some(plan) = cache.edit_plan(self.doc, id) {
+                            return plan.at(self.doc, preview, self.camera);
+                        }
+                        if let Some(fragment) =
+                            Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
+                        {
+                            return Some(fragment);
+                        }
+                        if !grouped && !cache.has_contact_plan(id) {
+                            return cache.contact_plan(self.doc, preview, id)?.at(
+                                self.doc,
+                                preview,
+                                self.camera,
+                            );
+                        }
+                        return None;
                     }
                     Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
                 })
@@ -385,11 +407,7 @@ impl MoleculeCanvas<'_> {
                 markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            let remainder_geometry = fragment
-                .figure
-                .as_ref()
-                .map_or(&state.fragment, |plan| &plan.geometry);
-            remainder_geometry.borrow_mut().draw(
+            fragment.remainder.geometry.borrow_mut().draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
@@ -400,6 +418,17 @@ impl MoleculeCanvas<'_> {
                 &[],
                 self.reviewing_pair,
             );
+            if let Some(peers) = &fragment.peers {
+                self.reserve_result_label_ink(frame, &peers.scene, self.camera, bounds);
+                peers.geometry.borrow_mut().draw(
+                    frame,
+                    (peers.markers.clone(), peers.scene.clone()),
+                    (self.camera, bounds),
+                    None,
+                    &[],
+                    self.reviewing_pair,
+                );
+            }
             if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
                 state
@@ -546,6 +575,14 @@ impl MoleculeCanvas<'_> {
             draw_document(frame, drawing, self.camera, bounds);
         }
         models3d::end();
+        // Resolve drawing ink before compositing the moving selection handles.
+        // Both the ordered and retained painters then sample an axis crossed by
+        // an antialiased handle in the same layer order.
+        if !self.doc.groups.is_empty()
+            && matches!(&state.gesture, Some(super::Gesture::Move { ids, .. }) if ids.len() == 1)
+        {
+            frame.split();
+        }
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
         self.draw_outdated_models(frame, preview, bounds);

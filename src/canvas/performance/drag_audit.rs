@@ -724,6 +724,7 @@ fn audit_moves(
     name: &str,
     context: &str,
     guides: bool,
+    mut check: impl FnMut([usize; 10], [usize; 5]),
 ) {
     let (lo, hi) = doc.bounds();
     let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
@@ -898,6 +899,7 @@ fn audit_moves(
         "{name}/{context}: release produced an unexpected edit"
     );
     for (step, elapsed, work, routes) in moves {
+        check(work, routes);
         let work = work.map(|n| n.to_string()).join(",");
         let routes = routes.map(|n| n.to_string()).join(",");
         println!("DRAG_MOVE,{name},{context},{step},{elapsed:.6},{work},{routes}");
@@ -1145,6 +1147,51 @@ async fn busy_dependent_edits_redraw_only_local_ink() {
     assert!(failures.is_empty(), "warm edit work: {failures:?}");
 }
 
+#[tokio::test]
+async fn figure_contacts_keep_unrelated_ink_cached() {
+    use AuditKind::*;
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    let orbital = placed_orbital_diagram();
+    let mut failures = Vec::new();
+    for (kind, mode) in [
+        (Ir, Mode::Member),
+        (Uv, Mode::Member),
+        (Correlation, Mode::Member),
+        (AtomByIr, Mode::Atom),
+        (AtomAgainstIr, Mode::Atom),
+    ] {
+        let (doc, probe) = setup(kind, mode, &fixture, &orbital, &fixture, true, false);
+        let mut missed = 0;
+        audit_moves(
+            &renderer,
+            &doc,
+            &probe,
+            "figure contact",
+            "busy",
+            true,
+            |work, route| {
+                if route[3] != 1 || work[3..7] != [0; 4] || work[7] > 125 {
+                    missed += 1;
+                }
+            },
+        );
+        if missed > 0 {
+            failures.push((kind, missed));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "warm moves rebuilding unrelated ink: {failures:?}"
+    );
+}
+
 const BONDED_EDITS: &[(AuditKind, Mode)] = &[
     (AuditKind::BondedLonePair, Mode::ArrowEnd),
     (AuditKind::BondedLonePair, Mode::ArrowControl),
@@ -1172,6 +1219,8 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
         (Ir, Mode::Member),
         (Uv, Mode::Member),
         (Correlation, Mode::Member),
+        (AtomByIr, Mode::Atom),
+        (AtomAgainstIr, Mode::Atom),
         (Large, Mode::Atom),
     ];
     check_edit_pixels("tiny-skia", cases.iter().chain(BONDED_EDITS).copied()).await;
@@ -1181,6 +1230,24 @@ async fn dependent_edit_paint_matches_full_preview_and_release() {
 #[ignore = "Bonded drag pixel readback requires a wgpu adapter"]
 async fn bonded_edit_wgpu_pixels_match_full_preview_and_release() {
     check_edit_pixels("wgpu", BONDED_EDITS.iter().copied()).await;
+}
+
+#[tokio::test]
+#[ignore = "Figure contact pixel readback requires a wgpu adapter"]
+async fn figure_contacts_match_full_wgpu() {
+    use AuditKind::*;
+    check_edit_pixels(
+        "wgpu",
+        [
+            (Ir, Mode::Member),
+            (Uv, Mode::Member),
+            (Correlation, Mode::Member),
+            (AtomByIr, Mode::Atom),
+            (AtomAgainstIr, Mode::Atom),
+        ]
+        .into_iter(),
+    )
+    .await;
 }
 
 async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind, Mode)>) {
@@ -1261,7 +1328,22 @@ async fn check_edit_pixels(backend: &str, cases: impl Iterator<Item = (AuditKind
                 assert_eq!(routes[3], 1, "{kind:?} {mode:?} at {dx}");
             }
             let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
-            assert!(actual == full, "{kind:?} {mode:?} at {dx}");
+            if actual != full {
+                if let Some(dir) = std::env::var_os("RESHIKI_PREVIEW_EVIDENCE") {
+                    for (label, bytes) in [("split", &actual), ("full", &full)] {
+                        image::save_buffer(
+                            std::path::Path::new(&dir)
+                                .join(format!("{kind:?}-{mode:?}-{dx}-{label}.png")),
+                            bytes,
+                            bounds.width as u32,
+                            bounds.height as u32,
+                            image::ColorType::Rgba8,
+                        )
+                        .unwrap();
+                    }
+                }
+                panic!("{kind:?} {mode:?} at {dx}");
+            }
         }
         let at = state.cursor.unwrap();
         let edit = figure_event(
@@ -1721,7 +1803,7 @@ async fn manual_drag_audit() {
                 }
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let (doc, probe) = setup(kind, mode, &fixture, &orbital, &cube, busy, no_model);
-                    audit_moves(&renderer, &doc, &probe, &name, context, guides);
+                    audit_moves(&renderer, &doc, &probe, &name, context, guides, |_, _| {});
                 }))
                 .is_err()
                 {
