@@ -462,6 +462,43 @@ impl MoleculeCanvas<'_> {
     }
 }
 
+impl MoleculeCanvas<'_> {
+    /// A path or a mode playing on the canvas: its frame at the turning
+    /// resolution in a dashed box captioned as a preview, never saved.
+    pub(super) fn draw_play_preview(&self, frame: &mut layered::Frame<'_>, bounds: Rectangle) {
+        let Some(preview) = self.graphics.play_preview else {
+            return;
+        };
+        super::models3d::coarse(|| {
+            super::render::draw_primitives(frame, preview.ink, self.camera, bounds, 0.);
+        });
+        let lo = self.camera.screen(preview.lo, bounds);
+        let hi = self.camera.screen(preview.hi, bounds);
+        let outline = Path::rounded_rectangle(lo, Size::new(hi.x - lo.x, hi.y - lo.y), 8.0.into());
+        frame.stroke(
+            &outline,
+            Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[6., 4.],
+                    offset: 0,
+                },
+                ..Stroke::default().with_color(ACCENT).with_width(1.5)
+            },
+        );
+        frame.fill_text(canvas::Text {
+            content: PREVIEW.into(),
+            position: Point::new(lo.x + 8., lo.y + 6.),
+            color: ACCENT_STRONG,
+            size: 11.into(),
+            font: iced::Font::with_name(reshiki::style::ui_font_family()),
+            ..Default::default()
+        });
+    }
+}
+
+/// The caption on the canvas's temporary box.
+pub(crate) const PREVIEW: &str = "Preview · not saved";
+
 #[cfg(test)]
 mod tests {
     use super::*;

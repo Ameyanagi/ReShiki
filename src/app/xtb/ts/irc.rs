@@ -275,6 +275,10 @@ impl App {
         let samples = (0..path.steps())
             .map(|frame| PathSample::from_irc(path, reference, frame))
             .collect::<Option<_>>()?;
+        // The export shows the path as the Path tab's box does.
+        if let Some(view) = self.xtb_irc_view() {
+            viewer::apply(view, doc.models.get_mut(model)?);
+        }
         Some(Source {
             name: source.stem(reshiki::qc_input::Job::Irc),
             doc,

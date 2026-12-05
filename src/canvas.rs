@@ -755,6 +755,8 @@ pub struct GraphicOptions<'a> {
     pub revision: u64,
     pub(crate) profile_animation: Option<ProfileAnimation<'a>>,
     pub(crate) path_animation: Option<PathAnimationView<'a>>,
+    /// A path or a mode playing on the canvas in a temporary box.
+    pub(crate) play_preview: Option<PlayPreview<'a>>,
     /// The speed a path animation's bar shows.
     pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
 }
@@ -762,6 +764,15 @@ pub struct GraphicOptions<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProfileAnimation<'a> {
     pub hidden_picture: Option<(u64, usize)>,
+    pub ink: &'a [reshiki::scene::Primitive],
+}
+
+/// A path or a mode playing on the canvas (Play in: Canvas): its frame's
+/// ink in a temporary box from `lo` to `hi`, which is not part of the drawing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlayPreview<'a> {
+    pub lo: World,
+    pub hi: World,
     pub ink: &'a [reshiki::scene::Primitive],
 }
 
@@ -795,6 +806,7 @@ impl Default for GraphicOptions<'_> {
             revision: 0,
             profile_animation: None,
             path_animation: None,
+            play_preview: None,
             playback_speed: Default::default(),
         }
     }

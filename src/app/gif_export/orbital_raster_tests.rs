@@ -228,7 +228,7 @@ fn single_panel_exports_keep_the_orbital_label_and_camera_turn() {
 }
 
 #[test]
-fn unsupported_dock_styles_export_visible_orbitals_at_the_exact_dock_rotation() {
+fn unsupported_dock_styles_export_visible_orbitals_at_the_exact_box_rotation() {
     use reshiki::models3d::Style;
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
     let _ = app.update(orbital_diagram::select_for_export(
@@ -236,18 +236,18 @@ fn unsupported_dock_styles_export_visible_orbitals_at_the_exact_dock_rotation() 
         true,
     ));
     let rotation = reshiki::models3d::turn([1., 0., 0., 0.], 27., -13., false);
+    // The export shows the path as the dock's box does.
     for style in [Style::Wireframe, Style::Ellipsoids] {
-        let model = app.xtb_irc_model_mut().unwrap();
-        model.style = style;
-        model.rotation = rotation;
+        app.xtb_set_box_view(|view| {
+            view.style = style;
+            view.rotation = rotation;
+        });
         let source = app.orbital_export_source().unwrap();
         let Motion::Orbitals(panels) = &source.motion else {
             panic!("expected orbital panels")
         };
         assert_eq!(panels[0].path.animation.style, Style::BallStick);
         assert_eq!(panels[0].path.animation.rotation, rotation);
-        assert_eq!(app.xtb_irc_model().unwrap().style, style);
-        assert_eq!(app.xtb_irc_model().unwrap().rotation, rotation);
         let work = Work::default();
         let options = Options::default();
         let mut draw =
@@ -517,7 +517,7 @@ fn dock_panel_ink_width(style: reshiki::models3d::Style) -> usize {
         PathOrbital::Canonical(orbital_diagram::tests::HOMO),
         true,
     ));
-    app.xtb_irc_model_mut().unwrap().style = style;
+    app.xtb_set_box_view(|view| view.style = style);
     let source = app.orbital_export_source().unwrap();
     let Motion::Orbitals(panels) = &source.motion else {
         panic!("expected orbital panels")

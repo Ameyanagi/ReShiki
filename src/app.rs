@@ -1353,6 +1353,7 @@ impl App {
         self.sync_profile_animation();
         self.sync_path_animation();
         self.xtb_irc_viewer_sync();
+        self.xtb_canvas_preview_sync();
         self.xtb_sync_conformer_inversion();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_finish_pending_scheme();

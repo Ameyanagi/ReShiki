@@ -61,14 +61,19 @@ impl App {
             .frame(ts)
             .and_then(geometry)
             .ok_or("The transition-state frame could not be read.")?;
+        // As the Path tab's box shows the path, else as the drawing's model.
         let model = self.xtb_irc_model();
-        let rotation = model.map_or_else(|| opening_view(&still), |model| model.rotation);
-        let style = match model.map_or(Style::default(), |model| model.style) {
-            // These styles intentionally hide surfaces in the dock. An
-            // orbital export needs its selected surfaces to remain visible.
-            Style::Wireframe | Style::Ellipsoids => Style::BallStick,
-            style => style,
-        };
+        let view = self.xtb_irc_view();
+        let rotation = view
+            .map(|v| v.rotation)
+            .unwrap_or_else(|| model.map_or_else(|| opening_view(&still), |model| model.rotation));
+        let style =
+            match view.map_or_else(|| model.map_or(Style::default(), |m| m.style), |v| v.style) {
+                // These styles intentionally hide surfaces in the dock. An
+                // orbital export needs its selected surfaces to remain visible.
+                Style::Wireframe | Style::Ellipsoids => Style::BallStick,
+                style => style,
+            };
         let reach = stored_reach(&frames, &still, &self.tab.doc)
             .ok_or("The path frames could not be drawn.")?;
         if reach <= 0. {

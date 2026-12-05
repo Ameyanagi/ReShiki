@@ -1025,3 +1025,33 @@ fn the_box_keeps_each_phase_image_for_its_view() {
         "a turned box draws every phase again"
     );
 }
+
+/// Play in: Canvas puts Animate IRC in a temporary box under the reaction
+/// arrow; the export draws the path as the box shows it.
+#[test]
+fn animate_irc_on_the_canvas_sits_under_the_arrow_and_the_export_uses_the_view() {
+    use crate::app::animation::PlayIn;
+    let (mut app, arrow) = super::super::super::tests::irc_profile::finished();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Show,
+    )));
+    ts(&mut app, TsAction::PlayIn(PlayIn::Canvas));
+    ts(&mut app, TsAction::PlayIrc);
+    let preview = app.xtb_canvas_preview().expect("a box on the canvas");
+    let arrow = app.tab.doc.arrows.iter().find(|a| a.id == arrow).unwrap();
+    let middle = (arrow.start.x + arrow.end.x) / 2.;
+    assert!((((preview.lo.x + preview.hi.x) / 2.) - middle).abs() < 1e-3);
+    assert!(
+        preview.lo.y > arrow.start.y.max(arrow.end.y),
+        "under the arrow"
+    );
+    assert!(app.xtb_plays_on_canvas());
+    // The GIF draws the path as the box shows it.
+    ts(&mut app, TsAction::IrcView(Action::Turn(-40., 30.)));
+    let view = app.xtb_irc_view().unwrap();
+    let source = app.xtb_irc_gif_source().unwrap();
+    assert_eq!(source.doc.models[source.model].rotation, view.rotation);
+    // Pausing ends the preview.
+    ts(&mut app, TsAction::PlayIrc);
+    assert!(app.xtb_canvas_preview().is_none());
+}
