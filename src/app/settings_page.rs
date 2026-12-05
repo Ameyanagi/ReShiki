@@ -90,6 +90,7 @@ pub enum Action {
     Close,
     Section(Section),
     Query(String),
+    ClearQuery,
     NewCanvas(CanvasTheme),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
@@ -374,6 +375,16 @@ impl App {
                 );
             }
             Action::Query(query) => settings.query = query,
+            Action::ClearQuery => {
+                settings.query.clear();
+                return Task::batch([
+                    iced::widget::operation::focus(SEARCH),
+                    iced::widget::operation::snap_to(
+                        PANE,
+                        iced::widget::operation::RelativeOffset::START,
+                    ),
+                ]);
+            }
             Action::NewCanvas(theme) => {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
@@ -618,20 +629,33 @@ impl App {
             .map(str::to_lowercase)
             .collect();
         let sections = Section::ALL.into_iter().filter(|s| s.shown());
-        let mut nav = column![
-            reshiki::accessibility::text_input(
-                SEARCH,
-                "Search settings",
-                "Search settings",
-                &state.query
+        let search = reshiki::accessibility::text_input(
+            SEARCH,
+            "Search settings",
+            "Search settings",
+            &state.query,
+        )
+        .style(crate::appearance::input_style)
+        .on_input(|query| Message::Settings(Action::Query(query)))
+        .size(13)
+        .padding(iced::Padding::new(8.).right(28));
+        let clear = (!state.query.is_empty()).then(|| {
+            container(
+                reshiki::accessibility::button(
+                    "settings-search-clear",
+                    "Clear settings search",
+                    text("×").size(16).center(),
+                )
+                .width(24)
+                .height(24)
+                .padding(0)
+                .style(control(false))
+                .on_press(Message::Settings(Action::ClearQuery)),
             )
-            .style(crate::appearance::input_style)
-            .on_input(|query| Message::Settings(Action::Query(query)))
-            .size(13)
-            .padding(8),
-        ]
-        .spacing(3)
-        .width(190);
+            .padding([2, 3])
+            .align_right(Length::Fill)
+        });
+        let mut nav = column![stack![search, clear]].spacing(3).width(190);
         let mut pane = column![].spacing(18);
         let mut found_any = false;
         for section in sections {
@@ -1439,7 +1463,17 @@ fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_
         item.detail
     )
     .to_lowercase();
-    words.iter().all(|word| haystack.contains(word.as_str()))
+    words.iter().all(|word| {
+        let stem = word
+            .strip_suffix('s')
+            .filter(|stem| stem.chars().nth(2).is_some());
+        haystack.contains(word.as_str())
+            || stem.is_some_and(|stem| {
+                haystack
+                    .split(|ch: char| !ch.is_alphanumeric())
+                    .any(|candidate| candidate.starts_with(stem))
+            })
+    })
 }
 
 fn error(message: &str) -> Element<'_, Message> {

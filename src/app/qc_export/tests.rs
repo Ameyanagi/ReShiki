@@ -231,7 +231,7 @@ fn switching_programs_keeps_distinct_omega_methods() {
 
 #[test]
 
-fn basis_presets_keep_the_choice_on_program_switch() {
+fn basis_presets_keep_supported_choices_on_program_switch() {
     let mut app = model_dialog();
     send(&mut app, Action::Field(Field::Method, "HF".into()));
     send(&mut app, Action::BasisPreset("def2-TZVPP"));
@@ -247,12 +247,19 @@ fn basis_presets_keep_the_choice_on_program_switch() {
             .contains("! HF def2-TZVPP SP TightSCF")
     );
     send(&mut app, Action::Program(Program::Gamess));
-    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-TZVPP");
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(dialog.basis, "6-31G(d)");
     assert_eq!(
-        preview(&app).unwrap_err(),
-        "GAMESS: choose a built-in basis."
+        dialog.basis_note.as_deref(),
+        Some("def2-TZVPP → 6-31G(d) for GAMESS")
+    );
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
     );
     send(&mut app, Action::BasisPreset("cc-pVTZ"));
+    assert!(app.qc_export.as_ref().unwrap().basis_note.is_none());
     let input = preview(&app).unwrap();
     assert!(input.contains("GBASIS=CCT") && input.contains("ISPHER=1"));
 }
@@ -1432,4 +1439,33 @@ fn only_flexible_or_ionizable_molecules_get_the_geometry_hint() {
             "{atoms:?} {bonds:?}"
         );
     }
+}
+
+#[test]
+fn wave_zero_switching_to_gamess_maps_def2_svp() {
+    let mut app = model_dialog();
+    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-SVP");
+    send(&mut app, Action::Program(Program::Gamess));
+    assert_eq!(app.qc_export.as_ref().unwrap().basis, "6-31G(d)");
+    assert!(preview(&app).unwrap().contains("GBASIS=N31"));
+}
+
+#[tokio::test]
+async fn wave_zero_input_save_is_visible_when_the_dialog_opens() {
+    use crate::app::drawing_polish_qa::Ui;
+    let mut app = model_dialog();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut ui = Ui::new(size, false).await;
+    let save = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.id == "qc-export-save")
+        .expect("Save button");
+    let visible = save.visible_bounds.expect("Save should be visible");
+    assert!((visible.width - save.bounds.width).abs() < 0.01);
+    assert!((visible.height - save.bounds.height).abs() < 0.01);
+    assert!(save.enabled);
+    assert_eq!(save.name, "Save .gjf…");
 }
