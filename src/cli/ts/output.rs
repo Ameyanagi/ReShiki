@@ -24,10 +24,18 @@ fn energy_comment(label: &str, energy: f64) -> String {
     }
 }
 
-fn path_xyz(numbers: &[u8], path: &[Minimum], annotation: &str) -> String {
+fn path_xyz(
+    numbers: &[u8],
+    path: &[Minimum],
+    temperatures_k: &[Option<f64>],
+    annotation: &str,
+) -> String {
     let mut text = String::new();
     for (i, point) in path.iter().enumerate() {
-        let comment = energy_comment(&format!("image {}", i + 1), point.energy);
+        let mut comment = energy_comment(&format!("image {}", i + 1), point.energy);
+        if let Some(Some(temperature)) = temperatures_k.get(i) {
+            let _ = write!(comment, " etemp={temperature}K");
+        }
         xyz(&mut text, numbers, &point.positions, &comment, annotation);
     }
     text
@@ -338,7 +346,12 @@ mod report {
                     }
                 }
                 if !self.band.is_empty() {
-                    let text = path_xyz(&self.numbers, &self.band, &annotation);
+                    let text = path_xyz(
+                        &self.numbers,
+                        &self.band,
+                        &self.band_temperatures_k,
+                        &annotation,
+                    );
                     io::write_output(&dir.join("path.xyz"), text.as_bytes(), false)?;
                 }
             }
@@ -738,7 +751,12 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     &report.ts,
                     format!("TS E={:.8} Eh imaginary={imaginary}", report.ts.energy),
                 ),
-                path_xyz(self.numbers, &report.path, &annotation),
+                path_xyz(
+                    self.numbers,
+                    &report.path,
+                    &self.path_temperatures_k,
+                    &annotation,
+                ),
                 irc_xyz(self.numbers, &report.ts, report.irc.as_ref(), &annotation),
                 hessian,
             ];
@@ -955,12 +973,17 @@ mod tests {
             path_length: 0.15,
             gradient_calls: 5,
         };
-        let path = path_xyz(&numbers, &[reactant, ts.clone(), product], "");
+        let path = path_xyz(
+            &numbers,
+            &[reactant, ts.clone(), product],
+            &[Some(300.), Some(1000.), None],
+            "",
+        );
         assert_eq!(
             path.lines().skip(1).step_by(4).collect::<Vec<_>>(),
             [
-                "image 1 E=-3.00000000 Eh",
-                "image 2 E=-1.00000000 Eh",
+                "image 1 E=-3.00000000 Eh etemp=300K",
+                "image 2 E=-1.00000000 Eh etemp=1000K",
                 "image 3 E=-2.00000000 Eh",
             ]
         );

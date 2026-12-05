@@ -371,6 +371,7 @@ impl discovery::Backend for Native<'_> {
     }
 
     fn relax(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
+        let scf = self.trace_minimum()?;
         let outcome = self.minimize(seed, &Options::default())?;
         if outcome.status != Status::Converged {
             return Ok(None);
@@ -389,14 +390,15 @@ impl discovery::Backend for Native<'_> {
         if control(self.cancel, self.tx).is_break() {
             return Err(ts::TsError::Cancelled);
         }
-        let is_minimum = self.resolved_minimum(&optimized, &checked)?.resolved;
-        if is_minimum {
-            self.retain_minimum_thermochemistry(&optimized, &checked);
+        if self.resolved_minimum(&optimized, &checked)?.resolved {
+            self.accept_minimum(optimized, &checked, &scf)
+        } else {
+            Ok(None)
         }
-        Ok(is_minimum.then_some(optimized))
     }
 
     fn canonicalize(&mut self, seed: &ts::Minimum) -> Result<Option<ts::Minimum>, ts::TsError> {
+        let scf = self.trace_minimum()?;
         let mut current = seed.clone();
         let mut remaining_steps = 100;
         // Each pass tightens its force target relative to the measured force.
@@ -416,8 +418,7 @@ impl discovery::Backend for Native<'_> {
                 .and_then(|computed| checked_method(computed, self.method))?;
             let measurement = self.resolved_minimum(&current, &checked)?;
             if measurement.resolved {
-                self.retain_minimum_thermochemistry(&current, &checked);
-                return Ok(Some(current));
+                return self.accept_minimum(current, &checked, &scf);
             }
             let Some(residual) = measurement.residual_rmsd_bohr else {
                 return Ok(None);
@@ -558,7 +559,36 @@ impl discovery::Backend for Native<'_> {
 }
 
 impl Native<'_> {
-    fn retain_minimum_thermochemistry(&mut self, minimum: &ts::Minimum, checked: &Computed) {
+    fn trace_minimum(&mut self) -> Result<ScfTrace, ts::TsError> {
+        if control(self.cancel, self.tx).is_break() {
+            return Err(ts::TsError::Cancelled);
+        }
+        let worker = self
+            .workers
+            .first_mut()
+            .ok_or_else(|| ts::TsError::Failed("No xTB worker".into()))?;
+        let trace = trace_scf(std::slice::from_mut(worker), self.tx);
+        trace.enter("intermediate");
+        Ok(trace)
+    }
+
+    fn accept_minimum(
+        &mut self,
+        minimum: ts::Minimum,
+        checked: &Computed,
+        scf: &ScfTrace,
+    ) -> Result<Option<ts::Minimum>, ts::TsError> {
+        // Discovery can substitute this energy and thermochemistry into an
+        // otherwise verified edge, so certify the entire check at base settings.
+        if !scf.summary().by_stage.is_empty() {
+            send(
+                self.tx,
+                self.cancel,
+                Event::Discovery("Intermediate remains unresolved after an SCF retry".into()),
+            )
+            .map_err(|_| ts::TsError::Cancelled)?;
+            return Ok(None);
+        }
         if self.free
             && let Some(correction) =
                 minimum_thermochemistry(self.frame, &minimum.positions, self.masses, checked)
@@ -566,6 +596,7 @@ impl Native<'_> {
             self.minimum_thermo
                 .push((minimum.positions.clone(), correction));
         }
+        Ok(Some(minimum))
     }
 
     fn resolved_minimum(

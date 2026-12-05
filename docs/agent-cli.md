@@ -1084,7 +1084,8 @@ the last NEB band to `path.xyz` when available. Its `neb.iteration` is the
 zero-based index of the saved band iteration, or `null` if NEB had no band.
 `path_electronic_temperatures_k` follows the same image order as
 `path_energies_eh`. Unavailable values are `null`. Images without a converged
-energy have no energy in their XYZ comment.
+energy have no energy in their XYZ comment. The `path.xyz` comment includes
+`etemp=<value>K` when the image's electronic temperature is known.
 
 `scf_retried_evaluations` maps stages to counts of completed evaluations that
 used a retry rung. When retries are exhausted, the failure reason lists the

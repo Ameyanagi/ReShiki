@@ -167,6 +167,8 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
     }
     let band = std::fs::read_to_string(out.join("path.xyz")).unwrap();
     assert_eq!(band.lines().count(), 20);
+    assert!(band.lines().nth(1).unwrap().contains("etemp=300K"));
+    assert!(band.lines().nth(9).unwrap().contains("etemp=1000K"));
     assert_eq!(
         band.lines().nth(5),
         Some("image 2 method=gfn2 verification=failed")
@@ -311,11 +313,18 @@ fn summary<'a>(command: &'a Ts) -> Summary<'a> {
 
 #[test]
 fn scf_retries_in_verification_stages_withhold_the_barrier() {
-    for stage in [None, Some("endpoints"), Some("saddle"), Some("frequencies")] {
+    for stage in [
+        None,
+        Some("endpoints"),
+        Some("saddle"),
+        Some("frequencies"),
+        Some("irc"),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let command = command(directory.path());
         let mut summary = summary(&command);
         summary.scf.by_stage.insert("neb", 3);
+        summary.path_temperatures_k[1] = Some(1000.);
         if let Some(stage) = stage {
             summary.scf.by_stage.insert(stage, 1);
         }
@@ -336,6 +345,13 @@ fn scf_retries_in_verification_stages_withhold_the_barrier() {
             assert!(json["barriers"]["reverse"].is_null());
         } else {
             assert!(json["barriers"]["forward"].is_number());
+            assert_eq!(
+                json["path_electronic_temperatures_k"],
+                serde_json::json!([300., 1000., 300.])
+            );
+            let xyz = std::fs::read_to_string(command.out_dir.as_ref().unwrap().join("path.xyz"))
+                .unwrap();
+            assert!(xyz.lines().nth(5).unwrap().contains("etemp=1000K"));
         }
     }
 }

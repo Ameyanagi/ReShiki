@@ -8,7 +8,7 @@ use reshiki_xtb_worker::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -63,6 +63,7 @@ struct ScfTraceState {
 pub struct ScfSummary {
     pub by_stage: BTreeMap<&'static str, usize>,
     heated_evaluations: usize,
+    heated_stages: BTreeSet<&'static str>,
     max_temperature_k: f64,
 }
 
@@ -88,17 +89,36 @@ impl ScfSummary {
 
     pub fn temperature_warning(&self) -> Option<String> {
         let count = self.heated_evaluations;
+        if count == 0 {
+            return None;
+        }
         let label = if count == 1 {
             "evaluation"
         } else {
             "evaluations"
         };
-        (count > 0).then(|| {
-            format!(
-                "{count} {label} needed a higher electronic temperature (up to {} K)",
-                self.max_temperature_k
-            )
-        })
+        let stages = if self.by_stage.len() == 1 && self.by_stage.contains_key("neb") {
+            "NEB band only · barrier verification unaffected".into()
+        } else {
+            self.heated_stages
+                .iter()
+                .map(|&stage| match stage {
+                    "endpoint_build" => "endpoint preparation",
+                    "endpoints" => "endpoint evaluation",
+                    "neb" => "NEB band",
+                    "saddle" => "saddle refinement",
+                    "frequencies" => "frequency analysis",
+                    "irc" => "IRC",
+                    "intermediate" => "intermediate minimum check",
+                    _ => stage,
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        Some(format!(
+            "{count} {label} needed a higher electronic temperature (up to {} K) · {stages}",
+            self.max_temperature_k
+        ))
     }
 }
 
@@ -132,6 +152,7 @@ impl ScfTrace {
             *state.summary.by_stage.entry(stage).or_default() += 1;
             if hottest > base_temperature_k {
                 state.summary.heated_evaluations += 1;
+                state.summary.heated_stages.insert(stage);
                 state.summary.max_temperature_k = state.summary.max_temperature_k.max(hottest);
             }
             if hottest > state.announced_temperature {
@@ -485,7 +506,41 @@ mod tests {
         );
         assert_eq!(
             trace.summary().temperature_warning().as_deref(),
-            Some("3 evaluations needed a higher electronic temperature (up to 3000 K)")
+            Some(
+                "3 evaluations needed a higher electronic temperature (up to 3000 K) · endpoint evaluation, frequency analysis, NEB band"
+            )
         );
+
+        let trace = ScfTrace::default();
+        worker.trace_scf(&trace);
+        for stage in [
+            reshiki_optimize::ts::Stage::Neb,
+            reshiki_optimize::ts::Stage::Irc,
+        ] {
+            trace.enter(stage.key());
+            respond(1, 1000., -0.6);
+            worker
+                .evaluate(&positions, &mut [0.; 3], Accuracy::Normal)
+                .unwrap();
+            let summary = trace.summary();
+            assert_eq!(summary.by_stage.get(stage.key()), Some(&1));
+            if stage == reshiki_optimize::ts::Stage::Neb {
+                assert!(summary.verification_stage().is_none());
+                assert!(
+                    summary
+                        .temperature_warning()
+                        .unwrap()
+                        .contains("NEB band only · barrier verification unaffected")
+                );
+            } else {
+                assert_eq!(summary.verification_stage(), Some("irc"));
+                assert!(
+                    summary
+                        .temperature_warning()
+                        .unwrap()
+                        .ends_with("IRC, NEB band")
+                );
+            }
+        }
     }
 }

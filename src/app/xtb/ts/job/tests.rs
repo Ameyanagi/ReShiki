@@ -67,6 +67,7 @@ fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverif
         ("endpoints", false),
         ("saddle", false),
         ("frequencies", false),
+        ("irc", false),
     ] {
         let (launch, mut done) = completion();
         done.trace.scf.by_stage.insert(stage, 1);
