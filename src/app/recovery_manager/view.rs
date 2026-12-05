@@ -88,16 +88,27 @@ impl App {
                     .on_press_maybe((!busy).then_some(Message::Restore)),
                     action("Review…", "recovery-review", Action::Show, false, !busy),
                 ]
+                .push((self.recovery_manager.restored.is_none()).then(|| {
+                    reshiki::accessibility::button(
+                        "recovery-dismiss",
+                        "Dismiss recovery offer",
+                        text("Dismiss").size(12),
+                    )
+                    .padding([5, 10])
+                    .style(control(false))
+                    .on_press_maybe((!busy).then_some(Message::DismissRecovery))
+                }))
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
         if newer > 0 {
             let mut update = row![
-                text(format!(
-                    "{newer} {} from a newer ReShiki",
-                    plural(newer, "draft", "drafts")
-                ))
+                text(if newer == 1 {
+                    "1 draft from a newer version. Update ReShiki to restore it.".into()
+                } else {
+                    format!("{newer} drafts from a newer version. Update ReShiki to restore them.")
+                })
                 .size(13)
                 .width(Length::Fill),
             ]

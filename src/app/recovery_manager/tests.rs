@@ -82,6 +82,38 @@ async fn feedback_dialog_recovery_moves_the_offer_above_the_drawing() {
     assert!(app.recovery_manager.dialog.is_none());
 }
 
+#[tokio::test]
+async fn recovery_offer_reserves_canvas_space_and_dismiss_keeps_files() {
+    use crate::app::{drawing_polish_qa::Ui, workspace::layout_snapshots::snapshot};
+    use iced::advanced::renderer::Headless;
+
+    let (directory, store, mut app) = seeded();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut ui = Ui::new(size, false).await;
+    snapshot(
+        &mut app,
+        &mut renderer,
+        size,
+        &directory.path().join("offer.png"),
+    );
+    let offered_height = app.viewport.height;
+    ui.activate(&mut app, "recovery-dismiss");
+    snapshot(
+        &mut app,
+        &mut renderer,
+        size,
+        &directory.path().join("dismissed.png"),
+    );
+    assert!(app.viewport.height > offered_height);
+    assert_eq!(store.discover().drafts.len(), 2);
+    assert!(app.recovery_notice().is_none());
+}
+
 #[test]
 fn canvas_notice_stays_visible_while_drafts_are_offered() {
     let (_directory, _store, mut app) = seeded();
@@ -128,11 +160,32 @@ async fn review_lists_real_drafts_and_restores_only_checked_drawings() {
 }
 
 #[tokio::test]
-async fn the_restore_receipt_clears_after_the_next_edit_or_tab_switch() {
+async fn the_restore_receipt_survives_label_refresh_until_an_edit_or_tab_switch() {
+    use iced::futures::StreamExt;
+
     for switch_tab in [false, true] {
         let (_directory, _store, mut app) = seeded();
         let task = app.update(Message::Restore);
-        finish_test_task(&mut app, task).await;
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let message = loop {
+            if let iced_runtime::Action::Output(message) = stream.next().await.unwrap() {
+                break message;
+            }
+        };
+        let updates = app.update(message);
+        assert!(app.recovery_manager.restored.is_some());
+        let mut updates = iced_runtime::task::into_stream(updates).unwrap();
+        let mut refreshed = false;
+        while let Some(action) = updates.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                if matches!(&message, Message::Tab(_, inner) if matches!(**inner, Message::LabelsReady(..)))
+                {
+                    refreshed = true;
+                }
+                let _ = app.update(message);
+            }
+        }
+        assert!(refreshed);
         assert!(app.recovered.is_empty());
         assert!(app.recovery_notice().is_some());
 

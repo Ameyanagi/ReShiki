@@ -2453,6 +2453,79 @@ async fn picker_open_focuses_visible_search_and_send_to_keeps_save_name_focus() 
     assert!(the_picker(&app).link.is_some());
 }
 
+#[tokio::test]
+async fn picker_search_keeps_focus_when_a_link_or_saved_sign_in_expands_it() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    #[derive(Default)]
+    struct Focused(bool);
+    impl Operation for Focused {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            _: iced::Rectangle,
+            state: &mut dyn operation::Focusable,
+        ) {
+            if id == Some(&Id::from("github-search")) {
+                self.0 = state.is_focused();
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let size = iced::Size::new(1024., 700.);
+    for link in [true, false] {
+        let mut app = signed_out(directory.path());
+        app.github.prefs = Default::default();
+        let _ = app.update(Message::WindowSize(size));
+        github(&mut app, Action::Picker(picker::Action::Show(Mode::Open)));
+        assert!(the_picker(&app).compact_sign_in());
+        let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
+        ui.operate(
+            &renderer,
+            &mut operation::focusable::focus::<()>(Id::from("github-search")),
+        );
+        let mut initial = Focused::default();
+        ui.operate(&renderer, &mut initial);
+        assert!(initial.0);
+        let cache = ui.into_cache();
+        if link {
+            let _ = app.picker_action(picker::Action::Search(LIGANDS.into()));
+        } else {
+            let generation = app.github.generation;
+            github(
+                &mut app,
+                Action::Loaded(
+                    generation,
+                    Ok(Some(Tokens {
+                        login: "octo".into(),
+                        access: "unused".into(),
+                        access_expires_at: None,
+                        refresh: None,
+                        refresh_expires_at: None,
+                    })),
+                ),
+            );
+        }
+        assert!(!the_picker(&app).compact_sign_in());
+        let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
+        let mut focused = Focused::default();
+        ui.operate(&renderer, &mut focused);
+        assert!(focused.0, "search focus after expansion with link={link}");
+    }
+}
+
 /// A link followed in the picker, and GitHub's answer for its repository.
 fn resolved(app: &mut App, link: &str, answer: Result<Repo, gh::Error>) {
     github(app, Action::Picker(picker::Action::Link(link.into())));

@@ -2525,20 +2525,16 @@ impl App {
 
     pub(super) fn picker_view<'a>(&'a self, picker: &'a Picker) -> Element<'a, Message> {
         if picker.compact_sign_in() {
-            return column![
-                picker_toolbar(picker),
-                text("Sign in to open your repositories").size(13),
-                picker_search(picker),
-            ]
-            .push(
-                picker
-                    .error
-                    .as_ref()
-                    .map(|error| text(error).size(12).style(picker_error_style)),
-            )
-            .push(container(picker_sign_in()).align_right(Length::Fill))
-            .spacing(12)
-            .into();
+            return column![picker_toolbar(picker), row![picker_sidebar(picker, None)],]
+                .push(
+                    picker
+                        .error
+                        .as_ref()
+                        .map(|error| text(error).size(12).style(picker_error_style)),
+                )
+                .push(container(picker_sign_in()).align_right(Length::Fill))
+                .spacing(12)
+                .into();
         }
         let mut repos = column![].spacing(1);
         match (&picker.link, &picker.repos) {
@@ -2564,12 +2560,7 @@ impl App {
                 }
             }
         }
-        let left = column![]
-            .push((picker.mode == Mode::Open).then(|| picker_search(picker)))
-            .push(scrollable(repos).height(Length::Fill))
-            .spacing(8)
-            .width(250)
-            .height(Length::Fill);
+        let left = picker_sidebar(picker, Some(repos.into()));
 
         let right = self.picker_files(picker);
         let mut footer = row![].spacing(8).align_y(Alignment::Center);
@@ -3091,6 +3082,53 @@ fn picker_error_style(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(theme.palette().danger),
     }
+}
+
+/// Keep the search in the same widget tree when a link or sign-in expands the picker.
+fn picker_sidebar<'a>(
+    picker: &'a Picker,
+    repos: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let compact = repos.is_none();
+    let heading: Element<'_, Message> = if compact {
+        container(text("Sign in to open your repositories").size(13))
+            .padding(iced::Padding {
+                bottom: 12.,
+                ..Default::default()
+            })
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let repos: Element<'_, Message> = if let Some(repos) = repos {
+        container(scrollable(repos).height(Length::Fill))
+            .padding(iced::Padding {
+                top: 8.,
+                ..Default::default()
+            })
+            .height(Length::Fill)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    iced::widget::keyed::Column::new()
+        .push("sign-in", heading)
+        .push_maybe(
+            "search",
+            (picker.mode == Mode::Open).then(|| picker_search(picker)),
+        )
+        .push("repos", repos)
+        .width(if compact {
+            Length::Fill
+        } else {
+            Length::Fixed(250.)
+        })
+        .height(if compact {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
+        .into()
 }
 
 fn picker_search(picker: &Picker) -> Element<'_, Message> {

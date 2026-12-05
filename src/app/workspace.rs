@@ -269,9 +269,6 @@ impl App {
             .height(Length::Fill)
             .into();
         let canvas = self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas)));
-        let canvas = iced::widget::Stack::with_children([canvas])
-            .extend(self.recovery_notice())
-            .into();
         #[cfg(not(target_arch = "wasm32"))]
         let canvas = self.with_agent_banner(canvas);
         let paper = self.with_drop_overlay(
@@ -282,7 +279,9 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        let workspace = column![background(self.context_bar()), paper]
+        let workspace = column![background(self.context_bar())]
+            .push(self.recovery_notice().map(background))
+            .push(paper)
             .height(Length::Fill)
             .width(Length::Fill);
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);
