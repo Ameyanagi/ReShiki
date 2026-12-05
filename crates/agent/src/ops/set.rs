@@ -56,9 +56,9 @@ pub(super) fn target_schema() -> Value {
                     "order": {"type": ["integer", "null"], "minimum": 1, "maximum": 3},
                     "style": described(
                         nullable(json!({"enum": STYLES})),
-                        "Single bonds allow plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
-                         Double bonds allow plain, wavy, bold, dashed. Triple bonds allow plain. \
-                         Existing dative and partial bonds allow dashed with null order.",
+                        "Order 1 allows plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
+                         Order 2 allows plain, wavy, bold, dashed. Order 3 allows plain. \
+                         Partial bonds (order 7) are created with compose.",
                     ),
                     "stereo": nullable(json!({
                         "type": "object", "additionalProperties": false,
@@ -427,7 +427,7 @@ impl Set {
                                 candidate.validate_appearance().is_ok()
                             })
                             .collect::<Vec<_>>();
-                        let message = if allowed.is_empty() {
+                        let mut message = if allowed.is_empty() {
                             error
                         } else {
                             format!(
@@ -436,6 +436,10 @@ impl Set {
                                 allowed.join(", ")
                             )
                         };
+                        if bond.order == 1 && bond.display == "dashed" {
+                            message
+                                .push_str(" To create a partial bond, use order 7 with compose.");
+                        }
                         OpError::invalid(message).param("set.style")
                     })?;
                     if let Some(stereo) = stereo {
