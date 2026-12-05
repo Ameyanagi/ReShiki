@@ -609,41 +609,29 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                         .find(|node| node.id == id)
                         .unwrap()
                 };
-                let keep = node("xtb-keep-full").bounds;
+                let storage = node("xtb-keep-full");
+                let detail = storage
+                    .value
+                    .as_deref()
+                    .expect("storage details on the control");
+                assert!(detail.contains("Saved in file:") && detail.contains("Keep full adds +"));
+                if view == View::Vibrations {
+                    assert!(detail.contains("Normal modes are recomputed"));
+                }
+                let keep = storage.bounds;
                 let found = (node("xtb-results-summary").bounds.y, keep);
                 if let Some(before) = before {
                     assert_eq!(found, before, "{size:?}, {view:?}");
                 }
                 before = Some(found);
-                let note_prefix = match view {
-                    View::Vibrations => Some("Normal modes are recomputed"),
-                    View::Steps => Some("The file keeps the first and last steps"),
-                    View::Orbitals => Some("Orbitals are recomputed"),
-                    View::Conformers => Some("Kept conformers are saved"),
-                    _ => None,
-                };
-                if let Some(prefix) = note_prefix {
-                    let mut texts = TextBounds::default();
-                    ui.operate(&renderer, &mut texts);
-                    let (_, note) = texts
-                        .0
-                        .iter()
-                        .find(|(text, _)| text.starts_with(prefix))
-                        .expect("the footer explains how the result is saved");
-                    assert!(
-                        note.width > 0.
-                            && note.height > 0.
-                            && note.x >= 16.
-                            && note.x + note.width <= size.width - 16. + 0.01
-                            && note.y + note.height <= keep.y,
-                        "{size:?}, {view:?} footer note is clipped: {note:?}, keep: {keep:?}"
-                    );
-                    if size.width == 480. && view == View::Vibrations {
-                        assert!(
-                            note.height > 20.,
-                            "the full Vibrations note should wrap at {size:?}: {note:?}"
-                        );
-                    }
+                let mut texts = TextBounds::default();
+                ui.operate(&renderer, &mut texts);
+                for note in [
+                    "Normal modes are recomputed",
+                    "Saved in file:",
+                    "The file keeps the first",
+                ] {
+                    assert!(texts.0.iter().all(|(text, _)| !text.starts_with(note)));
                 }
                 if view == View::Summary {
                     let actions = [
@@ -675,7 +663,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     if size.width == 480. {
                         assert!(place.y >= copy.y + copy.height, "charges should wrap");
                     } else {
-                        assert_eq!(place.y, copy.y);
+                        assert!((place.center_y() - copy.center_y()).abs() < 0.01);
                     }
                 }
             }
@@ -1124,10 +1112,42 @@ fn keep_full_results_grows_the_saved_size_and_undoes() {
     palette(&mut app, Action::KeepFull(true));
     let shown = app.xtb_shown().expect("result");
     assert!(shown.stored.keep_full);
-    let (kept, _) = app.xtb_sizes(&shown);
+    let (kept, kept_extra) = app.xtb_sizes(&shown);
     assert!(kept > light, "{kept} > {light}");
+    let mut full_data = app.tab.doc.science.saved().results.remove(0);
+    full_data.keep_full = false;
+    assert_eq!(
+        full,
+        serde_json::to_vec_pretty(&full_data).unwrap().len() - light
+    );
+    assert_eq!(kept_extra, full);
     let _ = app.update(Message::Undo);
     assert!(app.xtb_shown().is_some_and(|shown| !shown.stored.keep_full));
+}
+
+#[test]
+fn keep_full_adds_no_data_to_an_import_already_saved_in_full() {
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, path(&[&START, &MIDDLE, &MOVED]));
+    let result = &mut app.tab.doc.science.results[0].result;
+    Arc::make_mut(result).settings = reshiki::qcdata::Settings::Imported { keywords: vec![] };
+    assert!(
+        result.heavy_bytes() > 0,
+        "the import has data a light result omits"
+    );
+    let result = Arc::clone(result);
+    app.xtb_show_result(&result);
+
+    let shown = app.xtb_shown().expect("imported result");
+    assert!(!shown.stored.keep_full);
+    let saved = app.tab.doc.science.saved();
+    assert!(Arc::ptr_eq(&saved.results[0].result, &result));
+    assert_eq!(app.xtb_sizes(&shown).1, 0);
+
+    palette(&mut app, Action::KeepFull(true));
+    let shown = app.xtb_shown().expect("kept imported result");
+    assert!(shown.stored.keep_full);
+    assert_eq!(app.xtb_sizes(&shown).1, 0);
 }
 
 /// A 482-atom chain whose kept optimization path (1000 steps) makes the

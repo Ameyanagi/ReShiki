@@ -360,6 +360,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportEditable(..)
                 | Action::ExportBackground(..)
                 | Action::ExportModel(..)
+                | Action::StlOptions(..)
                 | Action::StlSize(..)
                 | Action::Chemical(..)
                 | Action::ChemicalMenu(..)

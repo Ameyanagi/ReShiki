@@ -942,6 +942,18 @@ fn save_and_reopen_keeps_results() {
     let stored = &reopened.science.results[0];
     assert!(stored.keep_full);
     assert_eq!(stored.result.as_ref(), &large_import);
+
+    // The earlier kept import uses the molecule's whole budget. This
+    // smaller result keeps its gradient only with Keep full enabled.
+    let mut smaller = imported(result(&start.frame, Task::Energy, false));
+    smaller.gradient_hartree_per_bohr = vec![0.125; start.frame.numbers.len() * 3];
+    assert!(smaller.heavy_bytes() < MAX_IMPORTED_HEAVY_BYTES);
+    add_result(&mut large, &start, smaller);
+    let pins = large.orbital_pins();
+    let (bytes, extra) = large.science.saved_result_size(1, &pins).unwrap();
+    assert_eq!(bytes, large.science.saved_sizes_with_pins(&pins)[1]);
+    assert_eq!(extra, large.science.results[1].pretty_json_bytes() - bytes);
+    assert!(extra > 0);
 }
 
 #[test]

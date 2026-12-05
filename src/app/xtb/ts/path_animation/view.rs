@@ -287,7 +287,7 @@ impl App {
             .text_size(12)
             .padding([4, 6]),
         );
-        let backgrounds = vec![labeled(true, "Soft card"), labeled(false, "No background")];
+        let backgrounds = vec![labeled(true, "Soft card"), labeled(false, "Transparent")];
         let background_current = backgrounds
             .iter()
             .find(|b| b.value == animation.card)

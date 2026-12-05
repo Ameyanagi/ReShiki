@@ -109,6 +109,12 @@ pub struct Stored {
     pub result: Arc<CalcResult>,
 }
 
+impl Stored {
+    fn pretty_json_bytes(&self) -> usize {
+        serde_json::to_vec_pretty(self).map_or(0, |json| json.len())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredWire {
@@ -382,44 +388,54 @@ impl Science {
     /// The saved form, retaining the orbital rows needed by placed figures.
     /// Pins are grouped by [`result_key`].
     pub fn saved_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Self {
-        let mut budgets = HashMap::<Vec<u64>, usize>::new();
-        let results = self
-            .results
-            .iter()
-            .map(|stored| {
-                let budget = budgets
-                    .entry(self.molecule_key(stored.attachment))
-                    .or_insert(MAX_IMPORTED_HEAVY_BYTES);
-                if stored.keep_full {
-                    if matches!(stored.result.settings, Settings::Imported { .. }) {
-                        *budget = budget.saturating_sub(stored.result.heavy_bytes());
-                    }
-                    return stored.clone();
-                }
-                let pinned = pins
-                    .get(&result_key(&stored.result))
-                    .map_or(&[][..], Vec::as_slice);
-                let result = match stored.result.for_file(*budget, pinned) {
-                    Cow::Borrowed(_) => {
-                        if matches!(stored.result.settings, Settings::Imported { .. }) {
-                            *budget = budget.saturating_sub(stored.result.heavy_bytes());
-                        }
-                        stored.result.clone()
-                    }
-                    Cow::Owned(light) => Arc::new(light),
-                };
-                Stored {
-                    result,
-                    ..stored.clone()
-                }
-            })
-            .collect();
         Self {
             orbital_revision: self.orbital_revision,
             frames: self.frames.clone(),
             attachments: self.attachments.clone(),
-            results,
+            results: self.saved_results(pins).map(|(stored, _)| stored).collect(),
         }
+    }
+
+    /// Each saved result and the imported-data budget available before it.
+    fn saved_results<'a>(
+        &'a self,
+        pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+    ) -> impl Iterator<Item = (Stored, usize)> + 'a {
+        let mut budgets = HashMap::<Vec<u64>, usize>::new();
+        self.results.iter().map(move |stored| {
+            let budget = budgets
+                .entry(self.molecule_key(stored.attachment))
+                .or_insert(MAX_IMPORTED_HEAVY_BYTES);
+            let available = *budget;
+            let result = if stored.keep_full {
+                Cow::Borrowed(stored.result.as_ref())
+            } else {
+                stored
+                    .result
+                    .for_file(available, Self::pinned_rows(pins, stored))
+            };
+            let saved = match result {
+                Cow::Borrowed(_) => {
+                    if matches!(stored.result.settings, Settings::Imported { .. }) {
+                        *budget = budget.saturating_sub(stored.result.heavy_bytes());
+                    }
+                    stored.clone()
+                }
+                Cow::Owned(light) => Stored {
+                    result: Arc::new(light),
+                    ..stored.clone()
+                },
+            };
+            (saved, available)
+        })
+    }
+
+    fn pinned_rows<'a>(
+        pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+        stored: &Stored,
+    ) -> &'a [(Spin, u32)] {
+        pins.get(&result_key(&stored.result))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The sorted drawing atoms of an attachment's molecule.
@@ -442,15 +458,50 @@ impl Science {
 
     /// Saved result sizes including the orbital rows needed by placed figures.
     pub fn saved_sizes_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Vec<usize> {
-        self.saved_with_pins(pins)
-            .results
-            .iter()
-            .map(|stored| {
-                serde_json::to_vec_pretty(stored)
-                    .map(|json| json.len())
-                    .unwrap_or(0)
-            })
+        self.saved_results(pins)
+            .map(|(stored, _)| stored.pretty_json_bytes())
             .collect()
+    }
+
+    /// Current saved bytes and the extra data Keep full retains for one result.
+    /// Both forms use the same orbital pins and the budget left by earlier
+    /// results. The extra excludes the file flag that records the choice.
+    pub fn saved_result_size(
+        &self,
+        index: usize,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+    ) -> Option<(usize, usize)> {
+        let stored = self.results.get(index)?;
+        let (_, (saved, available)) = self
+            .saved_results(pins)
+            .enumerate()
+            .find(|(row, _)| *row == index)?;
+        let bytes = saved.pretty_json_bytes();
+        let alternative = if saved.keep_full {
+            let Cow::Owned(light) = stored
+                .result
+                .for_file(available, Self::pinned_rows(pins, stored))
+            else {
+                return Some((bytes, 0));
+            };
+            Arc::new(light)
+        } else {
+            if Arc::ptr_eq(&saved.result, &stored.result) {
+                return Some((bytes, 0));
+            }
+            stored.result.clone()
+        };
+        let alternative_bytes = Stored {
+            result: alternative,
+            ..saved
+        }
+        .pretty_json_bytes();
+        let (full, compact) = if stored.keep_full {
+            (bytes, alternative_bytes)
+        } else {
+            (alternative_bytes, bytes)
+        };
+        Some((bytes, full.saturating_sub(compact)))
     }
 
     /// Pretty-printed JSON bytes the file spends on calculation data; Save
