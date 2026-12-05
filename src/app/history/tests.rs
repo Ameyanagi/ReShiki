@@ -69,3 +69,28 @@ async fn wave_one_undo_and_redo_buttons_name_the_recorded_operation() {
             .any(|n| n.name.starts_with("Redo Place IR spectrum"))
     );
 }
+
+#[tokio::test]
+async fn wave_one_command_search_shows_the_recorded_history_edit() {
+    use crate::app::{command_palette::Action, drawing_polish_qa::Ui};
+    let (mut app, _) = App::new();
+    let before = app.tab.doc.clone();
+    app.tab
+        .doc
+        .add_atom("O", reshiki::document::Point::default());
+    app.changed(before);
+    app.tab.history.set_last_operation("Place IR spectrum");
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let _ = app.update(Message::Commands(Action::Open));
+    let _ = app.update(Message::Commands(Action::Query("undo".into())));
+    assert!(ui.semantics(&app).nodes.iter().any(|node| {
+        node.id.starts_with("command-palette-row-") && node.name == "Undo Place IR spectrum"
+    }));
+    let _ = app.update(Message::Commands(Action::Close));
+    let _ = app.update(Message::Undo);
+    let _ = app.update(Message::Commands(Action::Open));
+    let _ = app.update(Message::Commands(Action::Query("redo".into())));
+    assert!(ui.semantics(&app).nodes.iter().any(|node| {
+        node.id.starts_with("command-palette-row-") && node.name == "Redo Place IR spectrum"
+    }));
+}

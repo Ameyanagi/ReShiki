@@ -492,6 +492,7 @@ fn placing_the_spectrum_selects_one_group_and_undo_removes_it() {
         panic!("Expected one spectrum group. Status was {}", app.status);
     };
     assert!(!group.integral);
+    assert_eq!(app.selection_summary(), "IR spectrum");
     assert_eq!(app.tab.selected, group.members);
     let mut object_ids: Vec<_> = doc
         .graphics

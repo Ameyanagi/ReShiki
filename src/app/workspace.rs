@@ -107,6 +107,19 @@ impl App {
         let all_grouped =
             !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id));
         if all_grouped {
+            if let [group] = groups.as_slice() {
+                if self
+                    .selected_ir_figure()
+                    .is_some_and(|(_, ir_group, _)| ir_group.id == *group)
+                {
+                    return "IR spectrum".into();
+                }
+                if self.selected_uv_figure().is_some_and(|(_, _, members)| {
+                    members.len() == covered.len() && members.iter().all(|id| covered.contains(id))
+                }) {
+                    return "UV–vis spectrum".into();
+                }
+            }
             add(groups.len(), "group");
         } else {
             add(atoms.saturating_sub(points), "atom");
