@@ -279,11 +279,11 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        #[cfg(target_arch = "wasm32")]
         // The stack stays when the notice goes, so the canvas keeps its state.
-        let paper: Element<'_, Message> = iced::widget::Stack::with_children([paper])
-            .extend(self.recovery_notice())
-            .into();
+        let paper = iced::widget::Stack::with_children([paper])
+            .extend(self.file_feedback_view().map(background));
+        #[cfg(target_arch = "wasm32")]
+        let paper = paper.extend(self.recovery_notice());
         let workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -1388,7 +1388,10 @@ impl App {
 
     pub(super) fn context_bar(&self) -> Element<'_, Message> {
         if self.tube_bend_active() {
-            return context_frame(row![text("Tube bend").size(12)].align_y(Alignment::Center));
+            return context_frame(
+                row![text("Tube bend").size(12)].align_y(Alignment::Center),
+                46.,
+            );
         }
         if self.tab.optimization.is_some() {
             return context_frame(
@@ -1417,12 +1420,16 @@ impl App {
                 ]
                 .spacing(CONTEXT_GAP)
                 .align_y(Alignment::Center),
+                46.,
             );
         }
         if self.tab.joining.is_some() {
-            return context_frame(self.join_bar());
+            return context_frame(self.join_bar(), 46.);
         }
-        context_frame(responsive(move |size| self.context_row(size.width)).height(Length::Shrink))
+        context_frame(
+            responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
+            46.,
+        )
     }
 
     /// Tool name, options and commands, plus the arrange group for selection
@@ -1784,21 +1791,45 @@ impl App {
                 ]
             }
             Tool::Atom => {
+                let invalid = self.custom_element_invalid;
+                let field = tool_input(
+                    scope,
+                    "element",
+                    if invalid {
+                        "Element symbol · Not an element · try Si, Fe, Na"
+                    } else {
+                        "Element symbol"
+                    },
+                    "Symbol: Si, Na, Fe…",
+                    &self.custom_element,
+                )
+                .on_input(Message::CustomElement)
+                .on_submit(Message::ApplyElement)
+                .size(12)
+                .padding(6)
+                .width(160)
+                .style(move |theme, status| {
+                    let mut style = crate::appearance::input_style(theme, status);
+                    if invalid {
+                        style.border.color = theme.palette().danger;
+                    }
+                    style
+                });
+                let hint = || {
+                    text("Not an element · try Si, Fe, Na")
+                        .size(11)
+                        .style(error_text)
+                };
+                let field = if scope == "properties" {
+                    column![field].push(invalid.then(hint)).spacing(3).into()
+                } else {
+                    let hint =
+                        invalid.then(|| container(hint()).padding([4, 8]).style(panel).into());
+                    Element::new(super::popover::popover(field, hint, Message::Escape).passive())
+                };
                 vec![
                     text(format!("Element: {}", self.element)).size(12).into(),
-                    tool_input(
-                        scope,
-                        "element",
-                        "Element symbol",
-                        "Symbol: Si, Na, Fe…",
-                        &self.custom_element,
-                    )
-                    .on_input(Message::CustomElement)
-                    .on_submit(Message::ApplyElement)
-                    .size(12)
-                    .padding(6)
-                    .width(160)
-                    .into(),
+                    field,
                     accessible_command(format!("{scope}-apply-element"), "Use element", "Use")
                         .on_press(Message::ApplyElement)
                         .into(),
@@ -3238,15 +3269,31 @@ impl App {
         if self.recovery_banner_shown() {
             status = status.push(self.recovery_banner());
         }
-        status = status.push(line);
-        if let Some((key, progress)) = self.engine_progress() {
-            status = status.push(text(progress).size(11)).push(hover_hint(
-                accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
-                    .on_press(Message::CancelEngine(key)),
-                "Cancel this operation · Esc",
-                tooltip::Position::Top,
-            ));
-        }
+        status = if let Some((key, progress, owns_status)) = self.engine_progress() {
+            let id = if owns_status {
+                "status-message"
+            } else {
+                "engine-progress"
+            };
+            let controls = row![
+                container(text(progress).size(11).style(muted_text)).id(id),
+                hover_hint(
+                    accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
+                        .on_press(Message::CancelEngine(key)),
+                    "Cancel this operation · Esc",
+                    tooltip::Position::Top,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if owns_status {
+                status.push(controls.width(Length::Fill))
+            } else {
+                status.push(line).push(controls)
+            }
+        } else {
+            status.push(line)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((id, name)) = self.orca_progress() {
             status = status
@@ -3458,12 +3505,14 @@ const UNIT_FIELD: f32 = 54.;
 
 /// The context bar's frame, the full row width, around the tool row or the
 /// bar of a modal state (3D preview, Move & attach, Coordinate in place).
-fn context_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn context_frame<'a>(
+    content: impl Into<Element<'a, Message>>,
+    height: f32,
+) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
-        .height(46)
         .padding([5., CONTEXT_PADDING])
-        .center_y(46)
+        .center_y(height)
         .clip(true)
         .style(panel)
         .into()

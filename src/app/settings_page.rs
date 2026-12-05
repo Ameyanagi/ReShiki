@@ -1063,7 +1063,7 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
-            let mut body = column![
+            let body = column![
                 text("New background color").size(13),
                 super::color_popover::palette_swatches(
                     &palette,
@@ -1075,19 +1075,13 @@ impl App {
                 super::color_popover::color_box(
                     (COLOR, "New background color: hexadecimal, RGB or OKLCH"),
                     input,
+                    *invalid,
                     |input| Message::Settings(Action::ColorInput(input)),
                     Message::Settings(Action::SaveColor),
                     ("settings-save-color", "Add this color", "Add"),
                 ),
             ]
             .spacing(10);
-            if *invalid {
-                body = body.push(
-                    text(super::color_popover::HINT)
-                        .size(11)
-                        .style(text::danger),
-                );
-            }
             super::color_popover::card(body)
         });
         let open = picker.is_some();
