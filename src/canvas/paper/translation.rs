@@ -159,15 +159,46 @@ mod tests {
 
     #[tokio::test]
     async fn changing_modifiers_or_source_drawing_matches_the_move_solver() {
-        use crate::canvas::{Tool, layered, tests::chain_canvas};
+        use crate::canvas::{Tool, layered, performance::DRAG_ROUTES, tests::chain_canvas};
         use iced::widget::canvas::Program;
         use iced::{Renderer, Theme, advanced::renderer::Headless, keyboard::Modifiers, mouse};
-        use reshiki::chains::ChainMode;
+        use reshiki::{
+            arrows::Preset,
+            chains::ChainMode,
+            document::{Annotation, Arrow},
+            graphics::{Graphic, GraphicKind},
+        };
 
         let mut original = Document::default();
         let start = World::new(0.25, -0.5);
         let id = original.add_atom("O", start);
         original.add_atom("N", World::new(50., 50.));
+        let arrow = original.next_id();
+        original.arrows.push(Arrow::new(
+            arrow,
+            World::new(-170., 70.),
+            World::new(-95., 70.),
+            Preset::Curved,
+            Default::default(),
+        ));
+        let shape = original.next_id();
+        original.graphics.push(Graphic::dragged(
+            shape,
+            GraphicKind::Rectangle,
+            World::new(-50., -95.),
+            World::new(-10., -65.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+        let text = original.next_id();
+        original.annotations.push(Annotation {
+            id: text,
+            position: World::new(100., -90.),
+            text: "sample".into(),
+            angle: 0.,
+            format: Default::default(),
+        });
         let mut edited = original.clone();
         edited.atoms.reverse();
         edited.add_atom("Cl", World::new(-40., 10.));
@@ -178,53 +209,66 @@ mod tests {
         )
         .await
         .unwrap();
-        let ids = [id];
-        let move_state = || State {
-            gesture: Some(Gesture::Move {
-                start,
-                ids: ids.to_vec(),
-                clicked: ids.to_vec(),
-            }),
-            ..Default::default()
-        };
-        let mut state = move_state();
         let bounds = Rectangle::with_size(iced::Size::new(600., 450.));
         let copy = Modifiers::CTRL | Modifiers::LOGO;
-        for (doc, offset, modifiers) in [
-            (&original, 20., Modifiers::empty()),
-            (&original, 30., Modifiers::SHIFT),
-            (&original, 35., copy),
-            (&original, 40., Modifiers::empty()),
-            (&edited, 40., Modifiers::empty()),
-        ] {
-            let mut canvas = chain_canvas(doc, ChainMode::Straight);
-            canvas.tool = Tool::Select;
-            canvas.selected = &ids;
-            let paper = canvas.guides.paper(bounds);
-            let at = canvas.camera.screen(start.offset(offset, -5.), paper);
-            state.cursor = Some(at);
-            state.modifiers = modifiers;
-            let mut frame = layered::Frame::new(&renderer, paper.size());
-            let reference = State {
-                cursor: Some(at),
-                modifiers,
-                ..move_state()
+        for ids in [vec![id], vec![id, arrow, shape, text], original.all_ids()] {
+            let move_state = || State {
+                gesture: Some(Gesture::Move {
+                    start,
+                    ids: ids.to_vec(),
+                    clicked: ids.to_vec(),
+                }),
+                ..Default::default()
             };
-            let expected = canvas.build_preview(doc, &mut frame, &reference, paper);
-            canvas.draw(
-                &state,
-                &renderer,
-                &Theme::Light,
-                bounds,
-                mouse::Cursor::Available(at),
-            );
-            let cache = state.scene.borrow();
-            let actual = &cache.preview.as_ref().unwrap().draft;
-            assert_eq!(actual.direct_translation, modifiers != copy);
-            assert_eq!(actual.preview, expected.preview);
-            assert_eq!(actual.move_delta, expected.move_delta);
-            assert_eq!(actual.ring_selection, expected.ring_selection);
-            assert_eq!(actual.smart, expected.smart);
+            let mut state = move_state();
+            for (doc, offset, modifiers) in [
+                (&original, 20., Modifiers::empty()),
+                (&original, 30., Modifiers::SHIFT),
+                (&original, 33., Modifiers::ALT),
+                (&original, 35., copy),
+                (&original, 40., Modifiers::empty()),
+                (&edited, 40., Modifiers::empty()),
+            ] {
+                let mut canvas = chain_canvas(doc, ChainMode::Straight);
+                canvas.tool = Tool::Select;
+                canvas.selected = &ids;
+                let paper = canvas.guides.paper(bounds);
+                let at = canvas.camera.screen(start.offset(offset, -5.), paper);
+                state.cursor = Some(at);
+                state.modifiers = modifiers;
+                let mut frame = layered::Frame::new(&renderer, paper.size());
+                let reference = State {
+                    cursor: Some(at),
+                    modifiers,
+                    ..move_state()
+                };
+                let expected = canvas.build_preview(doc, &mut frame, &reference, paper);
+                DRAG_ROUTES.set([0; 5]);
+                canvas.draw(
+                    &state,
+                    &renderer,
+                    &Theme::Light,
+                    bounds,
+                    mouse::Cursor::Available(at),
+                );
+                let cache = state.scene.borrow();
+                let actual = &cache.preview.as_ref().unwrap().draft;
+                assert_eq!(actual.direct_translation, modifiers != copy);
+                assert_eq!(actual.preview, expected.preview);
+                assert_eq!(actual.move_delta, expected.move_delta);
+                assert_eq!(actual.ring_selection, expected.ring_selection);
+                assert_eq!(actual.smart, expected.smart);
+                assert_eq!(actual.translation, expected.translation);
+                let translates_all = ids.len() == doc.object_ids().count() && modifiers != copy;
+                assert_eq!(actual.translation.is_some(), translates_all);
+                if translates_all {
+                    assert_eq!(
+                        DRAG_ROUTES.get(),
+                        [1, 0, 0, 0, 0],
+                        "whole drawing uses the cached camera"
+                    );
+                }
+            }
         }
     }
 

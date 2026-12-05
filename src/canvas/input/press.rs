@@ -6,7 +6,7 @@ use crate::canvas::hit::{
 };
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{
-    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, tilt,
+    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, cache, tilt,
 };
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -638,7 +638,10 @@ impl MoleculeCanvas<'_> {
             }
             _ => return Some(Action::publish(Edit::Click(p)).and_capture()),
         };
-        if let Some(Gesture::Move { ids, .. }) = &state.gesture {
+        if let Some(Gesture::Move { ids, .. }) = &state.gesture
+            && !self.copies(state.modifiers)
+        {
+            let _frame = cache::Frame::begin(&state.scene, self.doc);
             let mut cache = state.scene.borrow_mut();
             if cache.translation(self.doc, ids).is_some() {
                 cache.selection(self.doc, ids, self.camera, bounds);
