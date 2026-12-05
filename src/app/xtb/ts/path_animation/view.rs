@@ -117,12 +117,17 @@ impl App {
         let (frame, playing) = self.path_animation_frame(id).unwrap_or_default();
         let playable = current;
         let label = if playing { "Pause" } else { "Play" };
+        let (readout, detail) = self.path_animation_readout(id);
+        let description = detail
+            .as_ref()
+            .map_or_else(|| readout.clone(), |detail| format!("{readout}. {detail}"));
         let buttons = row![
             accessible_command(
                 "path-animation-play",
                 format!("{label} the path animation"),
                 label
             )
+            .value(description)
             .style(crate::appearance::primary)
             .on_press_maybe(playable.then(|| send(Action::Toggle(id)))),
             accessible_command(
@@ -152,7 +157,6 @@ impl App {
                 .width(Length::Fill),
             );
         }
-        let (readout, detail) = self.path_animation_readout(id);
         let readout = text(readout).size(11);
         let readout: Element<'_, Message> = match detail {
             Some(detail) => crate::app::workspace::hover_hint(

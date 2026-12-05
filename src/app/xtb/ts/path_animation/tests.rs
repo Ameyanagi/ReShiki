@@ -642,3 +642,22 @@ fn a_path_and_a_profile_animation_never_play_at_once() {
         "the profile ends the path's playback"
     );
 }
+
+#[tokio::test]
+async fn placed_path_play_exposes_the_frame_details_to_assistive_technology() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    let (mut app, _) = shown_app();
+    let id = place(&mut app);
+    let _ = app.update(Message::Inspector(InspectorTab::Properties));
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let nodes = ui.semantics(&app).nodes;
+    let play = nodes
+        .iter()
+        .find(|node| node.id == "path-animation-play")
+        .unwrap();
+    let (summary, detail) = app.path_animation_readout(id);
+    assert_eq!(
+        play.value.as_deref(),
+        Some(format!("{summary}. {}", detail.unwrap()).as_str())
+    );
+}

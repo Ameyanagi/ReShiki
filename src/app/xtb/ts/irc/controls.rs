@@ -42,7 +42,10 @@ pub(crate) fn view(
     } else {
         state.initial_label
     };
+    let frame_label = sample.frame_label(state.frame, state.len);
+    let frame_detail = sample.readout(unit, state.frame, state.len);
     let play = accessible_command(prefix, label, label)
+        .value(format!("{frame_label}. {frame_detail}"))
         .on_press_maybe(state.enabled.then_some(actions.toggle));
     let mode = reshiki::accessibility::select(
         format!("{prefix}-mode"),
@@ -83,8 +86,8 @@ pub(crate) fn view(
         .align_y(iced::Alignment::Center)
         .wrap();
     let readout = crate::app::workspace::hover_hint(
-        text(sample.frame_label(state.frame, state.len)).size(12),
-        sample.readout(unit, state.frame, state.len),
+        text(frame_label).size(12),
+        frame_detail,
         iced::widget::tooltip::Position::Top,
     );
     let mut timeline = column![readout].spacing(6);
