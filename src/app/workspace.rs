@@ -300,7 +300,9 @@ impl App {
             content = content.push(background(results));
         }
         content = content.push(background(self.status_bar()));
-        content.height(Length::Fill).into()
+        iced::widget::Stack::with_children([content.height(Length::Fill).into()])
+            .extend(self.file_feedback_view().map(background))
+            .into()
     }
 
     fn drawing_canvas(&self) -> Element<'_, Edit> {
@@ -1388,7 +1390,10 @@ impl App {
 
     pub(super) fn context_bar(&self) -> Element<'_, Message> {
         if self.tube_bend_active() {
-            return context_frame(row![text("Tube bend").size(12)].align_y(Alignment::Center));
+            return context_frame(
+                row![text("Tube bend").size(12)].align_y(Alignment::Center),
+                46.,
+            );
         }
         if self.tab.optimization.is_some() {
             return context_frame(
@@ -1417,12 +1422,21 @@ impl App {
                 ]
                 .spacing(CONTEXT_GAP)
                 .align_y(Alignment::Center),
+                46.,
             );
         }
         if self.tab.joining.is_some() {
-            return context_frame(self.join_bar());
+            return context_frame(self.join_bar(), 46.);
         }
-        context_frame(responsive(move |size| self.context_row(size.width)).height(Length::Shrink))
+        let height = if self.tool == Tool::Atom && self.custom_element_invalid {
+            58.
+        } else {
+            46.
+        };
+        context_frame(
+            responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
+            height,
+        )
     }
 
     /// Tool name, options and commands, plus the arrange group for selection
@@ -1784,21 +1798,40 @@ impl App {
                 ]
             }
             Tool::Atom => {
+                let invalid = self.custom_element_invalid;
+                let field = tool_input(
+                    scope,
+                    "element",
+                    if invalid {
+                        "Element symbol · Not an element · try Si, Fe, Na"
+                    } else {
+                        "Element symbol"
+                    },
+                    "Symbol: Si, Na, Fe…",
+                    &self.custom_element,
+                )
+                .on_input(Message::CustomElement)
+                .on_submit(Message::ApplyElement)
+                .size(12)
+                .padding(6)
+                .width(160)
+                .style(move |theme, status| {
+                    let mut style = crate::appearance::input_style(theme, status);
+                    if invalid {
+                        style.border.color = theme.palette().danger;
+                    }
+                    style
+                });
                 vec![
                     text(format!("Element: {}", self.element)).size(12).into(),
-                    tool_input(
-                        scope,
-                        "element",
-                        "Element symbol",
-                        "Symbol: Si, Na, Fe…",
-                        &self.custom_element,
-                    )
-                    .on_input(Message::CustomElement)
-                    .on_submit(Message::ApplyElement)
-                    .size(12)
-                    .padding(6)
-                    .width(160)
-                    .into(),
+                    column![field]
+                        .push(invalid.then(|| {
+                            text("Not an element · try Si, Fe, Na")
+                                .size(11)
+                                .style(error_text)
+                        }))
+                        .spacing(3)
+                        .into(),
                     accessible_command(format!("{scope}-apply-element"), "Use element", "Use")
                         .on_press(Message::ApplyElement)
                         .into(),
@@ -3234,15 +3267,24 @@ impl App {
         if self.recovery_banner_shown() {
             status = status.push(self.recovery_banner());
         }
-        status = status.push(line);
-        if let Some((key, progress)) = self.engine_progress() {
-            status = status.push(text(progress).size(11)).push(hover_hint(
-                accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
-                    .on_press(Message::CancelEngine(key)),
-                "Cancel this operation · Esc",
-                tooltip::Position::Top,
-            ));
-        }
+        status = if let Some((key, progress)) = self.engine_progress() {
+            status.push(
+                row![
+                    container(text(progress).size(11).style(muted_text)).id("status-message"),
+                    hover_hint(
+                        accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
+                            .on_press(Message::CancelEngine(key)),
+                        "Cancel this operation · Esc",
+                        tooltip::Position::Top,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+        } else {
+            status.push(line)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((id, name)) = self.orca_progress() {
             status = status
@@ -3454,12 +3496,14 @@ const UNIT_FIELD: f32 = 54.;
 
 /// The context bar's frame, the full row width, around the tool row or the
 /// bar of a modal state (3D preview, Move & attach, Coordinate in place).
-fn context_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn context_frame<'a>(
+    content: impl Into<Element<'a, Message>>,
+    height: f32,
+) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
-        .height(46)
         .padding([5., CONTEXT_PADDING])
-        .center_y(46)
+        .center_y(height)
         .clip(true)
         .style(panel)
         .into()

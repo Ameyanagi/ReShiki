@@ -173,3 +173,44 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
         }
     }
 }
+
+#[test]
+fn feedback_invalid_element_preserves_the_status_and_accepts_a_correction() {
+    let (mut app, _) = App::new();
+    app.status = "Ready to draw".into();
+    let _ = app.update(Message::Tool(Tool::Atom));
+    let _ = app.update(Message::CustomElement("?".into()));
+    let _ = app.update(Message::ApplyElement);
+    assert_eq!(app.status, "Ready to draw");
+    assert!(!app.error);
+    assert!(app.custom_element_invalid);
+    let _ = app.update(Message::CustomElement("Si".into()));
+    assert!(!app.custom_element_invalid);
+    let _ = app.update(Message::ApplyElement);
+    assert_eq!(app.element, "Si");
+}
+
+#[tokio::test]
+#[ignore = "Opt-in native renderer for file feedback above the status bar"]
+async fn feedback_export_reveals_the_written_file() {
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    let _ = app.update(Message::Exported(Ok(Some(
+        crate::app::figure_export::Saved {
+            path: "Esterification.svg".into(),
+            details: vec![],
+            recent: None,
+        },
+    ))));
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(Size::new(1024., 700.), false).await;
+    let nodes = ui.semantics(&app).nodes;
+    assert!(nodes.iter().any(|node| node.id == "file-feedback-action"));
+    assert!(nodes.iter().any(|node| node.id == "file-feedback-dismiss"));
+    ui.activate(&mut app, "file-feedback-dismiss");
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "file-feedback-action")
+    );
+}

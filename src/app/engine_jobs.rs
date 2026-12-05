@@ -11,6 +11,22 @@ use reshiki::{
 const INSERT_STRUCTURE_FAILED: &str = "Could not insert structure";
 const PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
+impl Job {
+    fn progress_label(&self) -> &'static str {
+        match self {
+            Self::AromaticDisplay => "Updating aromatic bonds",
+            Self::Abbreviate => "Finding abbreviations",
+            Self::Import => "Importing structure",
+            Self::ImportFile(_) => "Opening drawing",
+            Self::Insert | Self::InsertAtView => "Inserting structure",
+            Self::Analyze => "Checking drawing",
+            Self::Clean(_) => "Cleaning structure",
+            Self::Projection(_) => "Drawing projection",
+            Self::Export(_) => "Preparing export",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InsertPlacement {
     BesideDrawing,
@@ -64,7 +80,7 @@ impl App {
         }
         self.tab.busy = true;
         self.error = false;
-        self.status = "Working…".into();
+        self.status = format!("{}…", kind.progress_label());
         self.tab.engine_serial = self.tab.engine_serial.wrapping_add(1);
         let key = Key {
             tab: self.tab.id,
@@ -97,7 +113,12 @@ impl App {
     pub(super) fn engine_progress(&self) -> Option<(Key, String)> {
         let job = self.tab.engine_job.as_ref()?;
         let elapsed = job.started.elapsed();
-        (elapsed >= PROGRESS_DELAY).then(|| (job.key, format!("Working · {} s", elapsed.as_secs())))
+        (elapsed >= PROGRESS_DELAY).then(|| {
+            (
+                job.key,
+                format!("{} · {} s", job.kind.progress_label(), elapsed.as_secs()),
+            )
+        })
     }
 
     /// An activation queued on a previous job must never cancel a newer one.
@@ -217,6 +238,9 @@ impl App {
                     self.tab.file_handle = None;
                 }
                 let Job::ImportFile(path) = &kind else {
+                    if matches!(kind, Job::Export(_)) {
+                        self.file_export_failed(&e, None);
+                    }
                     self.error = true;
                     self.status = e;
                     return Task::none();
@@ -237,7 +261,9 @@ impl App {
                     Task::none()
                 };
                 self.error = true;
-                self.status = format!("Could not open {}: {e}", super::import::name(path));
+                let error = format!("Could not open {}: {e}", super::import::name(path));
+                self.file_open_failed(&error);
+                self.status = error;
                 return closed;
             }
             Ok(response) => response,
@@ -551,6 +577,7 @@ impl App {
                 self.fit();
             }
             if let Job::ImportFile(path) = &kind {
+                self.file_opened(path);
                 self.tab.keep_format = false;
                 if !cfg!(target_arch = "wasm32") && super::files::kept_format(path).is_some() {
                     // A ChemDraw or MOL file opens as itself: unchanged, with

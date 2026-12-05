@@ -648,3 +648,29 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
     };
     assert_eq!(repeated.unwrap().bytes, ordinary.bytes);
 }
+
+#[test]
+fn feedback_write_failure_keeps_the_prepared_figure_for_retry() {
+    use crate::app::files::feedback::Action::ExportWriteFailed;
+
+    let prepared = Prepared::new(
+        vec![1, 2, 3],
+        "svg",
+        Some("Esterification".into()),
+        vec![],
+        Kind::Figure,
+    );
+    let Message::FileFeedback(ExportWriteFailed(error, retry)) =
+        prepared.completed(Err("Folder is read-only".into()))
+    else {
+        panic!("a write failure can retry the prepared bytes");
+    };
+    assert_eq!(retry.bytes, [1, 2, 3]);
+    assert_eq!(retry.name, "Esterification.svg");
+    let (mut app, _) = App::new();
+    app.figure_exporting = true;
+    let _ = app.update(Message::FileFeedback(ExportWriteFailed(error, retry)));
+    assert!(!app.figure_exporting);
+    assert!(app.error && app.file_feedback.is_some());
+    assert_eq!(app.status, "Folder is read-only");
+}

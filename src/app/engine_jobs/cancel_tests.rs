@@ -111,7 +111,7 @@ fn cancelled_receipts_cannot_apply_or_clear_a_newer_job() {
         assert!(app.tab.doc.atoms.is_empty());
         assert!(app.tab.busy);
         assert_eq!(app.tab.engine_job.as_ref().unwrap().key, new);
-        assert_eq!(app.status, "Working…");
+        assert_eq!(app.status, "Inserting structure…");
         assert!(!app.error);
     }
     let _ = app.update(finished(new, imported()));
@@ -151,7 +151,10 @@ fn progress_appears_after_one_second_and_escape_respects_modal_priority() {
     let _ = pending(&mut app);
     assert!(app.engine_progress().is_none());
     app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;
-    assert_eq!(app.engine_progress().unwrap().1, "Working · 1 s");
+    assert_eq!(
+        app.engine_progress().unwrap().1,
+        "Inserting structure · 1 s"
+    );
     app.help_open = true;
     let _ = app.update(Message::Escape);
     assert!(!app.help_open);

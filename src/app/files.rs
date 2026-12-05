@@ -7,6 +7,54 @@ use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod orca;
 
+pub(super) mod feedback;
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Shows a file in the system's file manager.
+pub(super) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in Explorer"
+} else {
+    "Open containing folder"
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) async fn reveal_file(path: PathBuf) -> Result<(), String> {
+    let show = move || -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&path)
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "open -R exited with {status}"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Explorer exits 1 even when it shows the file, so it is not awaited.
+            std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn()
+                .map(drop)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            open::that(path.parent().unwrap_or(&path))
+        }
+    };
+    reshiki::task::spawn_blocking(show)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not show the file: {error}"))
+}
+
 /// The name of Save As in Export, the toolbar and the palette. The browser
 /// saves .rsk only.
 pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
@@ -1116,6 +1164,7 @@ impl super::App {
                 return task;
             }
             Err(error) => {
+                self.file_open_failed(&error);
                 self.status = error;
                 self.error = true;
             }
@@ -1127,12 +1176,15 @@ impl super::App {
             Ok(Prepared::Records(batch) | Prepared::Calculation(batch)) => {
                 let name = super::import::name(&path);
                 let Some((doc, placed, total)) = super::import::side_by_side(batch.drawings) else {
-                    self.status = format!("Could not open {name}: it has no structure");
+                    let error = format!("Could not open {name}: it has no structure");
+                    self.file_open_failed(&error);
+                    self.status = error;
                     self.error = true;
                     return Task::none();
                 };
                 self.open_target(None);
                 self.show_opened(doc, None);
+                self.file_opened(&path);
                 if let Some(stored) = self.tab.doc.science.results.last()
                     && (!calculation || has_calculated_results(&stored.result))
                 {
@@ -1213,6 +1265,7 @@ impl super::App {
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
                     let result_status = opened_results_status(&path, &doc);
+                    self.file_opened(&path);
                     self.show_opened(*doc, Some(path));
                     if let Some(view) = view {
                         self.restore_view(view);
@@ -1226,6 +1279,7 @@ impl super::App {
             Ok(Prepared::Picture(doc, warning)) => {
                 self.open_target(None);
                 self.show_opened(*doc, None);
+                self.file_opened(&path);
                 self.tab.untitled_name = path
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned());
@@ -1650,6 +1704,7 @@ impl super::App {
     ) {
         match result {
             Ok(Some(saved)) => {
+                self.file_export_succeeded(&saved.path);
                 // The other ChemDraw format served this one file.
                 let chemical = self.tab.inspector_ui.chemical;
                 if chemical.chemdraw()
@@ -1669,6 +1724,7 @@ impl super::App {
                 self.error = false;
             }
             Err(e) => {
+                self.file_export_failed(&e, None);
                 self.status = e;
                 self.error = true;
             }
