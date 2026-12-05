@@ -911,8 +911,6 @@ async fn a_click_on_another_tabs_box_is_not_a_double_click() {
     assert_eq!(click(2), 1, "a second click on B is a double-click");
 }
 
-/// A playing mode's phases are drawn once per view: the next loop shows each
-/// phase's kept image, and turning the box draws them again.
 /// A box dragged round while its path plays draws at the turning
 /// resolution; released, the same phase in the same view is sharp again.
 #[test]
@@ -930,31 +928,14 @@ fn a_released_drag_draws_the_playing_box_sharp_again() {
 }
 
 /// Scrubbed end to end, a long space-filling path's box keeps its images
-/// within budget: the frames shown longest ago go, the latest stay. Each
-/// image counts at least the heap a copy of it really takes, the balls'
-/// contact outlines included.
+/// within budget: the frames shown longest ago go, the latest stay.
 #[test]
 fn a_long_path_keeps_its_box_images_in_budget() {
     let (app, _) = super::super::super::tests::irc_profile::finished();
     let mut viewer = app.xtb_irc_viewer().unwrap();
     viewer.view.style = Style::SpaceFilling;
     let theme = reshiki::canvas_theme::CanvasTheme::Light;
-    let image = viewer.image(240., 200., false, theme);
-    let one = image.bytes();
-    // Live heap a copy of its primitives takes; the least of a few tries,
-    // as other tests allocate meanwhile.
-    let copied = (0..5)
-        .map(|_| {
-            let before = crate::allocation_metrics::snapshot().live_bytes;
-            let copy = image.primitives().to_vec();
-            let after = crate::allocation_metrics::snapshot().live_bytes;
-            drop(copy);
-            after.saturating_sub(before)
-        })
-        .min()
-        .unwrap();
-    println!("space-filling frame: {one} bytes counted, {copied} copied");
-    assert!(one >= copied, "{one} bytes counted, {copied} copied");
+    let one = viewer.image(240., 200., false, theme).bytes();
     // Long enough that its images would fill the budget three times over.
     let frames = 3 * KEPT_BUDGET / one + 1;
     let frame = viewer.geometry().unwrap().clone();
@@ -976,6 +957,26 @@ fn a_long_path_keeps_its_box_images_in_budget() {
         viewer.image(240., 200., false, theme).same(&last),
         "the last stays"
     );
+}
+
+/// A kept image counts at least the heap a copy of it really takes, a
+/// space-filling ball's contact outlines included. The allocator's counters
+/// are process-wide, so this runs alone:
+/// `cargo test --features xtb --bin reshiki -- --ignored --test-threads=1 a_box_image_counts`.
+#[test]
+#[ignore = "Allocation measurement: run alone, the counters are process-wide"]
+fn a_box_image_counts_at_least_the_heap_its_copy_takes() {
+    let (app, _) = super::super::super::tests::irc_profile::finished();
+    let mut viewer = app.xtb_irc_viewer().unwrap();
+    viewer.view.style = Style::SpaceFilling;
+    let image = viewer.image(240., 200., false, reshiki::canvas_theme::CanvasTheme::Light);
+    let one = image.bytes();
+    let before = crate::allocation_metrics::snapshot().live_bytes;
+    let copy = image.primitives().to_vec();
+    let copied = crate::allocation_metrics::snapshot().live_bytes - before;
+    drop(copy);
+    println!("space-filling frame: {one} bytes counted, {copied} copied");
+    assert!(one >= copied, "{one} bytes counted, {copied} copied");
 }
 
 /// A tab in the background keeps its boxes' cameras, not their frames:
