@@ -40,6 +40,14 @@ pub(super) fn segment<'a>(
 }
 
 impl App {
+    pub(in crate::app) fn xtb_reaction_card_shows_live_search(&self) -> bool {
+        !self.xtb_scheme_selection()
+            && !self.xtb_scheme_selected()
+            && self
+                .xtb_live_ts()
+                .is_some_and(|live| self.xtb_reaction_card_arrow() == Some(live.request.arrow))
+    }
+
     /// Predict: the NMR · xTB switch above its page.
     #[cfg(test)]
     pub(in crate::app) fn predict_inspector(&self) -> Element<'_, Message> {
@@ -83,14 +91,28 @@ impl App {
                         pinned = transport;
                         palette
                     });
+                let actionable_scf_failure = matches!(
+                    self.tab.xtb.outcome.as_ref(),
+                    Some(Outcome::Failed(failed))
+                        if matches!(failed.failure.reason(), super::state::Failure::Scf(_))
+                            && self.xtb_can_retry(failed)
+                );
                 content = match palette {
+                    Some(palette)
+                        if self.xtb_reaction_card_shows_live_search()
+                            && !self.xtb_live_path_controls_visible() =>
+                    {
+                        content.push(calculation).push(palette)
+                    }
                     // Keep the failed calculation's diagnosis above an older result.
                     Some(palette)
                         if self.xtb_cycle_setup_error().is_some()
-                            || (matches!(
-                                self.tab.xtb.outcome,
-                                Some(super::Outcome::Failed(_))
-                            ) && self.xtb_palette_has_failure()) =>
+                            || (!actionable_scf_failure
+                                && matches!(
+                                    self.tab.xtb.outcome,
+                                    Some(super::Outcome::Failed(_))
+                                )
+                                && self.xtb_palette_has_failure()) =>
                     {
                         content.push(calculation).push(palette)
                     }

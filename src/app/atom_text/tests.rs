@@ -609,7 +609,7 @@ async fn rich_label_editor_and_script_controls_expose_accessible_actions() {
     let (mut app, _) = rich_label("Rab");
     let _ = app.update(Message::AtomText(Action::Script(Script::Superscript)));
     assert!(app.tab.atom_text.as_ref().unwrap().manual_scripts);
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     app.viewport = size;
     app.appearance.mode = crate::appearance::Mode::MatchCanvas;
     for theme in [CanvasTheme::Light, CanvasTheme::Dark] {

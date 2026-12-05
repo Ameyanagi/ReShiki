@@ -70,9 +70,9 @@ struct Summary {
 /// The exact stored calculation used for one term, retained across later
 /// calculations of the same species. Attachment IDs alone are not unique to
 /// results, and a frame can have several calculations with different values.
-struct Input {
-    attachment: Option<u64>,
-    result: Arc<CalcResult>,
+pub(in crate::app::xtb) struct Input {
+    pub(in crate::app::xtb) attachment: Option<u64>,
+    pub(in crate::app::xtb) result: Arc<CalcResult>,
     previous: Vec<Weak<CalcResult>>,
     calculation_frame: Option<Arc<Frame>>,
 }
@@ -95,7 +95,7 @@ impl Input {
                 .any(|previous| xtb::is(previous, result))
     }
 
-    fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
+    pub(in crate::app::xtb) fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
         self.calculation_frame
             .as_ref()
             .or_else(|| doc.science.frame(&self.result.frame))
@@ -103,7 +103,7 @@ impl Input {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Totals {
+pub(in crate::app::xtb) struct Totals {
     pub level: Level,
     pub energy: f64,
     pub gibbs: Option<f64>,
@@ -747,6 +747,7 @@ impl App {
                     preceding_ts,
                 });
                 self.xtb_follow_energy_batch_profile(batch.arrow);
+                self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return Task::none();
             };
             if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
@@ -996,6 +997,53 @@ impl App {
                 .totals
                 .line_with_species(self.appearance.energy_unit, &summary.species),
         )
+    }
+
+    pub(in crate::app::xtb) fn xtb_reaction_species_result(
+        &self,
+        arrow: u64,
+        level: Level,
+        index: usize,
+    ) -> Option<Arc<CalcResult>> {
+        let (_, inputs, _) = self.xtb_reaction_energy_for_dock(arrow, level)?;
+        let input = inputs.get(index)?;
+        self.tab
+            .doc
+            .science
+            .results
+            .iter()
+            .find(|stored| {
+                input.attachment == Some(stored.attachment) && input.matches(&stored.result)
+            })
+            .map(|stored| Arc::clone(&stored.result))
+    }
+
+    pub(in crate::app::xtb) fn xtb_reaction_energy_for_dock(
+        &self,
+        arrow: u64,
+        level: Level,
+    ) -> Option<(&[Species], &[Input], Totals)> {
+        let (summary, result) = self
+            .xtb_dock_energy_candidates(arrow)
+            .into_iter()
+            .find(|(summary, _)| summary.level == level)?;
+        Some((&summary.species, &summary.inputs, result.totals))
+    }
+
+    pub(in crate::app::xtb) fn xtb_available_reaction_energy_level(
+        &self,
+        arrow: u64,
+    ) -> Option<Level> {
+        self.xtb_dock_energy_candidates(arrow)
+            .first()
+            .map(|(summary, _)| summary.level)
+    }
+
+    fn xtb_dock_energy_candidates(&self, arrow: u64) -> Vec<(&Summary, EndpointResult)> {
+        let newer_ts = self
+            .xtb_palette_path_energy(arrow)
+            .map(|(shown, _)| &shown.stored.result);
+        self.xtb_energy_candidates(&self.tab.doc, arrow, newer_ts)
     }
 
     /// `others`: the levels with energies the card can show instead, after

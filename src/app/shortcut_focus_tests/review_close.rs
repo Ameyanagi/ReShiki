@@ -713,7 +713,7 @@ async fn review_close_returns_focus_check_findings() {
 async fn check_findings_scroll_to_the_last_one_at_the_minimum_window_size() {
     use reshiki::chemistry::stereo_lint::{Kind, Note};
     let mut ui = Ui::new().await;
-    ui.viewport = Rectangle::with_size(Size::new(1040., 680.));
+    ui.viewport = Rectangle::with_size(crate::MIN_DESKTOP_SIZE);
     let mut app = drawing_app();
     let [first, .., last] = app
         .tab

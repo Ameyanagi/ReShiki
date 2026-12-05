@@ -222,3 +222,17 @@ fn a_rejected_manager_choice_keeps_the_live_chooser_during_a_3d_preview() {
         assert_eq!(app.tab.doc, drawing);
     }
 }
+
+#[tokio::test]
+async fn wave_one_style_picker_names_the_edited_preset() {
+    let mut app = ready();
+    app.tab.doc.drawing_style = Preset::Jacs.style();
+    app.tab.doc.drawing_style.font_size_pt += 1.;
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(iced::Size::new(1280., 820.), false).await;
+    let nodes = ui.semantics(&app).nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.id == "status-style" && n.name.contains("JACS (edited)"))
+    );
+}

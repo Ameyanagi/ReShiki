@@ -1461,7 +1461,7 @@ async fn preview_controls_publish_native_actions_and_tab_enter_dispatches_the_sa
         Activate, Role,
         tree::{NativeTree, Request},
     };
-    for size in [Size::new(1040., 680.), Size::new(1280., 820.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(1280., 820.)] {
         let (mut app, _, _, _) = prepared_preview();
         let mut ui = PreviewUi::new(size).await;
         ui.settle(&mut app);
@@ -1559,7 +1559,7 @@ async fn preview_controls_publish_native_actions_and_tab_enter_dispatches_the_sa
     }
     let (mut app, _, _, _) = drawing();
     let _ = app.optimization_action(Action::Begin);
-    let mut ui = PreviewUi::new(Size::new(1040., 680.)).await;
+    let mut ui = PreviewUi::new(crate::MIN_DESKTOP_SIZE).await;
     ui.settle(&mut app);
     let snapshot = ui.snapshot(&app);
     for id in [
@@ -1606,7 +1606,7 @@ async fn properties_preview_controls_fit_scroll_and_keep_canvas_toolbar_height()
     use iced::{Event, Size, mouse};
     for size in [
         Size::new(1040., 480.),
-        Size::new(1040., 680.),
+        crate::MIN_DESKTOP_SIZE,
         Size::new(1280., 820.),
     ] {
         let (mut app, _, _, original) = drawing();

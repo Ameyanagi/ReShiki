@@ -105,7 +105,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         entry(
             finder_keys(),
             "Shortcut finder",
-            "Search every shortcut, with a drawing of what it does",
+            "Search shortcuts and see what each does.",
             Anywhere,
             &["help", "keyboard", "reference", "keys", "cheat sheet"],
         ),
