@@ -648,13 +648,15 @@ impl App {
                             let formula = review::species_formula(doc, &atoms)
                                 .unwrap_or_else(|| "Unnamed molecule".into());
                             let name = drawn_name(doc, &atoms)
+                                .map(str::to_owned)
                                 .or_else(|| {
                                     reshiki::reactions::legacy_species_caption(
                                         doc, reaction, &atoms,
                                     )
                                 })
-                                .or_else(|| self.xtb_existing_molecule_name(&atoms))
-                                .map(str::to_owned);
+                                .or_else(|| {
+                                    self.xtb_existing_molecule_name(&atoms).map(str::to_owned)
+                                });
                             SpeciesLabel {
                                 coefficient: participant.coefficient,
                                 name,

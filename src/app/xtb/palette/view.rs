@@ -276,14 +276,12 @@ impl App {
                 .map(|name| name.to_string_lossy().into_owned())
         };
         if let Some(live) = self.xtb_palette_live_ts() {
-            let title = self
-                .xtb_reaction_label(live.request.arrow)
-                .distinct_title()
-                .or_else(drawing_name)
-                .unwrap_or_else(|| {
-                    results::display_saved_reaction_title(&live.request.context.title)
-                });
-            let title = results::title(Some(&title));
+            let saved = live
+                .request
+                .display_title
+                .as_deref()
+                .unwrap_or(&live.request.context.title);
+            let title = results::title(Some(results::single_reaction_title(saved)));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
             return Some((
                 if collapsed {
@@ -311,7 +309,13 @@ impl App {
         let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
             super::ts::saved_search(&shown.stored.result)
                 .and_then(|search| search.context.as_ref())
-                .map(|context| results::display_saved_reaction_title(&context.title))
+                .map(|context| {
+                    let ends = shown.stored.result.endpoints.map_or([None; 2], |ends| {
+                        [ends.reactant, ends.product]
+                            .map(|frame| self.tab.doc.science.frame(&frame).map(AsRef::as_ref))
+                    });
+                    results::display_saved_reaction_title(&context.title, ends)
+                })
                 .or_else(result_formula)
         } else {
             arrow

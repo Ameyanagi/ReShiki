@@ -953,6 +953,49 @@ fn molecule_summary() -> (App, u64, Arc<CalcResult>) {
     (app, molecule, result)
 }
 
+#[tokio::test]
+async fn live_path_keeps_the_title_captured_before_a_rename() {
+    let (mut doc, arrow) = card::tests::claisen();
+    name_reactant(&mut doc, arrow, "Original sample");
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::Card(card::Action::ShowPath)),
+    );
+    assert!(app.xtb_palette_live_ts().is_some());
+
+    let before = app.tab.doc.clone();
+    let atoms = reshiki::reaction_mapping::reaction(&app.tab.doc, arrow)
+        .unwrap()
+        .reactants[0]
+        .atoms
+        .clone();
+    reshiki::linked_properties::rename(
+        &mut app.tab.doc,
+        &atoms,
+        "Renamed sample",
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(
+        app.xtb_reaction_label(arrow)
+            .title()
+            .contains("Renamed sample")
+    );
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Results · Original sample → C₅H₈O"),
+        "{texts:?}"
+    );
+}
+
 #[test]
 fn a_search_retains_an_unrelated_result_and_molecule_selection_leaves_the_live_path() {
     let (mut app, molecule, result) = molecule_summary();

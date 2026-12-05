@@ -2,15 +2,24 @@ use super::*;
 
 #[test]
 fn saved_reaction_title_formats_formula_counts_but_preserves_compound_names() {
+    let mixture = Frame {
+        numbers: vec![1, 1, 8, 8],
+        positions_angstrom: vec![[0., 0., 0.], [0.74, 0., 0.], [5., 0., 0.], [6.21, 0., 0.]],
+        ..frame(&START)
+    };
+    let ends = [Some(&mixture), Some(&mixture)];
     assert_eq!(
-        display_saved_reaction_title("C2H4 + C4H6 → C6H10"),
-        "C₂H₄ + C₄H₆ → C₆H₁₀"
+        display_saved_reaction_title("H2 + O2 → H2O2", ends),
+        "H₂ + O₂ → H₂O₂"
     );
     assert_eq!(
-        display_saved_reaction_title("2 C2H4 + 1a → isomer 2"),
-        "2 C₂H₄ + 1a → isomer 2"
+        display_saved_reaction_title("2 H2 + 1a → isomer 2", ends),
+        "2 H₂ + 1a → isomer 2"
     );
-    assert_eq!(display_saved_reaction_title("C5H8O → C5H8O"), "C₅H₈O");
+    assert_eq!(display_saved_reaction_title("S1 → P1", ends), "S1 → P1");
+    assert_eq!(display_saved_reaction_title("I2", ends), "I2");
+    assert_eq!(display_saved_reaction_title("O2", ends), "O2");
+    assert_eq!(display_saved_reaction_title("H2O2 → H2O2", ends), "H₂O₂");
 }
 use reshiki::qcdata::{self, Provenance, Source, Trajectory, XtbSettings};
 

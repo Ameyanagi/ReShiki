@@ -97,6 +97,7 @@ pub(super) struct Request {
     endpoint_fallback: Option<Vec<energy::Species>>,
     bonds: card::BondChanges,
     pub context: TransitionStateContext,
+    pub display_title: Option<String>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -961,6 +962,7 @@ impl App {
                 endpoint_fallback,
                 bonds,
                 context,
+                display_title: Some(label.title()),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]

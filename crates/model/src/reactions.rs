@@ -240,11 +240,11 @@ fn preview_with_resting_agents(
 /// Older reaction drawings recorded both molecule captions and conditions in
 /// the same annotation list. A caption sits just below its own species,
 /// outside the arrow's condition slots.
-pub fn legacy_species_caption<'a>(
-    doc: &'a Document,
+pub fn legacy_species_caption(
+    doc: &Document,
     reaction: &Reaction,
     atoms: &[u64],
-) -> Option<&'a str> {
+) -> Option<String> {
     if reaction.annotations.is_empty() {
         return None;
     }
@@ -268,9 +268,11 @@ pub fn legacy_species_caption<'a>(
             let label = text
                 .text
                 .lines()
-                .map(str::trim)
-                .find(|label| !label.is_empty() && *label != "+" && !reaction_note(label))?;
-            Some((horizontal, gap, label))
+                .map(species_caption_line)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!label.is_empty()).then_some((horizontal, gap, label))
         })
         .min_by(|(left_x, left_y, _), (right_x, right_y, _)| {
             left_x
@@ -313,76 +315,98 @@ impl SpeciesCaptionArea {
     }
 }
 
+fn species_caption_line(line: &str) -> String {
+    let mut without_notes = String::new();
+    let mut kept_from = 0;
+    let mut depth = 0;
+    let mut group_start = 0;
+    for (position, parenthesis) in line.match_indices(['(', ')']) {
+        if parenthesis == "(" {
+            if depth == 0 {
+                group_start = position;
+            }
+            depth += 1;
+        } else if depth > 0 {
+            depth -= 1;
+            if depth == 0
+                && line[group_start + 1..position]
+                    .split([',', ';'])
+                    .all(reaction_note)
+            {
+                without_notes.push_str(&line[kept_from..group_start]);
+                kept_from = position + 1;
+            }
+        }
+    }
+    without_notes.push_str(&line[kept_from..]);
+
+    let mut name = String::new();
+    let mut separator = None;
+    for part in without_notes.split_inclusive([',', ';']) {
+        let label = part.trim_end_matches([',', ';']).trim();
+        if label.is_empty() || label == "+" || reaction_note(label) {
+            continue;
+        }
+        if let Some(separator) = separator {
+            name.push(separator);
+            if part.starts_with(char::is_whitespace) {
+                name.push(' ');
+            }
+        }
+        name.push_str(label);
+        separator = part.chars().last().filter(|&c| matches!(c, ',' | ';'));
+    }
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn reaction_note(label: &str) -> bool {
-    label.split([',', ';']).any(|part| {
-        let lower = part
-            .trim()
-            .trim_matches(['(', ')'])
-            .trim()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        let part = lower.as_str();
-        if matches!(
-            part,
-            "yield"
-                | "quant"
-                | "quantitative"
-                | "trace"
-                | "rt"
-                | "r.t"
-                | "room temperature"
-                | "room temp"
-                | "reflux"
-                | "heat"
-                | "overnight"
-        ) || part.starts_with("yield:")
-            || part.starts_with("yield ")
-        {
-            return true;
-        }
-        let part = part.strip_suffix(" yield").unwrap_or(part);
-        if let Some(percent) = part.strip_suffix('%') {
-            return percent.trim_end().parse::<f64>().is_ok();
-        }
-        part.split_once(char::is_whitespace)
-            .is_some_and(|(number, unit)| {
-                number.parse::<f64>().is_ok()
-                    && matches!(
-                        unit.trim(),
-                        "eq" | "equiv"
-                            | "equivalent"
-                            | "equivalents"
-                            | "mol"
-                            | "mmol"
-                            | "µmol"
-                            | "μmol"
-                            | "umol"
-                            | "kg"
-                            | "g"
-                            | "mg"
-                            | "µg"
-                            | "μg"
-                            | "ug"
-                            | "ng"
-                            | "l"
-                            | "ml"
-                            | "µl"
-                            | "μl"
-                            | "ul"
-                            | "m"
-                            | "mm"
-                            | "°c"
-                            | "c"
-                            | "k"
-                            | "s"
-                            | "sec"
-                            | "min"
-                            | "h"
-                            | "hr"
-                            | "d"
-                    )
-            })
-    })
+    let lower = label
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .replace('−', "-");
+    let part = lower.as_str();
+    if matches!(
+        part,
+        "yield"
+            | "quant"
+            | "quantitative"
+            | "trace"
+            | "rt"
+            | "r.t"
+            | "room temperature"
+            | "room temp"
+            | "reflux"
+            | "heat"
+            | "overnight"
+    ) || ["yield:", "yield ", "dr:", "dr "]
+        .iter()
+        .any(|prefix| part.starts_with(prefix))
+    {
+        return true;
+    }
+    let part = part
+        .trim_start_matches(['<', '>', '≥', '≤', '~'])
+        .trim_start();
+    let part = part.strip_suffix(" yield").unwrap_or(part);
+    let Some(unit_start) =
+        part.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+    else {
+        return false;
+    };
+    let (number, unit) = part.split_at(unit_start);
+    if number.parse::<f64>().is_err() {
+        return false;
+    }
+    match unit.trim() {
+        "%" | "% ee" | "%ee" | "% de" | "%de" | "mol%" | "mol %" | "eq" | "equiv"
+        | "equivalent" | "equivalents" | "mol" | "mmol" | "µmol" | "μmol" | "umol" | "kg"
+        | "mg" | "µg" | "μg" | "ug" | "ng" | "ml" | "µl" | "μl" | "ul" | "mm" | "°c" | "sec"
+        | "min" | "hr" => true,
+        // A bare number followed by one letter, such as 3g, can be a compound ID.
+        "g" | "l" | "m" | "c" | "k" | "s" | "h" | "d" => unit.starts_with(char::is_whitespace),
+        _ => false,
+    }
 }
 
 /// Condition annotations assigned to the reaction or placed directly above

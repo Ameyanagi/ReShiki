@@ -240,6 +240,15 @@ fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
         "85% yield",
         "(1.2 equiv)",
         "rt, 2 h",
+        ">99% ee",
+        "92% ee",
+        "≥95% de",
+        "1.2equiv",
+        "10 mol%",
+        "5 mol %",
+        "25°C",
+        "−78 °C",
+        "dr > 20:1",
         "25 mg\n85% yield",
     ] {
         place_text(&mut doc, note);
@@ -252,12 +261,22 @@ fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
     for (name, expected) in [
         ("Methane", "Methane"),
         ("1a", "1a"),
+        ("3g", "3g"),
+        ("3 (85%)", "3"),
+        ("1a, 85%", "1a"),
+        ("3; >99% ee", "3"),
+        ("Allyl vinyl\nether", "Allyl vinyl ether"),
+        ("Allyl vinyl\n(85%) ether", "Allyl vinyl ether"),
+        ("(S)-2", "(S)-2"),
+        ("2,3-dimethylbutane", "2,3-dimethylbutane"),
         ("2-methylbutane", "2-methylbutane"),
+        ("1H NMR", "1H NMR"),
+        ("R = Me", "R = Me"),
         ("25 mg\nAllyl ether\n85% yield", "Allyl ether"),
     ] {
         place_text(&mut doc, name);
         assert_eq!(
-            legacy_species_caption(&doc, &reaction, &[atom]),
+            legacy_species_caption(&doc, &reaction, &[atom]).as_deref(),
             Some(expected),
         );
         assert!(condition_text(&doc, &reaction).next().is_none(), "{name}");

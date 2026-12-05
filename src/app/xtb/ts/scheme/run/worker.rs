@@ -876,6 +876,7 @@ impl Backend for Native {
             arrow,
             free_energy: free,
             bonds,
+            display_title: None,
             context,
             plan: input.plan.clone(),
             images: input.images,
