@@ -3827,6 +3827,78 @@ fn crystal_substitution_exemption_rejects_other_chemical_and_stereo_edits() {
     }
 }
 
+/// An opened XYZ of an SN2 saddle, Cl···CH₃–Br with the chloride not
+/// bonded: atoms and their file geometry, as XYZ files open.
+fn saddle_file() -> (Document, [u64; 3]) {
+    let mut doc = Document::default();
+    let at = [
+        ("C", [0., 0., -0.5]),
+        ("Br", [0., 0., 1.9]),
+        ("Cl", [0., 0., -2.89]),
+    ];
+    let ids: Vec<u64> = at
+        .iter()
+        .enumerate()
+        .map(|(i, (element, _))| doc.add_atom(element, Point::new(i as f32 * 30., 0.)))
+        .collect();
+    doc.add_bond(ids[0], ids[1], 1, "plain");
+    let atoms = ids
+        .iter()
+        .zip(at)
+        .map(|(&id, (_, xyz))| Placed { id, xyz })
+        .collect();
+    let model =
+        Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
+    assert!(model.is_file_derived() && model.cell.is_none());
+    doc.models.push(model);
+    require_version(&mut doc);
+    (doc, [ids[0], ids[1], ids[2]])
+}
+
+/// Drawing, removing or re-ordering a bond between an opened file's own
+/// atoms moves no atom, so its model and file geometry stay. A stereo mark
+/// drawn on its bonds could contradict the geometry, and a bond to an atom
+/// outside it changes what it holds: either still drops the model.
+#[test]
+fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
+    let (before, [c, br, cl]) = saddle_file();
+    type BondEdit = (&'static str, fn(&mut Document, [u64; 3]));
+    let edits: [BondEdit; 4] = [
+        ("partial C···Cl", |doc, [c, _, cl]| {
+            doc.add_bond(c, cl, 7, "dashed");
+        }),
+        ("plain C–Cl", |doc, [c, _, cl]| {
+            doc.add_bond(c, cl, 1, "plain");
+        }),
+        ("C–Br removed", |doc, _| doc.bonds.clear()),
+        ("C=Br", |doc, _| doc.bonds[0].order = 2),
+    ];
+    for (name, edit) in edits {
+        let mut doc = before.clone();
+        edit(&mut doc, [c, br, cl]);
+        commit(&mut doc, before.clone());
+        assert_eq!(doc.models, before.models, "{name}");
+    }
+    let drops: [BondEdit; 3] = [
+        ("wedged C–Cl", |doc, [c, _, cl]| {
+            doc.add_bond(c, cl, 1, "wedge");
+        }),
+        ("C–Br wedged", |doc, _| {
+            doc.bonds[0].display = "wedge".into()
+        }),
+        ("Cl–O", |doc, [_, _, cl]| {
+            let o = doc.add_atom("O", Point::new(120., 0.));
+            doc.add_bond(cl, o, 1, "plain");
+        }),
+    ];
+    for (name, edit) in drops {
+        let mut doc = before.clone();
+        edit(&mut doc, [c, br, cl]);
+        commit(&mut doc, before.clone());
+        assert!(doc.models.is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn crystal_presentation_edits_keep_the_cell_without_relaxing_stereo_sources() {
     for (order, display) in [(1, "plain"), (2, "dashed"), (2, "bold")] {
