@@ -70,6 +70,7 @@ pub(crate) fn view(
             "Place the path animation on the drawing",
             "Place path animation",
         )
+        .style(crate::appearance::outline)
         .on_press_maybe(state.enabled.then_some(message))
     });
     let mut transport = row![play];

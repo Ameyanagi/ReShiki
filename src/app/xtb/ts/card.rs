@@ -1079,7 +1079,7 @@ impl App {
                     "Place energy profile",
                     "Place energy profile",
                 )
-                .style(crate::appearance::secondary)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (idle && (referenced_path || batch.is_some() || !stale)).then_some(
                         Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),

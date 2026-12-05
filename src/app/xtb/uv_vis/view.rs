@@ -234,7 +234,8 @@ impl App {
                         "Place UV–vis spectrum",
                         "Place UV–vis spectrum",
                         Action::Place
-                    ),
+                    )
+                    .style(crate::appearance::outline),
                 ]
                 .spacing(4),
             )

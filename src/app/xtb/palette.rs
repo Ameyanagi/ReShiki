@@ -51,6 +51,7 @@ pub(crate) enum Action {
     Recalculate,
     RecalculateMolecule,
     KeepFull(bool),
+    StorageDetails(bool),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
 }
@@ -116,6 +117,7 @@ pub(crate) struct Palette {
     status: Option<(StatusKind, String)>,
     /// Save already checked whether this document's large results can shrink.
     size_checked: bool,
+    storage_details: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -1031,6 +1033,9 @@ impl App {
         if !matches!(action, Action::HoverBond(..)) {
             self.tab.xtb.palette.hovered_bond = None;
         }
+        if !matches!(action, Action::StorageDetails(_) | Action::HoverBond(..)) {
+            self.tab.xtb.palette.storage_details = false;
+        }
         match action {
             Action::HoverBond(bond, entered) => self.xtb_hover_result_bond(bond, entered),
             Action::Show
@@ -1229,6 +1234,7 @@ impl App {
                     return self.xtb_recalculate();
                 }
             }
+            Action::StorageDetails(open) => self.tab.xtb.palette.storage_details = open,
             Action::KeepFull(keep) => {
                 let Some(index) = self.xtb_shown().map(|shown| shown.index) else {
                     return Task::none();

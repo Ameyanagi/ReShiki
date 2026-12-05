@@ -200,6 +200,64 @@ fn the_tab_plots_epsilon_on_the_left_and_strengths_on_the_right() {
     );
 }
 
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the Place spectrum outline"]
+async fn place_spectrum_has_a_border_without_a_filled_background() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = std::env::var_os("RESHIKI_PLACE_BUTTON_REVIEW_QA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| scratch.path().to_owned());
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut failures = Vec::new();
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        for (theme, mode, canvas) in [
+            ("light", Mode::Light, CanvasTheme::Light),
+            ("dark", Mode::Dark, CanvasTheme::Dark),
+        ] {
+            let mut app = opened();
+            app.recovered.clear();
+            app.appearance.mode = mode;
+            app.tab.doc.canvas_theme = canvas;
+            reshiki::atom_labels::refresh::refresh_hydrogens(&Default::default(), &mut app.tab.doc);
+            app.xtb.dock.inspector = true;
+            app.inspector_open = true;
+            app.inspector_tab = crate::app::InspectorTab::Predict;
+            app.xtb.page = crate::app::xtb::Page::Xtb;
+            let _ = app.update(Message::WindowSize(size));
+            app.tab.xtb.palette.collapsed = false;
+            let mut ui = Ui::new(size, false).await;
+            let path = directory.join(format!("place-spectrum-{theme}-{}.png", size.width));
+            ui.capture(&app, Some(&path));
+            let node = ui
+                .semantics(&app)
+                .nodes
+                .into_iter()
+                .find(|node| node.id == "xtb-uv-place")
+                .unwrap();
+            let bounds = node
+                .visible_bounds
+                .expect("a visible Place spectrum button");
+            let png = image::open(path).unwrap().to_rgba8();
+            let y = bounds.center_y() as u32;
+            let end = (bounds.x + bounds.width).round() as u32;
+            let background = png.get_pixel(end + 2, y);
+            if png.get_pixel(end - 4, y) != background
+                || (end - 2..=end + 1).all(|x| png.get_pixel(x, y) == background)
+            {
+                failures.push((size, theme));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Wrong Place spectrum outline at {failures:?}"
+    );
+}
+
 #[test]
 fn hovering_a_stick_names_its_state_energy_strength_and_main_pair() {
     let app = opened();

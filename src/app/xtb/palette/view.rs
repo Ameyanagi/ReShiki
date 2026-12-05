@@ -7,6 +7,7 @@ use super::super::{Action as XtbAction, Failed, state};
 use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
+use crate::app::popover::popover;
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
@@ -902,6 +903,7 @@ impl App {
                             "Place the partial charges in the drawing as atom labels",
                             "Place partial charges",
                         )
+                        .style(crate::appearance::outline)
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())
                                 .then(|| send(Action::PlaceCharges)),
@@ -931,12 +933,15 @@ impl App {
             View::Steps => {
                 "Keep full results to save every step. Otherwise, the file keeps the first and last steps."
             }
-            View::Orbitals => {
-                "Placed orbitals stay in the drawing. Keep full results to save the orbital data."
-            }
-            View::Conformers => {
-                "Kept conformers stay in the file. Keep full results to retain the rest."
-            }
+            View::Orbitals => match shown.stored.result.settings {
+                reshiki::qcdata::Settings::Xtb(_) => {
+                    "Orbitals are recomputed when shown. Placed orbitals stay in the drawing."
+                }
+                reshiki::qcdata::Settings::Imported { .. } => {
+                    "Placed orbitals stay in the drawing. Keep full results to retain the orbital data from the imported file."
+                }
+            },
+            View::Conformers => "Up to 32 ranked conformers stay in the file as compact frames.",
             _ => "Keep the complete calculation data in the drawing file.",
         };
         let storage_details = format!(
@@ -944,7 +949,7 @@ impl App {
             results::size(saved),
             results::size(full)
         );
-        let sizes = hover_hint(
+        let toggle = hover_hint(
             toggle(
                 "xtb-keep-full",
                 "Keep full results in this file".into(),
@@ -953,9 +958,23 @@ impl App {
                 inspector,
             )
             .value(storage_details.clone()),
-            storage_details,
+            storage_details.clone(),
             tooltip::Position::Top,
         );
+        let expanded = self.tab.xtb.palette.storage_details;
+        let details = accessible_command("xtb-storage-details", "Storage details", "Details")
+            .expanded(expanded)
+            .on_press(send(Action::StorageDetails(!expanded)));
+        let popup = expanded.then(|| {
+            container(text(storage_details).size(12))
+                .width(260)
+                .padding(10)
+                .style(crate::app::color_popover::surface)
+                .into()
+        });
+        let details =
+            Element::new(popover(details, popup, send(Action::StorageDetails(false))).align_end());
+        let sizes = row![toggle, details].spacing(8).align_y(Alignment::Center);
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
             // Imported results whose heavy data did not fit; the import lane
             // adds the source file and the reopen action here.

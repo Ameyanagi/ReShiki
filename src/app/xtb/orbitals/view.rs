@@ -234,12 +234,6 @@ impl App {
 
         // What a chemist needs first: the frontier figure, then this orbital.
         let column = &target.columns[choice.column];
-        let primary = |id: &'static str, name: &'static str, label: &'static str, action| {
-            reshiki::accessibility::button(id, name, text(label).size(12))
-                .padding([6, 14])
-                .style(crate::appearance::primary)
-                .on_press_maybe(action)
-        };
         let frontier: Element<'_, Message> = if target.frontier {
             accessible_command(
                 "xtb-orbital-remove-frontier",
@@ -249,10 +243,13 @@ impl App {
             .on_press(send(Action::RemoveFrontier))
             .into()
         } else {
-            primary(
+            accessible_command(
                 "xtb-orbital-place-frontier",
                 "Place the HOMO and LUMO side by side under the molecule",
                 "Place HOMO + LUMO figure",
+            )
+            .style(crate::appearance::outline)
+            .on_press_maybe(
                 (live && self.xtb_orbital_frontier_ready(target))
                     .then(|| send(Action::PlaceFrontier)),
             )
@@ -277,6 +274,7 @@ impl App {
                 "Place this orbital on the model",
                 "Place orbital",
             )
+            .style(crate::appearance::outline)
             .on_press_maybe(
                 (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
             )
@@ -295,13 +293,12 @@ impl App {
                 "Place MO diagram",
                 "Place MO diagram",
             )
-            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(
-                || {
-                    send(Action::PlaceDiagram {
-                        for_selection: false,
-                    })
-                },
-            ))
+            .style(crate::appearance::outline)
+            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(|| {
+                send(Action::PlaceDiagram {
+                    for_selection: false,
+                })
+            }))
         };
         let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
         if let Some(id) = target.diagram

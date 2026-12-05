@@ -1911,7 +1911,8 @@ impl App {
                     "Place the orbital diagram in the drawing",
                     "Place orbital correlation diagram",
                     Action::Place
-                ),
+                )
+                .style(crate::appearance::outline),
                 command(
                     "xtb-orbitals-export-svg",
                     "Export the orbital diagram as SVG",
