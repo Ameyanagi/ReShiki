@@ -287,6 +287,12 @@ impl App {
                     "Insert chemical name as structure",
                     text("Insert").size(12)
                 )
+                .value(
+                    state
+                        .preview
+                        .as_ref()
+                        .map_or_else(String::new, |preview| preview.record.provenance.label())
+                )
                 .padding([6, 12])
                 .style(crate::appearance::primary)
                 .on_press_maybe(ready.then_some(Message::InsertInput)),
@@ -377,11 +383,22 @@ impl App {
             if let Some(name) = preview.record.interpreted_name() {
                 content = content.push(text(format!("Read as {name}")).size(11).style(muted_text));
             }
-            content = content.push(
-                text(preview.record.provenance.label())
-                    .size(11)
-                    .style(muted_text),
-            );
+            content = content.push(hover_hint(
+                text(
+                    if matches!(
+                        preview.record.provenance,
+                        naming::Provenance::PubChem { .. }
+                    ) {
+                        "Name found on PubChem"
+                    } else {
+                        "Name parsed"
+                    },
+                )
+                .size(11)
+                .style(muted_text),
+                preview.record.provenance.label(),
+                iced::widget::tooltip::Position::Top,
+            ));
             for warning in preview.record.warnings.iter().chain(&preview.warnings) {
                 content = content.push(text(warning).size(11));
             }

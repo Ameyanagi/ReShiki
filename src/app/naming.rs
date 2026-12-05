@@ -1,5 +1,5 @@
 //! Per-document local name parsing, editable previews and rule-based name generation.
-use super::workspace::{accessible_checkbox, accessible_command, muted_text, section};
+use super::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text, section};
 use super::{App, InspectorTab, Message};
 use crate::canvas::layered::canvas;
 use crate::canvas::{Camera, Edit, MoleculeCanvas, PreviewStyles, Tool};
@@ -1105,21 +1105,14 @@ impl App {
 
     /// The Chemical names inspector keeps its fixed header above the scrolling panel.
     pub(super) fn naming_inspector(&self) -> Element<'_, Message> {
-        let previous = self.inspector_page_back_label().unwrap_or("Properties");
         let header = column![
             row![
-                accessible_command(
-                    "inspector-page-back",
-                    format!("Back to {previous}"),
-                    format!("‹ {previous}"),
-                )
-                .on_press(Message::InspectorAction(super::inspector::Action::BackPage)),
+                text("Chemical names").size(20),
                 Space::new().width(Length::Fill),
                 accessible_command("naming.import", "Open SMILES import", "Import")
                     .on_press(Message::Inspector(InspectorTab::Import)),
             ]
             .align_y(iced::Alignment::Center),
-            text("Chemical names").size(20),
             text(PANEL_INTRO).size(11).style(muted_text),
         ]
         .spacing(8);
@@ -1137,7 +1130,7 @@ impl App {
         .into()
     }
 
-    /// Name → structure, then structure → name for the selection.
+    /// Start with the result for a selection, or with name entry on an empty selection.
     pub(super) fn naming_panel(&self) -> Element<'_, Message> {
         let state = &self.tab.naming;
         let idle = state.pending.is_none();
@@ -1178,7 +1171,7 @@ impl App {
             });
         }
         name = name.push(self.online_name_controls());
-        if !idle {
+        let working = (!idle).then(|| {
             let mut working = row![text(self.naming_working_label()).size(12)]
                 .spacing(10)
                 .align_y(iced::Alignment::Center);
@@ -1188,32 +1181,44 @@ impl App {
                         .on_press(Message::Naming(Action::Cancel)),
                 );
             }
-            name = name.push(working);
-        }
+            working
+        });
         if let Some(preview) = &state.preview {
             name = name.push(self.naming_preview(preview));
         }
-        let structure = column![
-            section("Structure → name"),
-            text(STRUCTURE_HINT).size(11).style(muted_text),
-            accessible_checkbox(
-                "naming.write-unknown-stereo",
-                "Write Ξ/ξ for unknown configuration",
-                self.appearance.write_unknown_stereo,
-                idle.then_some(Message::Naming(Action::WriteUnknownStereo(
-                    !self.appearance.write_unknown_stereo,
-                ))),
-            ),
-            accessible_command(
-                "naming.generate",
-                "Generate selected structure name locally",
-                "Generate selected name",
-            )
-            .on_press_maybe(idle.then_some(Message::Naming(Action::Generate))),
-            self.generated_name_controls(),
-        ]
-        .spacing(10);
-        column![name, structure].spacing(24).into()
+        let mut structure = column![section("Structure → name")].spacing(10);
+        if let Some(working) = working {
+            if matches!(state.pending, Some(Pending::Generate(_))) {
+                structure = structure.push(working);
+            } else {
+                name = name.push(working);
+            }
+        }
+        let structure = structure.push(self.generated_name_controls()).push(
+            column![
+                text(STRUCTURE_HINT).size(11).style(muted_text),
+                accessible_checkbox(
+                    "naming.write-unknown-stereo",
+                    "Write Ξ/ξ for unknown configuration",
+                    self.appearance.write_unknown_stereo,
+                    idle.then_some(Message::Naming(Action::WriteUnknownStereo(
+                        !self.appearance.write_unknown_stereo,
+                    ))),
+                ),
+                accessible_command(
+                    "naming.generate",
+                    "Generate selected structure name locally",
+                    "Generate selected name",
+                )
+                .on_press_maybe(idle.then_some(Message::Naming(Action::Generate))),
+            ]
+            .spacing(10),
+        );
+        if self.tab.selected.is_empty() {
+            column![name, structure].spacing(24).into()
+        } else {
+            column![structure, name].spacing(24).into()
+        }
     }
 
     /// The parsed name's editable preview, its SMILES and the insertion.
@@ -1222,9 +1227,22 @@ impl App {
         let idle = state.pending.is_none();
         let needs_ack = preview.needs_acknowledgement();
         let mut content = column![
-            text(preview.record.provenance.label())
+            hover_hint(
+                text(
+                    if matches!(
+                        preview.record.provenance,
+                        naming::Provenance::PubChem { .. }
+                    ) {
+                        "Name found on PubChem"
+                    } else {
+                        "Name parsed"
+                    }
+                )
                 .size(11)
                 .style(muted_text),
+                preview.record.provenance.label(),
+                iced::widget::tooltip::Position::Top,
+            ),
             self.locant_name(&preview.record.title, LocantTarget::Preview, 14.),
             self.name_preview_canvas(preview, 180.),
             text(PREVIEW_HINT).size(11).style(muted_text),
@@ -1293,6 +1311,7 @@ impl App {
                     "Insert editable structure",
                     text("Insert").size(12)
                 )
+                .value(preview.record.provenance.label())
                 .padding([6, 12])
                 .style(crate::appearance::primary)
                 .on_press_maybe(ready.then_some(Message::Naming(Action::Insert))),

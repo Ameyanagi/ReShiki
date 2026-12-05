@@ -16,7 +16,9 @@ async fn setup_controls_expose_live_state_and_next_actions() {
     for state in [
         Connection::Ready,
         Connection::SignInRequired,
+        Connection::SignInCommandCopied,
         Connection::Failed(codex::ConnectionError::HandshakeFailed),
+        Connection::Failed(codex::ConnectionError::MissingInstallation),
         Connection::Checking,
     ] {
         app.assistant.connection = state;
@@ -26,50 +28,62 @@ async fn setup_controls_expose_live_state_and_next_actions() {
         ui.operate(&renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot();
         assert!(snapshot.duplicate_ids.is_empty());
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == "assistant.setup.help" && node.enabled)
-        );
-        // The header ‹ returns to the inspector; the card has no second way.
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .all(|node| node.id != "assistant.setup.drawing")
-        );
-        let next = if state == Connection::Checking {
-            "assistant.setup.cancel"
-        } else {
-            "assistant.setup.test"
+        let expected: &[&str] = match state {
+            Connection::Ready => &[],
+            Connection::SignInRequired => &["assistant.setup.sign-in", "assistant.setup.reconnect"],
+            Connection::Checking => &["assistant.setup.cancel"],
+            Connection::Failed(codex::ConnectionError::MissingInstallation) => {
+                &["assistant.setup.test", "assistant.setup.help"]
+            }
+            _ => &["assistant.setup.test"],
         };
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == next && node.enabled)
-        );
+        let next: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.id.starts_with("assistant.setup.") && node.id != "assistant.setup.example"
+            })
+            .map(|node| (node.id.as_str(), node.enabled))
+            .collect();
         assert_eq!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == "assistant.setup.example"),
-            state == Connection::Ready
+            next,
+            expected.iter().map(|&id| (id, true)).collect::<Vec<_>>()
         );
-        if state != Connection::Checking {
-            assert!(
-                snapshot
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == next)
-                    .unwrap()
-                    .value
-                    .as_ref()
-                    .unwrap()
-                    .contains("through Codex")
-            );
-        }
+    }
+}
+
+#[tokio::test]
+async fn composer_shows_scope_and_effective_edit_mode() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::app::{InspectorTab, Message};
+    use iced::Size;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Assistant;
+    app.assistant.connection = Connection::Ready;
+    app.assistant.preferences.auto_apply = true;
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut ui = Ui::new(size, false).await;
+    for (guided_example, requires_apply) in [(false, false), (true, false), (false, true)] {
+        app.assistant.guided_example = guided_example;
+        app.assistant.requires_apply = requires_apply;
+        app.assistant.replace = !app.assistant.replace;
+        let review_required = guided_example || requires_apply;
+        let snapshot = ui.semantics(&app);
+        let node = |id| snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+        let scope = node("assistant-replace-selection");
+        assert!(scope.enabled && scope.visible_bounds.is_some());
+        assert_eq!(scope.name, "Replace selection");
+        assert_eq!(scope.checked, Some(app.assistant.replace));
+        let review = node("assistant-edit-mode-review-first");
+        let automatic = node("assistant-edit-mode-apply-automatically");
+        assert_eq!(review.checked, Some(review_required));
+        assert_eq!(automatic.checked, Some(!review_required));
+        assert_eq!(automatic.enabled, !review_required);
+        assert!(app.assistant.preferences.auto_apply);
     }
 }
 
@@ -189,4 +203,52 @@ fn status_repeats_only_the_failure_the_card_shows() {
         assert!(!state.repeats(SIGN_IN_STATUS));
         assert!(!state.repeats(&MissingInstallation.to_string()));
     }
+}
+
+#[tokio::test]
+async fn wave_one_connected_assistant_puts_edit_mode_in_the_composer() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (mut app, _) = App::new();
+    app.assistant.connection = Connection::Ready;
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let _ = app.update(Message::Inspector(crate::app::InspectorTab::Assistant));
+    let nodes = ui.semantics(&app).nodes;
+    let review = nodes
+        .iter()
+        .find(|node| node.id == "assistant-edit-mode-review-first")
+        .unwrap();
+    let send = nodes
+        .iter()
+        .find(|node| node.id == "assistant-send")
+        .unwrap();
+    assert!((review.bounds.center_y() - send.bounds.center_y()).abs() <= 1.);
+    assert!(send.value.as_deref().is_some_and(|detail| {
+        [
+            "request",
+            "conversation",
+            "drawing data",
+            "attachments",
+            "Codex",
+        ]
+        .into_iter()
+        .all(|item| detail.contains(item))
+    }));
+    assert!(nodes.iter().all(|node| node.id != "assistant.setup.test"));
+}
+
+#[tokio::test]
+async fn wave_one_missing_codex_can_retry_after_installing() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    let (mut app, _) = App::new();
+    app.assistant.connection = Connection::Failed(codex::ConnectionError::MissingInstallation);
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| { node.id == "assistant.setup.help" && node.enabled })
+    );
+    ui.activate(&mut app, "assistant.setup.test");
+    assert_eq!(app.assistant.connection, Connection::Checking);
 }

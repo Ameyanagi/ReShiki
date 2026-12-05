@@ -3104,6 +3104,8 @@ impl App {
     /// Returns the Import tab's focus task. `None` lets update_inner's
     /// inspector reveal apply.
     pub(super) fn show_inspector_tab(&mut self, tab: InspectorTab) -> Option<Task<Message>> {
+        let opening_names =
+            tab == InspectorTab::Names && (!self.inspector_open || self.inspector_tab != tab);
         self.enter_inspector_page(tab);
         if tab == InspectorTab::Labels {
             let atoms: Vec<_> = self
@@ -3136,6 +3138,12 @@ impl App {
         if tab == InspectorTab::Import {
             self.help_open = false;
             return Some(self.focus_import_input());
+        }
+        if opening_names
+            && !self.tab.selected.is_empty()
+            && let Some(atoms) = self.context_name_target()
+        {
+            return Some(self.generate_structure_name(atoms));
         }
         None
     }

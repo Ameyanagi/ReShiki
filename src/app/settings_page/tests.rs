@@ -104,8 +104,8 @@ fn search_filters_settings_by_name_across_sections() {
         ]
     );
     assert_eq!(
-        count(&app, "editable pictures"),
-        ["Put the editable drawing in pictures"]
+        count(&app, "editable drawing"),
+        ["Include editable drawing"]
     );
     assert!(!count(&app, "is").contains(&"Energy unit"));
     assert!(count(&app, "no such setting").is_empty());
@@ -694,7 +694,10 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     open(&mut app, Section::Appearance);
     for (query, shown) in [
         ("channel", "Could not save update preferences: disk full"),
-        ("accept", "Could not save assistant preferences: read-only"),
+        (
+            "edit mode",
+            "Could not save assistant preferences: read-only",
+        ),
     ] {
         let _ = app.update(Message::Settings(Action::Query(query.into())));
         let (texts, _) = rendered(&app, &mut renderer);
@@ -1243,4 +1246,17 @@ async fn wave_zero_plural_search_and_clear() {
     ui.activate(&mut app, "settings-search-clear");
     assert!(app.settings.query.is_empty());
     assert_eq!(app.settings.section, Section::Appearance);
+}
+
+#[test]
+fn wave_one_exact_mass_hint_distinguishes_properties_and_captions() {
+    let app = app();
+    let hint = app
+        .settings_groups(Section::Names)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .find(|item| item.name == "Molecular weight decimals")
+        .unwrap()
+        .detail;
+    assert!(hint.contains("5 in Properties") && hint.contains("defaults to 4 in captions"));
 }

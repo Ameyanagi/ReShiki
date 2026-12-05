@@ -559,6 +559,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open
                 | Action::Connect
                 | Action::SetupHelp(..)
+                | Action::CopySignInCommand
                 | Action::ImageExample
                 | Action::Input(..)
                 | Action::Paste { .. }
