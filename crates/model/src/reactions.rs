@@ -266,6 +266,7 @@ pub fn legacy_species_caption<'a>(
             if !reaction.annotations.contains(&text.id)
                 || label.is_empty()
                 || label == "+"
+                || reaction_amount(label)
                 || crate::molecule_names::is_caption(doc, text.id)
                 || doc
                     .arrow_labels
@@ -286,6 +287,14 @@ pub fn legacy_species_caption<'a>(
                 .then_with(|| left_y.total_cmp(right_y))
         })
         .map(|(_, _, text)| text)
+}
+
+fn reaction_amount(label: &str) -> bool {
+    let amount = label.strip_suffix('%').or_else(|| {
+        let (number, unit) = label.rsplit_once(char::is_whitespace)?;
+        matches!(unit.trim_end_matches('.'), "eq" | "equiv" | "equivalents").then_some(number)
+    });
+    amount.is_some_and(|value| value.trim_end().parse::<f64>().is_ok())
 }
 
 /// Condition annotations assigned to the reaction or placed directly above

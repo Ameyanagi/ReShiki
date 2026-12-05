@@ -2530,6 +2530,62 @@ pub(in crate::app) use irc_profile::finished as finished_irc;
 mod tab_playback;
 
 #[tokio::test]
+async fn stale_reaction_result_uses_one_formula_when_both_endpoints_match() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    complete(&mut app);
+    let mut doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let stored = &doc.science.results[0].result;
+    let context = saved_search(stored).unwrap().context.as_ref().unwrap();
+    assert_eq!(context.title, "C5H8O → C5H8O");
+    let product = doc.reactions[0].products[0].atoms[0];
+    doc.atom_mut(product).unwrap().map_num = 0;
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut doc);
+    let mut app = reaction_app(doc, arrow);
+    send(&mut app, XtbAction::Palette(palette::Action::Show));
+    assert!(app.xtb_shown().unwrap().stale);
+
+    if let Some(directory) = std::env::var_os("RESHIKI_STALE_RESULTS_QA") {
+        use crate::appearance::Mode;
+        use reshiki::canvas_theme::CanvasTheme;
+
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        app.inspector_open = true;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = crate::app::xtb::Page::Xtb;
+        for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+            let _ = app.update(Message::WindowSize(size));
+            app.set_viewport(iced::Size::new(
+                size.width - 104. - app.inspector_width(),
+                size.height - 180.,
+            ));
+            let _ = app.update(Message::Fit);
+            for (theme, mode, paper) in [
+                ("light", Mode::Light, CanvasTheme::Light),
+                ("dark", Mode::Dark, CanvasTheme::Dark),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = paper;
+                let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+                ui.capture(
+                    &app,
+                    Some(&directory.join(format!("stale-result-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+    }
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · C₅H₈O"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
 async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
     use crate::app::xtb::{
         CalcTask,

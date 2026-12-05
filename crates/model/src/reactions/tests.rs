@@ -195,6 +195,54 @@ fn linked_species_captions_are_not_reaction_conditions() {
 }
 
 #[test]
+fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
+    use crate::document::Annotation;
+
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", Point::default());
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(160., 0.),
+        Point::new(240., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+    let caption = doc.next_id();
+    doc.annotations.push(Annotation {
+        id: caption,
+        text: "85%".into(),
+        position: Point::new(0., 20.),
+        angle: 0.,
+        format: Default::default(),
+    });
+    let mut reaction = Reaction::new(arrow);
+    reaction.annotations.push(caption);
+
+    let place_text = |doc: &mut Document, text: &str| {
+        let annotation = &mut doc.annotations[0];
+        annotation.text = text.into();
+        annotation.position.x = -annotation.size().0 / 2.;
+    };
+    for note in ["85%", "85 %", "1.2 equiv", "1.2 equiv.", "2 eq"] {
+        place_text(&mut doc, note);
+        assert!(
+            legacy_species_caption(&doc, &reaction, &[atom]).is_none(),
+            "{note}"
+        );
+    }
+    for name in ["Methane", "1a", "2-methylbutane"] {
+        place_text(&mut doc, name);
+        assert_eq!(
+            legacy_species_caption(&doc, &reaction, &[atom])
+                .unwrap()
+                .text,
+            name
+        );
+    }
+}
+
+#[test]
 fn legacy_esterification_only_lists_the_actual_conditions() {
     let doc = Document::from_json(include_bytes!(
         "../../../../tests/fixtures/esterification-scheme.rsk"

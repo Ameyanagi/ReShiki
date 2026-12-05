@@ -321,7 +321,13 @@ impl App {
         let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
             super::ts::saved_search(&shown.stored.result)
                 .and_then(|search| search.context.as_ref())
-                .map(|context| context.title.clone())
+                .map(|context| &context.title)
+                .filter(|title| {
+                    title
+                        .split_once(" → ")
+                        .is_none_or(|(left, right)| left != right)
+                })
+                .cloned()
                 .or_else(result_formula)
         } else {
             arrow
