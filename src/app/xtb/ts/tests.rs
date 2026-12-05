@@ -596,7 +596,12 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
             &app.xtb_shown().unwrap().stored.result,
             &previous
         ));
-        let title = format!("xTB results · {}", app.xtb_reaction_label(arrow).title());
+        let title = format!(
+            "Results · {}",
+            app.xtb_reaction_label(arrow)
+                .distinct_title()
+                .unwrap_or_else(|| "C₅H₈O".into())
+        );
         let palette = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
         let position = |text: &str| palette.iter().position(|item| item == text).unwrap();
         let earlier = palette
@@ -946,6 +951,49 @@ fn molecule_summary() -> (App, u64, Arc<CalcResult>) {
     assert_eq!(app.tab.xtb.palette.view, results::View::Summary);
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
     (app, molecule, result)
+}
+
+#[tokio::test]
+async fn live_path_keeps_the_title_captured_before_a_rename() {
+    let (mut doc, arrow) = card::tests::claisen();
+    name_reactant(&mut doc, arrow, "Original sample");
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::Card(card::Action::ShowPath)),
+    );
+    assert!(app.xtb_palette_live_ts().is_some());
+
+    let before = app.tab.doc.clone();
+    let atoms = reshiki::reaction_mapping::reaction(&app.tab.doc, arrow)
+        .unwrap()
+        .reactants[0]
+        .atoms
+        .clone();
+    reshiki::linked_properties::rename(
+        &mut app.tab.doc,
+        &atoms,
+        "Renamed sample",
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(
+        app.xtb_reaction_label(arrow)
+            .title()
+            .contains("Renamed sample")
+    );
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Results · Original sample → C₅H₈O"),
+        "{texts:?}"
+    );
 }
 
 #[test]
@@ -2661,3 +2709,120 @@ mod placed_profile;
 mod refine;
 pub(in crate::app) use irc_profile::finished as finished_irc;
 mod tab_playback;
+
+#[tokio::test]
+async fn stale_reaction_result_uses_one_formula_when_both_endpoints_match() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    complete(&mut app);
+    let mut doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let stored = &doc.science.results[0].result;
+    let context = saved_search(stored).unwrap().context.as_ref().unwrap();
+    assert_eq!(context.title, "C5H8O → C5H8O");
+    let product = doc.reactions[0].products[0].atoms[0];
+    doc.atom_mut(product).unwrap().map_num = 0;
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut doc);
+    let mut app = reaction_app(doc, arrow);
+    send(&mut app, XtbAction::Palette(palette::Action::Show));
+    assert!(app.xtb_shown().unwrap().stale);
+
+    if let Some(directory) = std::env::var_os("RESHIKI_STALE_RESULTS_QA") {
+        use crate::appearance::Mode;
+        use reshiki::canvas_theme::CanvasTheme;
+
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        app.inspector_open = true;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = crate::app::xtb::Page::Xtb;
+        for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+            let _ = app.update(Message::WindowSize(size));
+            app.set_viewport(iced::Size::new(
+                size.width - 104. - app.inspector_width(),
+                size.height - 180.,
+            ));
+            let _ = app.update(Message::Fit);
+            for (theme, mode, paper) in [
+                ("light", Mode::Light, CanvasTheme::Light),
+                ("dark", Mode::Dark, CanvasTheme::Dark),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = paper;
+                let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+                ui.capture(
+                    &app,
+                    Some(&directory.join(format!("stale-result-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+    }
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · C₅H₈O"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn fresh_result_title_uses_a_custom_molecule_name() {
+    use crate::app::xtb::{
+        CalcTask,
+        tests::{MOVED, START, event, optimized, water},
+    };
+
+    let (mut app, atom) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let before = app.tab.doc.clone();
+    reshiki::linked_properties::rename(
+        &mut app.tab.doc,
+        &[atom],
+        "Sample 2",
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(!app.xtb_shown().unwrap().stale);
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · Sample 2"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
+    use crate::app::xtb::{
+        CalcTask,
+        tests::{MOVED, START, event, optimized, water},
+    };
+
+    let (mut app, atom) = water(CalcTask::Optimize);
+    event(&mut app, optimized(&START, &MOVED));
+    let before = app.tab.doc.clone();
+    app.tab.doc.atom_mut(atom).unwrap().element = "N".into();
+    let identity = reshiki::naming::selected_identity(&app.tab.doc, &[atom])
+        .unwrap()
+        .smiles;
+    reshiki::molecule_names::show(
+        &mut app.tab.doc,
+        &[atom],
+        "Ammonia".into(),
+        identity,
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    let ui = card::tests::ViewHarness::new().await.at_width(330.);
+    let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
+    assert!(
+        texts.iter().any(|text| text == "Results · H₂O"),
+        "{texts:?}"
+    );
+}

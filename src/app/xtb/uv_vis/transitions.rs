@@ -408,6 +408,19 @@ pub(super) fn pictures(result: &CalcResult) -> Pictures {
     }
 }
 
+const NO_TRANSITION_ORBITALS: &str = "Transition orbitals not in this file";
+const NTO_EXPORT_HINT: &str = "In ORCA Export input, turn on NTOs or add DoNTO true to %tddft.";
+
+fn missing_transition_orbitals(result: &CalcResult, state: &ExcitedState) -> bool {
+    !state.has_nto
+        && state.ntos.is_empty()
+        && result
+            .provenance
+            .program
+            .to_ascii_lowercase()
+            .contains("orca")
+}
+
 impl App {
     /// The chosen state's pairs, NTOs and hints; and the list of states.
     pub(super) fn xtb_uv_panel<'a>(
@@ -422,7 +435,11 @@ impl App {
             Some((index, state)) => self.xtb_uv_state(result, index, state, hint, width),
             None => line("Click a stick or a state to see its orbitals.", Tone::Muted),
         };
-        (chosen, list(rows, widths, selected))
+        let detail = selected.and_then(|index| {
+            missing_transition_orbitals(result, result.excited_states.get(index)?)
+                .then_some(NTO_EXPORT_HINT)
+        });
+        (chosen, list(rows, widths, selected, detail))
     }
 
     fn xtb_uv_state<'a>(
@@ -544,7 +561,18 @@ impl App {
             None => body = body.push(orbitals),
         }
         for note in self.xtb_uv_notes(result, index, state, mode, hint) {
-            body = body.push(line(note, Tone::Muted));
+            let detail = (note == NO_TRANSITION_ORBITALS).then_some(NTO_EXPORT_HINT);
+            let line = line(note, Tone::Muted);
+            let note: Element<'_, Message> = match detail {
+                Some(detail) => crate::app::workspace::hover_hint(
+                    line,
+                    detail,
+                    iced::widget::tooltip::Position::Top,
+                )
+                .into(),
+                None => line,
+            };
+            body = body.push(note);
         }
         body.into()
     }
@@ -578,10 +606,8 @@ impl App {
             .contains("orca");
         if orca && state.has_nto && state.ntos.is_empty() {
             notes.push("No NTO pair above the print threshold.".into());
-        } else if orca && state.ntos.is_empty() {
-            notes.push(
-                "No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft.".into(),
-            );
+        } else if missing_transition_orbitals(result, state) {
+            notes.push(NO_TRANSITION_ORBITALS.into());
         } else if orca
             && mode != Pictures::None
             && super::ntos(state)
@@ -682,7 +708,12 @@ fn pair_row<'a>(
 
 /// Every state, the chosen one highlighted; weak ones muted. A click
 /// chooses the state, as a click on its stick does.
-fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<'a, Message> {
+fn list<'a>(
+    rows: &[Row],
+    widths: [f32; 4],
+    selected: Option<usize>,
+    selected_detail: Option<&str>,
+) -> Element<'a, Message> {
     let cells = |values: [&str; 5], muted: bool, size: f32, one_line: bool| {
         let mut cells = row![].spacing(LIST_SPACING).align_y(Alignment::Center);
         for (k, value) in values.into_iter().enumerate() {
@@ -706,23 +737,26 @@ fn list<'a>(rows: &[Row], widths: [f32; 4], selected: Option<usize>) -> Element<
         if row.f != "–" {
             name.push_str(&format!(", f {}", row.f));
         }
-        list = list.push(
-            reshiki::accessibility::button(
-                row_id(row.state),
-                name,
-                cells(
-                    [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
-                    row.weak && !chosen,
-                    LIST_SIZE,
-                    false,
-                ),
-            )
-            .padding([2, 4])
-            .width(Length::Fill)
-            .checked(chosen)
-            .style(control(chosen))
-            .on_press(send(Action::Select(row.state))),
-        );
+        let control = reshiki::accessibility::button(
+            row_id(row.state),
+            name,
+            cells(
+                [&row.name, &row.nm, &row.ev, &row.f, &row.pair],
+                row.weak && !chosen,
+                LIST_SIZE,
+                false,
+            ),
+        )
+        .padding([2, 4])
+        .width(Length::Fill)
+        .checked(chosen)
+        .style(control(chosen))
+        .on_press(send(Action::Select(row.state)));
+        list = list.push(if let Some(detail) = selected_detail.filter(|_| chosen) {
+            control.value(detail)
+        } else {
+            control
+        });
     }
     // As tall as its rows, which may wrap, up to the scrolling height.
     column![

@@ -191,7 +191,7 @@ fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
         .map(|species| science::baseline(doc, &species.atoms))
         .collect();
     let conditions = added_hydrogen_note(species)
-        .map(|_| reshiki::reactions::condition_text(doc, reaction).collect::<Vec<_>>());
+        .map(|_| reshiki::reactions::calculation_condition_text(doc, reaction).collect::<Vec<_>>());
     Some(
         serde_json::json!([
             reaction.reactants,

@@ -97,6 +97,7 @@ pub(super) struct Request {
     endpoint_fallback: Option<Vec<energy::Species>>,
     bonds: card::BondChanges,
     pub context: TransitionStateContext,
+    pub display_title: Option<String>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -502,7 +503,7 @@ impl App {
             TransitionStateContext {
                 reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
                 product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
-                title: label.title(),
+                title: label.stored_title(),
                 reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
                 endpoint_complex: Some(plan.shape != (1, 1)),
             },
@@ -549,7 +550,7 @@ impl App {
         saved_search(result)
             .and_then(|search| search.context.as_ref())
             .map(|context| context.title.clone())
-            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).title()))
+            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
 }
@@ -942,7 +943,7 @@ impl App {
         let context = TransitionStateContext {
             reactant_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Reactant),
             product_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Product),
-            title: label.title(),
+            title: label.stored_title(),
             reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
             endpoint_complex: Some(plan.shape != (1, 1)),
         };
@@ -963,6 +964,7 @@ impl App {
                 endpoint_fallback,
                 bonds,
                 context,
+                display_title: Some(label.title()),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]

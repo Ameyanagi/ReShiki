@@ -160,7 +160,7 @@ pub(in crate::app::xtb) struct ReactionLabel {
 
 struct SpeciesLabel {
     coefficient: u16,
-    name: String,
+    name: Option<String>,
     formula: String,
 }
 
@@ -172,30 +172,52 @@ impl ReactionLabel {
     }
 
     pub(in crate::app::xtb) fn title(&self) -> String {
-        self.line(false)
+        self.line(false, crate::app::xtb::results::display_formula)
+    }
+
+    pub(super) fn stored_title(&self) -> String {
+        self.line(false, str::to_owned)
     }
 
     pub(super) fn endpoint_names(&self) -> [String; 2] {
         [
-            species_line(&self.reactants, false, "Reactants"),
-            species_line(&self.products, false, "Products"),
+            species_line(
+                &self.reactants,
+                false,
+                "Reactants",
+                crate::app::xtb::results::display_formula,
+            ),
+            species_line(
+                &self.products,
+                false,
+                "Products",
+                crate::app::xtb::results::display_formula,
+            ),
         ]
     }
 
     fn formula(&self) -> String {
-        self.line(true)
+        self.line(true, crate::app::xtb::results::display_formula)
     }
 
-    fn line(&self, formula: bool) -> String {
+    pub(in crate::app::xtb) fn distinct_title(&self) -> Option<String> {
+        let [reactants, products] = self.endpoint_names();
+        (reactants != products && !self.reactants.is_empty() && !self.products.is_empty())
+            .then(|| format!("{reactants} → {products}"))
+    }
+
+    fn line(&self, formula: bool, counts: fn(&str) -> String) -> String {
         format!(
             "{} → {}",
-            species_line(&self.reactants, formula, "Reactants"),
-            species_line(&self.products, formula, "Products")
+            species_line(&self.reactants, formula, "Reactants", counts),
+            species_line(&self.products, formula, "Products", counts)
         )
     }
 
     pub(super) fn first_reactant(&self) -> Option<&str> {
-        self.reactants.first().map(|species| species.name.as_str())
+        self.reactants
+            .first()
+            .map(|species| species.name.as_deref().unwrap_or(&species.formula))
     }
 
     pub(super) fn first_reactant_formula(&self) -> Option<&str> {
@@ -205,20 +227,26 @@ impl ReactionLabel {
     }
 }
 
-fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String {
+fn species_line(
+    species: &[SpeciesLabel],
+    formula: bool,
+    empty: &str,
+    counts: fn(&str) -> String,
+) -> String {
     if species.is_empty() {
         return empty.to_owned();
     }
     species
         .iter()
         .map(|species| {
-            let name = if formula {
-                &species.formula
-            } else {
-                &species.name
-            };
+            let name = species
+                .name
+                .as_ref()
+                .filter(|_| !formula)
+                .cloned()
+                .unwrap_or_else(|| counts(&species.formula));
             if species.coefficient == 1 {
-                name.clone()
+                name
             } else {
                 format!("{} {name}", species.coefficient)
             }
@@ -245,7 +273,7 @@ pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Op
         })
 }
 
-pub(super) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
+pub(in crate::app::xtb) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
     authored_molecule_name(doc, atoms).or_else(|| {
         reshiki::linked_properties::caption(doc, atoms)
             .filter(|link| !link.needs_name())
@@ -601,12 +629,16 @@ impl App {
             .flat_map(|participant| {
                 reshiki::reactions::molecules(&self.tab.doc, &participant.atoms)
             })
+            .filter(|atoms| {
+                reshiki::reactions::legacy_species_caption(&self.tab.doc, &reaction, atoms)
+                    .is_none()
+            })
             .find_map(|atoms| self.xtb_species_name_request(&atoms))
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_label(&self, arrow: u64) -> ReactionLabel {
         let doc = &self.tab.doc;
-        let names = |participants: &[reshiki::reactions::Participant]| {
+        let names = |reaction: &Reaction, participants: &[reshiki::reactions::Participant]| {
             participants
                 .iter()
                 .flat_map(|participant| {
@@ -615,9 +647,16 @@ impl App {
                         .map(|atoms| {
                             let formula = review::species_formula(doc, &atoms)
                                 .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = self
-                                .xtb_reaction_species_name(&atoms)
-                                .map_or_else(|| formula.clone(), str::to_owned);
+                            let name = drawn_name(doc, &atoms)
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    reshiki::reactions::legacy_species_caption(
+                                        doc, reaction, &atoms,
+                                    )
+                                })
+                                .or_else(|| {
+                                    self.xtb_existing_molecule_name(&atoms).map(str::to_owned)
+                                });
                             SpeciesLabel {
                                 coefficient: participant.coefficient,
                                 name,
@@ -634,8 +673,8 @@ impl App {
                 target_stereo_note: None,
             },
             |reaction| {
-                let reactants: Vec<_> = names(&reaction.reactants);
-                let products: Vec<_> = names(&reaction.products);
+                let reactants: Vec<_> = names(&reaction, &reaction.reactants);
+                let products: Vec<_> = names(&reaction, &reaction.products);
                 let target_stereo_note =
                     self.xtb_target_stereo_note(&reaction, (reactants.len(), products.len()));
                 ReactionLabel {
