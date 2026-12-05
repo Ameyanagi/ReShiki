@@ -2320,6 +2320,10 @@ async fn a_map_with_no_bond_changes_opens_the_sheet_for_pinning() {
         assert_eq!(dialog.mode, Mode::TransitionState);
         assert!(dialog.pinnable());
         assert!(dialog.energy_only());
+        assert_eq!(
+            NO_CHANGE_NOTE,
+            "No bond changes. Click a reactant atom, then the product atom it becomes. ReShiki matches the rest."
+        );
         assert_eq!(dialog.run_label(), "Run energy only");
         // C1 becomes the product's C3: the [3,3] shift.
         click(&mut app, Action::Pin(left[0])).await;
