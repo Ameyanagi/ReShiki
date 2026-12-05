@@ -21,7 +21,7 @@ pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::{FigureTarget, ModelScene, drag_component};
+pub use model_preview::{FigureTarget, ModelScene, PlotLayouts, drag_component};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;
@@ -2566,7 +2566,7 @@ fn primitives_in_cell(
     doc: &Document,
     backdrop: crate::canvas_theme::FillBackdrop<'_>,
     lines: bool,
-    hidden_picture: Option<(u64, usize)>,
+    options: SceneGraphics<'_>,
 ) -> Vec<Primitive> {
     let flat = crate::models3d::drawn(doc);
     let opacity = crate::rear_opacity::Paint::new(&flat);
@@ -2575,10 +2575,7 @@ fn primitives_in_cell(
         doc,
         &flat,
         &opacity,
-        SceneGraphics {
-            hidden_picture,
-            ..Default::default()
-        },
+        options,
         Resolve::SceneOn(backdrop),
         lines,
     )
@@ -2586,6 +2583,7 @@ fn primitives_in_cell(
 
 #[derive(Clone, Copy, Default)]
 struct SceneGraphics<'a> {
+    plots: Option<&'a PlotLayouts>,
     tables: Option<&'a std::collections::HashMap<u64, Vec<Primitive>>>,
     hidden_picture: Option<(u64, usize)>,
     figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
@@ -2741,7 +2739,14 @@ fn table_graphic_primitive(
         .cloned()
         .unwrap_or_else(|| {
             let hidden = options.hidden_picture.filter(|&(id, _)| id == g.id);
-            graphic_primitive(g, doc, source, shaded, hidden.map(|(_, state)| state))
+            graphic_primitive(
+                g,
+                doc,
+                source,
+                shaded,
+                hidden.map(|(_, state)| state),
+                options.plots,
+            )
         })
 }
 
@@ -2835,6 +2840,7 @@ fn graphic_primitive(
     source: &Document,
     shaded: usize,
     hide_picture: Option<usize>,
+    plots: Option<&PlotLayouts>,
 ) -> Vec<Primitive> {
     if g.path_animation.is_some() {
         return crate::graphics::path_animation::still_primitives(
@@ -2844,13 +2850,34 @@ fn graphic_primitive(
         );
     }
     let diagram = if let Some(mo) = &g.mo {
-        Some(mo.draw(g, &doc.drawing_style, source))
-    } else if g.energy_profile.is_some() {
-        Some(match hide_picture {
-            Some(state) => {
-                g.energy_profile_scene_without_picture(&doc.drawing_style, source, state)
+        Some(if let Some(plots) = plots {
+            crate::graphics::mo_diagram::CachedLayout::draw(
+                &mut plots.mo.borrow_mut(),
+                mo,
+                g,
+                &doc.drawing_style,
+                source,
+            )
+        } else {
+            mo.draw(g, &doc.drawing_style, source)
+        })
+    } else if let Some(profile) = &g.energy_profile {
+        Some(if let Some(plots) = plots {
+            crate::graphics::energy_profile::CachedLayout::draw(
+                &mut plots.profiles.borrow_mut(),
+                profile,
+                g,
+                &doc.drawing_style,
+                source,
+                hide_picture,
+            )
+        } else {
+            match hide_picture {
+                Some(state) => {
+                    g.energy_profile_scene_without_picture(&doc.drawing_style, source, state)
+                }
+                None => g.energy_profile_scene(&doc.drawing_style, source),
             }
-            None => g.energy_profile_scene(&doc.drawing_style, source),
         })
     } else if g.kind == crate::graphics::GraphicKind::TlcPlate {
         Some((g.parts(), g.tlc_labels(), vec![]))
@@ -3570,7 +3597,7 @@ fn push_arrows_and_annotations(
                 if let Some(gradient) = &mut p.style.effects.gradient {
                     gradient.from = drawn_paper(doc, a.id);
                     let shape = crate::arrows::shape(a.id, p.commands, &p.style, p.filled);
-                    out.extend(graphic_primitive(&&shape, doc, doc, 1, None));
+                    out.extend(graphic_primitive(&&shape, doc, doc, 1, None, None));
                 } else {
                     out.push(Primitive::Path {
                         commands: p.commands,

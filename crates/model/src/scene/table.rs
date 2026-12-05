@@ -341,6 +341,82 @@ pub fn annotation_layout(
     crate::typography::cell_layout(&effective.text, &effective.format)
 }
 
+/// The fixed clip and underlying fill used to paint one cell during a child drag.
+pub struct CellPaint {
+    pub owner: CellRef,
+    pub frame: Frame,
+    index: usize,
+    backdrops: crate::canvas_theme::FillBackdrops,
+    plots: super::PlotLayouts,
+}
+
+impl CellPaint {
+    pub fn new(doc: &Document, id: u64) -> Option<(Self, Document)> {
+        let owners = Membership::new(doc).ok()?;
+        let owner = owners.cell_of(id)?;
+        let mut parts = partition(doc, &owners);
+        let cell = parts.remove(&Some(owner))?;
+        let outer = parts.remove(&None)?;
+        let index = outer.graphics.iter().position(|g| g.id == owner.table)?;
+        let g = outer.graphics.get(index)?;
+        let frame = g.table.as_ref()?.cell(owner.cell)?.frame(g)?;
+        let backdrops = crate::canvas_theme::FillBackdrops::new(&outer);
+        Some((
+            Self {
+                owner,
+                frame,
+                index,
+                backdrops,
+                plots: Default::default(),
+            },
+            cell,
+        ))
+    }
+
+    pub fn clip(&self, source: &Document, cell: &mut Document) -> Primitive {
+        Primitive::Clip {
+            corners: self.frame.corners(),
+            primitives: cell_ink(
+                source,
+                cell,
+                self.frame,
+                self.backdrops.before_graphic(self.index),
+                false,
+                super::SceneGraphics {
+                    plots: Some(&self.plots),
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn cell_ink(
+    source: &Document,
+    part: &mut Document,
+    frame: Frame,
+    backdrop: crate::canvas_theme::FillBackdrop<'_>,
+    lines: bool,
+    options: super::SceneGraphics<'_>,
+) -> Vec<Primitive> {
+    for a in &mut part.annotations {
+        wrap(frame, a);
+    }
+    // Keep per-cell shading, clipping and ordering local; plots can still
+    // share their prepared layout with the ordered full-scene fallback.
+    super::primitives_in_cell(
+        source,
+        part,
+        backdrop,
+        lines,
+        super::SceneGraphics {
+            plots: options.plots,
+            hidden_picture: options.hidden_picture,
+            ..Default::default()
+        },
+    )
+}
+
 pub(super) fn primitives_with_lines(doc: &Document, lines: bool) -> Vec<Primitive> {
     primitives_with_options(doc, doc, lines, Default::default())
 }
@@ -377,15 +453,13 @@ pub(super) fn primitives_with_options(
                 cell: cell.id,
             });
             let content = if let Some(mut part) = parts.remove(&key) {
-                for a in &mut part.annotations {
-                    wrap(frame, a);
-                }
-                super::primitives_in_cell(
+                cell_ink(
                     source,
-                    &part,
+                    &mut part,
+                    frame,
                     backdrops.before_graphic(index),
                     lines,
-                    options.hidden_picture,
+                    options,
                 )
             } else {
                 vec![]

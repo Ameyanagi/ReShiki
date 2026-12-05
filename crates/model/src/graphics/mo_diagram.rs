@@ -244,7 +244,16 @@ impl MoDiagram {
         source: &Document,
     ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let layout = Layout::new(self, style);
-        let (mut parts, labels) = layout.ink(g);
+        self.draw_layout(g, source, &layout)
+    }
+
+    fn draw_layout(
+        &self,
+        g: &Graphic,
+        source: &Document,
+        layout: &Layout,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
+        let (mut parts, labels) = layout.ink(g, self);
         let mut pictures = vec![];
         let side = layout.picture_world_side(g);
         if side.is_finite() && side > 0. && self.model(source).is_some() {
@@ -264,6 +273,57 @@ impl MoDiagram {
             }
         }
         (parts, labels, pictures)
+    }
+}
+
+/// Plot-local geometry is independent of the diagram's position and axes.
+pub(crate) struct CachedLayout {
+    columns: Vec<Column>,
+    window: (u8, u8),
+    alpha_gap: bool,
+    slots: Vec<(u8, u32)>,
+    style: DrawingStyle,
+    fonts: usize,
+    layout: Layout,
+}
+
+impl CachedLayout {
+    pub(crate) fn draw(
+        entries: &mut std::collections::HashMap<u64, Self>,
+        mo: &MoDiagram,
+        g: &Graphic,
+        style: &DrawingStyle,
+        source: &Document,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
+        let fonts = style::font_generation();
+        // A picture's result and surface snapshot affect the ink placed in
+        // its slot. Only its column and orbital index affect the plot layout.
+        let slots = || {
+            mo.pictures
+                .iter()
+                .map(|p| (p.column, p.figure.orbital.index))
+        };
+        let window = (mo.below, mo.above);
+        let build = || Self {
+            columns: mo.columns.clone(),
+            window,
+            alpha_gap: mo.alpha_gap,
+            slots: slots().collect(),
+            style: style.clone(),
+            fonts,
+            layout: Layout::new(mo, style),
+        };
+        let cached = entries.entry(g.id).or_insert_with(build);
+        if cached.columns != mo.columns
+            || cached.window != window
+            || cached.alpha_gap != mo.alpha_gap
+            || cached.slots.iter().copied().ne(slots())
+            || cached.style != *style
+            || cached.fonts != fonts
+        {
+            *cached = build();
+        }
+        mo.draw_layout(g, source, &cached.layout)
     }
 }
 
@@ -317,7 +377,7 @@ impl Graphic {
     pub fn mo_parts(&self, style: &DrawingStyle) -> (Vec<Part>, Vec<Annotation>) {
         self.mo
             .as_deref()
-            .map_or_else(Default::default, |mo| Layout::new(mo, style).ink(self))
+            .map_or_else(Default::default, |mo| Layout::new(mo, style).ink(self, mo))
     }
 
     /// The same small orbital models that the diagram uses to draw its pictures.
@@ -339,9 +399,8 @@ struct Group {
     labels: Vec<(usize, String)>,
 }
 
-struct PlacedColumn<'a> {
+struct PlacedColumn {
     index: u8,
-    column: &'a Column,
     groups: Vec<Group>,
     left: f32,
     bar_space: f32,
@@ -350,7 +409,7 @@ struct PlacedColumn<'a> {
     picture_x: f32,
 }
 
-impl PlacedColumn<'_> {
+impl PlacedColumn {
     fn bars(&self, group: &Group, font_size: f32) -> impl Iterator<Item = (usize, f32, f32)> {
         let count = level_count(&group.levels) as f32;
         let gap = (font_size * 0.22).min(self.bar_space / (count * 3.));
@@ -379,11 +438,11 @@ struct PictureSlot {
     row_labels: Range<usize>,
 }
 
-struct Layout<'a> {
+struct Layout {
     width: f32,
     height: f32,
     font: TextStyle,
-    columns: Vec<PlacedColumn<'a>>,
+    columns: Vec<PlacedColumn>,
     labels: Vec<Label>,
     lines: Vec<Vec<Point>>,
     pictures: Vec<PictureSlot>,
@@ -396,8 +455,8 @@ thread_local! {
     pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl<'a> Layout<'a> {
-    fn new(mo: &'a MoDiagram, style: &DrawingStyle) -> Self {
+impl Layout {
+    fn new(mo: &MoDiagram, style: &DrawingStyle) -> Self {
         #[cfg(feature = "canvas-metrics")]
         LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
@@ -445,7 +504,6 @@ impl<'a> Layout<'a> {
                     .fold(em, f32::max);
                 PlacedColumn {
                     index: i as u8,
-                    column,
                     groups,
                     left: 0.,
                     bar_space: em * (2.5 * slots + 0.22 * (slots - 1.)),
@@ -774,7 +832,7 @@ impl<'a> Layout<'a> {
         })
     }
 
-    fn ink(&self, g: &Graphic) -> (Vec<Part>, Vec<Annotation>) {
+    fn ink(&self, g: &Graphic, mo: &MoDiagram) -> (Vec<Part>, Vec<Annotation>) {
         let path = |points: &[Point]| {
             points
                 .iter()
@@ -795,7 +853,7 @@ impl<'a> Layout<'a> {
             .iter()
             .map(|line| line_part(g, path(line), LinePattern::Solid, 1.))
             .collect();
-        for c in &self.columns {
+        for (c, column) in self.columns.iter().zip(&mo.columns) {
             for group in &c.groups {
                 for (i, left, right) in c.bars(group, em) {
                     let y = group.y;
@@ -807,8 +865,8 @@ impl<'a> Layout<'a> {
                     );
                     bar.style.flat_caps = true;
                     parts.push(bar);
-                    let n = c.column.occupations.get(i).copied().unwrap_or_else(|| {
-                        if c.column.occupied.is_some_and(|n| i < n) {
+                    let n = column.occupations.get(i).copied().unwrap_or_else(|| {
+                        if column.occupied.is_some_and(|n| i < n) {
                             if self.closed { 2. } else { 1. }
                         } else {
                             0.
@@ -1005,7 +1063,7 @@ fn frontier(
         .max_by(|a, b| order(&a.1, &b.1))
 }
 
-fn group_y(columns: &[PlacedColumn<'_>], (column, index): Location) -> Option<f32> {
+fn group_y(columns: &[PlacedColumn], (column, index): Location) -> Option<f32> {
     columns
         .get(column)?
         .groups

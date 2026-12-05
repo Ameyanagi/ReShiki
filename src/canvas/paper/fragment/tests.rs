@@ -267,8 +267,32 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
         );
     }
     let reactant = &doc.reactions[0].reactants[0].atoms;
-    assert!(EditPlan::new(&doc, reactant[0]).is_none());
-    assert!(EditPlan::new(&doc, doc.models[0].linked_atoms[0]).is_none());
+    for id in [reactant[0], doc.models[0].linked_atoms[0]] {
+        let plan = EditPlan::new(&doc, id).expect("linked 2D source edit");
+        let mut draft = doc.clone();
+        draft.atom_mut(id).unwrap().position.x += 1.;
+        assert!(plan.at(&doc, &draft, camera).is_some());
+        draft.atom_mut(id).unwrap().element = "Xe".into();
+        assert!(plan.at(&doc, &draft, camera).is_none());
+    }
+    let mut surface = doc.clone();
+    surface.models[0].surface = Some(
+        doc.graphics
+            .iter()
+            .filter_map(|g| g.mo.as_ref())
+            .flat_map(|mo| &mo.pictures)
+            .next()
+            .unwrap()
+            .figure
+            .clone(),
+    );
+    let atom = surface.models[0].linked_atoms[0];
+    assert!(
+        EditPlan::new(&surface, atom).is_none(),
+        "visible calculated surface stays with its full source"
+    );
+    surface.models[0].display = reshiki::models3d::Display::TwoD;
+    assert!(EditPlan::new(&surface, atom).is_some(), "hidden frame");
     let mut inferred = doc.clone();
     inferred.reactions.clear();
     assert!(ScenePart::remainder(&inferred, reactant, || unreachable!()).is_none());
