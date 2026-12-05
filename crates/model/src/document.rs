@@ -707,32 +707,30 @@ impl Document {
             profile.sync_reference_label();
         }
         doc.migrate();
-        if doc.version < MO_ENERGY_AXES && doc.graphics.iter().any(|g| g.mo.is_some()) {
-            crate::graphics::MoDiagram::refit_legacy_frames(&mut doc);
-            doc.require_version(MO_ENERGY_AXES);
-        }
         crate::purpose::repair(&mut doc);
         crate::models3d::retain_whole(&mut doc);
         crate::science::prune(&mut doc);
         doc.validate()?;
         Ok(doc)
     }
-    /// Bring a drawing read from an earlier document version to the current
-    /// color form. Before version 17 custom colors were light-canvas bytes that
-    /// the dark canvas showed lightness-flipped; they are now exact on both
-    /// canvases, so a dark drawing stores what it showed. Ink and palette colors
-    /// already follow the canvas.
+    /// Upgrade presentation fields in older native files and recovery drafts.
     pub fn migrate(&mut self) {
-        if self.version >= EXACT_COLORS || self.canvas_theme.is_light() {
-            return;
+        // Before version 17, dark canvases flipped the lightness of custom
+        // colors. Store the displayed colors so they remain exact on either
+        // canvas. Ink and palette colors already follow the canvas.
+        if self.version < EXACT_COLORS && !self.canvas_theme.is_light() {
+            let canvas = self.canvas_theme;
+            crate::palette::for_each_color_mut(self, |color| {
+                if let crate::palette::Color::Custom(rgb) = *color {
+                    *color = crate::palette::Color::Custom(canvas.color(rgb));
+                }
+            });
+            self.version = EXACT_COLORS;
         }
-        let canvas = self.canvas_theme;
-        crate::palette::for_each_color_mut(self, |color| {
-            if let crate::palette::Color::Custom(rgb) = *color {
-                *color = crate::palette::Color::Custom(canvas.color(rgb));
-            }
-        });
-        self.version = EXACT_COLORS;
+        if self.version < MO_ENERGY_AXES && self.graphics.iter().any(|g| g.mo.is_some()) {
+            crate::graphics::MoDiagram::refit_legacy_frames(self);
+            self.require_version(MO_ENERGY_AXES);
+        }
     }
     /// Open a native drawing file as the editor does: [`Self::from_json`],
     /// the version raised to at least 15, and computed labels cleared.
