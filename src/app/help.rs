@@ -220,7 +220,7 @@ impl App {
         let search = reshiki::accessibility::text_input(
             SEARCH,
             name,
-            "Search keys, actions or descriptions",
+            "Search shortcuts and see what each does.",
             &self.help.query,
         )
         .style(crate::appearance::input_style)
@@ -239,7 +239,6 @@ impl App {
                     index,
                     entry,
                     Some(index) == current,
-                    self.help_contextual(),
                     self.help.command(index).is_some(),
                 ));
             }
@@ -378,14 +377,9 @@ fn result_row(
     index: usize,
     entry: &'static Entry,
     selected: bool,
-    contextual: bool,
     runs: bool,
 ) -> Element<'static, Message> {
-    let name = if contextual && !entry.classic_keys.is_empty() {
-        format!("{} · {}: F8 off", entry.name, entry.classic_keys.join("/"))
-    } else {
-        entry.name.into()
-    };
+    let name = entry.name;
     let label = format!(
         "{name}, {}, {}{}",
         entry.keys,

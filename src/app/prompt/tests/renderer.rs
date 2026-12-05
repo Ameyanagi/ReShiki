@@ -176,7 +176,7 @@ fn answer(messages: Vec<Message>) -> Answer {
 #[tokio::test]
 #[ignore = "Opt-in actual Prompt sheet layout and scrolling"]
 async fn prompt_sheets_fit_short_long_and_narrow_windows() {
-    for size in [Size::new(1024., 700.), Size::new(320., 480.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(320., 480.)] {
         let mut ui = Ui::new(size).await;
         let (mut app, _) = App::new();
         app.tab.busy = false;

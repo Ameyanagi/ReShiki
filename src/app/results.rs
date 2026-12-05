@@ -863,6 +863,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Retry
                 | Action::RunAgain
                 | Action::ResetRetry
+                | Action::RetryScf(..)
                 | Action::CopyDetails
                 | Action::Cancel
                 | Action::ApplyAnyway

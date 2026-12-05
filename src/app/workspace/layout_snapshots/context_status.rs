@@ -86,7 +86,7 @@ async fn manual_context_row_and_status_snapshots() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("reshiki-ui-qa"));
     std::fs::create_dir_all(&directory).unwrap();
-    for (width, height) in [(1280, 820), (1040, 680)] {
+    for (width, height) in [(1280, 820), crate::MIN_DESKTOP_PIXELS] {
         for (name, setup) in SCENES {
             let (mut app, _) = App::new();
             app.appearance.mode = crate::appearance::Mode::Light;
