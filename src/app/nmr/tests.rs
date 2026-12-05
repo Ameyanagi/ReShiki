@@ -538,8 +538,8 @@ impl NmrUi {
         let commands = footer.children().last().unwrap();
         assert_eq!(
             commands.children().len(),
-            5,
-            "Details, space, Copy, Export, corner"
+            4,
+            "Details or spacer, Copy, Export, corner"
         );
         commands.children().last().unwrap().bounds()
     }
