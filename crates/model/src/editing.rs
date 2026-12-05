@@ -2420,6 +2420,23 @@ pub fn exocyclic_angle(doc: &Document, id: u64, anchor: Point, neighbors: &[Poin
         .map_or_else(|| open_angle(anchor, neighbors), |(angle, _)| angle)
 }
 
+/// A pointer translation may fuse this selection when it reaches another ring.
+pub fn can_snap_ring(doc: &Document, ids: &[u64]) -> bool {
+    snap_ring_atoms(doc, ids).is_some()
+}
+
+fn snap_ring_atoms(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
+    if doc
+        .groups
+        .iter()
+        .any(|g| g.members.iter().any(|id| ids.contains(id)))
+    {
+        return None;
+    }
+    let ring = isolated_ring(doc, ids)?;
+    (!ring.iter().any(|id| crate::models3d::hides(doc, *id))).then_some(ring)
+}
+
 /// A standalone, unlabelled saturated ring can be grabbed by its interior.
 fn isolated_ring(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
     if !(3..=8).contains(&ids.len()) {
@@ -2560,24 +2577,13 @@ pub fn ring_at_where(doc: &Document, p: Point, allowed: impl Fn(u64) -> bool) ->
 /// The two shared atoms are reused; the remaining ring atoms rotate and scale
 /// together to match that edge. Failed snaps leave the document untouched.
 pub fn snap_ring(doc: &mut Document, ids: &[u64], delta: Point, radius: f32) -> Option<Vec<u64>> {
-    if doc
-        .groups
-        .iter()
-        .any(|g| g.members.iter().any(|id| ids.contains(id)))
-    {
-        return None;
-    }
     struct Candidate {
         score: f32,
         source: [u64; 2],
         target: [u64; 2],
         points: Vec<Point>,
     }
-    let ring = isolated_ring(doc, ids)?;
-    // A ring shown as a 3D model keeps its hidden drawing.
-    if ring.iter().any(|id| crate::models3d::hides(doc, *id)) {
-        return None;
-    }
+    let ring = snap_ring_atoms(doc, ids)?;
     // Every ring atom is the same plain carbon, so one stands for both shared atoms.
     let shared = doc.atom(*ring.first()?)?;
     let mut targets = None;

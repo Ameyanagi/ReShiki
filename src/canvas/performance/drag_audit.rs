@@ -725,7 +725,7 @@ fn audit_moves(
     context: &str,
     guides: bool,
     mut check: impl FnMut([usize; 10], [usize; 5]),
-) {
+) -> [usize; 10] {
     let (lo, hi) = doc.bounds();
     let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
     let mut canvas = tests::chain_canvas(doc, ChainMode::Straight);
@@ -861,7 +861,15 @@ fn audit_moves(
 
     take_work();
     DRAG_ROUTES.set([0; 5]);
+    let candidates = || {
+        [
+            paper::MOVE_CANDIDATES.get(),
+            paper::TRANSLATION_COPIES.get(),
+        ]
+    };
+    let before = candidates();
     let (first_ms, _) = move_and_draw(0);
+    let after = candidates();
     let first = take_work();
     let first_routes = DRAG_ROUTES.replace([0; 5]);
     println!("DRAG_FIRST,{name},{context},{first_ms:.6},{first:?},{first_routes:?}");
@@ -872,6 +880,7 @@ fn audit_moves(
     let mut last = start;
     take_work();
     DRAG_ROUTES.set([0; 5]);
+    let warm_start = candidates();
     let mut moves = Vec::with_capacity(60);
     for step in 4..64 {
         let (elapsed, at) = move_and_draw(step);
@@ -881,6 +890,14 @@ fn audit_moves(
         check(work, routes);
         moves.push((step, elapsed, work, routes));
     }
+    let warm_end = candidates();
+    println!(
+        "DRAG_CANDIDATE,{name},{context},{},{},{},{}",
+        after[0] - before[0],
+        after[1] - before[1],
+        warm_end[0] - warm_start[0],
+        warm_end[1] - warm_start[1],
+    );
     let edit = figure_event(
         &canvas,
         &mut state,
@@ -906,6 +923,7 @@ fn audit_moves(
         let routes = routes.map(|n| n.to_string()).join(",");
         println!("DRAG_MOVE,{name},{context},{step},{elapsed:.6},{work},{routes}");
     }
+    first
 }
 
 /// A worker mesh or newly loaded font legitimately invalidates the scene.
@@ -1356,6 +1374,57 @@ async fn figure_contacts_keep_unrelated_ink_cached() {
         !publish_mesh,
         "the regression must publish during a warm figure contact"
     );
+}
+
+/// Count candidate construction independently of the retained painter.
+#[tokio::test]
+async fn free_moves_skip_the_full_candidate_solver() {
+    use AuditKind::*;
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    for kind in [Large, Arrow, PenPath] {
+        let (doc, probe) = setup(kind, Mode::Whole, &fixture, &fixture, &fixture, true, false);
+        let (candidates, copies, misses, first) = in_one_canvas_generation(|| {
+            paper::MOVE_CANDIDATES.set(0);
+            paper::TRANSLATION_COPIES.set(0);
+            let mut misses = 0;
+            let first = audit_moves(
+                &renderer,
+                &doc,
+                &probe,
+                "candidate",
+                "busy",
+                true,
+                |work, route| {
+                    if route[1] != 1 || work[..7] != [0; 7] {
+                        misses += 1;
+                    }
+                },
+            );
+            (
+                paper::MOVE_CANDIDATES.get(),
+                paper::TRANSLATION_COPIES.get(),
+                misses,
+                first,
+            )
+        });
+        assert_eq!(
+            first[2], 0,
+            "{kind:?} rebuilt the selection outline on its first move"
+        );
+        assert_eq!(misses, 0, "{kind:?} rebuilt a warm paint layer");
+        assert_eq!(candidates, 0, "{kind:?} ran the full candidate solver");
+        assert_eq!(
+            copies, 1,
+            "{kind:?} should share one working drawing across moves"
+        );
+    }
 }
 
 const BONDED_EDITS: &[(AuditKind, Mode)] = &[

@@ -1293,6 +1293,7 @@ pub(crate) fn measure_referenced_profile_drag(doc: &Document, id: u64) -> bool {
         &target,
         Camera::default(),
         Rectangle::with_size(iced::Size::new(1200., 800.)),
+        &mut cache::SceneCache::default(),
     ))
     .is_some()
 }

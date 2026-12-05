@@ -1,6 +1,6 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart};
+use super::paper::{ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -42,6 +42,7 @@ pub(super) struct SceneCache {
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
     edit: Option<(u64, Option<EditPlan>)>,
+    translation: Option<(Vec<u64>, Option<Rc<Translation>>)>,
     contact: Option<(u64, Option<ContactPlan>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
@@ -353,6 +354,7 @@ impl SceneCache {
         self.figure = None;
         self.edit = None;
         self.contact = None;
+        self.translation = None;
         self.moved_part = None;
         self.moved_geometry = None;
         self.preview = None;
@@ -381,16 +383,19 @@ impl SceneCache {
             .clone()
     }
 
+    pub fn markers(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
+        self.selected(doc, ids);
+        self.markers
+            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
+            .clone()
+    }
+
     pub fn render(
         &mut self,
         doc: &Document,
         ids: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        self.selected(doc, ids);
-        let markers = self
-            .markers
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
-            .clone();
+        let markers = self.markers(doc, ids);
         (markers, self.scene(doc))
     }
 
@@ -400,11 +405,7 @@ impl SceneCache {
         ids: &[u64],
         hidden: (u64, usize),
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        self.selected(doc, ids);
-        let markers = self
-            .markers
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::new(doc, ids)))
-            .clone();
+        let markers = self.markers(doc, ids);
         if let Some(scene) = &self.profile_scene
             && scene.hidden == hidden
         {
@@ -459,7 +460,7 @@ impl SceneCache {
         {
             return plan.clone();
         }
-        let plan = FigurePlan::new(doc, target, camera, bounds).map(Rc::new);
+        let plan = FigurePlan::new(doc, target, camera, bounds, self).map(Rc::new);
         self.moved_geometry = plan
             .as_ref()
             .map(|plan| SceneGeometryCache::for_figure(plan.selection));
@@ -491,6 +492,18 @@ impl SceneCache {
             .1
             .as_mut()?
             .plan(base, draft, id, camera)
+    }
+
+    pub fn translation(&mut self, doc: &Document, ids: &[u64]) -> Option<Rc<Translation>> {
+        self.document(doc);
+        if let Some((old, plan)) = &self.translation
+            && old == ids
+        {
+            return plan.clone();
+        }
+        let plan = Translation::new(doc, ids).map(Rc::new);
+        self.translation = Some((ids.to_vec(), plan.clone()));
+        plan
     }
 
     pub fn moved_part(&mut self, doc: &Document, ids: &[u64], part: &Document) -> Rc<ScenePart> {
