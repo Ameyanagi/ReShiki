@@ -912,7 +912,7 @@ async fn edit_atom_map_reveals_its_field_above_a_long_review() -> Result<(), Str
     );
     app.tab.selected = vec![reactant[0]];
     let task = app.mapping_action(Action::Open);
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let mut ui = iced_runtime::UserInterface::build(
         app.view(),
         size,
@@ -1003,7 +1003,7 @@ async fn a_replacement_review_shows_its_summary_above_apply() -> Result<(), Stri
         Ok(app.update(Message::Mapping(Action::Ready(epoch, serial, Ok(proposal)))))
     };
     let _ = ready(&mut app)?;
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let mut ui = Ui::build(
         app.view(),
         size,

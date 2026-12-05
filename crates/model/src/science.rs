@@ -580,9 +580,14 @@ impl Science {
                     .collect()
             }),
         });
-        let old = std::mem::replace(&mut self.results[index].result, Arc::new(result));
+        let Some(stored) = self.results.get_mut(index) else {
+            return;
+        };
+        let old = std::mem::replace(&mut stored.result, Arc::new(result));
         if self.check_budget().is_err() {
-            self.results[index].result = old;
+            if let Some(stored) = self.results.get_mut(index) {
+                stored.result = old;
+            }
             self.frames.truncate(old_frame_count);
         }
     }

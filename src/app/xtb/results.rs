@@ -37,6 +37,7 @@ pub(crate) const BOND_ORDER_MIN: f64 = reshiki::qcdata::LIGHT_BOND_ORDER_MIN;
 /// The palette's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum View {
+    Reaction,
     #[default]
     Summary,
     /// A conformer search's ranked conformers.
@@ -82,6 +83,7 @@ impl View {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Reaction => "Reaction",
             Self::Summary => "Summary",
             Self::Conformers => "Conformers",
             Self::Path => "Path",
@@ -280,7 +282,7 @@ pub(super) fn previous_result(result: &CalcResult) -> String {
     }
 }
 
-fn solvent(result: &CalcResult) -> String {
+pub(super) fn solvent(result: &CalcResult) -> String {
     match &result.settings {
         Settings::Xtb(settings) => settings.solvent.as_ref().map_or_else(
             || "gas phase".into(),

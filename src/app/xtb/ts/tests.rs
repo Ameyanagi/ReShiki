@@ -1265,6 +1265,122 @@ fn a_search_opens_its_live_path_for_a_closed_empty_or_matching_dock() {
     assert_eq!(app.tab.xtb.palette.view, results::View::Path);
 }
 
+#[test]
+fn live_path_has_the_full_dock_height_before_the_first_energies() {
+    let size = iced::Size::new(1024., 700.);
+    let expected = iced::Length::Fixed(palette::path_dock_height(size.height));
+    let height = |app: &App| app.xtb_bottom_palette().unwrap().as_widget().size().height;
+    for previous in [
+        None,
+        Some(results::View::Summary),
+        Some(results::View::Path),
+    ] {
+        let (mut app, arrow) = start();
+        finish_model(&mut app);
+        complete(&mut app);
+        app.xtb.dock.inspector = false;
+        let _ = app.update(Message::WindowSize(size));
+        send(
+            &mut app,
+            XtbAction::Palette(previous.map_or(palette::Action::Close, palette::Action::View)),
+        );
+        calculate(&mut app, arrow);
+        assert!(app.xtb_palette_live_ts().is_some());
+        assert_eq!(height(&app), expected, "{previous:?} dock before energies");
+        let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+        send(
+            &mut app,
+            XtbAction::TsEvent(
+                serial,
+                Event::Neb {
+                    iteration: 1,
+                    energies: vec![-5., -4.93, -5.01],
+                },
+            ),
+        );
+        assert_eq!(height(&app), expected, "{previous:?} dock with energies");
+    }
+}
+
+#[tokio::test]
+async fn running_path_shows_one_cancel_in_the_whole_window() {
+    use iced::Size;
+
+    for size in [Size::new(1024., 700.), Size::new(1280., 820.)] {
+        let (mut app, arrow) = start();
+        finish_model(&mut app);
+        complete(&mut app);
+        app.inspector_open = true;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = crate::app::xtb::Page::Xtb;
+        app.xtb.dock.inspector = false;
+        let _ = app.update(Message::WindowSize(size));
+        calculate(&mut app, arrow);
+        let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+        send(
+            &mut app,
+            XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+        );
+        let ui = card::tests::ViewHarness::new().await.at_size(size);
+        let waiting = ui.inspect(app.view());
+        assert!(
+            waiting
+                .texts
+                .iter()
+                .any(|text| text == "Path appears after the first iteration")
+        );
+        send(
+            &mut app,
+            XtbAction::TsEvent(
+                serial,
+                Event::Neb {
+                    iteration: 6,
+                    energies: vec![-5., -4.97, -4.96, -4.92, -4.94, -4.99, -5.01],
+                },
+            ),
+        );
+
+        let check_cancel = |app: &App, state: &str, expected: &str| {
+            let snapshot = ui.inspect(app.view());
+            let cancels: Vec<_> = snapshot
+                .semantics
+                .nodes
+                .iter()
+                .filter(|node| node.name == "Cancel" || node.name.starts_with("Cancel "))
+                .collect();
+            assert_eq!(cancels.len(), 1, "{size:?}, {state}: {cancels:?}");
+            let cancel = cancels[0];
+            assert_eq!(cancel.id, expected, "{size:?}, {state}");
+            assert!(cancel.enabled, "{size:?}, {state}");
+            let shown = cancel.visible_bounds.expect("Cancel is visible");
+            assert!(
+                shown.width + 0.5 >= cancel.bounds.width,
+                "{size:?}, {state}"
+            );
+            assert!(
+                shown.height + 0.5 >= cancel.bounds.height,
+                "{size:?}, {state}"
+            );
+            if expected == "xtb-ts-cancel" {
+                assert!(
+                    snapshot
+                        .texts
+                        .iter()
+                        .any(|text| text == "Finding a path · iteration 6")
+                );
+                assert!(snapshot.texts.iter().any(|text| text == "Previous run"));
+            }
+        };
+        check_cancel(&app, "expanded", "xtb-path-cancel");
+        send(&mut app, XtbAction::Palette(palette::Action::Collapse));
+        check_cancel(&app, "collapsed", "xtb-ts-cancel");
+        send(&mut app, XtbAction::Palette(palette::Action::Close));
+        check_cancel(&app, "hidden", "xtb-ts-cancel");
+        let _ = app.update(Message::ToggleInspector);
+        check_cancel(&app, "inspector closed", "xtb.status.cancel");
+    }
+}
+
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
 async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen() {
@@ -1306,10 +1422,26 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         snapshot
     };
     let snapshot = inspect(&app);
-    assert!(snapshot.texts.iter().any(|text| text == "Finding a path…"));
+    assert!(
+        snapshot
+            .texts
+            .iter()
+            .any(|text| text == "Building both ends")
+    );
+    assert!(
+        snapshot
+            .semantics
+            .nodes
+            .iter()
+            .any(|node| { node.id == "xtb-path-cancel" && node.enabled })
+    );
     assert!(app.xtb_shown().is_none());
     finish_model(&mut app);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+    );
     for (iteration, energies) in [(0, vec![-5., -4.93, -5.01]), (1, vec![-5., -4.92, -5.02])] {
         send(
             &mut app,
@@ -1324,6 +1456,12 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
         assert_eq!(app.xtb_live_ts().unwrap().energies, energies);
     }
     let snapshot = inspect(&app);
+    assert!(
+        snapshot
+            .texts
+            .iter()
+            .any(|text| text == "Finding a path · iteration 1")
+    );
     assert!(snapshot.semantics.nodes.iter().any(|node| {
         node.id == "xtb-ts-path-profile"
             && node

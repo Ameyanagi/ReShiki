@@ -131,7 +131,7 @@ async fn handle_shortcut_focuses_selects_and_reveals_the_field_in_both_window_si
     )
     .await
     .unwrap();
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         for (target, field, replacement) in [
             (TransformField::Rotation, Field::Rotation, "15"),
             (TransformField::Scale, Field::Scale, "150"),

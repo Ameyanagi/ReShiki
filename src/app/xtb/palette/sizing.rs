@@ -19,13 +19,20 @@ pub(in crate::app::xtb) fn path_dock_height(window_height: f32) -> f32 {
 }
 
 impl App {
+    fn xtb_result_needs_open_dock(&self) -> bool {
+        self.xtb_palette_has_failure()
+            || self.xtb_palette_live_ts().is_some()
+            || self.tab.xtb.palette.view == super::View::Reaction
+                && self.tab.xtb.palette.reaction_energy.is_some()
+    }
+
     /// Opening in a short window starts with the header; the inspector has
     /// its own scrollable area and keeps its usual expanded presentation.
     pub(in crate::app) fn xtb_palette_opened(&mut self) {
         if self.tab.xtb.palette.open
             && !self.xtb.dock.inspector
             && self.window_size.height < SHORT_WINDOW_HEIGHT
-            && !self.xtb_palette_has_failure()
+            && !self.xtb_result_needs_open_dock()
             // A finished search opens on its Path and explanation.
             && !self.tab.xtb.palette.is_showing_ts()
         {
@@ -40,7 +47,7 @@ impl App {
             && size.height < SHORT_WINDOW_HEIGHT
             && self.tab.xtb.palette.open
             && !self.xtb.dock.inspector
-            && !self.xtb_palette_has_failure()
+            && !self.xtb_result_needs_open_dock()
         {
             self.tab.xtb.palette.collapsed = true;
         }

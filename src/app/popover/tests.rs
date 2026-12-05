@@ -187,7 +187,7 @@ fn apply(app: &mut App, messages: Vec<Message>) {
 #[ignore = "Opt-in real Export popup placement and keyboard regression"]
 async fn chemical_export_choices_fit_without_shrinking_and_keep_keyboard_actions() {
     let mut regular_rows = Vec::new();
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         let (mut app, _) = App::new();
         app.viewport = size;

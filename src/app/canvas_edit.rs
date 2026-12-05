@@ -2,7 +2,7 @@
 use crate::app::{App, context_menu};
 use crate::canvas::{Edit, Tool};
 use reshiki::document::{Arrow, Point};
-use reshiki::editing;
+use reshiki::{editing, graphics::GraphicKind};
 pub(super) mod click;
 #[cfg(test)]
 mod cycle_drop_preview_tests;
@@ -246,6 +246,7 @@ impl App {
             self.tab.selected_model_view = None;
         }
         let before = self.tab.doc.clone();
+        let mut operation = None;
         // A role a drop gave a part, said after the edit's own status.
         let mut joined = None;
         let mut snapped = None;
@@ -462,6 +463,14 @@ impl App {
                 return;
             }
             Edit::Move(mut ids, dx, dy) => {
+                if let [id] = ids.as_slice()
+                    && before
+                        .graphics
+                        .iter()
+                        .any(|graphic| graphic.id == *id && graphic.kind == GraphicKind::Picture)
+                {
+                    operation = Some("Move picture");
+                }
                 if let Some(snapped) = editing::snap_ring(
                     &mut self.tab.doc,
                     &ids,
@@ -558,7 +567,13 @@ impl App {
             let candidate = std::mem::replace(&mut self.tab.doc, before);
             self.commit_prepared_cycle(candidate);
         } else {
+            let revision = self.tab.revision;
             self.changed(before);
+            if self.tab.revision != revision
+                && let Some(operation) = operation
+            {
+                self.tab.history.set_last_operation(operation);
+            }
         }
         if let Some(joined) = joined.filter(|_| !self.error) {
             self.status = joined;

@@ -12,7 +12,7 @@ async fn first_palette_row_keeps_its_focus_ring_when_selection_changes() {
     )
     .await
     .unwrap();
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         for mode in [
             crate::appearance::Mode::Light,
             crate::appearance::Mode::Dark,
