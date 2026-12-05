@@ -216,6 +216,13 @@ pub enum Message {
     StyleMenu(color_popover::Action),
     ObjectToolbar(object_toolbar::Action),
     InspectorAction(inspector::Action),
+    RevealPlacedFigure {
+        front_generation: u64,
+        epoch: u64,
+        revision: u64,
+        selection: Vec<u64>,
+        open_inspector: bool,
+    },
     NumericTransform(numeric_transforms::Action),
     Nmr(nmr::Action),
     Updates(updates::Action),
@@ -1743,11 +1750,29 @@ impl App {
     /// labels, caption names and drafts start, and the NMR cache, locant
     /// hovers, numeric fields and the mapping preview catch up.
     fn sync_drawing_follow_ups(&mut self, refresh_dimensions: bool) -> Task<Message> {
-        let task = Task::batch([
-            self.start_label_refresh(),
-            self.start_caption_names(),
-            self.start_autosave(),
-        ]);
+        let reveal = self
+            .tab
+            .inspector_ui
+            .placed_figure_reveal
+            .take()
+            .map(|open_inspector| {
+                Task::done(Message::RevealPlacedFigure {
+                    front_generation: self.tabs.front_generation,
+                    epoch: self.tab.file_epoch,
+                    revision: self.tab.revision,
+                    selection: self.tab.selected.clone(),
+                    open_inspector,
+                })
+            });
+        let task = Task::batch(
+            [
+                self.start_label_refresh(),
+                self.start_caption_names(),
+                self.start_autosave(),
+            ]
+            .into_iter()
+            .chain(reveal),
+        );
         self.tab.nmr.invalidate_if_changed_cached(
             &self.tab.doc,
             self.tab.file_epoch,

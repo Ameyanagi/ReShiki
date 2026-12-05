@@ -2268,11 +2268,14 @@ impl App {
         }
     }
 
+    pub(super) fn uncovered_paper_width(&self, paper_width: f32) -> f32 {
+        (paper_width - self.inspector_overlay_width()).max(0.)
+    }
+
     /// Keep the clicked point 16 px inside the paper when a panel covers it.
     pub(super) fn pan_inspector_covered_anchor(&mut self, anchor: reshiki::document::Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-        let right =
-            (paper.width - self.inspector_overlay_width() - INSPECTOR_REVEAL_MARGIN).max(0.);
+        let right = (self.uncovered_paper_width(paper.width) - INSPECTOR_REVEAL_MARGIN).max(0.);
         let x = self.tab.camera.screen(anchor, paper).x;
         self.tab.camera.center.x += (x - right).max(0.) / self.tab.camera.zoom;
     }

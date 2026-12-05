@@ -991,6 +991,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::OpenScanExample(_)
         | Message::Viewport(..)
         | Message::ResizeInspector(..)
+        | Message::RevealPlacedFigure { .. }
         | Message::Canvas(..)
         | Message::Tool(..)
         | Message::Element(..)
