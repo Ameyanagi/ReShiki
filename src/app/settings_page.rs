@@ -1464,7 +1464,9 @@ fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_
     )
     .to_lowercase();
     words.iter().all(|word| {
-        let stem = word.strip_suffix('s').filter(|stem| !stem.is_empty());
+        let stem = word
+            .strip_suffix('s')
+            .filter(|stem| stem.chars().nth(2).is_some());
         haystack.contains(word.as_str())
             || stem.is_some_and(|stem| {
                 haystack

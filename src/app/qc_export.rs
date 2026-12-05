@@ -1899,14 +1899,18 @@ impl App {
             .padding([7, 12])
             .style(control(false))
             .on_press_maybe(ready.then(|| send(Action::Copy))),
-            reshiki::accessibility::button(
-                "qc-export-save",
-                save_label.clone(),
-                text(save_label).size(12)
-            )
-            .padding([7, 12])
-            .style(crate::appearance::primary)
-            .on_press_maybe(ready.then(|| send(Action::Save))),
+            super::workspace::hover_hint(
+                reshiki::accessibility::button(
+                    "qc-export-save",
+                    save_label.clone(),
+                    text(save_label).size(12),
+                )
+                .padding([7, 12])
+                .style(crate::appearance::primary)
+                .on_press_maybe(ready.then(|| send(Action::Save))),
+                format!("Save {file_name}…"),
+                tooltip::Position::Top,
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Center);

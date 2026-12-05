@@ -231,7 +231,7 @@ fn switching_programs_keeps_distinct_omega_methods() {
 
 #[test]
 
-fn basis_presets_keep_the_choice_on_program_switch() {
+fn basis_presets_keep_supported_choices_on_program_switch() {
     let mut app = model_dialog();
     send(&mut app, Action::Field(Field::Method, "HF".into()));
     send(&mut app, Action::BasisPreset("def2-TZVPP"));
@@ -247,12 +247,19 @@ fn basis_presets_keep_the_choice_on_program_switch() {
             .contains("! HF def2-TZVPP SP TightSCF")
     );
     send(&mut app, Action::Program(Program::Gamess));
-    assert_eq!(app.qc_export.as_ref().unwrap().basis, "def2-TZVPP");
+    let dialog = app.qc_export.as_ref().unwrap();
+    assert_eq!(dialog.basis, "6-31G(d)");
     assert_eq!(
-        preview(&app).unwrap_err(),
-        "GAMESS: choose a built-in basis."
+        dialog.basis_note.as_deref(),
+        Some("def2-TZVPP → 6-31G(d) for GAMESS")
+    );
+    assert!(
+        preview(&app)
+            .unwrap()
+            .contains("GBASIS=N31 NGAUSS=6 NDFUNC=1")
     );
     send(&mut app, Action::BasisPreset("cc-pVTZ"));
+    assert!(app.qc_export.as_ref().unwrap().basis_note.is_none());
     let input = preview(&app).unwrap();
     assert!(input.contains("GBASIS=CCT") && input.contains("ISPHER=1"));
 }

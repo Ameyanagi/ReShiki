@@ -107,6 +107,7 @@ fn search_filters_settings_by_name_across_sections() {
         count(&app, "editable pictures"),
         ["Put the editable drawing in pictures"]
     );
+    assert!(!count(&app, "is").contains(&"Energy unit"));
     assert!(count(&app, "no such setting").is_empty());
 }
 
