@@ -445,7 +445,7 @@ fn site_row<'a>(
         .align_y(Alignment::Center)
     ]
     .spacing(3);
-    if let Some(limitation) = &item.limitation {
+    if let Some(limitation) = item.display_limitation(report.nucleus) {
         values = values.push(text(limitation).size(10).style(muted_text));
     }
     if state.details {
@@ -642,9 +642,9 @@ pub(super) fn site_description(nucleus: Nucleus, row: &engine::Row, label: &str)
                 s.support,
                 nucleus.format_ppm(s.standard_deviation)
             );
-            if let Some(note) = &row.limitation {
+            if let Some(note) = row.display_limitation(nucleus) {
                 description.push_str(". ");
-                description.push_str(note);
+                description.push_str(&note);
             }
             description
         },

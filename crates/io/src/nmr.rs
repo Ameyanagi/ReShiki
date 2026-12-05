@@ -51,12 +51,27 @@ pub struct Row {
     pub broad: bool,
 }
 impl Row {
-    /// The note **Export…** writes for this row: its limitation or, for an
-    /// unresolved ¹H group, a reminder that it is not one assigned peak.
+    /// The script-facing note, including the unresolved ¹H group reminder.
     pub fn note(&self, nucleus: Nucleus) -> Option<&str> {
         self.limitation
             .as_deref()
             .or((nucleus == Nucleus::H1 && self.hydrogen_count > 1).then_some(UNRESOLVED_GROUP))
+    }
+
+    /// The limitation shown alongside the report's displayed precision.
+    pub fn display_limitation(&self, nucleus: Nucleus) -> Option<std::borrow::Cow<'_, str>> {
+        if self.broad
+            && let Some(statistics) = &self.statistics
+        {
+            return Some(
+                format!(
+                    "Broad match · SD {} ppm",
+                    nucleus.format_ppm(statistics.standard_deviation)
+                )
+                .into(),
+            );
+        }
+        self.limitation.as_deref().map(std::borrow::Cow::Borrowed)
     }
 
     /// A finite predicted median suitable for plotting and drawing labels.
@@ -401,7 +416,9 @@ pub fn to_tsv(report: &Report) -> String {
             sd,
             min,
             max,
-            row.note(report.nucleus).unwrap_or_default()
+            row.display_limitation(report.nucleus)
+                .or_else(|| row.note(report.nucleus).map(std::borrow::Cow::Borrowed))
+                .unwrap_or_default()
         ));
     }
     output

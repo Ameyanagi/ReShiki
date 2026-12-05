@@ -246,7 +246,7 @@ fn acetyl_arylamide_methyls_retain_their_shift_with_an_explicit_broad_match_note
         assert!((statistics.standard_deviation - 0.5074984).abs() < 1e-6);
         assert_eq!(
             methyl.limitation.as_deref(),
-            Some("Broad match · SD 0.51 ppm"),
+            Some("Broad match · Shell 2 · SD 0.507 ppm"),
             "{smiles}"
         );
         assert_eq!(report.rows.len(), 7, "{smiles}");
@@ -594,7 +594,7 @@ fn a_broad_match_is_flagged_as_data() {
     assert_eq!(broad, [1]);
     assert_eq!(
         shifts.rows[0].note.as_deref(),
-        Some("Broad match · SD 0.51 ppm")
+        Some("Broad match · Shell 2 · SD 0.507 ppm")
     );
 }
 

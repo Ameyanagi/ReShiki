@@ -160,7 +160,7 @@ fn broad_match_notes_use_nucleus_spread_cutoffs_only_at_the_shortest_sphere() {
                 serde_json::to_value(&statistics).unwrap()
             );
             let expected = (broad && radius == MIN_RADIUS)
-                .then(|| format!("Broad match · SD {} ppm", nucleus.format_ppm(sd)));
+                .then(|| format!("Broad match · Shell {radius} · SD {sd:.3} ppm"));
             assert_eq!(row.limitation, expected, "{nucleus:?} {radius} {sd}");
         }
     }
