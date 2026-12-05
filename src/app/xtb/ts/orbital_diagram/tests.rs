@@ -1097,7 +1097,7 @@ fn orbital_animation_without_a_preview_uses_the_box_view() {
 
     let (mut app, _, _) = surface_app();
     let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
-    app.xtb_irc_leave();
+    app.tab.xtb.palette.irc_playback = None;
     assert!(app.xtb_irc_model().is_none());
     let source = app.orbital_export_source().unwrap();
     let Motion::Orbitals(panels) = source.motion else {

@@ -472,8 +472,9 @@ impl App {
             .collect();
         // The export shows the mode as the Vibrations tab's box does.
         let mut doc = animation.doc.clone();
-        if let Some(viewer) = self.xtb_vibration_box_viewer() {
-            super::ts::irc::viewer::apply(viewer.view, doc.models.get_mut(animation.model)?);
+        let view = self.xtb_vibration_box_viewer().map(|viewer| viewer.view);
+        if let Some(view) = view {
+            super::ts::irc::viewer::apply(view, doc.models.get_mut(animation.model)?);
         }
         Some(Source {
             name: format!("{name}-mode-{}", animation.key.mode + 1),
@@ -482,6 +483,7 @@ impl App {
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,
             speed: self.tab.xtb.vibrations.speed.clamp(0.25, 2.),
+            zoom: view.map_or(1., |v| v.zoom),
         })
     }
 

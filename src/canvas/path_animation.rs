@@ -535,6 +535,79 @@ mod tests {
         assert!(!caption_fits(Size::new(width + 40., 20.)), "too short");
     }
 
+    /// Through the canvas's own draw: a box wide enough shows the caption
+    /// inside it, and one a point too narrow or too short shows none.
+    #[tokio::test]
+    #[ignore = "Opt-in renderer check: draws the canvas headless"]
+    async fn the_preview_caption_draws_only_inside_its_box() {
+        use iced::advanced::{
+            Renderer as _, graphics::geometry::Renderer as _, renderer::Headless,
+        };
+        use iced::widget::canvas::Program;
+        let mut renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            None,
+        )
+        .await
+        .expect("Headless renderer");
+        let doc = reshiki::document::Document::default();
+        let image = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
+        let bounds = Rectangle::with_size(Size::new(600., 300.));
+        let lo = World::new(60., 60.);
+        // The canvas's pixels, with a box of `size` at `lo` or none.
+        let mut draw = |size: Option<Size>| {
+            let mut canvas =
+                super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+            canvas.camera = super::super::Camera {
+                center: World::new(300., 150.),
+                zoom: 1.,
+            };
+            canvas.graphics.play_preview = size.map(|size| super::super::PlayPreview {
+                lo,
+                hi: lo.offset(size.width, size.height),
+                image: &image,
+            });
+            renderer.reset(bounds);
+            let layers = canvas.draw(
+                &super::super::State::default(),
+                &renderer,
+                &iced::Theme::Light,
+                bounds,
+                iced::mouse::Cursor::Unavailable,
+            );
+            for layer in layers {
+                renderer.with_layer(bounds, |renderer| renderer.draw_geometry(layer));
+            }
+            Headless::screenshot(&mut renderer, iced::Size::new(600, 300), 1., Color::WHITE)
+        };
+        let plain = draw(None);
+        // Pixels changed in the caption's row, inside the box's outline.
+        let mut caption = |size: Size| {
+            let drawn = draw(Some(size));
+            let changed = |x: usize, y: usize| {
+                let at = (y * 600 + x) * 4;
+                drawn[at..at + 4] != plain[at..at + 4]
+            };
+            let (left, right) = (lo.x as usize + 5, (lo.x + size.width) as usize - 5);
+            let (top, bottom) = (
+                lo.y as usize + 5,
+                (lo.y + size.height.min(26.)) as usize - 3,
+            );
+            (top..bottom)
+                .flat_map(|y| (left..right).map(move |x| (x, y)))
+                .filter(|&(x, y)| changed(x, y))
+                .count()
+        };
+        let width = crate::app::text_width(PREVIEW, CAPTION_SIZE);
+        assert!(
+            caption(Size::new(width + 16., 40.)) > 20,
+            "the caption shows"
+        );
+        assert_eq!(caption(Size::new(width + 15., 40.)), 0, "too narrow");
+        assert_eq!(caption(Size::new(width + 40., 20.)), 0, "too short");
+    }
+
     #[test]
     fn the_outdated_badge_sits_under_the_title_row() {
         let lo = Point::new(100., 200.);

@@ -37,6 +37,9 @@ mod mp4;
 const ACTION_ID: &str = "gif-export-save";
 const CANCEL_ID: &str = "gif-export-cancel";
 const FPS: usize = 20;
+/// Said under a movie made from a dock's 3D box: what it keeps, and what not.
+const BOX_VIEW: &str =
+    "Turned, styled and zoomed as the 3D box shows it. The background here replaces its card.";
 static NEXT_DIALOG: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn button(id: &'static str, action: Action, enabled: bool) -> Element<'static, Message> {
@@ -52,6 +55,9 @@ pub(super) struct Source {
     pub(super) motion: Motion,
     pub(super) mode: PlaybackMode,
     pub(super) speed: f32,
+    /// The 3D box's zoom: a mode or path movie frames its motion as at 1×,
+    /// then magnifies it about the middle as the box does.
+    pub(super) zoom: f32,
 }
 
 pub(super) struct OrbitalPanel {
@@ -801,6 +807,9 @@ impl App {
                     _ => format!("{} · {FPS} fps", dialog.source.mode),
                 };
                 content = content.push(text(summary).size(12).style(muted_text));
+                if !profile {
+                    content = content.push(text(BOX_VIEW).size(12).style(muted_text));
+                }
                 true
             }
             (Stage::ConfirmReplace(files), _) => {
@@ -942,6 +951,7 @@ fn render(
             u32::from(options.size),
             options.background == Background::Transparent,
         )
+        .map(|renderer| renderer.zoomed(source.zoom))
     };
     match &source.motion {
         Motion::Orbitals(panels) => {

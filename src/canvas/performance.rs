@@ -2513,9 +2513,15 @@ async fn manual_path_animation_playback() {
 /// the app does the first time a frame shows. Later loops are warm: the app
 /// picks a kept image. Asserts the dragged ids and the final move, warm p95
 /// under 8 ms and cold p95 under one 16 ms frame. Run with --release.
-#[tokio::test]
-#[ignore = "Release timing of a drag while a path plays on the canvas"]
-async fn manual_play_preview_drag() {
+/// Drag the orbital diagram, the whole drawing in view, while a box plays
+/// on the canvas at its top right. Before each move, `tick` plays one tick
+/// through the app at the canvas's zoom and hands back the box's image
+/// then. Times `count` moves with no box, then the first loop of `count`
+/// with it and two more; prints each and returns the cold and warm p95 ms.
+pub(crate) async fn play_preview_drag(
+    count: usize,
+    mut tick: impl FnMut(f32) -> iced::widget::image::Handle,
+) -> (f64, f64) {
     let renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
         iced::Pixels(16.),
@@ -2532,48 +2538,14 @@ async fn manual_play_preview_drag() {
         zoom: 0.95
             * (bounds.width / (doc_hi.x - doc_lo.x)).min(bounds.height / (doc_hi.y - doc_lo.y)),
     };
-    println!(
-        "zoom {:.2}, drawing {doc_lo:?}–{doc_hi:?}",
-        canvas.camera.zoom
-    );
+    let zoom = canvas.camera.zoom;
+    println!("zoom {zoom:.2}, drawing {doc_lo:?}–{doc_hi:?}");
     let group = doc.groups.last().unwrap().members.clone();
     // The temporary box, 6 × 4.5 bonds, at the paper's top right.
     let bond = doc.drawing_style.bond_length_world;
     let corner = canvas.camera.world(Point::new(bounds.width, 0.), bounds);
     let lo = World::new(corner.x - 20. - 6. * bond, corner.y + 20.);
     let hi = lo.offset(6. * bond, 4.5 * bond);
-    let (scratch, id) = with_path_animation(&doc, lo);
-    let mut boxed = scratch
-        .graphics
-        .iter()
-        .find(|g| g.id == id)
-        .unwrap()
-        .clone();
-    boxed.origin = lo;
-    boxed.axis_x = World::new(hi.x - lo.x, 0.);
-    boxed.axis_y = World::new(0., hi.y - lo.y);
-    let animation = boxed.path_animation.clone().unwrap();
-    let frames = path_animation_frames();
-    // One raster pixel per point, as the app picks for 41 frames this size.
-    let scale = canvas.camera.zoom;
-    let mut images: Vec<Option<&'static iced::widget::image::Handle>> = vec![None; frames.len()];
-    // Each frame's ink and image, as the app makes them when it first shows.
-    let mut draw_frame = |k: usize| -> &'static iced::widget::image::Handle {
-        images[k].get_or_insert_with(|| {
-            let ink = reshiki::graphics::path_animation::frame_primitives(
-                &boxed,
-                &animation,
-                &frames[k],
-                animation.rotation,
-                None,
-                true,
-                &doc,
-            );
-            let (image, _) = raster(&ink, lo, hi, scale, doc.canvas_theme).unwrap();
-            // Test-only: the canvas borrows each image for its lifetime.
-            Box::leak(Box::new(image))
-        })
-    };
     let mut state = State::default();
     black_box(canvas.draw(
         &state,
@@ -2585,36 +2557,37 @@ async fn manual_play_preview_drag() {
     let origin = FigureTarget::Orbital.press(&canvas, &mut state, bounds);
     let mut at = origin;
     let mut moved = 0.;
-    // Each run drags on from where the last stopped; `frame` picks the box's
-    // frame for a move, or None for no box. Returns each move's time.
-    let mut run =
-        |count: usize,
-         frame: &mut dyn FnMut(usize) -> Option<&'static iced::widget::image::Handle>| {
-            (0..count)
-                .map(|i| {
-                    moved += 1.;
-                    at = origin + Vector::new(12. + moved, 8.);
-                    let started = Instant::now();
-                    canvas.graphics.play_preview =
-                        frame(i).map(|image| PlayPreview { lo, hi, image });
-                    figure_event(
-                        &canvas,
-                        &mut state,
-                        bounds,
-                        mouse::Event::CursorMoved { position: at },
-                        at,
-                    );
-                    black_box(canvas.draw(
-                        &state,
-                        &renderer,
-                        &Theme::Light,
-                        bounds,
-                        mouse::Cursor::Available(at),
-                    ));
-                    started.elapsed().as_secs_f64() * 1_000.
-                })
-                .collect::<Vec<f64>>()
-        };
+    // Each run drags on from where the last stopped, with or without the
+    // box. Returns each move's time: the tick and the draw.
+    let mut run = |count: usize, boxed: bool| {
+        (0..count)
+            .map(|_| {
+                moved += 1.;
+                at = origin + Vector::new(12. + moved, 8.);
+                let started = Instant::now();
+                canvas.graphics.play_preview = boxed.then(|| {
+                    // Test-only: the canvas borrows the image for its lifetime.
+                    let image: &'static _ = Box::leak(Box::new(tick(zoom)));
+                    PlayPreview { lo, hi, image }
+                });
+                figure_event(
+                    &canvas,
+                    &mut state,
+                    bounds,
+                    mouse::Event::CursorMoved { position: at },
+                    at,
+                );
+                black_box(canvas.draw(
+                    &state,
+                    &renderer,
+                    &Theme::Light,
+                    bounds,
+                    mouse::Cursor::Available(at),
+                ));
+                started.elapsed().as_secs_f64() * 1_000.
+            })
+            .collect::<Vec<f64>>()
+    };
     let report = |name: &str, mut times: Vec<f64>| {
         times.sort_by(f64::total_cmp);
         let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
@@ -2625,14 +2598,10 @@ async fn manual_play_preview_drag() {
         );
         p95
     };
-    let count = frames.len();
-    run(10, &mut |_| None);
-    report("no-box", run(count, &mut |_| None));
-    let cold = report("cold-first-loop", run(count, &mut |i| Some(draw_frame(i))));
-    let warm = report(
-        "warm-later-loops",
-        run(2 * count, &mut |i| Some(draw_frame(i % count))),
-    );
+    run(10, false);
+    report("no-box", run(count, false));
+    let cold = report("cold-first-loop", run(count, true));
+    let warm = report("warm-later-loops", run(2 * count, true));
     let edit = figure_event(
         &canvas,
         &mut state,
@@ -2645,9 +2614,7 @@ async fn manual_play_preview_drag() {
     };
     assert_eq!(ids.len(), group.len());
     assert!(ids.iter().all(|i| group.contains(i)), "the diagram moved");
-    let zoom = canvas.camera.zoom;
     assert!(((at.x - origin.x) / zoom - dx).abs() < 1e-3, "{dx}");
     assert!(((at.y - origin.y) / zoom - dy).abs() < 1e-3, "{dy}");
-    assert!(warm < 8., "warm p95 {warm:.2} ms");
-    assert!(cold < 16., "cold p95 {cold:.2} ms");
+    (cold, warm)
 }

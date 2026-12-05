@@ -278,7 +278,8 @@ impl App {
             .map(|frame| PathSample::from_irc(path, reference, frame))
             .collect::<Option<_>>()?;
         // The export shows the path as the Path tab's box does.
-        if let Some(view) = self.xtb_irc_view() {
+        let view = self.xtb_irc_view();
+        if let Some(view) = view {
             viewer::apply(view, doc.models.get_mut(model)?);
         }
         Some(Source {
@@ -293,6 +294,7 @@ impl App {
             },
             mode: self.appearance.playback_mode,
             speed: self.appearance.playback_speed.factor(),
+            zoom: view.map_or(1., |v| v.zoom),
         })
     }
 

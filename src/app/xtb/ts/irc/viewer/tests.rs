@@ -1062,6 +1062,13 @@ fn animate_irc_on_the_canvas_sits_under_the_arrow_and_the_export_uses_the_view()
     let model = &source.doc.models[source.model];
     assert_eq!(model.rotation, view.rotation);
     assert_eq!(model.perspective, 0., "without perspective, as the box");
+    assert_eq!(source.zoom, 1.);
+    ts(&mut app, TsAction::IrcView(Action::Zoom(2.)));
+    assert_eq!(
+        app.xtb_irc_gif_source().unwrap().zoom,
+        2.,
+        "zoomed as the box"
+    );
     ts(&mut app, TsAction::IrcView(Action::Reset));
     let source = app.xtb_irc_gif_source().unwrap();
     assert_eq!(source.doc.models[source.model].rotation, opened.rotation);
@@ -1159,7 +1166,7 @@ fn the_canvas_box_frames_fit_its_budget() {
     let (width, height) = (252., 189.);
     let scale = canvas_scale(width, height, 2., 200);
     assert!(scale < 2., "softer");
-    assert!(200. * bytes(width, height, scale) <= CANVAS_BUDGET);
+    assert!(200. * bytes(width, height, scale) <= CANVAS_BUDGET as f32);
     assert_eq!(canvas_scale(width, height, 1., 24), 1.);
     let scale = canvas_scale(width, height, 3.5, 1);
     assert!(bytes(width, height, scale) < 2. * 1024. * 1024.);

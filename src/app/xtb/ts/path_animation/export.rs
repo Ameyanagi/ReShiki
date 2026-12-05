@@ -9,6 +9,8 @@ pub(in crate::app) struct PathSource {
     unit: EnergyUnit,
     orbital: Option<(Arc<CalcResult>, super::super::orbital_diagram::Plot)>,
     appearance: (f32, reshiki::models3d::surface::Look),
+    /// The Path box's zoom, applied after the frames and orbitals are fitted.
+    pub(in crate::app) zoom: f32,
 }
 
 impl App {
@@ -112,6 +114,7 @@ impl App {
                     unit: self.appearance.energy_unit,
                     orbital: Some((result.clone(), plot.clone())),
                     appearance: self.tab.xtb.orbitals.appearance(),
+                    zoom: view.map_or(1., |v| v.zoom),
                 },
             })
             .collect();
@@ -132,6 +135,7 @@ impl App {
             motion: Motion::Orbitals(panels),
             speed: self.appearance.playback_speed.factor(),
             mode: self.appearance.playback_mode,
+            zoom: 1.,
         })
     }
 
@@ -170,9 +174,11 @@ impl App {
                 unit: self.appearance.energy_unit,
                 orbital,
                 appearance: self.path_animation_look(animation),
+                zoom: 1.,
             })),
             speed: self.appearance.playback_speed.factor(),
             mode: self.appearance.playback_mode,
+            zoom: 1.,
         })
     }
 }

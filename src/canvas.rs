@@ -66,7 +66,7 @@ pub(crate) use bond_text_tests::bond_text_drag_edits;
 #[cfg(test)]
 pub(crate) mod label_click_tests;
 #[cfg(test)]
-mod performance;
+pub(crate) mod performance;
 #[cfg(test)]
 pub(crate) use performance::{
     linked_mo_release, mo_thumbnail_pixels, placed_figure_releases, placed_figures,
