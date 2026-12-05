@@ -1,6 +1,8 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
-use super::paper::{ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation};
+use super::paper::{
+    CellPlan, ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation,
+};
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
 use reshiki::scene::{self, Primitive};
@@ -15,6 +17,8 @@ pub(super) struct SceneCache {
     document: Option<Document>,
     scene: Option<Rc<[Primitive]>>,
     model_scene: Option<scene::ModelScene>,
+    pub(super) plots: scene::PlotLayouts,
+    table_ranges: scene::table::PaintRanges,
     profile_scene: Option<ProfileScene>,
     stretch: Option<Rc<reshiki::editing::reference::Stretch>>,
     stretch_key: Option<(u64, u64)>,
@@ -43,6 +47,8 @@ pub(super) struct SceneCache {
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
     edit: Option<(u64, Option<EditPlan>)>,
     translation: Option<(Vec<u64>, Option<Rc<Translation>>)>,
+    cell_members: Option<HashSet<u64>>,
+    cell: Option<(u64, f32, Option<CellPlan>)>,
     contact: Option<(u64, Option<ContactPlan>)>,
     pub(super) moved_geometry: Option<SceneGeometryCache>,
     pub(super) preview: Option<Rc<super::paper::PreviewMemo>>,
@@ -187,6 +193,8 @@ impl SceneCache {
             self.caption_sizes = None;
             self.bond_target = Default::default();
             self.remainder = None;
+            self.cell_members = None;
+            self.table_ranges.clear();
             self.release_move();
         }
     }
@@ -353,7 +361,9 @@ impl SceneCache {
     pub(super) fn release_move(&mut self) {
         self.figure = None;
         self.edit = None;
+        self.plots = Default::default();
         self.contact = None;
+        self.cell = None;
         self.translation = None;
         self.moved_part = None;
         self.moved_geometry = None;
@@ -425,6 +435,11 @@ impl SceneCache {
         let model_scene = &mut self.model_scene;
         self.scene
             .get_or_insert_with(|| {
+                if doc.graphics.iter().any(|g| g.table.is_some()) {
+                    let (ink, ranges) = scene::table::scene_with_ranges(doc);
+                    self.table_ranges = ranges;
+                    return ink.into();
+                }
                 let flat = reshiki::models3d::drawn(doc);
                 let paint = opacity.get_or_insert_with(|| Rc::new(Paint::new(&flat)));
                 if let Some((retained, primitives)) = scene::ModelScene::new(doc, &flat, paint) {
@@ -474,6 +489,32 @@ impl SceneCache {
             self.edit = Some((id, EditPlan::new(doc, id)));
         }
         self.edit.as_ref()?.1.as_ref()
+    }
+
+    pub fn cell_member(&mut self, doc: &Document, id: u64) -> bool {
+        self.document(doc);
+        self.cell_members
+            .get_or_insert_with(|| {
+                doc.graphics
+                    .iter()
+                    .filter_map(|g| g.table.as_deref())
+                    .flat_map(|t| &t.cells)
+                    .flat_map(|c| c.members.iter().copied())
+                    .collect()
+            })
+            .contains(&id)
+    }
+
+    pub fn cell_plan(&mut self, doc: &Document, id: u64, camera: Camera) -> Option<&CellPlan> {
+        if !self.cell_member(doc, id) {
+            return None;
+        }
+        if !matches!(&self.cell, Some((old, zoom, _)) if *old == id && *zoom == camera.zoom) {
+            let scene = self.scene(doc);
+            let plan = CellPlan::new(doc, id, camera, &scene, &self.table_ranges);
+            self.cell = Some((id, camera.zoom, plan));
+        }
+        self.cell.as_ref()?.2.as_ref()
     }
 
     pub fn contact_plan(
