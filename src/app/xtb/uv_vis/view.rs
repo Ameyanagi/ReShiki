@@ -3,7 +3,7 @@
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
 use super::{Action, Chart, FigureEdit, Link, send};
-use crate::app::workspace::{accessible_command, control, muted_text, section};
+use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
@@ -44,19 +44,19 @@ impl App {
             .filter(|&i| i < result.excited_states.len());
         let plot = |height| {
             let description = "Sticks show oscillator strength (right axis). The curve shows molar absorptivity (left axis).";
-            reshiki::accessibility::image(
-                "xtb-uv-plot",
-                description,
-                crate::app::workspace::hover_hint(
+            hover_hint(
+                reshiki::accessibility::image(
+                    "xtb-uv-plot",
+                    description,
                     canvas(ChartView {
                         chart: Arc::clone(&chart),
                         selected,
                     })
                     .width(Length::Fill)
                     .height(height),
-                    description,
-                    iced::widget::tooltip::Position::Top,
                 ),
+                description,
+                iced::widget::tooltip::Position::Top,
             )
         };
         let controls = self.xtb_uv_controls(&chart);

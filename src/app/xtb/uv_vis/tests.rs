@@ -109,6 +109,54 @@ pub(super) fn chart_of(app: &App) -> Arc<Chart> {
     app.xtb_uv_chart(&shown.stored.result)
 }
 
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the UV–vis axes tooltip and accessible name"]
+async fn axes_are_described_on_hover_and_to_screen_readers() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+
+    let mut missing = Vec::new();
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        for (theme, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            let mut app = opened();
+            app.recovered.clear();
+            app.appearance.mode = mode;
+            app.xtb.dock.inspector = false;
+            let _ = app.update(Message::WindowSize(size));
+            if app.tab.xtb.palette.collapsed {
+                send(&mut app, XtbAction::Palette(palette::Action::Collapse));
+            }
+            let mut ui = Ui::new(size, false).await;
+            let plot = ui
+                .semantics(&app)
+                .nodes
+                .into_iter()
+                .find(|node| node.id == "xtb-uv-plot")
+                .expect("UV–vis chart in the results dock");
+            assert_eq!(plot.role, reshiki::accessibility::Role::Image);
+            assert!(plot.name.contains("oscillator strength (right axis)"));
+            assert!(plot.name.contains("molar absorptivity (left axis)"));
+            assert!(!ui.capture(&app, None));
+
+            ui.move_pointer(
+                &mut app,
+                plot.visible_bounds.expect("visible chart").center(),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            let path = std::env::var_os("RESHIKI_DRAWING_QA_DIR").map(|dir| {
+                std::path::PathBuf::from(dir).join(format!("uv-axes-{theme}-{}.png", size.width))
+            });
+            if !ui.capture(&app, path.as_deref()) {
+                missing.push((size, theme));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "UV–vis axes tooltip missing at {missing:?}"
+    );
+}
+
 #[test]
 fn the_tab_plots_epsilon_on_the_left_and_strengths_on_the_right() {
     let mut app = opened();
