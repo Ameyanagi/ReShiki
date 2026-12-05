@@ -242,20 +242,20 @@ fn a_sign_in_shows_the_code_and_cancel_drops_late_answers() {
     github(&mut app, Action::Polled(generation, Ok(auth::Poll::Denied)));
     assert!(matches!(app.github.account, Account::SignedOut(None)));
 
-    for (poll, note) in [
-        (auth::Poll::Expired, "Code expired."),
-        (auth::Poll::Denied, "Sign-in canceled."),
-    ] {
+    for poll in [auth::Poll::Expired, auth::Poll::Denied] {
         github(&mut app, Action::SignIn);
         let generation = app.github.generation;
         let code = auth::parse_code(reply, &app.github.ends).unwrap();
         github(&mut app, Action::CodeReady(generation, Ok(code)));
+        let expired = matches!(poll, auth::Poll::Expired);
         github(&mut app, Action::Polled(generation, Ok(poll)));
-        assert!(
-            matches!(&app.github.account, Account::SignedOut(Some(shown)) if shown == note),
-            "{:?}",
-            app.github.account
-        );
+        if expired {
+            assert!(matches!(app.github.account, Account::CodeExpired));
+        } else {
+            assert!(
+                matches!(&app.github.account, Account::SignedOut(Some(shown)) if shown == "Sign-in canceled.")
+            );
+        }
     }
 }
 
@@ -2678,6 +2678,69 @@ fn signed_out(dir: &Path) -> App {
     app.github.account = Account::SignedOut(None);
     app.github.prefs.share(&alice());
     app
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the signed-out picker and its sign-in retry"]
+async fn feedback_dialog_github_offers_a_link_or_sign_in_with_no_repository_list() {
+    use crate::app::drawing_polish_qa::Ui;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = signed_out(directory.path());
+    app.github.prefs = Default::default();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    github(&mut app, Action::Picker(picker::Action::Show(Mode::Open)));
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-picker-sign-in")
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-search" && node.name == "Public repository link")
+    );
+    for id in [
+        "github-picker-open",
+        "github-picker-insert",
+        "github-picker-cancel",
+    ] {
+        assert!(!snapshot.nodes.iter().any(|node| node.id == id), "{id}");
+    }
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-picker-close")
+    );
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for an expired device code"]
+async fn feedback_dialog_github_expired_code_has_a_specific_retry() {
+    use crate::app::drawing_polish_qa::Ui;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = signed_out(directory.path());
+    app.github.dialog = Some(Dialog::SignIn);
+    app.github.account = Account::CodeExpired;
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-sign-in" && node.name == "Get a new code")
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-close-sign-in")
+    );
 }
 
 #[test]

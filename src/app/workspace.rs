@@ -269,6 +269,9 @@ impl App {
             .height(Length::Fill)
             .into();
         let canvas = self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas)));
+        let canvas = iced::widget::Stack::with_children([canvas])
+            .extend(self.recovery_notice())
+            .into();
         #[cfg(not(target_arch = "wasm32"))]
         let canvas = self.with_agent_banner(canvas);
         let paper = self.with_drop_overlay(
@@ -279,11 +282,6 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        #[cfg(target_arch = "wasm32")]
-        // The stack stays when the notice goes, so the canvas keeps its state.
-        let paper: Element<'_, Message> = iced::widget::Stack::with_children([paper])
-            .extend(self.recovery_notice())
-            .into();
         let workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -3230,9 +3228,6 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             status = status.push(self.github_chip());
-        }
-        if self.recovery_banner_shown() {
-            status = status.push(self.recovery_banner());
         }
         status = status.push(line);
         if let Some((key, progress)) = self.engine_progress() {

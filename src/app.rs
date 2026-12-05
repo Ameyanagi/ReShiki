@@ -1141,6 +1141,9 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        if self.tabs.temporary_depth == 0 {
+            self.clear_recovery_receipt();
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();

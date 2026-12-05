@@ -65,8 +65,9 @@ const UNREAD: &str = "unread";
 pub(super) enum Account {
     /// This build has no GitHub App client id.
     NotConfigured,
-    /// With a note on why, such as `Code expired.`
+    /// With a note when a sign-in attempt ended.
     SignedOut(Option<String>),
+    CodeExpired,
     Requesting,
     Waiting(auth::DeviceCode),
     SignedIn {
@@ -876,7 +877,9 @@ impl App {
                         return poll_after(generation, code.interval);
                     }
                     Ok(auth::Poll::Expired) => {
-                        self.github_signed_out(Some("Code expired.".into()));
+                        self.github_signed_out(None);
+                        self.github.account = Account::CodeExpired;
+                        return self.account_focus();
                     }
                     Ok(auth::Poll::Denied) => {
                         self.github_signed_out(Some("Sign-in canceled.".into()));
@@ -2796,6 +2799,12 @@ impl App {
             Dialog::SignIn => (
                 self.account_view(),
                 360.,
+                self.viewport.height,
+                super::help::Placement::Fit,
+            ),
+            Dialog::Picker(picker) if picker.compact_sign_in() => (
+                self.picker_view(picker),
+                420.,
                 self.viewport.height,
                 super::help::Placement::Fit,
             ),

@@ -37,8 +37,53 @@ fn act(app: &mut App, action: Action) -> Task<Message> {
     app.update(Message::Recovery(action))
 }
 
+#[tokio::test]
+#[ignore = "Opt-in renderer check for recovery controls and one-click restore"]
+async fn feedback_dialog_recovery_moves_the_offer_above_the_drawing() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (_directory, _store, mut app) = seeded();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    let restore = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == "recovery-restore")
+        .unwrap();
+    assert_eq!(restore.name, "Restore");
+    assert!(
+        restore.bounds.y < size.height / 3.,
+        "Recovery belongs above the drawing"
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "recovery-review")
+    );
+    let _ = act(&mut app, Action::Show);
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "recovery-close")
+    );
+    assert!(
+        !snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "recovery-cancel")
+    );
+    let _ = act(&mut app, Action::Close);
+    ui.activate(&mut app, "recovery-restore");
+    assert!(app.recovery_manager.pending.is_some());
+    assert!(app.recovery_manager.dialog.is_none());
+}
+
 #[test]
-fn canvas_notice_is_visible_only_while_drafts_are_offered_on_empty_untitled() {
+fn canvas_notice_stays_visible_while_drafts_are_offered() {
     let (_directory, _store, mut app) = seeded();
     assert!(app.recovery_notice().is_some());
     let _ = app.update(Message::DismissRecovery);
@@ -49,7 +94,7 @@ fn canvas_notice_is_visible_only_while_drafts_are_offered_on_empty_untitled() {
     app.tab.doc.add_atom("O", Point::default());
     app.changed(before);
     assert!(!app.recovered.is_empty());
-    assert!(app.recovery_notice().is_none());
+    assert!(app.recovery_notice().is_some());
 }
 
 #[test]
@@ -80,6 +125,28 @@ async fn review_lists_real_drafts_and_restores_only_checked_drawings() {
         "Original stays until the restored tab is durably autosaved"
     );
     assert_eq!(store.candidates().len(), 2);
+}
+
+#[tokio::test]
+async fn the_restore_receipt_clears_after_the_next_edit_or_tab_switch() {
+    for switch_tab in [false, true] {
+        let (_directory, _store, mut app) = seeded();
+        let task = app.update(Message::Restore);
+        finish_test_task(&mut app, task).await;
+        assert!(app.recovered.is_empty());
+        assert!(app.recovery_notice().is_some());
+
+        if switch_tab {
+            app.select_tab(0);
+            app.select_tab(1);
+        } else {
+            let before = app.tab.doc.clone();
+            app.tab.doc.add_atom("Cl", Point::new(70., 0.));
+            app.changed(before);
+        }
+
+        assert!(app.recovery_notice().is_none());
+    }
 }
 
 #[test]
@@ -220,7 +287,7 @@ fn drafts_from_a_newer_version_show_the_banner_until_dismissed() {
     assert!(!app.recovery_banner_shown());
     app.recovery_manager = State::found(scan.newer);
     assert!(app.recovery_banner_shown());
-    let _ = app.recovery_banner();
+    assert!(app.recovery_notice().is_some());
     let _ = app.update(Message::DismissRecovery);
     assert!(!app.recovery_banner_shown());
     assert!(directory.path().join("4294967294-newer.json").exists());
