@@ -490,6 +490,7 @@ impl App {
             "Attach or paste an image",
             tooltip::Position::Top,
         );
+        let review_required = state.guided_example || state.requires_apply;
         container(
             column![
                 input,
@@ -497,13 +498,26 @@ impl App {
                     attach,
                     action(format!("{model_label} ⌄"), Action::Menu(Some(Menu::Models)))
                         .padding([5, 3]),
-                    Space::new().width(Length::Fill),
-                    action("Scope ⌄", Action::Menu(Some(Menu::Edits))).padding([5, 3]),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
                 row![
-                    super::edit_mode("assistant-edit-mode", state.preferences.auto_apply),
+                    text("Scope").size(12),
+                    super::super::workspace::accessible_checkbox(
+                        "assistant-replace-selection",
+                        "Replace selection",
+                        state.replace,
+                        Some(Message::Assistant(Action::Replace(!state.replace))),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    super::edit_mode(
+                        "assistant-edit-mode",
+                        state.preferences.auto_apply,
+                        review_required
+                    ),
                     self.assistant_transfer_note(),
                     submit.padding([6, 4]),
                 ]

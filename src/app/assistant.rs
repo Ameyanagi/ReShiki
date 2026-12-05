@@ -93,7 +93,6 @@ pub struct Draft {
 pub enum Menu {
     Models,
     Effort,
-    Edits,
     Attachments,
 }
 
@@ -241,15 +240,19 @@ impl State {
             .collect()
     }
 }
-pub(super) fn edit_mode(id: &str, automatic: bool) -> iced::Element<'static, Message> {
+pub(super) fn edit_mode(
+    id: &str,
+    automatic: bool,
+    review_required: bool,
+) -> iced::Element<'static, Message> {
     super::settings_page::choices(
         id,
         &[
             (false, "Review first".into()),
             (true, "Apply automatically".into()),
         ],
-        automatic,
-        |value| Message::Assistant(Action::AutoApply(value)),
+        automatic && !review_required,
+        |value| (!review_required).then_some(Message::Assistant(Action::AutoApply(value))),
     )
 }
 

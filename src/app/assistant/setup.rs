@@ -108,7 +108,11 @@ pub(super) const SIGN_IN_STATUS: &str = "Run `codex login` to sign in, then reco
 const SIGN_IN_TITLE: &str = "Sign in to Codex";
 const SIGN_IN_DETAIL: &str = "Copy the command and run it in a terminal.";
 const INSTALL_TITLE: &str = "Install Codex";
-const INSTALL_DETAIL: &str = "Install the Codex command-line app, then test the connection.";
+const INSTALL_DETAIL: &str = if cfg!(target_os = "windows") {
+    "Install the native Windows app outside WSL, then test the connection."
+} else {
+    "Install the Codex command-line app, then test the connection."
+};
 const FAILED_TITLE: &str = "Connection needs attention";
 const READY_TITLE: &str = "Connected to Codex";
 const READY_DETAIL: &str = "You can send requests from this drawing.";
@@ -230,6 +234,9 @@ impl App {
                 "Copy sign-in command",
                 Action::CopySignInCommand,
             ),
+            Connection::SignInCommandCopied => {
+                ("assistant.setup.test", "Reconnect", Action::Connect)
+            }
             _ => ("assistant.setup.test", "Test connection", Action::Connect),
         };
         let mut actions = row![setup_action(
@@ -240,6 +247,17 @@ impl App {
         )]
         .spacing(8)
         .align_y(iced::Alignment::Center);
+        if self.assistant.connection == Connection::SignInRequired {
+            actions = actions.push(
+                setup_action(
+                    "assistant.setup.reconnect",
+                    "Test connection",
+                    Action::Connect,
+                    false,
+                )
+                .style(iced::widget::button::text),
+            );
+        }
         if self.assistant.connection
             == Connection::Failed(codex::ConnectionError::MissingInstallation)
         {

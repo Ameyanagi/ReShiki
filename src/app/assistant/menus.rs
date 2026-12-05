@@ -2,7 +2,7 @@
 
 use super::{Action, Menu, action};
 use crate::app::{App, Message};
-use iced::widget::{Space, button, checkbox, column, rich_text, row, scrollable, text, tooltip};
+use iced::widget::{Space, button, column, rich_text, row, scrollable, text, tooltip};
 use iced::{Element, Length};
 
 impl App {
@@ -50,25 +50,6 @@ impl App {
                         super::super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Enter")
                     )))
                     .size(11),
-                );
-            }
-            Menu::Edits => {
-                if state.guided_example || state.requires_apply {
-                    options = options.push(
-                        text("The image exercise waits for your Apply. This preference applies to other requests.")
-                            .size(11)
-                            .style(super::super::workspace::muted_text),
-                    );
-                }
-                options = options.push(
-                    row![
-                        text("Scope").size(12),
-                        checkbox(state.replace)
-                            .label("Replace selection")
-                            .text_size(12)
-                            .on_toggle(|v| Message::Assistant(Action::Replace(v))),
-                    ]
-                    .spacing(8),
                 );
             }
             Menu::Models => {
@@ -182,8 +163,6 @@ impl App {
                 }
             }
         }
-        scrollable(options)
-            .height(if menu == Menu::Edits { 170 } else { 310 })
-            .into()
+        scrollable(options).height(310).into()
     }
 }

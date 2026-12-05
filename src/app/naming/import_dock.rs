@@ -384,7 +384,18 @@ impl App {
                 content = content.push(text(format!("Read as {name}")).size(11).style(muted_text));
             }
             content = content.push(hover_hint(
-                text("Name parsed").size(11).style(muted_text),
+                text(
+                    if matches!(
+                        preview.record.provenance,
+                        naming::Provenance::PubChem { .. }
+                    ) {
+                        "Name found on PubChem"
+                    } else {
+                        "Name parsed"
+                    },
+                )
+                .size(11)
+                .style(muted_text),
                 preview.record.provenance.label(),
                 iced::widget::tooltip::Position::Top,
             ));

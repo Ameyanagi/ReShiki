@@ -662,7 +662,10 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     open(&mut app, Section::Appearance);
     for (query, shown) in [
         ("channel", "Could not save update preferences: disk full"),
-        ("accept", "Could not save assistant preferences: read-only"),
+        (
+            "edit mode",
+            "Could not save assistant preferences: read-only",
+        ),
     ] {
         let _ = app.update(Message::Settings(Action::Query(query.into())));
         let (texts, _) = rendered(&app, &mut renderer);

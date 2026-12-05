@@ -1329,7 +1329,7 @@ impl App {
             Item::choice(
                 "Edit mode",
                 "Checked drafts apply. Drafts that change unselected objects wait.",
-                super::assistant::edit_mode("settings-auto-apply", choices_now.auto_apply),
+                super::assistant::edit_mode("settings-auto-apply", choices_now.auto_apply, false),
             ),
         ]
     }
@@ -1572,11 +1572,11 @@ fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message
 }
 
 /// A segmented choice between labeled values.
-pub(super) fn choices<'a, T: Clone + PartialEq + 'a>(
+pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
     options: &[(T, String)],
     selected: T,
-    message: impl Fn(T) -> Message,
+    message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
     let mut strip = row![].spacing(2);
     for (value, label) in options {
@@ -1590,7 +1590,7 @@ pub(super) fn choices<'a, T: Clone + PartialEq + 'a>(
             .checked(current)
             .padding([5, 11])
             .style(control(current))
-            .on_press(message(value.clone())),
+            .on_press_maybe(message(value.clone()).into()),
         );
     }
     segmented(strip)

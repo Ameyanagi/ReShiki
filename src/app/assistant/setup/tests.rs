@@ -30,7 +30,7 @@ async fn setup_controls_expose_live_state_and_next_actions() {
         assert!(snapshot.duplicate_ids.is_empty());
         let expected: &[&str] = match state {
             Connection::Ready => &[],
-            Connection::SignInRequired => &["assistant.setup.sign-in"],
+            Connection::SignInRequired => &["assistant.setup.sign-in", "assistant.setup.reconnect"],
             Connection::Checking => &["assistant.setup.cancel"],
             Connection::Failed(codex::ConnectionError::MissingInstallation) => {
                 &["assistant.setup.test", "assistant.setup.help"]
@@ -49,6 +49,37 @@ async fn setup_controls_expose_live_state_and_next_actions() {
             next,
             expected.iter().map(|&id| (id, true)).collect::<Vec<_>>()
         );
+    }
+}
+
+#[tokio::test]
+async fn composer_shows_scope_and_effective_edit_mode() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::app::{InspectorTab, Message};
+    use iced::Size;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Assistant;
+    app.assistant.connection = Connection::Ready;
+    app.assistant.preferences.auto_apply = true;
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let mut ui = Ui::new(size, false).await;
+    for requires_apply in [false, true] {
+        app.assistant.requires_apply = requires_apply;
+        let snapshot = ui.semantics(&app);
+        let node = |id| snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+        let scope = node("assistant-replace-selection");
+        assert!(scope.enabled && scope.visible_bounds.is_some());
+        assert_eq!(scope.name, "Replace selection");
+        let review = node("assistant-edit-mode-review-first");
+        let automatic = node("assistant-edit-mode-apply-automatically");
+        assert_eq!(review.checked, Some(requires_apply));
+        assert_eq!(automatic.checked, Some(!requires_apply));
+        assert_eq!(automatic.enabled, !requires_apply);
+        assert!(app.assistant.preferences.auto_apply);
     }
 }
 

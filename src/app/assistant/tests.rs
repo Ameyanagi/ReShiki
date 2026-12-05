@@ -527,7 +527,7 @@ fn menus_and_completion_preserve_history_scroll_until_jump_is_requested() {
         follow: false,
         offset: 240.,
     });
-    for menu in [Menu::Models, Menu::Effort, Menu::Edits] {
+    for menu in [Menu::Models, Menu::Effort, Menu::Attachments] {
         let task = app.assistant_action(Action::Menu(Some(menu)));
         assert_eq!(task.units(), 0);
         assert!(!app.assistant.follow_chat);
