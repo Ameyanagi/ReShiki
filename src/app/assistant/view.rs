@@ -10,6 +10,9 @@ use iced::{Alignment, Border, Color, Element, Length};
 use reshiki::assistant::{self, codex, settings::effort_label};
 use reshiki::document::Document;
 
+const SEND_SHARING: &str =
+    "Send shares your request, conversation, drawing data and attachments through Codex.";
+
 impl App {
     pub(in crate::app) fn assistant_panel(&self) -> Element<'_, Message> {
         let state = &self.assistant;
@@ -472,6 +475,7 @@ impl App {
                 .on_press(Message::Assistant(Action::Stop))
         } else {
             super::super::workspace::accessible_command("assistant-send", "Send", "Send")
+                .value(SEND_SHARING)
                 .style(crate::appearance::primary)
                 .on_press_maybe(
                     ((state.account.as_ref().is_some_and(|a| a.connected)
@@ -506,6 +510,9 @@ impl App {
                 .spacing(3)
                 .align_y(Alignment::Center)
                 .wrap(),
+                text(SEND_SHARING)
+                    .size(11)
+                    .style(super::super::workspace::muted_text),
             ]
             .spacing(4),
         )

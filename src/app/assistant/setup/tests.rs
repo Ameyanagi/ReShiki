@@ -190,5 +190,16 @@ async fn wave_one_connected_assistant_puts_edit_mode_in_the_composer() {
         .find(|node| node.id == "assistant-send")
         .unwrap();
     assert!((review.bounds.center_y() - send.bounds.center_y()).abs() <= 1.);
+    assert!(send.value.as_deref().is_some_and(|detail| {
+        [
+            "request",
+            "conversation",
+            "drawing data",
+            "attachments",
+            "Codex",
+        ]
+        .into_iter()
+        .all(|item| detail.contains(item))
+    }));
     assert!(nodes.iter().all(|node| node.id != "assistant.setup.test"));
 }

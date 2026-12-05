@@ -1337,11 +1337,16 @@ async fn symbol_previews_keep_the_read_as_interpretation_and_default_warnings() 
     Ok(())
 }
 
-#[test]
-fn wave_one_opening_names_starts_naming_a_selection() {
+#[tokio::test]
+async fn wave_one_opening_names_starts_naming_a_selection() {
+    use crate::app::drawing_polish_qa::Ui;
     let (mut app, _) = App::new();
     let atom = app.tab.doc.add_atom("O", Point::default());
     app.tab.selected = vec![atom];
     let _ = app.update(Message::Inspector(InspectorTab::Names));
     assert!(!app.naming_idle());
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    ui.activate(&mut app, "inspector-tab-Properties");
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert!(app.inspector_open);
 }
