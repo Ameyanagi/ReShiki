@@ -535,10 +535,30 @@ fn calc(options: &Options) -> Result<Command, String> {
             dir,
             orbitals: match options.orbitals.as_deref() {
                 None => vec!["HOMO".into(), "LUMO".into()],
+                // HOMO, HOMO-n, LUMO, LUMO+n or an MO number, with the app's U+2212
+                // minus accepted as copied, so each file name is known before the run.
                 Some(list) => list
                     .to_str()
-                    .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
-                    .filter(|names: &Vec<String>| names.iter().all(|name| !name.is_empty()))
+                    .map(|list| {
+                        list.split(',')
+                            .map(|name| name.trim().replace('−', "-"))
+                            .collect()
+                    })
+                    .filter(|names: &Vec<String>| {
+                        let number = |n: &str| {
+                            !n.starts_with('0')
+                                && !n.is_empty()
+                                && n.bytes().all(|b| b.is_ascii_digit())
+                        };
+                        names.iter().all(|name| {
+                            let name = name.to_ascii_lowercase();
+                            number(&name)
+                                || name == "homo"
+                                || name == "lumo"
+                                || name.strip_prefix("homo-").is_some_and(number)
+                                || name.strip_prefix("lumo+").is_some_and(number)
+                        })
+                    })
                     .ok_or("--orbitals must be a comma-separated list such as HOMO,LUMO+1,7")?,
             },
             spacing: options

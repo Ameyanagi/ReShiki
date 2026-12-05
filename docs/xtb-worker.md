@@ -425,11 +425,21 @@ Gaussian cube file in DIR, which is created if missing. The cube files must be n
 A closed shell writes `homo.cube`, `lumo+1.cube` or `mo-7.cube`; an open
 shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO.
 
+Names may use the app's minus (`HOMO−1`) as copied from it. Files named by
+level (`HOMO`, `LUMO+1`, in either spin) are checked before the calculation, and
+stderr gives an estimate of the total size; a file named by MO number is
+checked after it. Each cube is written to a staging folder in DIR as it is
+made, and all of them are moved in at the end, so a failed run adds no files.
+
 ψ is sampled in bohr^-3/2 with the code that draws the app's orbital surfaces.
 The grid covers the atoms and every lobe down to |ψ| = 0.01, a fifth of the
 app's default isovalue. `--spacing BOHR` sets the grid step, from 0.05 to 1 bohr.
-The default is 0.25 bohr, made coarser when the box would exceed the app's
-8,000,000-point cube limit; an explicit `--spacing` that exceeds it is an error.
+The default is 0.25 bohr, made coarser until the app opens the cube at full
+resolution: at most 1024 points on an axis, which some viewers such as Avogadro
+also require, and (nx+2)(ny+2)(nz+2) of at most 4,000,000. An explicit
+`--spacing` may go up to the app's 8,000,000-point cube limit, and exceeding that
+is an error. The app then opens a cube over the first two limits at half
+resolution, and some viewers refuse it.
 The files use the cube orbital form (a negative atom count and the MO number),
 so the app opens each one as an orbital. The JSON line gains `cubes`, one entry per file: `file`,
 `orbital`, `spin` (`alpha`, `beta` or null), the 1-based `number`, `energy_ev`,

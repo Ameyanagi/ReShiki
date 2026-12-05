@@ -101,6 +101,26 @@ pub(super) fn run(
     use serde_json::json;
 
     let geometry = read_xyz(&command.file).map_err(CliError::Failed)?;
+    if let Some(request) = &command.cube {
+        // The worker infers unpaired electrons from the electron count's parity.
+        let electrons =
+            geometry.numbers.iter().map(|&z| i64::from(z)).sum::<i64>() - i64::from(command.charge);
+        let open_shell = command.uhf.map_or(electrons % 2 != 0, |uhf| uhf > 0);
+        let bytes = super::cube::preflight(
+            &request.dir,
+            &request.orbitals,
+            request.spacing,
+            &geometry.positions,
+            open_shell,
+        )
+        .map_err(CliError::Failed)?;
+        let _ = writeln!(
+            err,
+            "reshiki: writing cube files in {}, about {:.1} MB",
+            request.dir.display(),
+            bytes as f64 / 1e6
+        );
+    }
     let executable = std::env::current_exe().map_err(|error| {
         CliError::Failed(format!("cannot locate the xTB worker executable: {error}"))
     })?;
@@ -186,7 +206,8 @@ pub(super) fn run(
             reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
             reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
         };
-        let cubes = super::cube::cubes(
+        let cubes = super::cube::write(
+            &request.dir,
             (&open.numbers, &open.positions),
             orbitals,
             &request.orbitals,
@@ -194,27 +215,11 @@ pub(super) fn run(
             method,
         )
         .map_err(CliError::Failed)?;
-        std::fs::create_dir_all(&request.dir)
-            .map_err(|error| failed(format!("cannot create {}: {error}", request.dir.display())))?;
-        let paths: Vec<_> = cubes
-            .iter()
-            .map(|cube| request.dir.join(&cube.file))
-            .collect();
-        if let Some(path) = paths
-            .iter()
-            .find(|path| std::fs::symlink_metadata(path).is_ok())
-        {
-            return Err(failed(format!("{} already exists", path.display())));
-        }
-        for (cube, path) in cubes.iter().zip(&paths) {
-            super::io::write_output(path, cube.text.as_bytes(), false).map_err(CliError::Failed)?;
-        }
         let listed: Vec<_> = cubes
             .iter()
-            .zip(&paths)
-            .map(|(cube, path)| {
+            .map(|cube| {
                 json!({
-                    "file": path,
+                    "file": request.dir.join(&cube.file).to_string_lossy(),
                     "orbital": cube.orbital,
                     "spin": cube.spin,
                     "number": cube.number,

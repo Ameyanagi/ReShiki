@@ -18,6 +18,20 @@ fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| (*name).into()).collect()
 }
 
+fn text(dir: &Path, cube: &Cube) -> String {
+    std::fs::read_to_string(dir.join(&cube.file)).unwrap()
+}
+
+/// The folder holds only these files: the staging folder is gone.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn a_cube_reads_back_as_the_app_samples_the_orbital() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
@@ -25,7 +39,17 @@ fn a_cube_reads_back_as_the_app_samples_the_orbital() {
         frame.numbers.as_slice(),
         frame.positions_angstrom.as_slice(),
     );
-    let cubes = cubes(atoms, &orbitals, &names(&["homo"]), Some(0.3), "test").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cubes = write(
+        dir.path(),
+        atoms,
+        &orbitals,
+        &names(&["homo"]),
+        Some(0.3),
+        "test",
+    )
+    .unwrap();
+    assert_eq!(listing(dir.path()), ["homo.cube"]);
     let [cube] = cubes.as_slice() else {
         panic!("one closed-shell cube")
     };
@@ -36,7 +60,7 @@ fn a_cube_reads_back_as_the_app_samples_the_orbital() {
     assert_eq!((cube.spin, cube.number), (None, 5));
 
     // The app's cube import.
-    let read = crate::qcread::cube::read(&cube.file, cube.text.as_bytes()).unwrap();
+    let read = crate::qcread::cube::read(&cube.file, text(dir.path(), cube).as_bytes()).unwrap();
     assert_eq!(read.warning, None);
     assert_eq!(read.geometry.numbers, frame.numbers);
     for (read, written) in read
@@ -92,7 +116,16 @@ fn an_open_shell_writes_alpha_and_beta_cubes() {
         frame.numbers.as_slice(),
         frame.positions_angstrom.as_slice(),
     );
-    let cubes = cubes(atoms, &orbitals, &names(&["HOMO"]), Some(0.6), "test").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cubes = write(
+        dir.path(),
+        atoms,
+        &orbitals,
+        &names(&["HOMO"]),
+        Some(0.6),
+        "test",
+    )
+    .unwrap();
     let files: Vec<_> = cubes.iter().map(|cube| cube.file.as_str()).collect();
     assert_eq!(files, ["alpha-homo.cube", "beta-homo.cube"]);
     // 35 alpha and 34 beta electrons: each spin's own HOMO.
@@ -101,12 +134,8 @@ fn an_open_shell_writes_alpha_and_beta_cubes() {
         [35, 34]
     );
     assert_eq!(cubes[1].spin, Some("beta"));
-    assert!(
-        cubes[1]
-            .text
-            .starts_with("ReShiki test beta orbital HOMO (MO 34)\n")
-    );
-    assert_ne!(cubes[0].text, cubes[1].text);
+    assert!(text(dir.path(), &cubes[1]).starts_with("ReShiki test beta orbital HOMO (MO 34)\n"));
+    assert_ne!(text(dir.path(), &cubes[0]), text(dir.path(), &cubes[1]));
 }
 
 #[test]
@@ -116,10 +145,12 @@ fn names_numbers_and_duplicates() {
         frame.numbers.as_slice(),
         frame.positions_angstrom.as_slice(),
     );
-    let written = cubes(
+    let dir = tempfile::tempdir().unwrap();
+    let written = write(
+        dir.path(),
         atoms,
         &orbitals,
-        &names(&["HOMO", "5", "LUMO+1", "homo-1", "1"]),
+        &names(&["HOMO", "5", "LUMO+1", "homo−1", "1"]),
         Some(0.5),
         "test",
     )
@@ -129,8 +160,128 @@ fn names_numbers_and_duplicates() {
         files,
         ["homo.cube", "lumo+1.cube", "homo-1.cube", "homo-4.cube"]
     );
+    let other = tempfile::tempdir().unwrap();
     assert_eq!(
-        cubes(atoms, &orbitals, &names(&["LUMO+9"]), None, "test").err(),
+        write(
+            other.path(),
+            atoms,
+            &orbitals,
+            &names(&["LUMO+9"]),
+            None,
+            "test"
+        )
+        .err(),
         Some("--orbitals: LUMO+9 is not one of the 7 orbitals".into())
     );
+    // Nothing is left behind, not even the staging folder.
+    assert!(listing(other.path()).is_empty());
+}
+
+/// Names known before the run are checked before it; an MO number's file, named
+/// only after it, is checked before anything moves in.
+#[test]
+fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
+    let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
+    let atoms = (
+        frame.numbers.as_slice(),
+        frame.positions_angstrom.as_slice(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("alpha-lumo.cube"), "").unwrap();
+    std::fs::write(dir.path().join("homo-1.cube"), "").unwrap();
+    let positions = &frame.positions_angstrom;
+    assert_eq!(
+        preflight(
+            dir.path(),
+            &names(&["HOMO", "LUMO"]),
+            None,
+            positions,
+            false
+        ),
+        Err(format!(
+            "{} already exists",
+            dir.path().join("alpha-lumo.cube").display()
+        ))
+    );
+    // MO 4 is the HOMO−1: known only after the run.
+    assert!(preflight(dir.path(), &names(&["HOMO", "4"]), None, positions, false).is_ok());
+    assert_eq!(
+        write(
+            dir.path(),
+            atoms,
+            &orbitals,
+            &names(&["HOMO", "4"]),
+            Some(0.5),
+            "test"
+        )
+        .err(),
+        Some(format!(
+            "{} already exists",
+            dir.path().join("homo-1.cube").display()
+        ))
+    );
+    assert_eq!(listing(dir.path()), ["alpha-lumo.cube", "homo-1.cube"]);
+}
+
+/// The estimate is close to what the default writes for a small molecule.
+#[test]
+fn the_estimate_is_near_the_written_size() {
+    let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
+    let atoms = (
+        frame.numbers.as_slice(),
+        frame.positions_angstrom.as_slice(),
+    );
+    let list = names(&["HOMO", "LUMO"]);
+    let dir = tempfile::tempdir().unwrap();
+    let estimate = preflight(dir.path(), &list, None, atoms.1, false).unwrap();
+    assert_eq!(
+        preflight(dir.path(), &list, None, atoms.1, true).unwrap(),
+        2 * estimate
+    );
+    write(dir.path(), atoms, &orbitals, &list, None, "test").unwrap();
+    let written: u64 = ["homo.cube", "lumo.cube"]
+        .iter()
+        .map(|file| std::fs::metadata(dir.path().join(file)).unwrap().len())
+        .sum();
+    let ratio = estimate as f64 / written as f64;
+    assert!((0.3..3.).contains(&ratio), "{estimate} {written}");
+}
+
+/// Without --spacing, a large box coarsens until the app's reader opens it at full
+/// resolution: no axis over 1024 points and the padded grid in the mesh budget.
+#[test]
+fn the_default_spacing_fits_the_app_reader() {
+    let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
+    // The same orbitals on atoms spread over about 40 Å by 40 Å. The box follows ψ, so
+    // the orbital must reach the hydrogens: the O–H bonding HOMO−1.
+    let spread: Vec<_> = frame
+        .positions_angstrom
+        .iter()
+        .map(|p| p.map(|x| x * 40.))
+        .collect();
+    let atoms = (frame.numbers.as_slice(), spread.as_slice());
+    let dir = tempfile::tempdir().unwrap();
+    let [cube] = <[Cube; 1]>::try_from(
+        write(
+            dir.path(),
+            atoms,
+            &orbitals,
+            &names(&["HOMO-1"]),
+            None,
+            "test",
+        )
+        .unwrap(),
+    )
+    .ok()
+    .unwrap();
+    assert!(
+        cube.spacing_bohr > SPACING,
+        "{} {:?}",
+        cube.spacing_bohr,
+        cube.points
+    );
+    assert!(cube.points.iter().all(|&n| n <= MAX_AXIS));
+    assert!(cube.points.iter().map(|n| n + 2).product::<usize>() <= MAX_FIXED_SAMPLES);
+    let read = crate::qcread::cube::read(&cube.file, text(dir.path(), &cube).as_bytes()).unwrap();
+    assert_eq!(read.fields[0].data().lattice.size, cube.points);
 }

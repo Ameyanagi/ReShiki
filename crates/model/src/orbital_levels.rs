@@ -49,14 +49,15 @@ impl Column {
     }
 
     /// The level named as [`Self::level`] shows it, in any case and with an ASCII
-    /// minus, or by its 1-based MO number.
+    /// or U+2212 minus, or by its 1-based MO number.
     pub fn find(&self, name: &str) -> Option<usize> {
         let levels = self.energies_ev.len();
         if let Ok(number) = name.parse::<usize>() {
             return number.checked_sub(1).filter(|&index| index < levels);
         }
-        let plain = |level: String| level.replace('−', "-");
-        (0..levels).find(|&index| plain(self.level(index)).eq_ignore_ascii_case(name))
+        let plain = |level: &str| level.replace('−', "-");
+        let name = plain(name);
+        (0..levels).find(|&index| plain(&self.level(index)).eq_ignore_ascii_case(&name))
     }
 
     pub fn homo(&self) -> Option<usize> {
@@ -206,6 +207,9 @@ mod tests {
         assert_eq!(column.name(4), "LUMO+1");
         assert_eq!(column.find("homo"), Some(2));
         assert_eq!(column.find("HOMO-1"), Some(1));
+        // As the app writes it, with U+2212.
+        assert_eq!(column.find("HOMO−1"), Some(1));
+        assert_eq!(column.find("homo−1"), Some(1));
         assert_eq!(column.find("LUMO+1"), Some(4));
         assert_eq!(column.find("4"), Some(3));
         assert_eq!(column.find("0"), None);

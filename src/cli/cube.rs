@@ -1,14 +1,19 @@
 //! `calc --task orbitals --cube DIR`: chosen orbitals as Gaussian cube files. ψ comes
 //! from the app's orbital field, over the box its orbital surfaces use.
-use crate::models3d::surface::{orbital, volume::MAX_VALUES};
+use crate::models3d::surface::{mesh::MAX_FIXED_SAMPLES, orbital, volume::MAX_VALUES};
 use crate::orbital_levels::columns;
 use crate::qcdata::{ANGSTROM_PER_BOHR, Orbitals};
 use crate::qcread::cube;
+use std::path::Path;
 
 /// Grid spacing in bohr without `--spacing`.
 pub(super) const SPACING: f64 = 0.25;
 /// The box keeps |ψ| down to this (bohr^-3/2), a fifth of the app's default isovalue.
 const CUTOFF: f32 = 0.01;
+/// Points per axis some cube readers accept at most.
+const MAX_AXIS: usize = 1024;
+/// The smallest margin the box keeps around the atoms, in Å.
+const MARGIN: f64 = 3.;
 
 /// One orbital's cube file.
 pub(super) struct Cube {
@@ -22,18 +27,68 @@ pub(super) struct Cube {
     pub(super) energy_ev: f64,
     pub(super) spacing_bohr: f64,
     pub(super) points: [usize; 3],
-    pub(super) text: String,
 }
 
-/// One cube per named orbital and spin, sampled `spacing` bohr apart (default
-/// [`SPACING`], coarsened until the box fits the app's cube reader).
-pub(super) fn cubes(
+/// Before the calculation: refuse files that already exist under the names known
+/// now (a file for an MO number is named only after it), and return about how
+/// many bytes the cubes take. The box can grow past [`MARGIN`] for diffuse orbitals.
+pub(super) fn preflight(
+    dir: &Path,
+    names: &[String],
+    spacing: Option<f64>,
+    positions: &[[f64; 3]],
+    open_shell: bool,
+) -> Result<usize, String> {
+    for name in names.iter().filter(|name| name.parse::<usize>().is_err()) {
+        let stem = name.to_ascii_lowercase();
+        for file in [
+            format!("{stem}.cube"),
+            format!("alpha-{stem}.cube"),
+            format!("beta-{stem}.cube"),
+        ] {
+            let path = dir.join(file);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return Err(format!("{} already exists", path.display()));
+            }
+        }
+    }
+    let step = spacing.unwrap_or(SPACING) * ANGSTROM_PER_BOHR;
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for p in positions {
+        for ((low, high), &x) in lo.iter_mut().zip(&mut hi).zip(p) {
+            *low = low.min(x);
+            *high = high.max(x);
+        }
+    }
+    let points = lo
+        .iter()
+        .zip(&hi)
+        .map(|(lo, hi)| 1 + ((hi - lo + 2. * MARGIN) / step).ceil() as usize)
+        .product::<usize>()
+        .min(MAX_VALUES);
+    let files = names.len() * if open_shell { 2 } else { 1 };
+    // Twelve characters per value, six values to a line.
+    Ok(files * points * 73 / 6)
+}
+
+/// Writes one cube per named orbital and spin into `dir`, sampled `spacing` bohr
+/// apart. Without `spacing`, [`SPACING`] coarsens until the app's reader opens the
+/// cube at full resolution and no axis passes [`MAX_AXIS`]. Each cube goes to a
+/// staging folder in `dir` as it is made; all are moved in at the end.
+pub(super) fn write(
+    dir: &Path,
     atoms: (&[u8], &[[f64; 3]]),
     orbitals: &Orbitals,
     names: &[String],
     spacing: Option<f64>,
     method: &str,
 ) -> Result<Vec<Cube>, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".reshiki-cubes-")
+        .tempdir_in(dir)
+        .map_err(|error| format!("cannot write in {}: {error}", dir.display()))?;
     let points: Vec<[f32; 3]> = atoms.1.iter().map(|p| p.map(|x| x as f32)).collect();
     let mut cubes: Vec<Cube> = Vec::new();
     for name in names {
@@ -61,16 +116,27 @@ pub(super) fn cubes(
                 .row(column.spin, index)
                 .ok_or("the xTB worker returned no orbital coefficients")?;
             let field = orbital::OrbitalField::new(basis, row, atoms.1)?;
+            let opens = |size: [usize; 3]| {
+                size.iter().all(|&n| n <= MAX_AXIS)
+                    && size.iter().map(|n| n + 2).product::<usize>() <= MAX_FIXED_SAMPLES
+            };
+            // Without --spacing, a box over the reader's budget is refused before sampling.
+            let max = if spacing.is_some() {
+                MAX_VALUES
+            } else {
+                MAX_FIXED_SAMPLES
+            };
             let mut step = spacing.unwrap_or(SPACING);
             let (lattice, values) = loop {
                 let angstrom = (step * ANGSTROM_PER_BOHR) as f32;
-                if let Some(volume) = orbital::volume(&field, &points, CUTOFF, angstrom, MAX_VALUES)
+                if let Some(volume) = orbital::volume(&field, &points, CUTOFF, angstrom, max)
+                    && (spacing.is_some() || opens(volume.0.size))
                 {
                     break volume;
                 }
                 if spacing.is_some() || step > 2. {
                     return Err(format!(
-                        "the {orbital} cube needs more than {MAX_VALUES} points at {step} bohr; raise --spacing"
+                        "the {orbital} cube needs more than {max} points at {step} bohr; raise --spacing"
                     ));
                 }
                 step *= 1.25;
@@ -87,6 +153,8 @@ pub(super) fn cubes(
                 (index + 1) as u32,
                 &values,
             );
+            std::fs::write(staging.path().join(&file), text)
+                .map_err(|error| format!("cannot write {file}: {error}"))?;
             cubes.push(Cube {
                 file,
                 orbital,
@@ -95,9 +163,20 @@ pub(super) fn cubes(
                 energy_ev,
                 spacing_bohr: step,
                 points: lattice.size,
-                text,
             });
         }
+    }
+    if let Some(path) = cubes
+        .iter()
+        .map(|cube| dir.join(&cube.file))
+        .find(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return Err(format!("{} already exists", path.display()));
+    }
+    for cube in &cubes {
+        std::fs::rename(staging.path().join(&cube.file), dir.join(&cube.file)).map_err(
+            |error| format!("cannot move {} into {}: {error}", cube.file, dir.display()),
+        )?;
     }
     Ok(cubes)
 }
