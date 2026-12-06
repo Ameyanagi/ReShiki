@@ -538,8 +538,8 @@ impl NmrUi {
         let commands = footer.children().last().unwrap();
         assert_eq!(
             commands.children().len(),
-            5,
-            "Details, space, Copy, Export, corner"
+            4,
+            "Details or spacer, Copy, Export, corner"
         );
         commands.children().last().unwrap().bounds()
     }
@@ -789,7 +789,7 @@ async fn rendered_nmr_controls_publish_values_and_live_native_actions() {
         let site = find("nmr.site.1H.2");
         assert_eq!(site.role, Role::ToggleButton);
         assert_eq!(site.checked, Some(true));
-        for text in ["¹H", "C #2 · 2H", "4.160 ppm", "shell 3", "17 references"] {
+        for text in ["¹H", "C #2 · 2H", "4.16 ppm", "shell 3", "17 references"] {
             assert!(site.name.contains(text), "{text}: {}", site.name);
         }
         assert!(site.value.as_deref().unwrap().contains("CDCl3"));
@@ -1733,7 +1733,7 @@ async fn hybrid_nmr_docks_drags_resizes_and_links_plot_labels_without_canvas_edi
                 .iter()
                 .find(|n| n.id == "nmr.marker.13C.4")
                 .unwrap();
-            assert!(marker.name.contains("170.700 ppm") && marker.name.contains("C #4."));
+            assert!(marker.name.contains("170.7 ppm") && marker.name.contains("C #4."));
             fully_visible(marker);
             let point = marker.bounds.center();
             for event in [
@@ -3237,7 +3237,10 @@ fn selected_carbon_status_text_pins_linked_atom() {
     app.tab.nmr.job.notice = Some(NOTICE_SENTINEL.into());
     let _ = app.nmr_action(Action::SelectRow(0));
 
-    assert_eq!(app.status, format!("Atom #{atom_id} · {shift:.3} ppm"));
+    assert_eq!(
+        app.status,
+        format!("Atom #{atom_id} · {} ppm", Nucleus::C13.format_ppm(shift))
+    );
     assert!(app.error);
     assert_eq!(app.tab.nmr.job.notice.as_deref(), Some(NOTICE_SENTINEL));
     assert_eq!(app.tab.selected, [atom_id]);
@@ -3342,7 +3345,10 @@ fn selected_proton_status_text_pins_atom_hydrogen_count_and_shift() {
 
     assert_eq!(
         app.status,
-        format!("Atom #{atom_id} · {count}H · {shift:.3} ppm")
+        format!(
+            "Atom #{atom_id} · {count}H · {} ppm",
+            Nucleus::H1.format_ppm(shift)
+        )
     );
     assert!(app.error);
     assert_eq!(app.tab.nmr.job.notice.as_deref(), Some(NOTICE_SENTINEL));

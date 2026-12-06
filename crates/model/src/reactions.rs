@@ -237,12 +237,246 @@ fn preview_with_resting_agents(
     Ok(reaction)
 }
 
-/// Condition annotations assigned to the reaction or placed directly above
-/// its arrow. Unlinked text is inferred only on a single-arrow drawing.
+/// Older reaction drawings recorded both molecule captions and conditions in
+/// the same annotation list. A caption sits just below its own species,
+/// outside the arrow's condition slots.
+pub fn legacy_species_caption(
+    doc: &Document,
+    reaction: &Reaction,
+    atoms: &[u64],
+) -> Option<String> {
+    if reaction.annotations.is_empty() {
+        return None;
+    }
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow)?;
+    let area = SpeciesCaptionArea::of(doc, atoms)?;
+    let bond = doc.drawing_style.bond_length_world;
+    doc.annotations
+        .iter()
+        .filter_map(|text| {
+            if !reaction.annotations.contains(&text.id)
+                || crate::molecule_names::is_caption(doc, text.id)
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|link| link.annotation == text.id)
+                || crate::arrow_labels::slot(doc, arrow, text).is_some()
+            {
+                return None;
+            }
+            let (horizontal, gap) = area.distance(text, bond)?;
+            let label = text
+                .text
+                .lines()
+                .map(species_caption_line)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!label.is_empty()).then_some((horizontal, gap, label))
+        })
+        .min_by(|(left_x, left_y, _), (right_x, right_y, _)| {
+            left_x
+                .total_cmp(right_x)
+                .then_with(|| left_y.total_cmp(right_y))
+        })
+        .map(|(_, _, label)| label)
+}
+
+struct SpeciesCaptionArea {
+    centre: f32,
+    bottom: f32,
+}
+
+impl SpeciesCaptionArea {
+    fn of(doc: &Document, atoms: &[u64]) -> Option<Self> {
+        let mut points = atoms
+            .iter()
+            .filter_map(|&id| doc.atom(id).map(|atom| atom.position));
+        let first = points.next()?;
+        let (left, right, bottom) = points.fold(
+            (first.x, first.x, first.y),
+            |(left, right, bottom), point| {
+                (left.min(point.x), right.max(point.x), bottom.max(point.y))
+            },
+        );
+        Some(Self {
+            centre: (left + right) / 2.,
+            bottom,
+        })
+    }
+
+    fn distance(&self, text: &crate::document::Annotation, bond: f32) -> Option<(f32, f32)> {
+        let gap = text.position.y - self.bottom;
+        if !(0.0..=2. * bond).contains(&gap) {
+            return None;
+        }
+        let horizontal = (text.centre().x - self.centre).abs();
+        (horizontal <= bond).then_some((horizontal, gap))
+    }
+}
+
+fn species_caption_line(line: &str) -> String {
+    let mut without_notes = String::new();
+    let mut kept_from = 0;
+    let mut depth = 0;
+    let mut group_start = 0;
+    for (position, parenthesis) in line.match_indices(['(', ')']) {
+        if parenthesis == "(" {
+            if depth == 0 {
+                group_start = position;
+            }
+            depth += 1;
+        } else if depth > 0 {
+            depth -= 1;
+            if depth == 0
+                && line[group_start + 1..position]
+                    .split([',', ';'])
+                    .all(reaction_note)
+            {
+                without_notes.push_str(&line[kept_from..group_start]);
+                kept_from = position + 1;
+            }
+        }
+    }
+    without_notes.push_str(&line[kept_from..]);
+
+    let mut name = String::new();
+    let mut separator = None;
+    for part in without_notes.split_inclusive([',', ';']) {
+        let label = part.trim_end_matches([',', ';']).trim();
+        if label.is_empty() || label == "+" || reaction_note(label) {
+            continue;
+        }
+        let label = label
+            .split_once(':')
+            .filter(|(_, note)| reaction_note(note))
+            .map_or(label, |(name, _)| name.trim_end());
+        if let Some(separator) = separator {
+            name.push(separator);
+            if part.starts_with(char::is_whitespace) {
+                name.push(' ');
+            }
+        }
+        name.push_str(label);
+        separator = part.chars().last().filter(|&c| matches!(c, ',' | ';'));
+    }
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn reaction_note(label: &str) -> bool {
+    let lower = label
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .replace('−', "-");
+    let part = lower.as_str();
+    if matches!(
+        part,
+        "yield"
+            | "quant"
+            | "quantitative"
+            | "trace"
+            | "rt"
+            | "r.t"
+            | "room temperature"
+            | "room temp"
+            | "reflux"
+            | "heat"
+            | "overnight"
+            | "dr"
+            | "d.r"
+            | "er"
+            | "e.r"
+    ) || [
+        "yield:", "yield ", "dr:", "dr ", "d.r.:", "d.r. ", "er:", "er ", "e.r.:", "e.r. ",
+    ]
+    .iter()
+    .any(|prefix| part.starts_with(prefix))
+    {
+        return true;
+    }
+    if let Some(ratio) = part
+        .strip_suffix(" er")
+        .or_else(|| part.strip_suffix(" e.r"))
+        && let Some((left, right)) = ratio.split_once(':')
+        && left.trim().parse::<f64>().is_ok()
+        && right.trim().parse::<f64>().is_ok()
+    {
+        return true;
+    }
+    let part = part
+        .trim_start_matches(['<', '>', '≥', '≤', '~'])
+        .trim_start();
+    let part = part.strip_suffix(" yield").unwrap_or(part);
+    let Some(unit_start) =
+        part.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+    else {
+        return false;
+    };
+    let (number, unit) = part.split_at(unit_start);
+    if number.parse::<f64>().is_err() {
+        return false;
+    }
+    let units = unit.trim();
+    if units.starts_with("mol% ") || units.starts_with("mol % ") {
+        return true;
+    }
+    match units {
+        "%" | "% ee" | "%ee" | "% de" | "%de" | "mol%" | "mol %" | "eq" | "equiv"
+        | "equivalent" | "equivalents" | "mol" | "mmol" | "µmol" | "μmol" | "umol" | "kg"
+        | "mg" | "µg" | "μg" | "ug" | "ng" | "ml" | "µl" | "μl" | "ul" | "mm" | "°c" | "sec"
+        | "min" | "hr" | "°c to rt" | "atm" | "bar" | "psi" | "day" | "days" | "step" | "steps" => {
+            true
+        }
+        // A bare number followed by one letter, such as 3g, can be a compound ID.
+        "g" | "l" | "m" | "c" | "k" | "s" | "h" | "d" => unit.starts_with(char::is_whitespace),
+        _ => false,
+    }
+}
+
+/// Conditions shown beside reaction results. Legacy annotations around a
+/// species may be its caption or measurements even if linked to the reaction.
 pub fn condition_text<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = &'a str> {
+    let caption_areas: Vec<_> = reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .flat_map(|species| molecules(doc, &species.atoms))
+        .filter_map(|atoms| SpeciesCaptionArea::of(doc, &atoms))
+        .collect();
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow);
+    let bond = doc.drawing_style.bond_length_world;
+    condition_annotations(doc, reaction)
+        .filter(move |text| {
+            text.text.trim() == "+"
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|label| label.annotation == text.id)
+                || arrow.is_some_and(|arrow| crate::arrow_labels::slot(doc, arrow, text).is_some())
+                || !caption_areas
+                    .iter()
+                    .any(|area| area.distance(text, bond).is_some())
+        })
+        .map(|text| text.text.as_str())
+}
+
+/// Conditions supplied to a calculation. A linked condition remains an
+/// input wherever it is placed in the drawing.
+pub fn calculation_condition_text<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a str> {
+    condition_annotations(doc, reaction).map(|text| text.text.as_str())
+}
+
+fn condition_annotations<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a crate::document::Annotation> {
     let mut arrows = doc
         .arrows
         .iter()
@@ -251,8 +485,13 @@ pub fn condition_text<'a>(
         .next()
         .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
     let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
-    doc.annotations.iter().filter_map(move |text| {
-        (Some(text.id) != legend
+    doc.annotations.iter().filter(move |text| {
+        Some(text.id) != legend
+            && !crate::molecule_names::is_caption(doc, text.id)
+            && !doc
+                .compound_numbers
+                .iter()
+                .any(|number| number.annotation == text.id)
             && (reaction.annotations.contains(&text.id)
                 || crate::arrow_labels::of(doc, reaction.arrow)
                     .any(|label| label.annotation == text.id)
@@ -264,8 +503,7 @@ pub fn condition_text<'a>(
                             crate::arrow_labels::slot(doc, arrow, text),
                             Some((crate::arrow_labels::Side::Above, _))
                         )
-                })))
-        .then_some(text.text.as_str())
+                }))
     })
 }
 

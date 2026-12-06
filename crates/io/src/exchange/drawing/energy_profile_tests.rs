@@ -114,6 +114,38 @@ fn energy_profile_exports_grouped_vectors_and_labels_through_cdxml_and_cdx() {
 }
 
 #[test]
+fn cdxml_exports_the_endpoint_only_connector_as_dashed() {
+    let mut doc = profile();
+    doc.arrows.clear();
+    let profile = doc.graphics[0].energy_profile.as_mut().unwrap();
+    profile.unlink();
+    profile.states.remove(1);
+    let step = &mut profile.steps[0];
+    step.to = 1;
+    step.transition = None;
+    step.irc.clear();
+    doc.validate().unwrap();
+
+    let xml = write(&doc, Options::default()).unwrap();
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let connector = tree
+        .descendants()
+        .filter(|node| node.has_tag_name("curve"))
+        .find(|curve| {
+            let coordinates: Vec<f64> = curve
+                .attribute("CurvePoints")
+                .unwrap()
+                .split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect();
+            matches!(coordinates.as_slice(), [x0, y0, .., x1, y1] if x0 < x1 && y0 < y1)
+        })
+        .expect("connector between unequal endpoints");
+    assert_eq!(connector.attribute("LineType"), Some("Dashed"));
+    assert_eq!(connector.attribute("CurveType"), Some("2"));
+}
+
+#[test]
 fn thin_energy_profile_frames_keep_exportable_strokes() {
     let mut doc = profile();
     for height in [1., 0.1] {

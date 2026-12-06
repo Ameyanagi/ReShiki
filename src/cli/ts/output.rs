@@ -293,8 +293,18 @@ mod report {
             let reverse = (ts - product) * reshiki_optimize::KCAL_PER_HARTREE;
             let trace = retained_irc_trace_detail(source)
                 .map_or_else(String::new, |detail| format!(" · {detail}"));
+            // The Level block's spelling of the source's solvent: "DMSO", not "dmso".
+            let solvent = source
+                .pointer("/settings/solvent/name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| {
+                    crate::science::SOLVENTS
+                        .into_iter()
+                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                })
+                .map_or_else(String::new, |solvent| format!(" · {solvent}"));
             writeln!(out,
-                "Retained GFN2-xTB · forward {forward:.2} kcal/mol · reverse {reverse:.2} kcal/mol · one imaginary mode in both checks · IRC connects reactant and product{trace}"
+                "Retained GFN2-xTB{solvent} · forward {forward:.2} kcal/mol · reverse {reverse:.2} kcal/mol · one imaginary mode in both checks · IRC connects reactant and product{trace}"
             ).map_err(CliError::Stdout)?;
         }
         Ok(())
@@ -442,7 +452,10 @@ Imaginary     {} · {} ({worker_check})\n\
 IRC           {irc}\n\
 Path          {path}\n\
 Work          {} gradients · {} Hessians · {:.1} s",
-                self.command.method_label(),
+                match self.command.solvent {
+                    Some(solvent) => format!("{} · {solvent}", self.command.method_label()),
+                    None => self.command.method_label().into(),
+                },
                 self.engine.name,
                 self.engine.version,
                 self.engine.rev,
@@ -589,7 +602,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "settings": {
                     "method": method,
                     "conventions": "axtb",
-                    "solvent": null,
+                    "solvent": self.command.solvent(),
                     "charge": self.command.charge,
                     "uhf": self.uhf,
                     "images": self.command.images,

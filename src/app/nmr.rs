@@ -324,7 +324,10 @@ impl App {
                 status.push_str(&format!(" · {}H", row.hydrogen_count));
             }
             match &row.statistics {
-                Some(statistics) => status.push_str(&format!(" · {:.3} ppm", statistics.median)),
+                Some(statistics) => status.push_str(&format!(
+                    " · {} ppm",
+                    self.tab.nmr.job.nucleus.format_ppm(statistics.median)
+                )),
                 None => status.push_str(" · not predicted"),
             }
             self.set_selection(selected);

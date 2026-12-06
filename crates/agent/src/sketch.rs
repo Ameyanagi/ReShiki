@@ -2,6 +2,7 @@
 //! These are explicitly reviewed diagrams, not a claim of chemical perception.
 use super::DrawingSettings;
 use crate::{
+    bonds::BondPreset,
     document::{Document, Point},
     graphics::{Graphic, GraphicKind, GraphicStyle, LinePattern},
 };
@@ -314,10 +315,14 @@ impl Sketch {
             }
             atom.display.set_variable(a.variable.clone());
         }
+        let (partial_order, partial_display, partial_secondary) = BondPreset::DashedDouble.parts();
         for b in &self.bonds {
             doc.add_bond(b.a as u64 + 1, b.b as u64 + 1, b.order, &b.display);
             if let Some(bond) = doc.bonds.last_mut() {
                 bond.ring_arc = b.ring_arc;
+                if (b.order, b.display.as_str()) == (partial_order, partial_display) {
+                    bond.secondary_display = partial_secondary.map(str::to_owned);
+                }
             }
         }
         for b in &mut doc.bonds {
