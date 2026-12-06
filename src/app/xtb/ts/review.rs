@@ -1699,6 +1699,12 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
         .collect()
 }
 
+/// Whether `arrow` is a 2→2 reaction, whatever charges its species are
+/// drawn with: the review sheet sets those.
+pub(super) fn two_to_two(doc: &Document, arrow: u64) -> bool {
+    current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2))
+}
+
 pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);
     if drawn.is_ok() {

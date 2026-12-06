@@ -1209,9 +1209,14 @@ impl App {
     /// After a 2→2 search on `arrow` is stored: the separated-species
     /// energies at `level` were calculated for it.
     pub(super) fn xtb_link_encounter_search(&mut self, arrow: u64, level: Level) {
-        let Some(stored) = self.tab.doc.science.results.last().filter(|_| {
-            review::scheme_plan(&self.tab.doc, arrow).is_ok_and(|plan| plan.shape == (2, 2))
-        }) else {
+        let Some(stored) = self
+            .tab
+            .doc
+            .science
+            .results
+            .last()
+            .filter(|_| review::two_to_two(&self.tab.doc, arrow))
+        else {
             return;
         };
         if saved_search(&stored.result).and_then(|search| search.arrow) != Some(arrow) {

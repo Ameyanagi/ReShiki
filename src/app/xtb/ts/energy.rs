@@ -10,6 +10,7 @@ use iced::widget::column;
 use iced::{Element, Task};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
+use reshiki::reactions::ts_plan::Side;
 use reshiki::science::{self, Freshness};
 use std::sync::{Arc, Weak};
 
@@ -1079,9 +1080,11 @@ impl App {
     }
 
     /// The separated reactants of a 2→2 search on `arrow`, at the search's
-    /// level (hartree): as saved with it, else species calculated at that
-    /// level this session. A free-energy search takes only reactants with
-    /// a Gibbs energy.
+    /// level (hartree): the species calculated at that level this session,
+    /// whose reviewed charges and spins give the saddle's own state, else
+    /// as saved with the search. A free-energy search takes only reactants
+    /// with a Gibbs energy. The reaction energy shown beside the barrier
+    /// comes from those same species.
     pub(in crate::app::xtb) fn xtb_separated_reactants(
         &self,
         doc: &Document,
@@ -1090,15 +1093,19 @@ impl App {
     ) -> Option<(f64, Option<f64>)> {
         let saved = super::saved_search(search)?;
         let complete = |&(_, gibbs): &(f64, Option<f64>)| !saved.free_energy || gibbs.is_some();
-        saved
-            .separated_reactants_hartree
-            .filter(complete)
-            .or_else(|| {
-                self.xtb_energy_candidates(doc, arrow, None)
-                    .into_iter()
-                    .filter(|(_, result)| result.totals.separated_barrier(search).is_some())
-                    .find_map(|(_, result)| result.totals.reactants.filter(complete))
+        let state = doc
+            .science
+            .frame(&search.frame)
+            .map(|frame| (frame.charge, frame.multiplicity));
+        self.xtb_energy_candidates(doc, arrow, None)
+            .into_iter()
+            .filter(|(summary, result)| {
+                result.totals.separated_barrier(search).is_some()
+                    && super::review::species::ts_state(&summary.species, Side::Reactant).ok()
+                        == state
             })
+            .find_map(|(_, result)| result.totals.reactants.filter(complete))
+            .or(saved.separated_reactants_hartree.filter(complete))
     }
 
     /// A 2→2 search's barrier from its separated reactants, ΔE‡ and ΔG‡ in

@@ -773,17 +773,18 @@ impl App {
                     .as_ref()
                     .and_then(|view| view.refined_kcal),
             )
-            .filter(|_| {
-                super::review::scheme_plan(doc, reaction.arrow)
-                    .is_ok_and(|plan| plan.shape == (2, 2))
-            });
-        // A 2→2 saddle's species energies come from its own method and
-        // solvent: a batch at another level leaves the profile to the
-        // saddle's own energies.
+            .filter(|_| super::review::two_to_two(doc, reaction.arrow));
+        // A 2→2 saddle is measured from its separated species: a batch that
+        // is not that reference (another level, electronic state or a
+        // missing Gibbs energy) leaves the profile to the saddle's own
+        // energies, so the saddle and the product share one zero.
         if let Some(batch) = answer.batch.filter(|batch| {
             saddle.is_none_or(|(result, _)| {
                 matches!(&result.settings, qcdata::Settings::Xtb(settings)
                     if batch.totals.level.matches(settings))
+                    && batch.totals.reactants.is_some()
+                    && self.xtb_separated_reactants(doc, reaction.arrow, result)
+                        == batch.totals.reactants
             })
         }) {
             let barrier = saddle.and_then(|(result, complex)| {
@@ -835,7 +836,8 @@ impl App {
         unverified_searches: &[Weak<CalcResult>],
     ) {
         let doc = &self.tab.doc;
-        let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch else {
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
+        let Some(batch) = &answer.batch else {
             return;
         };
         let mut next = doc.clone();
@@ -857,11 +859,11 @@ impl App {
                     )
                     .err()
             });
+        // Through the resolver, so a placed 2→2 profile keeps its saddle
+        // when these species are not its reference.
         let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
-            refresh(
-                &mut next,
-                self.xtb_endpoint_energy_profile(doc, &reaction, batch, None),
-            )
+            self.xtb_resolved_profile(doc, &reaction, answer)
+                .is_some_and(|fresh| refresh(&mut next, fresh))
         });
         if next != *doc {
             let status = self.status.clone();

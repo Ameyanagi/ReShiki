@@ -1070,7 +1070,7 @@ impl App {
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
         // 2→2 measures the barrier from the encounter complex, whose
         // reactant energies ran with this search.
-        let encounter = plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2));
+        let encounter = review::two_to_two(doc, arrow);
         // With those energies, the barrier from the separated species leads
         // and the one from the complex becomes a note.
         let separated = result
@@ -1110,7 +1110,7 @@ impl App {
                     .flatten()
             });
             content
-                .push(container(linked_barriers(pair, separated, unit)).style(faint))
+                .push(container(linked_barriers(pair, separated, encounter, unit)).style(faint))
                 .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
             content.push(container(reaction_number).style(faint))
@@ -1561,10 +1561,12 @@ fn stepper(live: &Live) -> Element<'static, Message> {
 /// Each method keeps its own barrier and checks; a candidate never borrows the
 /// source's successful frequency or connectivity check.
 /// `separated`: each result's 2→2 barrier from the separated species,
-/// ΔE‡ and ΔG‡, shown in place of the one from the encounter complex.
+/// ΔE‡ and ΔG‡, shown in place of the one from the encounter complex. With
+/// `encounter`, a 2→2 pair, each barrier names its reference.
 pub(super) fn linked_barriers(
     pair: [&Arc<CalcResult>; 2],
     separated: [Option<(f64, Option<f64>)>; 2],
+    encounter: bool,
     unit: EnergyUnit,
 ) -> Element<'static, Message> {
     row(pair.into_iter().zip(separated).map(|(result, separated)| {
@@ -1574,7 +1576,7 @@ pub(super) fn linked_barriers(
             || {
                 (
                     presentation.refined_kcal,
-                    None,
+                    encounter.then_some("from the encounter complex"),
                     view::barrier_gibbs_kcal(result),
                 )
             },

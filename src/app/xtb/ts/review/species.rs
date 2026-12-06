@@ -526,7 +526,10 @@ fn difference<'a>(inputs: impl Iterator<Item = (&'a Input, i32)>) -> (Counts, i6
 /// to any spin from their difference to their sum in integer steps.
 /// The search's charge and multiplicity: the start side's species together,
 /// in the lowest spin state both sides can share.
-pub(super) fn ts_state(species: &[Species], start: Side) -> Result<(i32, u32), String> {
+pub(in crate::app::xtb::ts) fn ts_state(
+    species: &[Species],
+    start: Side,
+) -> Result<(i32, u32), String> {
     let product = start == Side::Product;
     let spins = |product: bool| {
         let mut fragments = species

@@ -447,6 +447,7 @@ mod presentation_tests {
         let both = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &Arc::new(gxtb_result())],
             [None, None],
+            false,
             EnergyUnit::KjPerMol,
         ));
         for expected in [
@@ -476,6 +477,7 @@ mod presentation_tests {
         let view = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &refined],
             [None, None],
+            false,
             EnergyUnit::KcalPerMol,
         ));
         assert!(view.texts.iter().any(|text| text == "GFN2-xTB Barrier ΔE‡"));
