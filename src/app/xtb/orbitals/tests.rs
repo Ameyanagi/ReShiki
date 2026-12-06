@@ -621,7 +621,7 @@ async fn placing_an_mo_diagram_reveals_it_beside_compact_properties() {
         let viewport = iced::Size::new(app.canvas_column_width(), height);
         let _ = app.update(Message::Viewport(viewport));
         let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
-        app.tab.camera.center = Point::new(hi.x + 120., lo.y + 150.);
+        app.tab.camera.center = Point::new(hi.x + 480., lo.y + 150.);
         app.tab.camera.zoom = 0.55;
         let before = app.tab.camera;
 

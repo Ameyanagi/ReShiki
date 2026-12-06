@@ -195,6 +195,9 @@ export interface Scene {
   atoms: number;
   /** Canonical orbitals, then a path's localized orbitals. */
   orbitals: SceneOrbital[];
+  /** What the reader left out or assumed, such as orbital shapes it cannot
+   * read from a Molden file; empty for `.rsk`. */
+  warnings: string[];
   /** Show one orbital, or none (`null`); builds its mesh once per isovalue. */
   showOrbital(orbital: OrbitalPick | ShownOrbital | null): Promise<void>;
   /** Show several orbitals together, depth-sorted in one picture. */
@@ -212,10 +215,20 @@ export interface SceneOptions {
   result?: number;
 }
 
-/** Open a ReShiki drawing (`.rsk`) that keeps xTB orbital coefficients, to
- * draw its orbitals as the desktop does at any rotation. Rejects with
- * `failed` when the file has no orbital coefficients. */
-export function openScene(data: Input, options?: SceneOptions): Promise<Scene>;
+/** What `openScene` reads: a ReShiki drawing, or a Molden file such as
+ * `xtb --molden` or ORCA's `orca_2mkl` writes. */
+export type SceneFormat = "rsk" | "molden";
+
+/** Open a ReShiki drawing (`.rsk`) that keeps xTB orbital coefficients, or a
+ * Molden file, to draw its orbitals as the desktop does at any rotation.
+ * `format` is `rsk` when not given. Rejects with `failed` when the file
+ * cannot be read or has no orbitals; a Molden file whose shapes the reader
+ * leaves out opens with its levels and says why in `warnings`. */
+export function openScene(
+  data: Input,
+  format?: SceneFormat,
+  options?: SceneOptions,
+): Promise<Scene>;
 
 /** The canonical SMILES. */
 export function smiles(data: Input, format: InputFormat): Promise<string>;

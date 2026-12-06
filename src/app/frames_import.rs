@@ -1347,7 +1347,8 @@ fn ensemble(
         .ok_or("the file gives no energy for some frames")?;
     let chosen = &steps.get(index).ok_or("no such frame")?.frame;
     let first = doc.atoms.first().ok_or("the file has no atoms")?.id;
-    let mut launch = reshiki::science::launch(doc, first, chosen.charge, chosen.multiplicity)
+    // The file's frames are the whole model, which may hold a complex.
+    let mut launch = reshiki::science::launch_model(doc, first, chosen.charge, chosen.multiplicity)
         .map_err(|e| e.to_string().to_lowercase())?;
     let same = launch.frame.numbers == chosen.numbers
         && launch.frame.isotopes == chosen.isotopes
