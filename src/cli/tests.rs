@@ -744,6 +744,7 @@ async fn render_orbital_renders_stored_rows_to_svg_and_png() {
     assert!(info["energy_ev"].is_number());
     assert_eq!(info["iso"], 0.05);
     assert_eq!(info["recomputed"], false);
+    assert_eq!(info["near_degenerate"], false);
     let svg = std::fs::read_to_string(&svg).unwrap();
     assert!(svg.starts_with("<svg"));
     assert!(svg.matches("<path ").count() > 100);
@@ -888,7 +889,7 @@ fn render_orbital_reports_the_default_result_it_cannot_draw() {
     else {
         panic!("the undrawable result with rows was replaced");
     };
-    assert!(error.contains("This geometry cannot be drawn"), "{error}");
+    assert!(error.contains("geometry cannot be drawn"), "{error}");
     // Without rows anywhere, the first canonical result is taken.
     doc.science.results.truncate(1);
     assert_eq!(

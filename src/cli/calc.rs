@@ -119,13 +119,13 @@ pub(super) fn run(
     }
     writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
     if computed.near_degenerate {
-        let _ = writeln!(
-            err,
-            "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons."
-        );
+        let _ = writeln!(err, "{NEAR_DEGENERATE}");
     }
     Ok(())
 }
+
+#[cfg(feature = "xtb")]
+pub(super) const NEAR_DEGENERATE: &str = "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons.";
 
 #[cfg(feature = "xtb")]
 pub(super) fn compute(

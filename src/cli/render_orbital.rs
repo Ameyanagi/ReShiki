@@ -20,6 +20,7 @@ struct Receipt {
     energy_ev: Option<f64>,
     iso: f32,
     recomputed: bool,
+    near_degenerate: bool,
 }
 
 pub(super) fn run(
@@ -43,19 +44,22 @@ pub(super) fn run(
             parent.display()
         )));
     }
-    let (mut doc, result) = match command.input {
-        OrbitalInput::Native { file, result } => native(&file, result)?,
-        OrbitalInput::Xyz(calc) => (calculate(calc)?, Some(0)),
+    let (mut doc, result, near_degenerate) = match command.input {
+        OrbitalInput::Native { file, result } => (native(&file)?, result, false),
+        OrbitalInput::Xyz(calc) => {
+            let (doc, near_degenerate) = calculate(calc, err)?;
+            (doc, Some(0), near_degenerate)
+        }
     };
     let mut scene = open(&doc, result).map_err(problem)?;
     let result = scene.info().result;
-    let mut listed = find(&scene, &command.shown)?;
+    let (row, mut listed) = find(&scene, &command.shown)?;
     // A light save keeps only the rows of placed orbitals: the app recomputes the rest.
     let recomputed = !listed.available;
     if recomputed {
-        recompute(&mut doc, result, err)?;
+        recompute(&mut doc, result, row, err)?;
         scene = Scene::open(&doc, Some(result)).map_err(problem)?;
-        listed = find(&scene, &command.shown)?;
+        listed = find(&scene, &command.shown)?.1;
     }
     scene
         .show(std::slice::from_ref(&command.shown))
@@ -77,6 +81,7 @@ pub(super) fn run(
         energy_ev: listed.energy_ev,
         iso: command.shown.iso,
         recomputed,
+        near_degenerate,
     })
     .map_err(|error| CliError::Failed(error.to_string()))?;
     writeln!(out, "{record}").map_err(CliError::Stdout)
@@ -104,8 +109,8 @@ pub(super) fn open(doc: &Document, result: Option<usize>) -> Result<Scene, Probl
     }
 }
 
-/// The scene's entry for the orbital `shown` picks.
-fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
+/// The scene's entry for the orbital `shown` picks, and its row in its spin column.
+fn find(scene: &Scene, shown: &Shown) -> Result<(u32, Listed), CliError> {
     let spin = shown.spin.unwrap_or(Spin::Alpha);
     let orbitals = scene.info().orbitals;
     if spin == Spin::Beta && orbitals.iter().all(|item| item.spin != Some(Spin::Beta)) {
@@ -115,37 +120,41 @@ fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
     }
     let mut column = orbitals
         .into_iter()
-        .filter(|item| item.spin.unwrap_or(Spin::Alpha) == spin);
+        .filter(|item| item.spin.unwrap_or(Spin::Alpha) == spin)
+        .enumerate();
     match &shown.orbital {
         Pick::Index(index) => column.nth(*index),
-        pick => column.find(|item| &item.orbital == pick),
+        pick => column.find(|(_, item)| &item.orbital == pick),
     }
+    .map(|(row, item)| (row as u32, item))
     .ok_or_else(|| CliError::Failed("this result has no such orbital".into()))
 }
 
-fn native(file: &Path, result: Option<usize>) -> Result<(Document, Option<usize>), CliError> {
-    let bytes = io::read_input(Some(file), usize::MAX).map_err(CliError::Failed)?;
-    let doc = Document::from_native_file(&bytes)
-        .map_err(|error| CliError::Failed(format!("cannot open {}: {error}", file.display())))?;
-    Ok((doc, result))
+/// Bounded like a quantum-chemistry output: a full save keeps every
+/// coefficient row, past the 16 MiB text budget of other `.rsk` imports.
+fn native(file: &Path) -> Result<Document, CliError> {
+    let bytes =
+        io::read_input(Some(file), reshiki_io::qcread::MAX_FILE_BYTES).map_err(CliError::Failed)?;
+    Document::from_native_file(&bytes)
+        .map_err(|error| CliError::Failed(format!("cannot open {}: {error}", file.display())))
 }
 
 /// A light save drops a reaction path's coefficients, placed orbitals included.
 const PATH_KEEPS_NO_ROWS: &str = "this file keeps no coefficients for that orbital of the reaction path; save it from ReShiki with Keep full results";
 
-/// Recomputes every row of result `index` with the app's own recompute.
+/// Recomputes row `row` of result `index` with the app's own recompute.
 #[cfg(feature = "xtb")]
-fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<(), CliError> {
+fn recompute(
+    doc: &mut Document,
+    index: usize,
+    row: u32,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
     let gone = || CliError::Failed(format!("this file has no calculation result {index}"));
     let stored = doc.science.results.get(index).ok_or_else(gone)?;
-    let levels = stored
-        .result
-        .orbitals
-        .as_ref()
-        .ok_or_else(|| CliError::Failed(PATH_KEEPS_NO_ROWS.into()))?
-        .alpha
-        .energies_hartree
-        .len() as u32;
+    if stored.result.orbitals.is_none() {
+        return Err(CliError::Failed(PATH_KEEPS_NO_ROWS.into()));
+    }
     let frame = doc
         .science
         .frame(&stored.result.frame)
@@ -158,7 +167,7 @@ fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<()
     let orbitals = reshiki_xtb_jobs::orbitals::recompute(
         &stored.result,
         frame,
-        (0..levels).collect(),
+        vec![row],
         &reshiki_xtb_worker::client::Cancel::default(),
     )
     .map_err(CliError::Failed)?;
@@ -168,7 +177,7 @@ fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<()
 }
 
 #[cfg(not(feature = "xtb"))]
-fn recompute(doc: &mut Document, index: usize, _: &mut dyn Write) -> Result<(), CliError> {
+fn recompute(doc: &mut Document, index: usize, _: u32, _: &mut dyn Write) -> Result<(), CliError> {
     if doc
         .science
         .results
@@ -182,8 +191,9 @@ fn recompute(doc: &mut Document, index: usize, _: &mut dyn Write) -> Result<(), 
     ))
 }
 
+/// The calculated document, and whether the worker found it near-degenerate.
 #[cfg(feature = "xtb")]
-fn calculate(mut command: Calc) -> Result<Document, CliError> {
+fn calculate(mut command: Calc, err: &mut dyn Write) -> Result<(Document, bool), CliError> {
     use crate::qcdata::{Frame, Task};
     use reshiki_model::science::Stored;
     use std::sync::Arc;
@@ -193,6 +203,9 @@ fn calculate(mut command: Calc) -> Result<Document, CliError> {
             reshiki_xtb_jobs::method::solvent_correction(command.method.xtb_method());
     }
     let (computed, hello, geometry) = super::calc::compute(&command)?;
+    if computed.near_degenerate {
+        let _ = writeln!(err, "{}", super::calc::NEAR_DEGENERATE);
+    }
     let engine = hello
         .engine
         .as_ref()
@@ -214,11 +227,11 @@ fn calculate(mut command: Calc) -> Result<Document, CliError> {
     doc.science
         .results
         .push(Stored::new(0, true, Arc::new(result)));
-    Ok(doc)
+    Ok((doc, computed.near_degenerate))
 }
 
 #[cfg(not(feature = "xtb"))]
-fn calculate(_: Calc) -> Result<Document, CliError> {
+fn calculate(_: Calc, _: &mut dyn Write) -> Result<(Document, bool), CliError> {
     Err(CliError::Failed(
         "xTB is not included in this build; rendering from an XYZ file requires xTB".into(),
     ))

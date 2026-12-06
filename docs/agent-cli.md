@@ -339,8 +339,11 @@ with ALPB, the command applies the app's GFN2-xTB solvent correction.
 
 Standard output is one JSON line with `file` (the output path), `orbital`
 (the name `--orbital` accepts, such as `HOMO-1`, or a 1-based MO number), `spin` (`alpha`, `beta` or `null` for a closed shell),
-`energy_ev`, `iso` and `recomputed`. The last field is true when xTB
-recomputed the coefficients because the file did not keep that orbital's row.
+`energy_ev`, `iso`, `recomputed` and `near_degenerate`. `recomputed` is true
+when xTB recomputed that orbital's row because the file did not keep it.
+`near_degenerate` is true when an XYZ calculation found a near-degenerate
+electronic structure; stderr then carries the same warning as `calc`. A
+`.rsk` input may be up to 128 MiB, the limit for quantum-chemistry outputs.
 
 ```sh
 reshiki --cli render-orbital butadiene.rsk --orbital LUMO -o lumo.svg

@@ -127,6 +127,7 @@ fn gfn2_water_renders_homo() {
     assert!(info["spin"].is_null());
     assert!(info["energy_ev"].is_number());
     assert_eq!(info["recomputed"], false);
+    assert_eq!(info["near_degenerate"], false);
     let svg = fs::read_to_string(dir.path().join("homo.svg")).unwrap();
     assert!(svg.matches("<path ").count() > 100);
 }
