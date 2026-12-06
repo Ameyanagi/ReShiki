@@ -664,6 +664,26 @@ test("an orbital change refused during a build leaves that build's news", async 
   expect(built).toBe(1);
 });
 
+test("a frame drawn while a build runs is looked at again once it settles", async () => {
+  const run = setup({ idleDelay: 0 });
+  // The running build sees nothing left; the far frame drawn meanwhile does.
+  run.progress.push({ remaining: 0, nearer: false }, { remaining: 0, nearer: true });
+  const scene = await run.api.openScene("path");
+  let built = 0;
+  scene.addEventListener("built", () => (built += 1));
+  let meanwhile: Promise<unknown> | undefined;
+  run.hooks.onBuild = () => {
+    run.hooks.onBuild = undefined;
+    meanwhile = Promise.allSettled([scene.render({ frame: 100 }), scene.showOrbital("bad")]);
+  };
+  await scene.showOrbital("HOMO");
+  await settled(run.calls);
+  await meanwhile;
+  await settled(run.calls);
+  expect(run.calls.filter((call) => call === "build path")).toHaveLength(2);
+  expect(built).toBe(1);
+});
+
 test("every background build waits for the quiet time, after another build too", async () => {
   const run = setup({ idleDelay: 40 });
   run.progress.push({ remaining: 1, nearer: false }, { remaining: 0, nearer: false });

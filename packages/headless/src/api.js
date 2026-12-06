@@ -99,6 +99,9 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       let closed = false;
       let closing;
       let building = false;
+      // A call made while a build ran asks for another look once it settles:
+      // the frame drawn last may have moved past the window that build saw.
+      let again = false;
       // Counts selections the scene took, so a build begun before one stays
       // quiet; `showing` settles once the latest orbital change has.
       let selection = 0;
@@ -110,8 +113,13 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       // Without a worker they would block this thread, so only the frame
       // drawn last gets its own sample.
       const build = () => {
-        if (info.kind !== "path" || building || closed) return;
+        if (info.kind !== "path" || closed) return;
+        if (building) {
+          again = true;
+          return;
+        }
         building = true;
+        again = false;
         let shown;
         figure("buildScene", [id, pin === DIRECT ? 0 : AHEAD], {
           pin,
@@ -129,10 +137,11 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
               // one: build again for the new.
               if (shown !== selection) return build();
               if (nearer) scene.dispatchEvent(new Event("built"));
-              if (remaining > 0) build();
+              if (remaining > 0 || again) build();
             }),
           () => {
             building = false;
+            if (again) build();
           },
         );
       };
