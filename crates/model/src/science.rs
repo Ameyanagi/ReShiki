@@ -1637,6 +1637,25 @@ pub fn stereo_changes(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, false)
+}
+
+/// [`stereo_changes`], refusing a double bond whose drawn E/Z the frame
+/// cannot orient: a substituent on the bond axis.
+pub fn stereo_changes_strict(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, true)
+}
+
+fn changes(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+    strict: bool,
+) -> Result<Vec<StereoChange>, ScienceError> {
     use crate::chemistry::{
         kekulize::Direction,
         stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
@@ -1781,6 +1800,11 @@ pub fn stereo_changes(
             position(bond.b)?,
             position(s1)?,
         );
+        if strict && angle.is_none() {
+            return Err(ScienceError::Chemistry(
+                "a substituent lies on a double bond's axis".into(),
+            ));
+        }
         if angle.is_some_and(|angle| (angle < std::f64::consts::FRAC_PI_2) != expected_cis) {
             let change = StereoChange::DoubleBond {
                 atoms: [id(bond.a)?, id(bond.b)?],

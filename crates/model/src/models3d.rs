@@ -2240,7 +2240,8 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                     }
                     if model.file_geometry {
                         match e_z_check(before, doc, &model) {
-                            EzCheck::Same => {}
+                            EzCheck::Unedited => {}
+                            EzCheck::Same => model.notes.retain(|note| note != EZ_UNREAD_NOTE),
                             EzCheck::Changed => return None,
                             // Kept with a warning rather than dropped.
                             EzCheck::Unread => {
@@ -2402,6 +2403,8 @@ fn crystal_substitution(
 /// What a file model's geometry says of the drawing's E/Z after an edit.
 #[derive(Debug, PartialEq)]
 enum EzCheck {
+    /// No edit touches the E/Z of the model's molecules.
+    Unedited,
     Same,
     Changed,
     /// No change found, but an edited molecule with a double bond could not
@@ -2438,8 +2441,34 @@ fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
             .filter(|atom| atoms.get(&atom.id) != Some(&(atom.element.as_str(), atom.charge)))
             .map(|atom| atom.id),
     );
+    // Moving an atom on or next to a double bond can redraw its E/Z.
+    let was: HashMap<u64, Point> = before
+        .atoms
+        .iter()
+        .map(|atom| (atom.id, atom.position))
+        .collect();
+    let moved: HashSet<u64> = doc
+        .atoms
+        .iter()
+        .filter(|atom| was.get(&atom.id).is_some_and(|&at| at != atom.position))
+        .map(|atom| atom.id)
+        .collect();
+    let double: HashSet<u64> = doc
+        .bonds
+        .iter()
+        .filter(|bond| bond.order == 2)
+        .flat_map(|bond| [bond.a, bond.b])
+        .collect();
+    edited.extend(
+        doc.bonds
+            .iter()
+            .filter(|bond| double.contains(&bond.a) || double.contains(&bond.b))
+            .flat_map(|bond| [bond.a, bond.b])
+            .filter(|id| moved.contains(id)),
+    );
+    edited.retain(|&id| model.contains(id));
     if edited.is_empty() {
-        return EzCheck::Same;
+        return EzCheck::Unedited;
     }
     let placed: HashMap<u64, [f64; 3]> = model
         .atoms
@@ -2470,7 +2499,7 @@ fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
             multiplicity: 1,
             drawing_atoms: vec![],
         };
-        match crate::science::stereo_changes(doc, &atoms, &frame) {
+        match crate::science::stereo_changes_strict(doc, &atoms, &frame) {
             Ok(changes)
                 if changes.iter().any(|change| {
                     matches!(change, crate::science::StereoChange::DoubleBond { .. })

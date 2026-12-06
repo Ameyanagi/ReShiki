@@ -4293,6 +4293,105 @@ fn an_unreadable_edited_molecule_keeps_the_model_with_a_warning() {
     assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
 }
 
+/// A cis-2-butene file drawn cis, with the bond axis along x.
+fn cis_butene() -> (Document, Vec<u64>) {
+    let (mut doc, ids) = file_model(
+        &[
+            ("C", [-0.7, 1.2, 0.], Point::new(15., -26.)),
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3)],
+    );
+    set_order(&mut doc, [ids[1], ids[2]], 2);
+    (doc, ids)
+}
+
+/// Dragging one methyl across the double bond draws the trans isomer, an
+/// edit the cis file geometry no longer matches. Moving the whole molecule
+/// keeps the model.
+#[test]
+fn dragging_a_substituent_across_a_double_bond_checks_its_e_z() {
+    let (before, ids) = cis_butene();
+    let mut moved = before.clone();
+    moved.translate(&ids, 15., 5.);
+    commit(&mut moved, before.clone());
+    assert_eq!(moved.models.len(), 1, "the molecule moved");
+    let mut doc = before.clone();
+    doc.translate(&[ids[3]], 0., 52.);
+    commit(&mut doc, before);
+    assert!(doc.models.is_empty(), "drawn trans, cis in the file");
+}
+
+/// Once an edited molecule reads again, or no longer holds a double bond,
+/// the "not checked" note goes.
+#[test]
+fn a_later_check_clears_the_e_z_note() {
+    let (before, ids) = butene_with_overvalent_carbon(true);
+    let mut doc = before.clone();
+    doc.bonds.retain(|b| (b.a, b.b) != (ids[3], ids[4]));
+    commit(&mut doc, before);
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+    let before = doc.clone();
+    set_order(&mut doc, [ids[4], ids[9]], 1);
+    commit(&mut doc, before);
+    assert_eq!(doc.models.len(), 1);
+    assert!(doc.models[0].notes.is_empty(), "{:?}", doc.models[0].notes);
+}
+
+/// A substituent on the double bond's axis in the file gives no dihedral:
+/// its E/Z is not checked, which the note says.
+#[test]
+fn a_substituent_on_the_bond_axis_leaves_e_z_unchecked() {
+    let (before, ids) = file_model(
+        &[
+            ("C", [-1.5, 0., 0.], Point::new(15., -26.)),
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3)],
+    );
+    let mut before = before;
+    set_order(&mut before, [ids[1], ids[2]], 2);
+    let mut doc = before.clone();
+    doc.atom_mut(ids[0]).unwrap().element = "N".into();
+    commit(&mut doc, before);
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+}
+
+/// An edit in one file model leaves another model's E/Z alone.
+#[test]
+fn an_edit_checks_only_its_own_model() {
+    let (mut before, ids) = butene_with_overvalent_carbon(true);
+    let (other, _) = cis_butene();
+    let offset = before.atoms.iter().map(|a| a.id).max().unwrap();
+    let mut other = other;
+    for atom in &mut other.atoms {
+        atom.id += offset;
+    }
+    for bond in &mut other.bonds {
+        bond.a += offset;
+        bond.b += offset;
+    }
+    let mut model = other.models.remove(0);
+    for atom in &mut model.atoms {
+        atom.id += offset;
+    }
+    model.linked_atoms = model.linked_atoms.iter().map(|id| id + offset).collect();
+    before.atoms.extend(other.atoms);
+    before.bonds.extend(other.bonds);
+    before.models.push(model);
+    let mut doc = before.clone();
+    doc.bonds.retain(|b| (b.a, b.b) != (ids[3], ids[4]));
+    commit(&mut doc, before);
+    assert_eq!(doc.models.len(), 2);
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+    assert!(doc.models[1].notes.is_empty(), "{:?}", doc.models[1].notes);
+}
+
 /// A saved conformer keeps every bond a stick, however long: only an
 /// opened file's geometry draws a bond it does not hold as dashed.
 #[test]
