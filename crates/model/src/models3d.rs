@@ -2381,62 +2381,54 @@ fn crystal_substitution(
     normalized(before) == normalized(doc)
 }
 
-/// Whether each double bond an edit made between a file model's atoms has
-/// the same cis or trans shape in its geometry as in the 2D drawing, so the
-/// two never disagree on E/Z. A double bond with no other neighbour on an
-/// end has no such shape.
+/// Whether a file model's geometry keeps the drawing's E/Z at each double
+/// bond an edit touched: one at or next to an atom whose element or bonds
+/// changed. The drawing's stereo perception decides which double bonds have
+/// E/Z, so a terminal =CH₂, a small ring and an allene never count.
 fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> bool {
-    let xyz: HashMap<u64, [f32; 3]> = model.atoms.iter().map(|a| (a.id, a.xyz)).collect();
-    let pair = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b));
-    let doubles: HashSet<_> = before
+    let key = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b), bond.order);
+    let old: HashSet<_> = before.bonds.iter().map(key).collect();
+    let new: HashSet<_> = doc.bonds.iter().map(key).collect();
+    let mut edited: HashSet<u64> = old
+        .symmetric_difference(&new)
+        .flat_map(|&(a, b, _)| [a, b])
+        .collect();
+    edited.extend(
+        doc.atoms
+            .iter()
+            .filter(|atom| {
+                before
+                    .atom(atom.id)
+                    .is_none_or(|was| was.element != atom.element)
+            })
+            .map(|atom| atom.id),
+    );
+    let near: HashSet<u64> = doc
         .bonds
         .iter()
-        .filter(|bond| bond.order == 2)
-        .map(pair)
+        .filter(|bond| edited.contains(&bond.a) || edited.contains(&bond.b))
+        .flat_map(|bond| [bond.a, bond.b])
+        .chain(edited.iter().copied())
         .collect();
-    let neighbour = |end: u64, partner: u64| {
-        doc.bonds.iter().find_map(|bond| {
-            let other = if bond.a == end {
-                bond.b
-            } else if bond.b == end {
-                bond.a
-            } else {
-                return None;
-            };
-            (other != partner && xyz.contains_key(&other)).then_some(other)
-        })
+    let atoms: Vec<_> = model.atoms.iter().map(|atom| Some(atom.id)).collect();
+    // Only the positions count; the drawing gives the elements.
+    let frame = reshiki_qcdata::Frame {
+        numbers: vec![0; atoms.len()],
+        positions_angstrom: model.atoms.iter().map(|a| a.xyz.map(f64::from)).collect(),
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
     };
-    let flat = |id: u64| doc.atom(id).map(|atom| atom.position);
-    doc.bonds
-        .iter()
-        .filter(|bond| bond.order == 2 && !doubles.contains(&pair(bond)))
-        .all(|bond| {
-            let (a, b) = (bond.a, bond.b);
-            let (Some(na), Some(nb)) = (neighbour(a, b), neighbour(b, a)) else {
-                return true;
-            };
-            let (Some(pa), Some(pb), Some(qa), Some(qb)) = (flat(a), flat(b), flat(na), flat(nb))
-            else {
-                return true;
-            };
-            let side = |q: Point| (pb.x - pa.x) * (q.y - pa.y) - (pb.y - pa.y) * (q.x - pa.x);
-            let drawn = side(qa) * side(qb);
-            let (Some(&xa), Some(&xb), Some(&ya), Some(&yb)) =
-                (xyz.get(&a), xyz.get(&b), xyz.get(&na), xyz.get(&nb))
-            else {
-                return true;
-            };
-            // Each neighbour's offset across the bond axis: cis when they
-            // point the same way.
-            let axis = sub(xb, xa);
-            let across = |from: [f32; 3], to: [f32; 3]| {
-                let d = sub(to, from);
-                let t = dot(d, axis) / dot(axis, axis).max(f32::EPSILON);
-                zip3(d, axis, |d, e| d - t * e)
-            };
-            let shaped = dot(across(xa, ya), across(xb, yb));
-            drawn.abs() < f32::EPSILON || (drawn > 0.) == (shaped > 0.)
-        })
+    // A drawing the perception cannot read keeps the model, as before.
+    let Ok(changes) = crate::science::stereo_changes(doc, &atoms, &frame) else {
+        return true;
+    };
+    !changes.iter().any(|change| {
+        matches!(change, crate::science::StereoChange::DoubleBond { atoms }
+            if atoms.iter().any(|atom| near.contains(atom)))
+    })
 }
 
 /// The chemistry of these atoms and their bonds, without presentation. Bond

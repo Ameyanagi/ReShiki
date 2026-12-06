@@ -3908,9 +3908,19 @@ fn a_drawn_bond_the_file_geometry_does_not_hold_draws_dashed() {
     let dashed_halves = |doc: &Document| primitives(doc).iter().filter_map(dashed).count();
     assert_eq!(dashed_halves(&before), 0, "C–Br at 2.40 Å is a stick");
     // The C···Cl distance, 2.39 Å, is past C and Cl's covalent reach.
-    for (order, display) in [(7, "dashed"), (5, "dashed"), (0, "dotted"), (1, "plain")] {
+    // Partial (solid / dashed) is order 7 with a plain first stroke.
+    for (order, display, secondary) in [
+        (7, "dashed", None),
+        (7, "plain", Some("dashed")),
+        (5, "dashed", None),
+        (0, "dotted", None),
+        (1, "plain", None),
+    ] {
         let mut doc = before.clone();
         doc.add_bond(c, cl, order, display);
+        if let Some(bond) = doc.bonds.iter_mut().find(|b| [b.a, b.b] == [c, cl]) {
+            bond.secondary_display = secondary.map(str::to_string);
+        }
         commit(&mut doc, before.clone());
         assert_eq!(doc.models, before.models);
         for style in [Style::BallStick, Style::Stick, Style::Wireframe] {
@@ -3929,47 +3939,131 @@ fn a_drawn_bond_the_file_geometry_does_not_hold_draws_dashed() {
     doc.add_bond(c, cl, 1, "plain");
     commit(&mut doc, near.clone());
     assert_eq!(dashed_halves(&doc), 0);
+    // There Partial (solid / dashed) still draws dashed.
+    let mut doc = near.clone();
+    doc.add_bond(c, cl, 7, "plain");
+    if let Some(bond) = doc.bonds.iter_mut().find(|b| [b.a, b.b] == [c, cl]) {
+        bond.secondary_display = Some("dashed".into());
+    }
+    commit(&mut doc, near.clone());
+    assert_eq!(
+        dashed_halves(&doc),
+        2,
+        "solid / dashed at a covalent length"
+    );
 }
 
-/// A cis four-carbon file whose 2D drawing puts the end carbons on
-/// opposite sides (`trans_drawn`) or the same side of the central bond.
-fn butene_file(trans_drawn: bool) -> (Document, [u64; 2]) {
+/// A file model of `at` (element, ångström, drawn point) with single bonds
+/// between `bonds`' index pairs, its other hydrogens implicit.
+fn file_model(at: &[(&str, [f32; 3], Point)], bonds: &[(usize, usize)]) -> (Document, Vec<u64>) {
     let mut doc = Document::default();
-    let end = if trans_drawn { 26. } else { -26. };
-    let at = [
-        ("C", [-0.7, 1.2, 0.], Point::new(15., -26.)),
-        ("C", [0., 0., 0.], Point::new(30., 0.)),
-        ("C", [1.34, 0., 0.], Point::new(60., 0.)),
-        ("C", [2.04, 1.2, 0.], Point::new(75., end)),
-    ];
     let ids: Vec<u64> = at.iter().map(|(e, _, p)| doc.add_atom(e, *p)).collect();
-    for pair in ids.windows(2) {
-        doc.add_bond(pair[0], pair[1], 1, "plain");
+    for &(a, b) in bonds {
+        doc.add_bond(ids[a], ids[b], 1, "plain");
     }
     let atoms = ids
         .iter()
         .zip(at)
-        .map(|(&id, (_, xyz, _))| Placed { id, xyz })
+        .map(|(&id, (_, xyz, _))| Placed { id, xyz: *xyz })
         .collect();
     let model =
         Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
     doc.models.push(model);
     require_version(&mut doc);
-    (doc, [ids[1], ids[2]])
+    (doc, ids)
 }
 
-/// Making the central bond double keeps the file's model only when the
-/// drawing shows the same cis shape as its geometry.
+/// Set the bond between atoms `a` and `b` to `order`.
+fn set_order(doc: &mut Document, [a, b]: [u64; 2], order: u8) {
+    let bond = doc.bonds.iter_mut().find(|x| (x.a, x.b) == (a, b)).unwrap();
+    bond.order = order;
+}
+
+/// Making the central bond of a cis four-carbon file double keeps its model
+/// only when the drawing shows the same cis shape as its geometry.
 #[test]
 fn a_new_double_bond_keeps_a_file_model_only_with_its_drawn_e_z() {
     for (trans_drawn, kept) in [(false, true), (true, false)] {
-        let (before, central) = butene_file(trans_drawn);
+        let end = if trans_drawn { 26. } else { -26. };
+        let (before, ids) = file_model(
+            &[
+                ("C", [-0.7, 1.2, 0.], Point::new(15., -26.)),
+                ("C", [0., 0., 0.], Point::new(30., 0.)),
+                ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+                ("C", [2.04, 1.2, 0.], Point::new(75., end)),
+            ],
+            &[(0, 1), (1, 2), (2, 3)],
+        );
         let mut doc = before.clone();
-        let [b, c] = central;
-        let bond = doc.bonds.iter_mut().find(|x| (x.a, x.b) == (b, c)).unwrap();
-        bond.order = 2;
+        set_order(&mut doc, [ids[1], ids[2]], 2);
         commit(&mut doc, before.clone());
         assert_eq!(!doc.models.is_empty(), kept, "trans drawn: {trans_drawn}");
+    }
+}
+
+/// Propene's =CH₂ has no E/Z: its two hydrogens drawn the other way round
+/// from the file keep the model, and so does a ring's double bond however
+/// its drawing turns the ring.
+#[test]
+fn a_double_bond_with_no_e_z_keeps_a_file_model() {
+    // The hydrogen first on the CH₂ is drawn beside the methyl, but lies
+    // across from it in the file.
+    let (before, ids) = file_model(
+        &[
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+            ("H", [-0.55, -0.93, 0.], Point::new(15., -26.)),
+            ("H", [-0.55, 0.93, 0.], Point::new(15., 26.)),
+        ],
+        &[(0, 3), (0, 4), (0, 1), (1, 2)],
+    );
+    let mut doc = before.clone();
+    set_order(&mut doc, [ids[0], ids[1]], 2);
+    commit(&mut doc, before.clone());
+    assert!(!doc.models.is_empty(), "propene keeps its model");
+    // Cyclohexene drawn as a projection that puts the ring's two sides
+    // across its double bond.
+    let (before, ids) = file_model(
+        &[
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.0, 1.2, 0.3], Point::new(75., -26.)),
+            ("C", [1.34, 2.4, 0.], Point::new(60., -52.)),
+            ("C", [0., 2.4, -0.3], Point::new(30., 52.)),
+            ("C", [-0.66, 1.2, 0.], Point::new(15., 26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)],
+    );
+    let mut doc = before.clone();
+    set_order(&mut doc, [ids[0], ids[1]], 2);
+    commit(&mut doc, before.clone());
+    assert!(!doc.models.is_empty(), "cyclohexene keeps its model");
+}
+
+/// An existing double bond gains E/Z when a hydrogen on its =CH₂ becomes a
+/// chlorine: drawn beside the methyl but across from it in the file, the
+/// model goes; drawn where the file has it, the model stays.
+#[test]
+fn a_substituent_drawn_across_from_its_file_position_drops_the_model() {
+    for (beside, kept) in [(true, false), (false, true)] {
+        // The hydrogen across from the methyl in the file.
+        let drawn = Point::new(15., if beside { -26. } else { 26. });
+        let (mut before, ids) = file_model(
+            &[
+                ("C", [0., 0., 0.], Point::new(30., 0.)),
+                ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+                ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+                ("H", [-0.55, -0.93, 0.], drawn),
+                ("H", [-0.55, 0.93, 0.], Point::new(15., -drawn.y)),
+            ],
+            &[(0, 3), (0, 4), (0, 1), (1, 2)],
+        );
+        set_order(&mut before, [ids[0], ids[1]], 2);
+        let mut doc = before.clone();
+        doc.atom_mut(ids[3]).unwrap().element = "Cl".into();
+        commit(&mut doc, before.clone());
+        assert_eq!(!doc.models.is_empty(), kept, "drawn beside: {beside}");
     }
 }
 

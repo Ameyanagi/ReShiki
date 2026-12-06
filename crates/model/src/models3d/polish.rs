@@ -147,10 +147,10 @@ impl Model3d {
             .collect()
     }
 
-    /// The file geometry's bonds it draws as dashed, not as sticks: a
-    /// dashed or dotted 2D bond (a partial bond), or one longer than its two
-    /// atoms' covalent radii allow. A drawn model's and a crystal's bonds are
-    /// all sticks.
+    /// The file geometry's bonds it draws as dashed, not as sticks: a 2D
+    /// bond with a dashed or dotted stroke (a partial bond), or one longer
+    /// than its two atoms' covalent radii allow. A drawn model's and a
+    /// crystal's bonds are all sticks.
     pub(super) fn loose_bonds(&self, doc: &Document) -> HashSet<[usize; 2]> {
         if self.generated.is_some() || self.cell.is_some() {
             return HashSet::new();
@@ -168,7 +168,11 @@ impl Model3d {
         doc.bonds
             .iter()
             .flat_map(|bond| {
-                let dashed = matches!(bond.base_display(), "dashed" | "dotted");
+                // Order 7 is a partial double: one stroke solid, one dashed.
+                let dashed = bond.order == 7
+                    || [Some(bond.base_display()), bond.secondary_display.as_deref()]
+                        .iter()
+                        .any(|stroke| matches!(stroke, Some("dashed" | "dotted")));
                 crate::attachments::bond_pairs(doc, bond).map(move |pair| (dashed, pair))
             })
             .filter_map(|(dashed, (a, b))| {

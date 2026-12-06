@@ -15,6 +15,9 @@ use std::collections::HashSet;
 pub struct Geometry {
     pub balls: Vec<Ball>,
     pub bonds: Vec<Stick>,
+    /// The short sticks of each bond drawn dashed, partial or past bonding
+    /// reach. STL leaves them out: they would print as loose pieces.
+    pub dashes: Vec<Stick>,
     pub ellipsoids: Vec<Ellipsoid>,
     /// The model's material finish; lighting is supplied by the 3D viewer.
     pub glossy: bool,
@@ -52,6 +55,9 @@ pub struct Ellipsoid {
     /// Anisotropic ADPs carry the renderer's principal-section decorations.
     pub anisotropic: bool,
 }
+
+/// Ångström per dash and gap of a dashed bond.
+const DASH_PERIOD: f32 = 0.3;
 
 /// Extract the stored conformer's visible atoms and bonds without recalculating
 /// chemistry. Frozen generated elements and bonds take precedence over live
@@ -266,9 +272,40 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
             })
         })
         .collect();
+    let dashes = if model.style == Style::SpaceFilling {
+        vec![]
+    } else {
+        model
+            .loose_bonds(doc)
+            .into_iter()
+            .filter(|&[a, b]| shown.get(a) == Some(&true) && shown.get(b) == Some(&true))
+            .filter_map(|[a, b]| {
+                let (start, end) = (*rotated.get(a)?, *rotated.get(b)?);
+                let (color_a, color_b) = (*colors.get(a)?, *colors.get(b)?);
+                let count = (length(sub(end, start)) / DASH_PERIOD).round().max(1.);
+                let at = move |t: f32| super::zip3(start, end, |s, e| s + (e - s) * t);
+                // Each dash takes 60% of its period, in its nearer atom's color.
+                Some((0..count as usize).map(move |i| {
+                    let (from, to) = ((i as f32 + 0.2) / count, (i as f32 + 0.8) / count);
+                    let color = if from + to > 1. { color_b } else { color_a };
+                    Stick {
+                        atoms: [a, b],
+                        start: at(from),
+                        end: at(to),
+                        middle: at((from + to) / 2.),
+                        radius,
+                        start_color: color,
+                        end_color: color,
+                    }
+                }))
+            })
+            .flatten()
+            .collect()
+    };
     Ok(Geometry {
         balls,
         bonds,
+        dashes,
         ellipsoids,
         glossy: model.look == Look::Glossy,
     })
@@ -360,6 +397,31 @@ mod tests {
             assert!((value - expected).abs() < 1e-5);
         }
         assert_eq!(geometry.balls[1].color, element_color(&doc, "O"));
+    }
+
+    /// A partial bond exports as short sticks, each in its nearer atom's
+    /// color, not as one stick.
+    #[test]
+    fn a_dashed_bond_exports_as_short_sticks() {
+        let (mut doc, model) = molecule();
+        let mut legacy = model.with_cell(&doc, None, vec![]);
+        legacy.rotation = [1., 0., 0., 0.];
+        legacy.linked_atoms.clear();
+        legacy.show_hydrogens = Hydrogens::None;
+        legacy.atoms[0].xyz = [2.3, 3., 4.];
+        legacy.atoms[1].xyz = [3.7, 3., 4.];
+        doc.bonds[0].display = "dashed".into();
+        let geometry = geometry(&doc, &legacy).unwrap();
+        assert!(geometry.bonds.is_empty());
+        let dashes = &geometry.dashes;
+        assert_eq!(dashes.len(), 5, "1.4 Å at 0.3 Å a dash");
+        assert!(
+            dashes.windows(2).all(|d| d[0].end[0] < d[1].start[0]),
+            "gaps"
+        );
+        assert_eq!(dashes[0].start_color, element_color(&doc, "C"));
+        assert_eq!(dashes[4].end_color, element_color(&doc, "O"));
+        assert!(dashes[0].start[0] > -0.7 && dashes[4].end[0] < 0.7);
     }
 
     #[test]

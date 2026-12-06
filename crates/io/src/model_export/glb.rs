@@ -152,7 +152,7 @@ pub(super) fn encode(geometry: &Geometry, style: Style) -> Result<Vec<u8>, Strin
             }
         }
     }
-    for bond in &geometry.bonds {
+    for bond in geometry.bonds.iter().chain(&geometry.dashes) {
         let start = bond.start.map(f64::from);
         let end = bond.end.map(f64::from);
         if bond.start_color == bond.end_color {
@@ -796,8 +796,22 @@ mod tests {
                 start_color: color,
                 end_color: color,
             }],
+            dashes: vec![],
             glossy: false,
         }
+    }
+
+    /// A dashed bond's pieces reach the file as a stick does; STL leaves
+    /// them out.
+    #[test]
+    fn dashed_bond_pieces_export_as_sticks() {
+        let mut geometry = contour_geometry();
+        let solid = encode(&geometry, Style::Stick).unwrap();
+        geometry.dashes = std::mem::take(&mut geometry.bonds);
+        let dashed = encode(&geometry, Style::Stick).unwrap();
+        assert_eq!(unpack(&dashed), unpack(&solid));
+        geometry.dashes.clear();
+        assert_ne!(encode(&geometry, Style::Stick).unwrap(), dashed);
     }
 
     #[test]
@@ -1010,6 +1024,7 @@ mod tests {
         let color = [128, 64, 255];
         let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![Ball {
                 atom: 0,
@@ -1089,6 +1104,7 @@ mod tests {
     fn sphere_preserves_view_axes_and_uses_centimetres_per_angstrom() {
         let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![Ball {
                 atom: 0,
@@ -1167,6 +1183,7 @@ mod tests {
                 color,
                 anisotropic: true,
             }],
+            dashes: vec![],
             glossy: true,
         })
         .unwrap();
@@ -1259,6 +1276,7 @@ mod tests {
         let bytes = encode_unoutlined(&Geometry {
             balls: vec![],
             bonds: vec![],
+            dashes: vec![],
             glossy: false,
             ellipsoids: vec![Ellipsoid {
                 center: [0.; 3],
@@ -1285,6 +1303,7 @@ mod tests {
         let bytes = encode_unoutlined(&Geometry {
             balls: vec![],
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             bonds: vec![Stick {
                 atoms: [0, 1],
@@ -1310,6 +1329,7 @@ mod tests {
     fn material_batches_split_before_u16_index_limit() {
         let bytes = encode_unoutlined(&Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![
                 Ball {
@@ -1341,6 +1361,7 @@ mod tests {
         assert!(
             encode_unoutlined(&Geometry {
                 ellipsoids: vec![],
+                dashes: vec![],
                 glossy: false,
                 balls: vec![Ball {
                     atom: 0,
@@ -1355,6 +1376,7 @@ mod tests {
         assert!(
             encode_unoutlined(&Geometry {
                 ellipsoids: vec![],
+                dashes: vec![],
                 glossy: false,
                 balls: vec![],
                 bonds: vec![Stick {
