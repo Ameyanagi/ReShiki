@@ -436,9 +436,9 @@ link every cube removes the ones it linked, so a failed run adds no files. On a
 file system without hard links (FAT, exFAT, some network shares) each cube is
 moved in after checking that its name is free, and stderr warns that two runs
 writing the same names at the same moment could then replace each other's cubes.
-Interrupting a run (Ctrl-C) can leave its `.reshiki-cubes-*` staging folder in DIR.
-A closed-shell run also refuses to start while `alpha-homo.cube` or another
-open-shell name for the same level exists in DIR.
+A failed run also removes DIR if it created it. Interrupting a run (Ctrl-C) can
+leave its `.reshiki-cubes-*` staging folder in DIR, and, while it publishes, some
+of its cubes.
 
 ψ is sampled in bohr^-3/2 with the code that draws the app's orbital surfaces.
 The grid covers the atoms and every lobe down to |ψ| = 0.01, a fifth of the

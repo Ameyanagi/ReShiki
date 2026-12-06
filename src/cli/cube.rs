@@ -44,11 +44,12 @@ pub(super) fn preflight(
 ) -> Result<usize, String> {
     for name in names.iter().filter(|name| name.parse::<u32>().is_err()) {
         let stem = name.to_ascii_lowercase();
-        for file in [
-            format!("{stem}.cube"),
-            format!("alpha-{stem}.cube"),
-            format!("beta-{stem}.cube"),
-        ] {
+        let files = if open_shell {
+            vec![format!("alpha-{stem}.cube"), format!("beta-{stem}.cube")]
+        } else {
+            vec![format!("{stem}.cube")]
+        };
+        for file in files {
             let path = dir.join(file);
             if std::fs::symlink_metadata(&path).is_ok() {
                 return Err(format!("{} already exists", path.display()));
@@ -87,8 +88,27 @@ pub(super) fn write(
     method: &str,
     err: &mut dyn Write,
 ) -> Result<Vec<Cube>, String> {
+    // A folder this run creates goes again when the run fails.
+    let created = std::fs::symlink_metadata(dir).is_err();
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let written = stage_and_publish(dir, atoms, orbitals, names, spacing, method, err);
+    if written.is_err() && created {
+        std::fs::remove_dir(dir).ok();
+    }
+    written
+}
+
+/// [`write`] once `dir` exists; the staging folder goes when this returns.
+fn stage_and_publish(
+    dir: &Path,
+    atoms: (&[u8], &[[f64; 3]]),
+    orbitals: &Orbitals,
+    names: &[String],
+    spacing: Option<f64>,
+    method: &str,
+    err: &mut dyn Write,
+) -> Result<Vec<Cube>, String> {
     let staging = tempfile::Builder::new()
         .prefix(".reshiki-cubes-")
         .tempdir_in(dir)
@@ -138,9 +158,14 @@ pub(super) fn write(
                 {
                     break volume;
                 }
-                if spacing.is_some() {
+                if spacing.is_some_and(|spacing| spacing < 1.) {
                     return Err(format!(
                         "the {orbital} cube needs more than {max} points at {step} bohr; raise --spacing"
+                    ));
+                }
+                if spacing.is_some() {
+                    return Err(format!(
+                        "the molecule is too large for a {orbital} cube even at 1 bohr, the coarsest --spacing"
                     ));
                 }
                 if step > 2. {

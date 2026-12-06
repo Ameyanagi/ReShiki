@@ -166,7 +166,7 @@ fn names_numbers_and_duplicates() {
     let other = tempfile::tempdir().unwrap();
     assert_eq!(
         write(
-            other.path(),
+            &other.path().join("new"),
             atoms,
             &orbitals,
             &names(&["LUMO+9"]),
@@ -177,7 +177,7 @@ fn names_numbers_and_duplicates() {
         .err(),
         Some("--orbitals: LUMO+9 is not one of the 7 orbitals".into())
     );
-    // Nothing is left behind, not even the staging folder.
+    // Nothing is left behind: not the staging folder, nor the folder the run made.
     assert!(listing(other.path()).is_empty());
 }
 
@@ -194,14 +194,11 @@ fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
     std::fs::write(dir.path().join("alpha-lumo.cube"), "").unwrap();
     std::fs::write(dir.path().join("homo-1.cube"), "").unwrap();
     let positions = &frame.positions_angstrom;
+    let list = names(&["HOMO", "LUMO"]);
+    // Only the names this shell writes are checked.
+    assert!(preflight(dir.path(), &list, None, positions, false).is_ok());
     assert_eq!(
-        preflight(
-            dir.path(),
-            &names(&["HOMO", "LUMO"]),
-            None,
-            positions,
-            false
-        ),
+        preflight(dir.path(), &list, None, positions, true),
         Err(format!(
             "{} already exists",
             dir.path().join("alpha-lumo.cube").display()
