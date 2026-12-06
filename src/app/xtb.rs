@@ -883,10 +883,12 @@ impl App {
                 return Task::none();
             }
         };
-        // A model's target holds all its molecules; a search moves one.
-        if config.task == CalcTask::Conformers
-            && reshiki::molecule_names::component(&self.tab.doc, first).len() != atoms.len()
-        {
+        // A model's target holds all its molecules; a search moves one. A
+        // stale model of one molecule is regenerated below instead.
+        if config.task == CalcTask::Conformers && {
+            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+            atoms.iter().any(|id| !molecule.contains(id))
+        } {
             self.xtb_fail(state::Failure::Other(
                 "Conformers needs a model of one molecule".into(),
             ));

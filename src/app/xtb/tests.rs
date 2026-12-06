@@ -126,6 +126,44 @@ fn conformers_on_an_opened_complex_say_it_needs_one_molecule() {
     );
 }
 
+/// A model of one molecule that gained an atom in 2D is regenerated, not
+/// refused as a complex.
+#[test]
+fn conformers_on_a_stale_model_of_one_molecule_regenerates_it() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let carbons: Vec<_> = (0..4)
+        .map(|i| doc.add_atom("C", Point::new(i as f32 * 28., 0.)))
+        .collect();
+    for pair in carbons.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let placed = carbons
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| Placed {
+            id,
+            xyz: [i as f32 * 1.5, 0., 0.],
+        })
+        .collect();
+    let model = Model3d::new(doc, placed, vec![], ForceField::default());
+    doc.models.push(model);
+    reshiki::models3d::require_version(doc);
+    let added = doc.add_atom("C", Point::new(112., 0.));
+    doc.add_bond(carbons[3], added, 1, "plain");
+    app.tab.selected = vec![carbons[0]];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(&mut app, Action::Run);
+    assert!(
+        !matches!(&app.tab.xtb.outcome, Some(Outcome::Failed(_))),
+        "{}",
+        app.status
+    );
+    assert!(app.tab.model_job.is_some(), "{}", app.status);
+}
+
 #[test]
 fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start() {
     let mut app = metal_cluster_drawing();
