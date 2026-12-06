@@ -10,12 +10,17 @@ use super::{TsError, validate_geometry};
 const PLACED_RADIUS_FACTOR: f64 = 2.5;
 /// Turns of the moved molecule about the approach axis that are tried.
 const SPINS: usize = 12;
+/// No other contact may come closer than this many covalent-radius sums.
+const MIN_CLEARANCE: f64 = 1.;
+/// Score per covalent-radius sum that another forming pair comes closer.
+const PAIR_REWARD: f64 = 0.25;
 
 type Vector = [f64; 3];
 
 /// Place molecule B (atoms `split..`) against molecule A (atoms `..split`)
-/// for the first forming pair that joins them. Coordinates are in bohr, each
-/// molecule in its own frame; pairs use the combined zero-based numbering.
+/// for the first forming pair that joins them, pairs sorted by atom index.
+/// Coordinates are in bohr, each molecule in its own frame; pairs use the
+/// combined zero-based numbering.
 ///
 /// One molecule stays where it is: the one whose reacting atom loses a bond
 /// (`break_`), else the larger, else A. The other turns its reacting atom's
@@ -27,7 +32,11 @@ type Vector = [f64; 3];
 ///
 /// The moved molecule then takes the best of 12 turns about that line: the
 /// one whose closest other contact is farthest, measured in covalent-radius
-/// sums. Neither molecule's own geometry changes.
+/// sums, less a quarter of the sums between the atoms of any other forming
+/// pair, so a second new bond starts near (Diels–Alder). Every other
+/// contact keeps at least one sum. If no turn does, a centre that loses no
+/// bond is approached from its other face; if that fails too, it is an
+/// error. Neither molecule's own geometry changes.
 pub fn encounter_complex(
     numbers: &[u8],
     positions: &[f64],
@@ -87,56 +96,72 @@ pub fn encounter_complex(
         let away = neighbours.iter().fold([0.; 3], |sum, v| add(sum, *v));
         if norm(away) > 0.1 {
             unit(away)
-        } else if let [first, second, ..] = neighbours[..] {
+        } else if let [first, second, ..] = neighbours[..]
+            && norm(cross(first, second)) > 0.1
+        {
             // Balanced neighbours in a plane: off the plane.
             unit(cross(first, second))
-        } else if let [only] = neighbours[..] {
-            unit(perpendicular(only))
+        } else if let [first, ..] = neighbours[..] {
+            // One neighbour, or two opposite (CO₂): off the line.
+            unit(perpendicular(first))
         } else {
             [0., 0., 1.]
         }
     };
-    let approach = open(fixed, fixed_side.clone());
     let reach =
         PLACED_RADIUS_FACTOR * (covalent_radius(numbers[fixed]) + covalent_radius(numbers[moved]));
-    let target = add(at(fixed), scale(approach, reach));
-    // Turn the moved molecule's open side toward the fixed atom.
-    let facing = align(open(moved, moved_side.clone()), scale(approach, -1.));
-    let placed: Vec<Vector> = moved_side
-        .clone()
-        .map(|i| facing(sub(at(i), at(moved))))
-        .collect();
-    let closest = |turned: &[Vector]| {
-        let mut closest = f64::INFINITY;
-        for (offset, &p) in moved_side.clone().zip(turned) {
-            for other in fixed_side
-                .clone()
-                .filter(|&o| (offset, o) != (moved, fixed))
-            {
-                let sum = covalent_radius(numbers[offset]) + covalent_radius(numbers[other]);
-                closest = closest.min(norm(sub(add(target, p), at(other))) / sum);
-            }
-        }
-        closest
+    let ratio = |x: usize, y: usize, p: Vector, q: Vector| {
+        norm(sub(p, q)) / (covalent_radius(numbers[x]) + covalent_radius(numbers[y]))
     };
-    let best = (0..SPINS)
-        .map(|k| {
-            let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
-            let turned: Vec<Vector> = placed.iter().map(|&p| rotate(p, approach, angle)).collect();
-            (closest(&turned), turned)
-        })
-        .fold(
-            None,
-            |best: Option<(f64, Vec<Vector>)>, (score, turned)| match best {
-                Some((top, _)) if top >= score => best,
-                _ => Some((score, turned)),
-            },
-        )
-        .map(|(_, turned)| turned)
-        .unwrap_or(placed);
+    let forming = |x: usize, y: usize| form.contains(&(x.min(y), x.max(y)));
+    // The best turn on one face, if any keeps its clearance.
+    let place = |approach: Vector| {
+        let target = add(at(fixed), scale(approach, reach));
+        // Turn the moved molecule's open side toward the fixed atom.
+        let facing = align(open(moved, moved_side.clone()), scale(approach, -1.));
+        let placed: Vec<Vector> = moved_side
+            .clone()
+            .map(|i| add(target, facing(sub(at(i), at(moved)))))
+            .collect();
+        (0..SPINS)
+            .map(|k| {
+                let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
+                let turned: Vec<Vector> = placed
+                    .iter()
+                    .map(|&p| add(target, rotate(sub(p, target), approach, angle)))
+                    .collect();
+                let (mut closest, mut pairs) = (f64::INFINITY, 0.);
+                for (i, &p) in moved_side.clone().zip(&turned) {
+                    for o in fixed_side.clone().filter(|&o| (i, o) != (moved, fixed)) {
+                        let r = ratio(i, o, p, at(o));
+                        closest = closest.min(r);
+                        if forming(i, o) {
+                            pairs += r;
+                        }
+                    }
+                }
+                (closest, closest - PAIR_REWARD * pairs, turned)
+            })
+            .filter(|(closest, ..)| *closest >= MIN_CLEARANCE)
+            .fold(
+                None,
+                |best: Option<(f64, Vec<Vector>)>, (_, score, turned)| match best {
+                    Some((top, _)) if top >= score => best,
+                    _ => Some((score, turned)),
+                },
+            )
+            .map(|(_, turned)| turned)
+    };
+    let approach = open(fixed, fixed_side.clone());
+    let leaves = partner(fixed).is_some_and(|p| fixed_side.contains(&p));
+    let best = place(approach)
+        .or_else(|| (!leaves).then(|| place(scale(approach, -1.))).flatten())
+        .ok_or_else(|| {
+            TsError::Invalid("the other molecule crowds the reacting atom on both sides".into())
+        })?;
     let mut result = positions.to_vec();
     for (i, p) in moved_side.zip(best) {
-        result[3 * i..3 * i + 3].copy_from_slice(&add(target, p));
+        result[3 * i..3 * i + 3].copy_from_slice(&p);
     }
     Ok(result)
 }

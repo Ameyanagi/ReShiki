@@ -121,7 +121,7 @@ fn the_moved_molecule_turns_its_arms_away_from_the_fixed_one() {
     }
     // And it is the best of the twelve turns.
     let approach = unit(sub(point(&complex, 3), point(&complex, 0)));
-    let worst = (0..SPINS)
+    let best = (0..SPINS)
         .map(|k| {
             let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
             let o = point(&complex, 3);
@@ -136,12 +136,128 @@ fn the_moved_molecule_turns_its_arms_away_from_the_fixed_one() {
                 })
                 .fold(f64::INFINITY, f64::min)
         })
-        .fold(f64::INFINITY, f64::min);
+        .fold(0., f64::max);
     let chosen = (0..3)
         .flat_map(|i| (4..6).map(move |h| (i, h)))
         .map(|(i, h)| distance(&complex, i, h) / (covalent_radius(numbers[i]) + covalent_radius(1)))
         .fold(f64::INFINITY, f64::min);
-    assert!(chosen > worst, "a worse turn exists and was not taken");
+    assert!(
+        chosen >= best - 1e-9,
+        "a better turn exists: {chosen} < {best}"
+    );
+}
+
+/// A trigonal CH₃⁺ in the xy plane, its open face +z, with a neon atom
+/// `blockers` sits on: water's O must not land on it.
+fn crowded_cation(blockers: &[f64]) -> (Vec<u8>, Vec<f64>, usize) {
+    let mut numbers = vec![6, 1, 1, 1];
+    let mut rows = vec![
+        [0., 0., 0.],
+        [1.09, 0., 0.],
+        [-0.545, 0.944, 0.],
+        [-0.545, -0.944, 0.],
+    ];
+    for &z in blockers {
+        numbers.push(10);
+        rows.push([0., 0., z]);
+    }
+    let split = numbers.len();
+    numbers.extend([8, 1, 1]);
+    rows.extend([[9., 9., 9.], [9.96, 9., 9.], [8.76, 9.93, 9.]]);
+    (numbers, bohr(&rows), split)
+}
+
+#[test]
+fn a_crowded_face_is_left_for_the_other_one() {
+    let (numbers, start, split) = crowded_cation(&[4.35]);
+    let complex = encounter_complex(&numbers, &start, split, &[(0, split)], &[]).unwrap();
+    assert!(point(&complex, split)[2] < 0., "O comes from below");
+    for i in 0..split {
+        for j in split..numbers.len() {
+            if (i, j) != (0, split) {
+                let sum = covalent_radius(numbers[i]) + covalent_radius(numbers[j]);
+                assert!(distance(&complex, i, j) >= sum, "{i}–{j} overlap");
+            }
+        }
+    }
+}
+
+#[test]
+fn both_faces_crowded_is_an_error() {
+    let (numbers, start, split) = crowded_cation(&[4.35, -4.35]);
+    assert!(matches!(
+        encounter_complex(&numbers, &start, split, &[(0, split)], &[]),
+        Err(TsError::Invalid(_))
+    ));
+}
+
+/// CO₂'s neighbours cancel: hydride meets carbon at right angles to the
+/// O=C=O line, however the molecule lies.
+#[test]
+fn a_linear_centre_is_approached_from_the_side() {
+    for axis in [[0., 0., 1.], [1., 0., 0.], [0.6, 0., 0.8]] {
+        let o = axis.map(|v| v * 1.16);
+        let numbers = [6, 8, 8, 1];
+        let start = bohr(&[[0., 0., 0.], o, o.map(|v| -v), [5., 5., 5.]]);
+        let complex = encounter_complex(&numbers, &start, 3, &[(0, 3)], &[]).unwrap();
+        assert!(bend(&complex, 3, 0, 1).abs() < 1e-9, "H–C–O is square");
+    }
+}
+
+/// s-cis butadiene, its terminal carbons C1 (0) and C4 (3) in the xy plane,
+/// and ethene: with C1–C5 placed, the turn brings C4 near C6 too.
+#[test]
+fn a_second_forming_pair_starts_near() {
+    let carbons = [
+        [-1.42, 1.17, 0.],
+        [-0.74, 0., 0.],
+        [0.74, 0., 0.],
+        [1.42, 1.17, 0.],
+    ];
+    let mut rows = carbons.to_vec();
+    // Two H on each end carbon, one on each middle one, in the plane.
+    let hydrogen = |c: Vector, across: Vector, angle: f64| {
+        let toward = unit(sub(across, c));
+        add(c, scale(rotate(toward, [0., 0., 1.], angle), 1.09))
+    };
+    let third = 2. * std::f64::consts::PI / 3.;
+    for (c, n, turns) in [(0, 1, [third, -third]), (3, 2, [third, -third])] {
+        for angle in turns {
+            rows.push(hydrogen(carbons[c], carbons[n], angle));
+        }
+    }
+    rows.push(add(carbons[1], [-0.55, -0.95, 0.]));
+    rows.push(add(carbons[2], [0.55, -0.95, 0.]));
+    let split = rows.len();
+    rows.extend([
+        [9., 9., 9.],
+        [10.33, 9., 9.],
+        [8.43, 9.92, 9.],
+        [8.43, 8.08, 9.],
+        [10.9, 9.92, 9.],
+        [10.9, 8.08, 9.],
+    ]);
+    let mut numbers = vec![6; 4];
+    numbers.extend([1; 6]);
+    numbers.extend([6, 6, 1, 1, 1, 1]);
+    let start = bohr(&rows);
+    let (c5, c6) = (split, split + 1);
+    let complex = encounter_complex(&numbers, &start, split, &[(0, c5), (3, c6)], &[]).unwrap();
+    // Of the twelve turns about the C1–C5 line, the chosen one has C4–C6
+    // the shortest.
+    let axis = unit(sub(point(&complex, c5), point(&complex, 0)));
+    let shortest = (0..SPINS)
+        .map(|k| {
+            let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
+            let c6 = add(
+                point(&complex, c5),
+                rotate(sub(point(&complex, c6), point(&complex, c5)), axis, angle),
+            );
+            norm(sub(c6, point(&complex, 3)))
+        })
+        .fold(f64::INFINITY, f64::min);
+    let chosen = distance(&complex, 3, c6);
+    assert!(chosen <= shortest + 1e-9, "C4–C6 {chosen} > {shortest}");
 }
 
 #[test]
