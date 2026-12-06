@@ -14,8 +14,8 @@ export function createFigureWorker({
   jobTimeout = 60_000,
   queueTimeout = 60_000,
   maxPending = 8,
-  // Background jobs wait this long after any other job ends, so a drag's
-  // frames never queue behind one.
+  // Background jobs wait this long after the last job ends, a background one
+  // included, so a drag's frames never queue behind one.
   idleDelay = 300,
 }) {
   let worker;
@@ -28,8 +28,11 @@ export function createFigureWorker({
   let running;
   let lastJob = 0;
   let resume;
+  // Whether the event loop has turned since the last job: input and other
+  // timers run between two jobs on the calling thread.
+  let rested = false;
   const queue = [];
-  // Background jobs run only once no other job has ended for `idleDelay`.
+  // Background jobs run only once no job has ended for `idleDelay`.
   const idle = [];
 
   // State kept by one backend (a scene) is reachable only there.
@@ -123,11 +126,18 @@ export function createFigureWorker({
     try {
       while (queue.length || idle.length) {
         const quiet = lastJob + idleDelay - Date.now();
-        if (!queue.length && quiet > 0) {
+        if (!queue.length && (quiet > 0 || !rested)) {
           clearTimeout(resume);
-          resume = setTimeout(pump, quiet);
+          resume = setTimeout(
+            () => {
+              rested = true;
+              void pump();
+            },
+            Math.max(quiet, 0),
+          );
           break;
         }
+        rested = false;
         const job = (running = queue.shift() ?? idle.shift());
         job.start?.();
         clearTimeout(job.wait);
@@ -232,22 +242,28 @@ export function createFigureWorker({
           start,
           // With `report`, the value comes with the backend that made it.
           resolve: (value, backend) => {
-            if (!background) lastJob = Date.now();
+            settle();
             resolve(report ? [value, backend] : value);
           },
           reject: (error) => {
-            if (!background) lastJob = Date.now();
+            settle();
             reject(error);
           },
         };
+        const abort = () => {
+          const index = idle.indexOf(job);
+          if (index >= 0) {
+            idle.splice(index, 1);
+            reject(signal.reason);
+          }
+        };
+        const settle = () => {
+          lastJob = Date.now();
+          rested = false;
+          signal?.removeEventListener("abort", abort);
+        };
         if (background) {
-          signal?.addEventListener("abort", () => {
-            const index = idle.indexOf(job);
-            if (index >= 0) {
-              idle.splice(index, 1);
-              reject(signal.reason);
-            }
-          });
+          signal?.addEventListener("abort", abort, { once: true });
           idle.push(job);
           void pump();
           return;

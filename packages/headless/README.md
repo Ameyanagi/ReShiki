@@ -192,8 +192,8 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   `showOrbital` meshes the transition state's sample, which sets the scale,
   and the sample nearest the frame rendered last. Up to 30 samples past
   that one are meshed in the background, one per worker job, outward from
-  the frame rendered last, and only once the worker has finished its last
-  job 300 ms ago, so a drag's frames never wait for one. Moving on to a far
+  the frame rendered last, each only 300 ms after the worker's last job, a
+  build included, so drag frames never wait for a build. Moving on to a far
   frame drops the meshes the new window does not reach, but for the
   transition state's. Until then a frame shows the nearest sample already
   meshed, and `built` fires when the frame rendered last has a nearer one:

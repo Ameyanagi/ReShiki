@@ -95,10 +95,14 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
         report: true,
       });
+      // Set as soon as close() is called, even if that close must be retried.
+      let closed = false;
       let closing;
       let building = false;
-      // Bumped by each new selection, so a build begun before it stays quiet.
+      // Counts selections the scene took, so a build begun before one stays
+      // quiet; `showing` settles once the latest orbital change has.
       let selection = 0;
+      let showing = Promise.resolve();
       const builds = new AbortController();
       const scene = new EventTarget();
       // A path builds its other samples one per background job, nearest the
@@ -106,7 +110,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       // Without a worker they would block this thread, so only the frame
       // drawn last gets its own sample.
       const build = () => {
-        if (info.kind !== "path" || building || closing) return;
+        if (info.kind !== "path" || building || closed) return;
         building = true;
         let shown;
         figure("buildScene", [id, pin === DIRECT ? 0 : AHEAD], {
@@ -115,22 +119,25 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
           signal: builds.signal,
           start: () => (shown = selection),
         }).then(
-          ({ remaining, nearer }) => {
-            building = false;
-            if (closing) return;
-            // A build that began before a new selection speaks for the old
-            // one: build again for the new.
-            if (shown !== selection) return build();
-            if (nearer) scene.dispatchEvent(new Event("built"));
-            if (remaining > 0) build();
-          },
+          // An orbital change asked for while this build ran decides
+          // whether its news is still news.
+          ({ remaining, nearer }) =>
+            showing.then(() => {
+              building = false;
+              if (closed) return;
+              // A build that began before a new selection speaks for the old
+              // one: build again for the new.
+              if (shown !== selection) return build();
+              if (nearer) scene.dispatchEvent(new Event("built"));
+              if (remaining > 0) build();
+            }),
           () => {
             building = false;
           },
         );
       };
       const call = (operation, ...args) =>
-        closing
+        closed
           ? Promise.reject(invalid("This scene is closed"))
           : figure(operation, [id, ...args], { pin }).then((value) => {
               build();
@@ -139,8 +146,11 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       const spec = (shown) =>
         typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
       const show = (list) => {
-        selection += 1;
-        return call("showOrbitals", JSON.stringify(list));
+        const request = call("showOrbitals", JSON.stringify(list)).then(() => {
+          selection += 1;
+        });
+        showing = request.catch(() => {});
+        return request;
       };
       return Object.assign(scene, {
         ...info,
@@ -172,12 +182,15 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         },
         // One close at a time; a close the queue turned away can be retried.
         // A scene whose worker stopped is already gone.
-        close: () =>
-          (closing ??= (builds.abort(), figure("closeScene", [id], { pin })).catch((error) => {
+        close: () => {
+          closed = true;
+          builds.abort();
+          return (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
             if (error.lost) return;
             closing = undefined;
             throw error;
-          })),
+          }));
+        },
       });
     },
     async renderPng(data, format, options = {}) {
