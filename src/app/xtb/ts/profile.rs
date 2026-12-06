@@ -706,14 +706,13 @@ impl App {
             state.geometry = super::thumbnails::profile_side(&frames);
         }
         let mut method = totals.level.label();
-        if let Some((separated, complex)) = barrier {
+        if let Some((separated, _)) = barrier {
             states.insert(1, state(Kind::TransitionState, "TS‡".into(), separated));
-            method = format!(
-                "{method} · from the separated species · encounter-complex barrier {}",
-                self.appearance.energy_unit.format(complex)
-            );
+            method.push_str(" · from the separated species");
         }
-        self.make_energy_profile(doc, reaction, method, states, vec![])
+        let mut profile = self.make_energy_profile(doc, reaction, method, states, vec![]);
+        profile.encounter_barrier_kcal = barrier.map(|(_, complex)| complex);
+        profile
     }
 
     fn make_energy_profile(

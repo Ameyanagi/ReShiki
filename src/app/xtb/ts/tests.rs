@@ -3345,10 +3345,17 @@ fn a_two_to_two_profile_reads_from_the_separated_species() {
         (search.energy_hartree.unwrap() + 2. * 5.070176) * reshiki::qcdata::KCAL_PER_HARTREE;
     assert!((profile.states[1].energy_kcal - separated).abs() < 1e-6);
     assert!(
-        profile
-            .method
-            .contains("from the separated species · encounter-complex barrier"),
+        profile.method.ends_with("from the separated species"),
         "{}",
         profile.method
     );
+    // The encounter-complex barrier follows the profile's unit.
+    let mut graphic = app.tab.doc.graphics.last().unwrap().clone();
+    graphic.energy_profile.as_mut().unwrap().unit = reshiki::graphics::EnergyUnit::KjPerMol;
+    let (_, labels, _) = graphic.energy_profile_scene(&reshiki::style::DEFAULT, &app.tab.doc);
+    let caption = labels
+        .iter()
+        .find(|label| label.text.contains("encounter-complex barrier"))
+        .unwrap();
+    assert!(caption.text.ends_with(" kJ/mol"), "{}", caption.text);
 }
