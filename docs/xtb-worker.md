@@ -425,11 +425,17 @@ Gaussian cube file in DIR, which is created if missing. The cube files must be n
 A closed shell writes `homo.cube`, `lumo+1.cube` or `mo-7.cube`; an open
 shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO.
 
-Names may use the app's minus (`HOMO−1`) as copied from it. Files named by
+Names may use the app's minus (`HOMO−1`) as copied from it, and numbers may have
+leading zeros (`007` is MO 7). Files named by
 level (`HOMO`, `LUMO+1`, in either spin) are checked before the calculation, and
 stderr gives an estimate of the total size; a file named by MO number is
 checked after it. Each cube is written to a staging folder in DIR as it is
-made, and all of them are moved in at the end, so a failed run adds no files.
+made, and all of them are linked in at the end. A link never replaces a file, so
+two runs into one DIR cannot overwrite each other's cubes, and a run that cannot
+link every cube removes the ones it linked, so a failed run adds no files.
+Interrupting a run (Ctrl-C) can leave its `.reshiki-cubes-*` staging folder in DIR.
+A closed-shell run also refuses to start while `alpha-homo.cube` or another
+open-shell name for the same level exists in DIR.
 
 ψ is sampled in bohr^-3/2 with the code that draws the app's orbital surfaces.
 The grid covers the atoms and every lobe down to |ψ| = 0.01, a fifth of the

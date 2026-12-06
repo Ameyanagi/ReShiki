@@ -855,15 +855,16 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
             "--cube",
             "out",
             "--orbitals",
-            "HOMO−1, 7",
+            "HOMO−1, 007,lumo+02",
             "--spacing",
             "0.4",
             "w.xyz",
         ]),
         Ok(Some(CubeRequest {
             dir: "out".into(),
-            // The app's U+2212 minus, as copied from it, becomes an ASCII minus.
-            orbitals: vec!["HOMO-1".into(), "7".into()],
+            // The app's U+2212 minus, as copied from it, becomes an ASCII minus,
+            // and leading zeros go.
+            orbitals: vec!["HOMO-1".into(), "7".into(), "lumo+2".into()],
             spacing: Some(0.4),
         }))
     );
@@ -936,7 +937,20 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
                 "--cube",
                 "out",
                 "--orbitals",
-                "homo-01",
+                "homo-0",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "4294967296",
                 "w.xyz",
             ],
             "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",

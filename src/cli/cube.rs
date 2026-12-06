@@ -39,7 +39,7 @@ pub(super) fn preflight(
     positions: &[[f64; 3]],
     open_shell: bool,
 ) -> Result<usize, String> {
-    for name in names.iter().filter(|name| name.parse::<usize>().is_err()) {
+    for name in names.iter().filter(|name| name.parse::<u32>().is_err()) {
         let stem = name.to_ascii_lowercase();
         for file in [
             format!("{stem}.cube"),
@@ -63,9 +63,9 @@ pub(super) fn preflight(
     let points = lo
         .iter()
         .zip(&hi)
-        .map(|(lo, hi)| 1 + ((hi - lo + 2. * MARGIN) / step).ceil() as usize)
-        .product::<usize>()
-        .min(MAX_VALUES);
+        .map(|(lo, hi)| 1. + ((hi - lo + 2. * MARGIN) / step).ceil())
+        .product::<f64>()
+        .min(MAX_VALUES as f64) as usize;
     let files = names.len() * if open_shell { 2 } else { 1 };
     // Twelve characters per value, six values to a line.
     Ok(files * points * 73 / 6)
@@ -74,7 +74,8 @@ pub(super) fn preflight(
 /// Writes one cube per named orbital and spin into `dir`, sampled `spacing` bohr
 /// apart. Without `spacing`, [`SPACING`] coarsens until the app's reader opens the
 /// cube at full resolution and no axis passes [`MAX_AXIS`]. Each cube goes to a
-/// staging folder in `dir` as it is made; all are moved in at the end.
+/// staging folder in `dir` as it is made; all are linked in at the end, none
+/// replacing a file, and a run that cannot link them all leaves none.
 pub(super) fn write(
     dir: &Path,
     atoms: (&[u8], &[[f64; 3]]),
@@ -134,9 +135,14 @@ pub(super) fn write(
                 {
                     break volume;
                 }
-                if spacing.is_some() || step > 2. {
+                if spacing.is_some() {
                     return Err(format!(
                         "the {orbital} cube needs more than {max} points at {step} bohr; raise --spacing"
+                    ));
+                }
+                if step > 2. {
+                    return Err(format!(
+                        "the molecule is too large for a readable {orbital} cube, even at {step:.2} bohr"
                     ));
                 }
                 step *= 1.25;
@@ -166,17 +172,18 @@ pub(super) fn write(
             });
         }
     }
-    if let Some(path) = cubes
-        .iter()
-        .map(|cube| dir.join(&cube.file))
-        .find(|path| std::fs::symlink_metadata(path).is_ok())
-    {
-        return Err(format!("{} already exists", path.display()));
-    }
-    for cube in &cubes {
-        std::fs::rename(staging.path().join(&cube.file), dir.join(&cube.file)).map_err(
-            |error| format!("cannot move {} into {}: {error}", cube.file, dir.display()),
-        )?;
+    for (linked, cube) in cubes.iter().enumerate() {
+        let path = dir.join(&cube.file);
+        // A hard link fails where a file exists, so another run's cube stays.
+        if let Err(error) = std::fs::hard_link(staging.path().join(&cube.file), &path) {
+            for cube in cubes.iter().take(linked) {
+                std::fs::remove_file(dir.join(&cube.file)).ok();
+            }
+            return Err(match error.kind() {
+                std::io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+                _ => format!("cannot link {} into {}: {error}", cube.file, dir.display()),
+            });
+        }
     }
     Ok(cubes)
 }

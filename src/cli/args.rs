@@ -537,27 +537,24 @@ fn calc(options: &Options) -> Result<Command, String> {
                 None => vec!["HOMO".into(), "LUMO".into()],
                 // HOMO, HOMO-n, LUMO, LUMO+n or an MO number, with the app's U+2212
                 // minus accepted as copied, so each file name is known before the run.
+                // Numbers parse as u32, so 007 is MO 7 and an overflow is refused.
                 Some(list) => list
                     .to_str()
-                    .map(|list| {
+                    .and_then(|list| {
                         list.split(',')
-                            .map(|name| name.trim().replace('−', "-"))
+                            .map(|name| {
+                                let name = name.trim().replace('−', "-");
+                                let digits = name.find(|c: char| c.is_ascii_digit());
+                                let (kind, digits) = name.split_at(digits.unwrap_or(name.len()));
+                                match (kind.to_ascii_lowercase().as_str(), digits.parse::<u32>()) {
+                                    ("homo" | "lumo", _) if digits.is_empty() => Some(name.clone()),
+                                    ("" | "homo-" | "lumo+", Ok(n @ 1..)) => {
+                                        Some(format!("{kind}{n}"))
+                                    }
+                                    _ => None,
+                                }
+                            })
                             .collect()
-                    })
-                    .filter(|names: &Vec<String>| {
-                        let number = |n: &str| {
-                            !n.starts_with('0')
-                                && !n.is_empty()
-                                && n.bytes().all(|b| b.is_ascii_digit())
-                        };
-                        names.iter().all(|name| {
-                            let name = name.to_ascii_lowercase();
-                            number(&name)
-                                || name == "homo"
-                                || name == "lumo"
-                                || name.strip_prefix("homo-").is_some_and(number)
-                                || name.strip_prefix("lumo+").is_some_and(number)
-                        })
                     })
                     .ok_or("--orbitals must be a comma-separated list such as HOMO,LUMO+1,7")?,
             },

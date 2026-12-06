@@ -178,7 +178,7 @@ fn names_numbers_and_duplicates() {
 }
 
 /// Names known before the run are checked before it; an MO number's file, named
-/// only after it, is checked before anything moves in.
+/// only after it, is refused as it links in, and the files linked before it go.
 #[test]
 fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
@@ -221,6 +221,11 @@ fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
         ))
     );
     assert_eq!(listing(dir.path()), ["alpha-lumo.cube", "homo-1.cube"]);
+    // The file in the way keeps its contents.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("homo-1.cube")).unwrap(),
+        ""
+    );
 }
 
 /// The estimate is close to what the default writes for a small molecule.
@@ -234,6 +239,11 @@ fn the_estimate_is_near_the_written_size() {
     let list = names(&["HOMO", "LUMO"]);
     let dir = tempfile::tempdir().unwrap();
     let estimate = preflight(dir.path(), &list, None, atoms.1, false).unwrap();
+    // Huge coordinates cap at the most a cube holds instead of overflowing.
+    assert_eq!(
+        preflight(dir.path(), &list, None, &[[0.; 3], [1e300; 3]], false),
+        Ok(2 * MAX_VALUES * 73 / 6)
+    );
     assert_eq!(
         preflight(dir.path(), &list, None, atoms.1, true).unwrap(),
         2 * estimate
