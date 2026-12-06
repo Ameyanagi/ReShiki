@@ -450,6 +450,7 @@ impl App {
                 revision: self.tab.revision,
                 profile_animation: self.profile_animation_overlay(),
                 path_animation: self.path_animation_overlay(),
+                play_preview: self.xtb_canvas_preview(),
                 playback_speed: self.appearance.playback_speed,
             },
             arrows: ArrowOptions {

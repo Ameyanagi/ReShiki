@@ -606,6 +606,7 @@ impl MoleculeCanvas<'_> {
         if let Some(drawing) = bond_preview {
             draw_document(frame, drawing, self.camera, bounds);
         }
+        self.draw_play_preview(frame, bounds);
         models3d::end();
         // Resolve drawing ink before compositing the moving selection handles.
         // Both the ordered and retained painters then sample an axis crossed by

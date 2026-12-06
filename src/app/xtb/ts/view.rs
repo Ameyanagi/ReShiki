@@ -935,6 +935,7 @@ impl App {
                 initial_label: "Animate IRC",
                 mode: self.appearance.playback_mode,
                 speed: self.appearance.playback_speed,
+                play_in: self.appearance.play_in,
             },
             sample,
             self.appearance.energy_unit,
@@ -1029,15 +1030,22 @@ impl App {
             } else {
                 (0., 200.)
             };
-            let model = irc::viewer::element(
-                viewer,
-                if wide {
-                    Length::Fixed(size.0)
-                } else {
-                    Length::Fill
+            let owner = self.xtb_box_owner(0);
+            let model = irc::viewer::in_dock(
+                self.xtb_plays_on_canvas(),
+                self.xtb_canvas_blocked(),
+                || {
+                    irc::viewer::element(
+                        viewer,
+                        if wide {
+                            Length::Fixed(size.0)
+                        } else {
+                            Length::Fill
+                        },
+                        size.1,
+                        owner,
+                    )
                 },
-                size.1,
-                self.xtb_box_owner(0),
             );
             chart = if wide {
                 row![chart, model].spacing(8).into()

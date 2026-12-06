@@ -26,6 +26,7 @@ pub(in crate::app) struct AnimationRenderer {
     bounds: (Point, Point),
     size: f32,
     reach: f32,
+    zoom: f32,
 }
 
 impl AnimationRenderer {
@@ -78,7 +79,15 @@ impl AnimationRenderer {
             bounds,
             size,
             reach,
+            zoom: 1.,
         })
+    }
+
+    /// Magnify the fitted view `zoom` times about its middle, as the 3D box
+    /// zooms; the frame's edge clips what no longer fits.
+    pub(in crate::app) fn zoomed(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
     }
 
     /// Reserve one camera envelope before rendering, so moving atoms do not
@@ -131,6 +140,14 @@ impl AnimationRenderer {
         }
         let padding = span * 0.035;
         let (lo, hi) = (lo.offset(-padding, -padding), hi.offset(padding, padding));
+        let middle = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        let at = |p: Point| {
+            Point::new(
+                middle.x + (p.x - middle.x) / self.zoom,
+                middle.y + (p.y - middle.y) / self.zoom,
+            )
+        };
+        let (lo, hi) = (at(lo), at(hi));
         // This is the same primitive → SVG → resvg path as ModelImage tiles.
         let model_svg = reshiki::scene::svg_part_on(
             &artwork,

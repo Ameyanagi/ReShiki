@@ -259,7 +259,13 @@ fn irc_gif_uses_the_current_preview_and_the_same_reactant_energy_reference() {
     send(&mut app, XtbAction::Ts(Action::IrcSeek(1)));
     let source = app.xtb_irc_gif_source().unwrap();
     assert_eq!(source.name, "allyl-vinyl-ether-irc");
-    assert_eq!(source.doc, *app.xtb_irc_preview().unwrap());
+    // The preview, shown as the Path tab's box shows it.
+    let mut preview = app.xtb_irc_preview().unwrap().clone();
+    crate::app::xtb::ts::irc::viewer::apply(
+        app.xtb_irc_view().unwrap(),
+        &mut preview.models[source.model],
+    );
+    assert_eq!(source.doc, preview);
     let result = app.xtb_shown().unwrap().stored.result.clone();
     let path = irc::saved(&result).unwrap();
     let Motion::Irc {
