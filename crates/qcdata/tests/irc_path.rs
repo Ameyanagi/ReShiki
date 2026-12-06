@@ -88,6 +88,7 @@ fn fixture() -> (Frame, CalcResult) {
             finished: None,
             search: None,
             transition_state: Some(Box::new(TransitionStateRun {
+                independent_endpoints: None,
                 method: Default::default(),
                 refined_from: None,
                 irc: Some(irc),

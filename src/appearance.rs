@@ -278,6 +278,7 @@ pub struct PanelColors {
     pub selection_text: Color,
     pub tooltip: Color,
     pub tooltip_text: Color,
+    danger: iced::theme::palette::Danger,
 }
 
 pub fn panel_colors(theme: &Theme) -> PanelColors {
@@ -296,6 +297,7 @@ pub fn panel_colors(theme: &Theme) -> PanelColors {
         selection_text: color([15, 103, 85], [162, 230, 207]),
         tooltip: color([40, 48, 57], [49, 58, 68]),
         tooltip_text: color([255, 255, 255], [245, 247, 250]),
+        danger: theme.extended_palette().danger,
     }
 }
 
@@ -619,6 +621,33 @@ pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::wid
     }
     style
 }
+/// Final destructive commands use the theme's danger color.
+pub fn destructive(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    use iced::widget::button::{Status, Style};
+    if status == Status::Disabled {
+        return secondary(theme, status);
+    }
+    let danger = panel_colors(theme).danger;
+    let colors = if status == Status::Hovered {
+        danger.strong
+    } else {
+        danger.base
+    };
+    Style {
+        background: Some(colors.color.into()),
+        text_color: readable(
+            colors.text,
+            &[colors.color],
+            reshiki::color_contrast::TEXT_TARGET,
+        ),
+        border: iced::border::rounded(6),
+        ..Default::default()
+    }
+}
+
 /// A button with only a border, for choices beside a filled one and for
 /// actions that are easy to undo.
 pub fn outline(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {

@@ -3,30 +3,22 @@ use crate::app::{
     help::{Placement, modal},
     workspace::{control, muted_text},
 };
-use iced::widget::{Space, column, container, row, scrollable, text};
-use iced::{Alignment, Border, Element, Length};
+use crate::appearance::{destructive, outline, primary};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::{Alignment, Border, Element, Length, Theme};
 
 fn action(
     label: impl Into<String>,
     id: &'static str,
     action: Action,
-    primary: bool,
+    style: fn(&Theme, button::Status) -> button::Style,
     enabled: bool,
 ) -> Element<'static, Message> {
     let label = label.into();
-    let cancel = matches!(action, Action::Close);
     reshiki::accessibility::button(id, label.clone(), text(label).size(12))
         .on_press_maybe(enabled.then_some(Message::Recovery(action)))
         .padding([6, 10])
-        .style(move |theme, status| {
-            if primary {
-                crate::appearance::primary(theme, status)
-            } else if cancel {
-                iced::widget::button::text(theme, status)
-            } else {
-                crate::appearance::outline(theme, status)
-            }
-        })
+        .style(style)
         .into()
 }
 
@@ -84,9 +76,9 @@ impl App {
                         text("Restore").size(12),
                     )
                     .padding([5, 10])
-                    .style(crate::appearance::primary)
+                    .style(primary)
                     .on_press_maybe((!busy).then_some(Message::Restore)),
-                    action("Review…", "recovery-review", Action::Show, false, !busy),
+                    action("Review…", "recovery-review", Action::Show, outline, !busy),
                 ]
                 .push((self.recovery_manager.restored.is_none()).then(|| {
                     reshiki::accessibility::button(
@@ -120,7 +112,7 @@ impl App {
                     "Open folder",
                     "recovery-open-folder",
                     Action::OpenFolder,
-                    false,
+                    outline,
                     true,
                 ));
             }
@@ -229,7 +221,7 @@ impl App {
                         "Discard all…",
                         "recovery-discard-all",
                         Action::Discard,
-                        false,
+                        outline,
                         count > 0 && !busy
                     ),
                     Space::new().width(Length::Fill),
@@ -237,7 +229,7 @@ impl App {
                         "Restore all",
                         "recovery-restore-all",
                         Action::RestoreAll,
-                        false,
+                        outline,
                         count > 0 && !busy
                     )
                 ]
@@ -246,7 +238,7 @@ impl App {
                     "Restore selected",
                     "recovery-restore-selected",
                     Action::RestoreSelected,
-                    true,
+                    primary,
                     !self.recovery_manager.selected.is_empty() && !busy,
                 ));
                 column![
@@ -307,7 +299,7 @@ impl App {
                             "Cancel",
                             "recovery-discard-cancel",
                             Action::Close,
-                            false,
+                            button::text,
                             !busy
                         ),
                         Space::new().width(Length::Fill),
@@ -315,7 +307,7 @@ impl App {
                             label,
                             "recovery-discard-confirm",
                             Action::ConfirmDiscard,
-                            true,
+                            destructive,
                             !busy
                         )
                     ]
