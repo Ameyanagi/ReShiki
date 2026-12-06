@@ -165,6 +165,24 @@ pub struct Hydrogen {
     pub xyz: [f32; 3],
 }
 
+/// The route and level a 2→2 search's encounter complex was placed for. A
+/// search reuses the complex only when both match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncounterComplex {
+    /// Bonds formed and broken, as sorted pairs of frame atom indices.
+    pub form: Vec<[usize; 2]>,
+    pub break_: Vec<[usize; 2]>,
+    /// Moved hydrogens as (donor, hydrogen, acceptor) frame atom indices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hydrogen_moves: Vec<[usize; 3]>,
+    pub method: reshiki_qcdata::XtbMethod,
+    /// The ALPB solvent of the reactant geometries; none in the gas phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solvent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub free_energy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model3d {
     pub display: Display,
@@ -205,6 +223,9 @@ pub struct Model3d {
     /// Import decisions that affect the atoms shown, retained as provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Set on a 2→2 search's encounter complex: what it was placed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter: Option<EncounterComplex>,
     /// View rotation as a unit quaternion `[w, x, y, z]`.
     pub rotation: [f32; 4],
     /// Frame centre minus the molecule's 2D centre, in drawing units.
@@ -662,6 +683,7 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            encounter: None,
             seed: 0,
             cell: None,
             sites: vec![],
@@ -1741,6 +1763,9 @@ fn placement_bounds(
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if models.iter().any(|model| model.encounter.is_some()) {
+        return Some(crate::document::ENCOUNTER_COMPLEXES);
+    }
     if models.iter().any(|model| model.volume.is_some()) {
         return Some(crate::document::CUBE_SURFACES);
     }

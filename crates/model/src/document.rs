@@ -404,6 +404,9 @@ pub const FORMING_DISTANCE_SCAN: u32 = 48;
 pub const CALC_LEVEL: u32 = 49;
 /// Placed MO diagram frames sized for the linear energy layout.
 pub const MO_ENERGY_AXES: u32 = 50;
+/// The route and level saved on a 2→2 search's encounter complex (same
+/// release).
+pub const ENCOUNTER_COMPLEXES: u32 = 50;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -1026,11 +1029,17 @@ impl Document {
         } else {
             0
         };
+        let encounter_floor = if self.models.iter().any(|m| m.encounter.is_some()) {
+            ENCOUNTER_COMPLEXES
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
             .max(mo_floor)
+            .max(encounter_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

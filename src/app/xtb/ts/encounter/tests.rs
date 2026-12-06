@@ -32,6 +32,13 @@ fn plan(form: Vec<(u64, u64)>, break_: Vec<(u64, u64)>, hydrogen_moves: Vec<(u64
     }
 }
 
+fn gas() -> Level {
+    Level {
+        method: qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
+    }
+}
+
 fn angle(a: [f32; 3], vertex: [f32; 3], b: [f32; 3]) -> f32 {
     let u: Vec<f32> = a.iter().zip(&vertex).map(|(a, v)| a - v).collect();
     let w: Vec<f32> = b.iter().zip(&vertex).map(|(b, v)| b - v).collect();
@@ -65,18 +72,37 @@ fn chloride_meets_methyl_bromide_from_the_back() {
         vec![Some(c), Some(br), None, None, None],
     );
     let plan = plan(vec![(cl, c)], vec![(c, br)], vec![]);
-    let model = model(&doc, &[chloride, methyl_bromide], &plan).unwrap();
+    let model = model(&doc, &[chloride, methyl_bromide], &plan, gas(), false).unwrap();
     assert_eq!(model.display, Display::Both);
-    // Unmapped atoms are named by their drawing IDs.
-    assert_eq!(
-        model.notes,
-        [
-            NOTE,
-            &format!("Forms Cl #{cl}···C #{c}; breaks C #{c}–Br #{br}")
-        ]
-    );
+    assert_eq!(model.notes, [NOTE]);
     assert!([cl, c, br].iter().all(|&id| model.contains(id)));
     let sources = model.frame_sources();
+    // The route in the model's own atom order, and the level.
+    let local = |id| sources.iter().position(|s| *s == Some(id)).unwrap();
+    let mut form = [local(cl), local(c)];
+    form.sort_unstable();
+    let mut break_ = [local(c), local(br)];
+    break_.sort_unstable();
+    let complex = model.encounter.as_ref().unwrap();
+    assert_eq!(
+        (complex.form.as_slice(), complex.break_.as_slice()),
+        (&[form][..], &[break_][..])
+    );
+    assert_eq!(
+        (complex.method, complex.solvent.as_deref()),
+        (qcdata::XtbMethod::Gfn2Xtb, None)
+    );
+    assert!(fits(&model, &plan, gas(), false));
+    assert!(!fits(
+        &model,
+        &plan,
+        Level {
+            solvent: Some("water"),
+            ..gas()
+        },
+        false
+    ));
+    assert!(!fits(&model, &plan, gas(), true));
     let positions = model.frame_positions();
     let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];
     assert!(angle(at(cl), at(c), at(br)) > 170.);
@@ -94,7 +120,14 @@ fn a_change_outside_the_reactants_is_refused() {
         (frame(vec![35], vec![[0., 0., 0.]], -1), vec![Some(b)]),
     ];
     assert_eq!(
-        model(&doc, &reactants, &plan(vec![(a, 99)], vec![], vec![])).unwrap_err(),
+        model(
+            &doc,
+            &reactants,
+            &plan(vec![(a, 99)], vec![], vec![]),
+            gas(),
+            false
+        )
+        .unwrap_err(),
         "a changed bond is not in the reactants"
     );
 }
@@ -127,8 +160,15 @@ fn an_implicit_proton_transfer_places_the_base_beyond_the_hydrogen() {
         ),
         vec![Some(n), None, None, None],
     );
-    let model = model(&doc, &[water, ammonia], &plan(vec![], vec![], vec![(o, n)])).unwrap();
-    assert_eq!(model.notes[1], format!("moves H O #{o}→N #{n}"));
+    let model = model(
+        &doc,
+        &[water, ammonia],
+        &plan(vec![], vec![], vec![(o, n)]),
+        gas(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(model.encounter.as_ref().unwrap().hydrogen_moves.len(), 1);
     let positions = model.frame_positions();
     let sources = model.frame_sources();
     let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];

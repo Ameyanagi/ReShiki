@@ -1036,3 +1036,92 @@ fn cancellation_and_dropped_receiver_stop_progress() {
     assert!(cancel.is_cancelled());
     assert!(send(&tx, &cancel, Event::Stage(Stage::Endpoints)).is_err());
 }
+
+/// CH₃NH₂ + F⁻ with one N–H drawn and mapped, the other implicit: the
+/// implicit H moves. Placement aims fluoride at it, though the mapped N–H is
+/// the shorter, and the worker moves the same one on the placed complex.
+#[test]
+fn placement_and_the_worker_move_the_same_hydrogen() {
+    use reshiki::document::{Document, Point};
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::new(0., 0.));
+    let mapped = doc.add_atom("H", Point::new(-10., 20.));
+    let c = doc.add_atom("C", Point::new(30., 0.));
+    let f = doc.add_atom("F", Point::new(100., 0.));
+    doc.add_bond(n, mapped, 1, "plain");
+    doc.add_bond(n, c, 1, "plain");
+    let frame = |numbers: Vec<u8>, positions_angstrom: Vec<[f64; 3]>, charge| {
+        Arc::new(Frame {
+            numbers,
+            positions_angstrom,
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        })
+    };
+    let amine = (
+        frame(
+            vec![7, 1, 6, 1, 1, 1, 1],
+            vec![
+                [0., 0., 0.],
+                [-0.33, 0.94, 0.],
+                [1.47, 0., 0.],
+                [1.83, 1.03, 0.],
+                [1.83, -0.51, 0.89],
+                [1.83, -0.51, -0.89],
+                [-0.34, -0.48, 0.83],
+            ],
+            0,
+        ),
+        vec![Some(n), Some(mapped), Some(c), None, None, None, None],
+    );
+    let fluoride = (frame(vec![9], vec![[0.; 3]], -1), vec![Some(f)]);
+    let plan = TsPlan {
+        start: Side::Reactant,
+        start_atoms: vec![n, mapped, c, f],
+        mapped: vec![],
+        mapped_hydrogens: vec![mapped],
+        dihydrogen: None,
+        form: vec![],
+        break_: vec![],
+        hydrogen_moves: vec![(n, f)],
+        shape: (2, 2),
+        drawn_charges: (-1, -1),
+        atoms: 8,
+    };
+    let level = crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
+    };
+    let complex =
+        super::super::encounter::model(&doc, &[amine, fluoride], &plan, level, false).unwrap();
+    let [donor, hydrogen, acceptor] = complex.encounter.as_ref().unwrap().hydrogen_moves[0];
+    let atoms = complex.frame_sources();
+    assert_eq!(atoms[hydrogen], None, "the implicit H, not the mapped one");
+    let numbers = atoms
+        .iter()
+        .map(
+            |id| match id.and_then(|id| doc.atom(id)).map(|a| a.element.as_str()) {
+                Some("N") => 7,
+                Some("C") => 6,
+                Some("F") => 9,
+                _ => 1,
+            },
+        )
+        .collect();
+    let positions = complex
+        .frame_positions()
+        .iter()
+        .map(|p| p.map(f64::from))
+        .collect();
+    let launch = Launch {
+        frame: frame(numbers, positions, -1),
+        atoms,
+        baseline: String::new(),
+    };
+    let changes = changes(&launch, &plan).unwrap();
+    assert_eq!(changes.break_, [pair(donor, hydrogen)]);
+    assert_eq!(changes.form, [pair(acceptor, hydrogen)]);
+}

@@ -156,6 +156,12 @@ impl CalculationModel {
         }
     }
 
+    /// Whether applying this model would remove a 2→2 search's encounter
+    /// complex.
+    pub(super) fn replaces_encounter(&self) -> bool {
+        self.previous.iter().any(|model| model.encounter.is_some())
+    }
+
     pub(super) fn apply(&self, doc: &mut Document) -> bool {
         let mut affected = doc
             .models

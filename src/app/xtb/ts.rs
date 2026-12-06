@@ -25,14 +25,12 @@ pub(super) mod card;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod encounter;
 
-const ENCOUNTER_NOTE: &str = "Encounter complex of the reactants for the transition-state search";
-
 /// Whether `atom` is in a 2→2 search's encounter complex, a model a
 /// reaction species never runs in.
 pub(in crate::app) fn in_encounter_complex(doc: &Document, atom: u64) -> bool {
-    doc.models.iter().any(|model| {
-        model.linked_atoms.contains(&atom) && model.notes.iter().any(|note| note == ENCOUNTER_NOTE)
-    })
+    doc.models
+        .iter()
+        .any(|model| model.encounter.is_some() && model.linked_atoms.contains(&atom))
 }
 pub(super) mod energy;
 pub(in crate::app) mod export;
@@ -145,10 +143,11 @@ impl Request {
         self.plan.shape == (2, 2)
     }
 
-    /// A 2→2 search's route, as [`encounter::route`] notes it on the complex.
+    /// Whether `model` is an encounter complex for this search's route and
+    /// level.
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn encounter_route(&self, doc: &Document) -> Option<String> {
-        self.encounter().then(|| encounter::route(doc, &self.plan))
+    pub(super) fn encounter_fits(&self, model: &reshiki::models3d::Model3d) -> bool {
+        encounter::fits(model, &self.plan, self.level(), self.free_energy)
     }
 
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
@@ -1114,7 +1113,13 @@ impl App {
                     .energy_state
                     .reactant_frames(&self.tab.doc, request.arrow, request.level())
                     .ok_or("the reactants have no optimized geometry at this level")?;
-                encounter::model(&self.tab.doc, &reactants, &request.plan)
+                encounter::model(
+                    &self.tab.doc,
+                    &reactants,
+                    &request.plan,
+                    request.level(),
+                    request.free_energy,
+                )
             });
         match built {
             Ok(model) => {
