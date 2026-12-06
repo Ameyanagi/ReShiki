@@ -728,6 +728,40 @@ fn new_document_writes_its_crossing_clearance_explicitly() {
 }
 
 #[test]
+fn placed_orbital_path_without_calculations_raises_the_saved_version() {
+    let bytes = include_bytes!(
+        "../../../../tests/fixtures/canvas-performance/placed-irc-correlation-diagram.rsk"
+    );
+    let doc = Document::from_native_file(bytes).unwrap();
+    let graphic = doc
+        .graphics
+        .iter()
+        .find(|g| g.orbital_path.is_some())
+        .unwrap();
+    let selection = crate::editing::selection(&doc, &[graphic.id]);
+    for drawing in [&doc, &selection] {
+        assert!(drawing.science.is_empty());
+        let saved = Document::from_native_file(&drawing.file_json().unwrap()).unwrap();
+        assert_eq!(saved.version, CALCULATIONS);
+        let saved_graphic = saved.graphics.iter().find(|g| g.id == graphic.id).unwrap();
+        assert_eq!(saved_graphic.orbital_path, graphic.orbital_path);
+    }
+}
+
+#[test]
+fn imported_model_frame_atom_order_raises_the_saved_version() {
+    let bytes = include_bytes!("../../../../website/public/examples/diruthenium-gfn2.rsk");
+    let doc = Document::from_native_file(bytes).unwrap();
+    assert!(doc.science.is_empty());
+    let model = &doc.models[0];
+    assert!(!model.frame_atom_order.is_empty());
+    assert!(!model.manual_frame);
+    let saved = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, CALCULATIONS);
+    assert_eq!(saved.models[0].frame_atom_order, model.frame_atom_order);
+}
+
+#[test]
 fn native_crossing_clearance_keeps_legacy_omissions_and_explicit_values() {
     let legacy = br#"{"version":30,"atoms":[],"bonds":[]}"#;
     let doc = Document::from_native_file(legacy).unwrap();
