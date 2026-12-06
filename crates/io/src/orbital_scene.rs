@@ -29,8 +29,6 @@ use std::sync::Arc;
 const SIZE: f32 = 240.;
 /// Side of a path frame's square, the single model's frame.
 const SIDE: f32 = 0.88 * SIZE;
-/// Orbital samples a path builds in the background after the shown frame's.
-const BACKGROUND: usize = 30;
 /// The desktop's default isovalue.
 const ISO: f32 = 0.05;
 /// Orbitals one render may show.
@@ -582,29 +580,40 @@ impl Scene {
 
     /// Build the shown orbitals at a path's next sample, all of them at one
     /// sample so they reach each frame together: outward from the frame drawn
-    /// last, up to [`BACKGROUND`] samples past its own. A build that fails is
-    /// passed by. A single geometry has nothing left to build.
-    pub fn build_next(&mut self) -> Progress {
+    /// last, up to `ahead` samples past its own. Shown orbitals' meshes
+    /// outside that window are dropped, but for the saddle's, so memory stays
+    /// near the window's. A build that fails is passed by. A single geometry
+    /// has nothing left to build.
+    pub fn build_next(&mut self, ahead: usize) -> Progress {
         let Source::Path(path) = &self.source else {
             return Progress::default();
         };
-        let order: Vec<usize> = path_animation::build_order(
+        let window: Vec<usize> = path_animation::build_order(
             path.diagram.frames.len(),
             path.sample,
             path.nearest(path.current),
         )
         .into_iter()
-        .take(1 + BACKGROUND)
+        .take(1 + ahead)
         .collect();
+        let saddle = path.sample;
+        // One build per orbital and isovalue, whatever colours show it.
+        let mut keys: Vec<Key> = vec![];
+        for (key, _) in &self.shown {
+            if !keys.contains(key) {
+                keys.push(*key);
+            }
+        }
+        self.built
+            .retain(|(k, s, _)| !keys.contains(k) || *s == saddle || window.contains(s));
         let missing = |scene: &Self, sample: usize| -> Vec<Key> {
-            (scene.shown.iter())
-                .map(|(key, _)| *key)
+            (keys.iter().copied())
                 .filter(|&key| {
                     scene.mesh(key, sample).is_none() && !scene.failed.contains(&(key, sample))
                 })
                 .collect()
         };
-        let Some((sample, keys)) = order
+        let Some((sample, todo)) = window
             .iter()
             .map(|&sample| (sample, missing(self, sample)))
             .find(|(_, keys)| !keys.is_empty())
@@ -612,14 +621,14 @@ impl Scene {
             return Progress::default();
         };
         let before = self.drawn();
-        for key in keys {
+        for key in todo {
             match self.build(key.level, f32::from_bits(key.iso), sample) {
                 Ok(meshes) => self.built.push((key, sample, Arc::new(meshes))),
                 Err(_) => self.failed.push((key, sample)),
             }
         }
         Progress {
-            remaining: (order.iter())
+            remaining: (window.iter())
                 .filter(|&&sample| !missing(self, sample).is_empty())
                 .count(),
             nearer: self.drawn() != before,

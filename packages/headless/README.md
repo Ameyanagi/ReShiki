@@ -183,20 +183,26 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
 
   ```js
   const redraw = async () => (figure.innerHTML = await scene.render({ frame }));
-  scene.addEventListener("built", redraw);
+  const stop = new AbortController();
+  scene.addEventListener("built", redraw, { signal: stop.signal });
   await scene.showOrbital("HOMO");
+  // Later: stop.abort(); await scene.close();
   ```
 
   `showOrbital` meshes the transition state's sample, which sets the scale,
-  and the sample nearest the frame rendered last. The other samples are
-  meshed in the background, one per worker job, outward from the frame
-  rendered last, and only once the worker has had nothing else to do for
-  300 ms, so a drag's frames never wait for one. Until then
-  a frame shows the nearest sample already meshed, and `built` fires when the
-  frame rendered last has a nearer one: render it again then. Several shown
-  orbitals reach each sample together. Scrub with `quality: "turning"` and
-  draw `full` once the scrubbing stops, as the desktop does: a new frame's
-  full-detail surface takes several hundred milliseconds.
+  and the sample nearest the frame rendered last. Up to 30 samples past
+  that one are meshed in the background, one per worker job, outward from
+  the frame rendered last, and only once the worker has finished its last
+  job 300 ms ago, so a drag's frames never wait for one. Moving on to a far
+  frame drops the meshes the new window does not reach, but for the
+  transition state's. Until then a frame shows the nearest sample already
+  meshed, and `built` fires when the frame rendered last has a nearer one:
+  render it again then. Several shown orbitals reach each sample together.
+  Scrub with `quality: "turning"` and draw `full` once the scrubbing stops,
+  as the desktop does: a new frame's full-detail surface takes several
+  hundred milliseconds. Without a worker the meshing would block the page,
+  so only the frame rendered last gets its own sample, after the same quiet
+  time, and nothing is meshed ahead.
 
 - `scene.orbitals` lists every level with its label, energy and whether the
   file keeps its coefficients. A light save keeps only the rows of placed

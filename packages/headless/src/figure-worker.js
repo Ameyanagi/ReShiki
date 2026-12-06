@@ -14,8 +14,8 @@ export function createFigureWorker({
   jobTimeout = 60_000,
   queueTimeout = 60_000,
   maxPending = 8,
-  // Background jobs wait this long after any other job, so a drag's frames
-  // never queue behind one.
+  // Background jobs wait this long after any other job ends, so a drag's
+  // frames never queue behind one.
   idleDelay = 300,
 }) {
   let worker;
@@ -29,7 +29,7 @@ export function createFigureWorker({
   let lastJob = 0;
   let resume;
   const queue = [];
-  // Background jobs run only once no other job has run for `idleDelay`.
+  // Background jobs run only once no other job has ended for `idleDelay`.
   const idle = [];
 
   // State kept by one backend (a scene) is reachable only there.
@@ -129,7 +129,7 @@ export function createFigureWorker({
           break;
         }
         const job = (running = queue.shift() ?? idle.shift());
-        if (!job.background) lastJob = Date.now();
+        job.start?.();
         clearTimeout(job.wait);
         if (job.pin === DIRECT || !available()) {
           try {
@@ -210,8 +210,10 @@ export function createFigureWorker({
   return {
     /** `pin` runs the job only on that backend; `report` resolves
      * `[value, backend]` to pin later jobs with. A `background` job waits,
-     * without a time limit or a place in the queue, until no other job does. */
-    run(operation, args, { pin, report = false, background = false } = {}) {
+     * without a time limit or a place in the queue, until no other job does;
+     * aborting `signal` drops it while it waits, and `start` hears when it
+     * leaves the queue. */
+    run(operation, args, { pin, report = false, background = false, signal, start } = {}) {
       if (stale(pin)) return Promise.reject(lost());
       const busy = pumping && !running?.background;
       if (!background && queue.length + Number(busy) >= maxPending) {
@@ -227,11 +229,25 @@ export function createFigureWorker({
           fonts: fonts.length,
           pin,
           background,
+          start,
           // With `report`, the value comes with the backend that made it.
-          resolve: (value, backend) => resolve(report ? [value, backend] : value),
-          reject,
+          resolve: (value, backend) => {
+            if (!background) lastJob = Date.now();
+            resolve(report ? [value, backend] : value);
+          },
+          reject: (error) => {
+            if (!background) lastJob = Date.now();
+            reject(error);
+          },
         };
         if (background) {
+          signal?.addEventListener("abort", () => {
+            const index = idle.indexOf(job);
+            if (index >= 0) {
+              idle.splice(index, 1);
+              reject(signal.reason);
+            }
+          });
           idle.push(job);
           void pump();
           return;

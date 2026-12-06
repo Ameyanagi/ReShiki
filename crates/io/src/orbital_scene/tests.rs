@@ -210,7 +210,7 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
     let early = scene.render(&named_frame("R")).unwrap();
     assert_eq!(scene.drawn(), Some(15));
     assert_eq!(
-        scene.build_next(),
+        scene.build_next(30),
         Progress {
             remaining: 28,
             nearer: true
@@ -220,7 +220,7 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
     assert_ne!(scene.render(&named_frame("R")).unwrap(), early);
     // Then the far end, which brings the reactant nothing nearer.
     assert_eq!(
-        scene.build_next(),
+        scene.build_next(30),
         Progress {
             remaining: 27,
             nearer: false
@@ -231,15 +231,52 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
         .show(&[shown(name("HOMO")), shown(Pick::Localized { ibo: 0 })])
         .unwrap();
     assert_eq!(samples(&scene, 1), [15, 0]);
-    assert_eq!(scene.build_next().remaining, 27);
+    assert_eq!(scene.build_next(30).remaining, 27);
     assert_eq!(samples(&scene, 1), [15, 0, 29]);
-    assert_eq!(scene.build_next().remaining, 26);
+    assert_eq!(scene.build_next(30).remaining, 26);
     assert_eq!(samples(&scene, 0), [15, 0, 29, 1]);
     assert_eq!(samples(&scene, 1), [15, 0, 29, 1]);
     // A single geometry has nothing to build in the background.
     let mut single = open("butadiene.rsk");
     single.show(&[shown(name("HOMO"))]).unwrap();
-    assert_eq!(single.build_next(), Progress::default());
+    assert_eq!(single.build_next(30), Progress::default());
+}
+
+#[test]
+fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once() {
+    let mut scene = open("claisen-path.rsk");
+    // The same orbital in other colours is one build.
+    let recoloured = Shown {
+        colors: Some(["#ff0000".into(), "#0000ff".into()]),
+        ..shown(name("HOMO"))
+    };
+    scene.show(&[shown(name("HOMO")), recoloured]).unwrap();
+    // The window: the frame's sample, the ends, the saddle's, then two either
+    // side of the frame's.
+    let window = |scene: &Scene, frame: usize| -> Vec<usize> {
+        let Source::Path(path) = &scene.source else {
+            unreachable!()
+        };
+        let mut window = path_animation::build_order(30, 15, path.nearest(frame));
+        window.truncate(6);
+        window.sort();
+        window
+    };
+    let built = |scene: &Scene| {
+        let mut built: Vec<usize> = scene.built.iter().map(|(_, s, _)| *s).collect();
+        built.sort();
+        built
+    };
+    scene.render(&at(FrameRef::Index(20))).unwrap();
+    while scene.build_next(5).remaining > 0 {}
+    let early = window(&scene, 20);
+    assert_eq!(built(&scene), early);
+    // Moving on drops the samples only the old window held.
+    scene.render(&at(FrameRef::Index(100))).unwrap();
+    while scene.build_next(5).remaining > 0 {}
+    let late = window(&scene, 100);
+    assert_eq!(built(&scene), late);
+    assert!(early.iter().any(|s| !late.contains(s)));
 }
 
 #[test]
@@ -407,7 +444,7 @@ fn scene_path_frame(scene: &mut Scene, frame: usize, rotation: [f32; 4], theme: 
         ..View::default()
     };
     scene.render(&view).unwrap();
-    scene.build_next();
+    scene.build_next(30);
     scene.render(&view).unwrap()
 }
 

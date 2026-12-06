@@ -390,6 +390,11 @@ mod tests {
         )
         .unwrap();
         path.orbitals.publish(std::sync::Arc::new(diagram));
+        // The worker that made the samples, for the result's provenance.
+        let (session, hello) =
+            Session::start(&executable, Limits::default(), &Cancel::default()).unwrap();
+        session.close(&Cancel::default()).unwrap();
+        let engine = hello.engine.unwrap();
         let ts = path.frame(path.ts_index).unwrap();
         // The transition-state result of the Diels–Alder scene fixture, made
         // this path's: its frame, bonds and path.
@@ -429,7 +434,18 @@ mod tests {
             serde_json::to_value(&path.trajectory).unwrap(),
         );
         object.insert("settings".into(), serde_json::json!({"xtb": settings}));
-        object["provenance"]["method"] = "GFN2-xTB".into();
+        object["provenance"] = serde_json::json!({
+            "program": engine.name,
+            "program_version": engine.version,
+            "method": "GFN2-xTB",
+            "source": {"calculated": {"engine_revision": engine.rev}},
+        });
+        // The template's run took its own time and SCF steps; this one has none.
+        let summary = object["run"].as_object_mut().unwrap();
+        for stale in ["finished", "scf_iterations"] {
+            summary.remove(stale);
+        }
+        summary.insert("seconds".into(), 0.into());
         object.insert(
             "endpoints".into(),
             serde_json::json!({"reactant": ends[0].hash(), "product": ends[1].hash()}),

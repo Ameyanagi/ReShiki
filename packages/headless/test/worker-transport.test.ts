@@ -22,6 +22,9 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   // Each path scene call in order, and the progress its builds report.
   const calls: string[] = [];
   const progress: { remaining: number; nearer: boolean }[] = [];
+  // How far each build looked past the frame drawn last, and when it ran.
+  const aheads: number[] = [];
+  const builtAt: number[] = [];
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -55,8 +58,10 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
             calls.push(`render ${text}`);
             return text;
           },
-          build: () => {
+          build: (ahead: number) => {
             calls.push(`build ${text}`);
+            aheads.push(ahead);
+            builtAt.push(Date.now());
             return JSON.stringify(progress.shift() ?? { remaining: 0, nearer: false });
           },
           free: () => freed.push(text),
@@ -116,6 +121,8 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     views,
     calls,
     progress,
+    aheads,
+    builtAt,
     setOperation: (value: typeof operation) => {
       operation = value;
     },
@@ -540,6 +547,24 @@ test("a path's builds wait until the worker has been quiet for a while", async (
   await scene.close();
 });
 
+test("a background build waits for the quiet time after a long job ends", async () => {
+  const run = setup({ idleDelay: 40 });
+  let doneAt = 0;
+  run.setOperation(async () => {
+    await pause(80);
+    doneAt = Date.now();
+    return encoder.encode("slow");
+  });
+  const scene = await run.api.openScene("path");
+  await scene.showOrbital("HOMO");
+  await run.api.renderPng("C", "smiles");
+  await settled(run.calls);
+  await pause(60);
+  expect(run.builtAt).toHaveLength(1);
+  expect(run.builtAt[0] - doneAt).toBeGreaterThanOrEqual(35);
+  await scene.close();
+});
+
 test("a single geometry builds nothing in the background, and a closed path stops", async () => {
   const run = setup({ idleDelay: 0 });
   const single = await run.api.openScene("single");
@@ -547,10 +572,69 @@ test("a single geometry builds nothing in the background, and a closed path stop
   await single.render();
   await settled(run.calls);
   expect(run.calls).toEqual(["show single", "render single"]);
-  run.progress.push({ remaining: 5, nearer: false });
-  const path = await run.api.openScene("path");
+  // A build still waiting when the path closes never runs or speaks.
+  const quiet = setup({ idleDelay: 20 });
+  quiet.progress.push({ remaining: 5, nearer: true });
+  const path = await quiet.api.openScene("path");
+  let built = 0;
+  path.addEventListener("built", () => (built += 1));
   await path.showOrbital("HOMO");
   await path.close();
+  await settled(quiet.calls);
+  await pause(40);
+  expect(quiet.calls).toEqual(["show path"]);
+  expect(quiet.workers[0].messages.map((message: any) => message.operation)).not.toContain(
+    "buildScene",
+  );
+  expect(built).toBe(0);
+});
+
+test("a build begun before a new selection or a close says nothing", async () => {
+  const run = setup({ idleDelay: 0 });
+  run.progress.push({ remaining: 1, nearer: true }, { remaining: 0, nearer: true });
+  const scene = await run.api.openScene("path");
+  let built = 0;
+  scene.addEventListener("built", () => (built += 1));
+  await scene.showOrbital("HOMO");
+  // The first build is on its way when the selection changes.
+  await scene.showOrbital("LUMO");
   await settled(run.calls);
-  expect(run.calls.filter((call) => call === "build path")).toHaveLength(1);
+  expect(run.calls).toEqual(["show path", "build path", "show path", "build path"]);
+  expect(built).toBe(1);
+  run.progress.push({ remaining: 0, nearer: true });
+  await scene.render();
+  const closed = scene.close();
+  await settled(run.calls);
+  await closed;
+  expect(built).toBe(1);
+});
+
+test("without a worker a path builds only the sample of the frame drawn last", async () => {
+  const run = setup({ idleDelay: 0 }, 1);
+  run.progress.push({ remaining: 3, nearer: true });
+  const scene = await run.api.openScene("path");
+  await scene.showOrbital("HOMO");
+  await scene.render({ frame: 3 });
+  await settled(run.calls);
+  expect(run.workers).toHaveLength(0);
+  expect(run.aheads.length).toBeGreaterThan(0);
+  expect(run.aheads.every((ahead) => ahead === 0)).toBe(true);
+  const worker = setup({ idleDelay: 0 });
+  const path = await worker.api.openScene("path");
+  await path.showOrbital("HOMO");
+  await settled(worker.calls);
+  expect(worker.aheads).toEqual([30]);
+});
+
+test("a frame that is not an index or a named frame is refused before it is sent", async () => {
+  const run = setup();
+  for (const text of ["path", "single"]) {
+    const scene = await run.api.openScene(text);
+    for (const frame of [Number.NaN, Infinity, -Infinity, -1, 1.5, "ts", null]) {
+      await expect(scene.render({ frame } as unknown as SceneView)).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+    }
+  }
+  expect(run.views).toEqual([]);
 });

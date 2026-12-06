@@ -182,9 +182,9 @@ export interface SceneView {
   /** Prefix of the SVG's IDs; a fresh one per render by default. See
    * `SvgOptions.idPrefix`. */
   idPrefix?: string;
-  /** A reaction path's frame: an index below {@link ScenePath.frames}, or
-   * `"R"`, `"TS"` or `"P"`; the transition state by default. Single
-   * geometries take none. */
+  /** A reaction path's frame: an integer index below
+   * {@link ScenePath.frames}, or `"R"`, `"TS"` or `"P"`; the transition
+   * state by default. Single geometries take none. */
   frame?: number | "R" | "TS" | "P";
 }
 
@@ -204,9 +204,18 @@ export interface ScenePath {
 
 /** One calculation's molecule and orbitals, kept with their meshes in the
  * rendering worker until closed. A path scene builds the shown orbitals at
- * its other samples in the background, nearest the frame rendered last
- * first, while the worker has nothing else to do, and fires `built` when
- * that frame has a nearer sample to show: render it again then. */
+ * up to 30 samples past the frame rendered last's in the background, nearest
+ * first, once the worker has been idle for 300 ms; without a worker, only
+ * that frame's own sample. `built` follows the frame rendered last: it fires
+ * when that frame has a nearer sample to show, so render it again then. It
+ * never fires for a selection replaced meanwhile, or after `close`.
+ *
+ * ```js
+ * const stop = new AbortController();
+ * scene.addEventListener("built", () => redraw(), { signal: stop.signal });
+ * // Later: stop.abort();
+ * ```
+ */
 export interface Scene extends EventTarget {
   /** The index of the drawn result among the file's calculation results. */
   result: number;
