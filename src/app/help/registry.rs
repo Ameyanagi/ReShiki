@@ -249,14 +249,14 @@ pub(crate) fn entries() -> Vec<Entry> {
         entry(
             format!("Arrows / {} arrows", keys(shift, "")),
             "Move the hotspot",
-            "Navigate atom–bond–atom, or skip to the next target of the same kind",
+            "Point with the mouse or use the arrows to navigate atom–bond–atom. Shift skips to the next target of the same kind.",
             KeyboardDrawing,
             &["navigate", "cursor", "arrow keys"],
         ),
         entry(
-            "[ / ]",
+            "[ / ] / Esc",
             "Mark / connect atoms",
-            "Mark an atom, then connect the active atom to it with a single bond",
+            "Mark an atom, then connect the active atom to it with a single bond. Esc clears the mark.",
             KeyboardDrawing,
             &["bond between", "link", "close ring"],
         ),

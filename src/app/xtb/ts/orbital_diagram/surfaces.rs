@@ -7,12 +7,13 @@ use super::{Action, send};
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::{App, Message};
 use iced::Task;
+use iced::time::Instant;
 use reshiki::models3d::surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh};
 use reshiki::qcdata::{Frame, Spin, walsh::WalshDiagram};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A frame that stays this long counts as resting and gets the full-detail surface.
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);

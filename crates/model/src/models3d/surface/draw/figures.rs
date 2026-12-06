@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas_theme::CanvasTheme;
-use crate::document::CALCULATIONS;
+use crate::document::{CALCULATIONS, MO_ENERGY_AXES};
 use crate::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
 use crate::models3d::{
     Labels, balls_and_sticks, frame, primitives,
@@ -209,7 +209,7 @@ fn mo_diagram_pictures_draw_with_an_unsupported_source_style() {
 fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let _guard = lock_registry();
     let doc = mo_diagram_document();
-    assert_eq!(doc.file_version(), CALCULATIONS);
+    assert_eq!(doc.file_version(), MO_ENERGY_AXES);
     assert_eq!(mo_surfaces(&doc), 0);
     register_mo_picture(&doc, 0);
     assert_eq!(mo_surfaces(&doc), 1);
@@ -459,7 +459,7 @@ fn mo_diagram_pictures_pin_rows_and_carry_referenced_science() {
     assert!(orbitals.basis.is_none());
     let mut without_science = levels_only;
     without_science.science = Default::default();
-    assert_eq!(without_science.file_version(), CALCULATIONS);
+    assert_eq!(without_science.file_version(), MO_ENERGY_AXES);
 }
 
 #[test]

@@ -21,6 +21,38 @@ impl MoleculeCanvas<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Edit>> {
+        if self.selection_inspector_inset == 0.
+            || state
+                .selection_reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.scope != self.selection_scope)
+            || matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+                    | Event::Touch(
+                        iced::touch::Event::FingerPressed { .. }
+                            | iced::touch::Event::FingerMoved { .. }
+                    )
+                    | Event::Window(iced::window::Event::Unfocused)
+                    | Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: Key::Named(Named::Escape),
+                        ..
+                    })
+            )
+        {
+            state.selection_reveal = None;
+        }
+        if let Event::Window(iced::window::Event::RedrawRequested(now)) = event
+            && state
+                .selection_reveal
+                .as_ref()
+                .is_some_and(|reveal| *now >= reveal.at)
+            && let Some(reveal) = state.selection_reveal.take()
+            && self.tool.selects()
+            && self.selected == reveal.ids
+        {
+            return Some(Action::publish(Edit::RevealSelection(reveal.point)));
+        }
         if let Event::Touch(event) = event {
             // The owning finger must keep feeding touch_mouse after its press
             // captures a bend. An unrelated touch cannot release a mouse drag.
@@ -252,6 +284,7 @@ impl MoleculeCanvas<'_> {
                 .map(|generation| generation.next_tick(*now))
                 .into_iter()
                 .chain(state.touch.deadline())
+                .chain(state.selection_reveal.as_ref().map(|reveal| reveal.at))
                 .min()
                 .map(Action::request_redraw_at),
             _ => None,

@@ -7,23 +7,24 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli <command> [options]
 
 Commands:
-  convert       Convert a structure or drawing to another file format
-  render        Render a preview image of a structure or drawing
-  compose       Lay out an assistant Proposal (JSON) and write it as a file
-  analyze       Print molecular properties as one JSON line
-  predict-nmr   Print predicted NMR shifts as one JSON line
-  calculate     Print a compact xTB calculation summary as one JSON line
-  read-output   Print quantum chemistry job summaries and calculated values as one JSON line
-  export-input  Write a quantum-chemistry input from an XYZ structure
-  name          Print the systematic name of a structure
-  calc          Print an xTB calculation as one JSON line
-  ts            Search for or refine a transition state with xTB
-  pieces        Check or render equipment piece files
-  info          Print versions, limits and formats as one JSON line
-  tools         Print the agent tool catalog as one JSON line
-  schema        Print a JSON Schema: reshiki --cli schema proposal
-  skill         Write an Agent Skill folder that teaches AI agents to use ReShiki
-  help          Show this help, or a command's help: reshiki --cli help <command>
+  convert        Convert a structure or drawing to another file format
+  render         Render a preview image of a structure or drawing
+  compose        Lay out an assistant Proposal (JSON) and write it as a file
+  analyze        Print molecular properties as one JSON line
+  predict-nmr    Print predicted NMR shifts as one JSON line
+  calculate      Print a compact xTB calculation summary as one JSON line
+  read-output    Print quantum chemistry job summaries and calculated values as one JSON line
+  export-input   Write a quantum-chemistry input from an XYZ structure
+  name           Print the systematic name of a structure
+  calc           Print an xTB calculation as one JSON line
+  ts             Search for or refine a transition state with xTB
+  path-orbitals  Compute the orbitals along a ts path, as the app's Path tab shows them
+  pieces         Check or render equipment piece files
+  info           Print versions, limits and formats as one JSON line
+  tools          Print the agent tool catalog as one JSON line
+  schema         Print a JSON Schema: reshiki --cli schema proposal
+  skill          Write an Agent Skill folder that teaches AI agents to use ReShiki
+  help           Show this help, or a command's help: reshiki --cli help <command>
 
 Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.
 
@@ -431,6 +432,35 @@ Examples:
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
+```
+
+## reshiki --cli path-orbitals
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+
+Compute the canonical and localized orbitals along the IRC of a ts --out-dir,
+as the app's Path tab does, at the path's own level: its method, solvent and
+charge. Rerun ts for another level. The bonds that form and break are the ts
+--form and --break pairs, or the endpoints' bond changes.
+Without --diagram, a path with mirror symmetry through its forming bonds shows
+the wh correlation diagram, and any other path the energy view.
+A summary goes to stdout and progress to stderr. Output files must be new.
+
+Options:
+  --from DIR                   Read irc-path.json from a ts --out-dir and use its method, solvent and charge.
+  --json FILE                  Write frames, tracks, crossings, labels, verdict and localized orbitals.
+  --svg FILE                   Write the figure the Path tab exports for the view, as Place in drawing adds it.
+  --diagram VIEW               Show energy, symmetry (S/A labels) or wh (the correlation diagram).
+  --light                      Promote one electron from HOMO to LUMO in the wh verdict and figure.
+  --coefficients               Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.
+
+Examples:
+  reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da
+  reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+  reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
 ```
 
 ## reshiki --cli pieces

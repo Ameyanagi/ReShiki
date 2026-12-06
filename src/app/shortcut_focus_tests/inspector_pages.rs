@@ -151,8 +151,10 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
 #[ignore = "Opt-in original Chemical names header and scrolling body"]
 async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
     let mut ui = Ui::new().await;
-    ui.viewport = Rectangle::with_size(Size::new(940., 620.));
+    let size = Size::new(1024., 555.);
+    ui.viewport = Rectangle::with_size(size);
     let mut app = drawing();
+    let _ = app.update(Message::WindowSize(size));
     app.tab.selected.clear();
     open(&mut app, InspectorTab::Names);
     let title = ui.text(&app, "Chemical names");
