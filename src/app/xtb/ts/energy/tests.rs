@@ -871,6 +871,7 @@ mod execution {
         result.run.as_mut().unwrap().transition_state =
             Some(Box::new(qcdata::TransitionStateRun {
                 independent_endpoints: None,
+                separated_reactants_hartree: None,
                 method: qcdata::XtbMethod::Gfn2Xtb,
                 refined_from: None,
                 irc: None,

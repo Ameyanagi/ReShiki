@@ -542,6 +542,7 @@ mod presentation_tests {
         });
         let search = TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

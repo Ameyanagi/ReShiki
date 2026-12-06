@@ -3633,6 +3633,7 @@ fn a_run_with_a_pinned_h_stays_fresh_on_the_same_drawing() {
     let chemistry = |role| super::super::endpoint_chemistry(&doc, reaction, role);
     let search = TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: Default::default(),
         refined_from: None,
         irc: None,

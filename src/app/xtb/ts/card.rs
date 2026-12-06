@@ -1073,12 +1073,9 @@ impl App {
         let encounter = plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2));
         // With those energies, the barrier from the separated species leads
         // and the one from the complex becomes a note.
-        let separated = batch
-            .as_ref()
-            .zip(result)
+        let separated = result
             .filter(|_| encounter && barrier.is_some())
-            .and_then(|(totals, result)| totals.separated_barrier(result))
-            .map(|(energy, gibbs)| (energy, gibbs.filter(|_| barrier_gibbs.is_some())));
+            .and_then(|result| self.xtb_separated_barrier(&self.tab.doc, arrow, result));
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {

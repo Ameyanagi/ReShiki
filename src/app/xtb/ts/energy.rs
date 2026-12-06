@@ -165,15 +165,7 @@ impl Totals {
         if !self.level.matches(settings) {
             return None;
         }
-        let ts = search.energy_hartree?;
-        let reactants = self.reactants?;
-        let gibbs = reactants
-            .1
-            .zip(search.thermo.as_ref())
-            .map(|(reactants, thermo)| {
-                (ts + thermo.gibbs_correction_hartree - reactants) * KCAL_PER_HARTREE
-            });
-        Some(((ts - reactants.0) * KCAL_PER_HARTREE, gibbs))
+        separated_barrier(search, self.reactants?)
     }
 
     fn line(&self, unit: EnergyUnit) -> String {
@@ -191,6 +183,21 @@ impl Totals {
         }
         line
     }
+}
+
+/// A 2→2 search's barrier from separated reactants' electronic and Gibbs
+/// energies (hartree), ΔE‡ and ΔG‡ in kcal/mol.
+fn separated_barrier(
+    search: &CalcResult,
+    (energy, gibbs): (f64, Option<f64>),
+) -> Option<(f64, Option<f64>)> {
+    let ts = search.energy_hartree?;
+    let gibbs = gibbs
+        .zip(search.thermo.as_ref())
+        .map(|(reactants, thermo)| {
+            (ts + thermo.gibbs_correction_hartree - reactants) * KCAL_PER_HARTREE
+        });
+    Some(((ts - energy) * KCAL_PER_HARTREE, gibbs))
 }
 
 /// A conservative snapshot of roles and chemistry, independent of generated
@@ -1062,6 +1069,35 @@ impl App {
             valid.insert(0, shown);
         }
         valid
+    }
+
+    /// The separated reactants of a 2→2 search on `arrow`, at the search's
+    /// level (hartree): as saved with it, else species calculated at that
+    /// level this session.
+    pub(in crate::app::xtb) fn xtb_separated_reactants(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<(f64, Option<f64>)> {
+        let saved = super::saved_search(search)?.separated_reactants_hartree;
+        saved.or_else(|| {
+            self.xtb_energy_candidates(doc, arrow, None)
+                .into_iter()
+                .find(|(_, result)| result.totals.separated_barrier(search).is_some())
+                .and_then(|(_, result)| result.totals.reactants)
+        })
+    }
+
+    /// A 2→2 search's barrier from its separated reactants, ΔE‡ and ΔG‡ in
+    /// kcal/mol.
+    pub(in crate::app::xtb) fn xtb_separated_barrier(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<(f64, Option<f64>)> {
+        separated_barrier(search, self.xtb_separated_reactants(doc, arrow, search)?)
     }
 
     /// The energy shown for `arrow` and the other levels the card links.

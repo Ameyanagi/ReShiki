@@ -151,6 +151,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
     let energies = path.trajectory.energies_hartree.clone();
     let metadata = TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: XtbMethod::Gfn2Xtb,
         arrow: Some(reaction.arrow),
         refined_from: None,

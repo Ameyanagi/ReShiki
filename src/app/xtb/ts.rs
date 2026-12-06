@@ -1251,6 +1251,7 @@ impl App {
                     }
                     summary.transition_state = Some(Box::new(TransitionStateRun {
                         independent_endpoints: None,
+                        separated_reactants_hartree: None,
                         method: request.method,
                         refined_from: request.refined_from(),
                         arrow: Some(request.arrow),
@@ -1314,9 +1315,16 @@ impl App {
                         .xtb
                         .energy_state
                         .link_search(request.arrow, level, &result);
-                    // A placed profile now reads from the separated species,
-                    // in the search's Undo step.
+                    // Saved with the search, so a reopened drawing keeps the
+                    // separated reference; a placed profile now reads from
+                    // it. Both join the search's Undo step.
                     let mut next = self.tab.doc.clone();
+                    if let Some(reactants) =
+                        self.xtb_separated_reactants(&next, request.arrow, &result)
+                    {
+                        next.science.record_separated_reactants(&result, reactants);
+                        self.xtb_follow_results(&next);
+                    }
                     if self.xtb_refresh_reaction_profile(&mut next, request.arrow, None) {
                         self.note_profile_zero_reset();
                     }

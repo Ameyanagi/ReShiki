@@ -760,7 +760,10 @@ impl App {
                         .is_ok_and(|plan| plan.shape == (2, 2))
                 })
                 .and_then(|(result, complex)| {
-                    Some((batch.totals.separated_barrier(result)?.0, complex))
+                    Some((
+                        self.xtb_separated_barrier(doc, reaction.arrow, result)?.0,
+                        complex,
+                    ))
                 });
             return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch, barrier));
         }

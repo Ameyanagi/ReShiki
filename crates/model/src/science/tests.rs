@@ -1421,6 +1421,7 @@ fn transition_state_drawing() -> (Document, u64) {
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

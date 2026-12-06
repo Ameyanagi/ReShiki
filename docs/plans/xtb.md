@@ -170,7 +170,7 @@ Grids, meshes and animation frames are never saved.
 - Limits: up to 120 atoms; intramolecular, 1 → 2, 2 → 1 and 2 → 2 reactions. A 2 → 2 search
   starts from an encounter complex of the two reactants, added to the drawing as a 3D model; the
   barrier is reported from the separated species, with the complex barrier as a note. Saved: the TS
-  frame, both endpoints, path energies and settings; path images, IRC points and the Hessian are
+  frame, both endpoints, path energies, a 2 → 2 search's separated reference and settings; path images, IRC points and the Hessian are
   recomputed or regenerated on export.
 - Validation: known reactions (Claisen, Diels–Alder, SN2, HCN → HNC) give one imaginary mode and
   an IRC that connects; barriers compared with NEB references driven by xtb where available;

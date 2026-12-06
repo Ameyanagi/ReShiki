@@ -3294,6 +3294,86 @@ async fn a_two_to_two_barrier_leads_from_the_separated_species() {
     assert!(reference < note, "{texts:?}");
 }
 
+/// Saved and reopened, a 2→2 barrier still leads from the separated
+/// species, though their energies are no longer in memory.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_reopened_two_to_two_barrier_leads_from_the_separated_species() {
+    let (app, arrow, ..) = two_to_two_search();
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    let ui = card::tests::ViewHarness::new().await;
+    let texts = ui.inspect(reopened.xtb_reaction_card(arrow)).texts;
+    assert!(
+        texts.iter().any(|text| text == "separated species"),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("From the encounter complex: ΔE‡ ")),
+        "{texts:?}"
+    );
+}
+
+/// A 2→2 search saves its separated reference, so a reopened drawing
+/// measures the same barrier.
+#[test]
+fn a_two_to_two_search_saves_its_separated_reference() {
+    let (app, arrow, ..) = two_to_two_search();
+    let barrier = |app: &App| {
+        let search = &app.tab.doc.science.results.last().unwrap().result;
+        app.xtb_separated_barrier(&app.tab.doc, arrow, search)
+    };
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    assert!(barrier(&app).is_some());
+    assert_eq!(barrier(&reopened), barrier(&app));
+}
+
+/// A saddle at another level than the card shows, as after Refine with
+/// g-xTB, is measured from the separated species at its own level.
+#[test]
+fn a_saddle_reads_the_separated_species_at_its_own_level() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let gas = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let water = crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    };
+    app.xtb_set_level(water);
+    calculate(&mut app, arrow);
+    for _ in 0..4 {
+        optimize_species(&mut app);
+    }
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
+    });
+    // The same saddle in water, with no reference saved yet.
+    let mut saddle = (*gas).clone();
+    let reshiki::qcdata::Settings::Xtb(settings) = &mut saddle.settings else {
+        unreachable!()
+    };
+    settings.solvent = Some(reshiki::qcdata::Solvent {
+        model: reshiki::qcdata::SolventModel::Alpb,
+        name: "water".into(),
+        state: Default::default(),
+        correction: None,
+    });
+    let run = saddle.run.as_mut().unwrap();
+    run.transition_state
+        .as_mut()
+        .unwrap()
+        .separated_reactants_hartree = None;
+    assert!(
+        app.xtb_separated_barrier(&app.tab.doc, arrow, &saddle)
+            .is_some(),
+        "{}",
+        app.status
+    );
+}
+
 /// A profile placed before a 2→2 re-run follows the new search from the
 /// separated species, in the search's Undo step.
 #[test]

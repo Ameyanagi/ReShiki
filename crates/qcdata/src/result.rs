@@ -168,6 +168,10 @@ pub struct TransitionStateRun {
     /// Energy from independent species optimizations after an unverified search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub independent_endpoints: Option<IndependentEndpoints>,
+    /// A 2→2 search's separated reactants at its own level: electronic and
+    /// Gibbs energy in hartree, the zero its barrier is measured from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separated_reactants_hartree: Option<(f64, Option<f64>)>,
     /// Corrections for those same endpoints, in [reactant, product] order.
     /// A missing slot means that endpoint's frequency analysis failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +253,7 @@ impl TransitionStateRun {
             free_energy: self.free_energy,
             endpoint_energies_hartree: self.endpoint_energies_hartree,
             independent_endpoints: self.independent_endpoints.clone(),
+            separated_reactants_hartree: self.separated_reactants_hartree,
             endpoint_thermo: self.endpoint_thermo.clone(),
             reached_positions_angstrom: self.reached_positions_angstrom.clone(),
             saddle_converged: self.saddle_converged,
@@ -327,6 +332,11 @@ impl TransitionStateRun {
             || self.endpoint_energies_hartree.is_some_and(|energies| {
                 result.endpoints.is_none() || energies.iter().any(|energy| !energy.is_finite())
             })
+            || self
+                .separated_reactants_hartree
+                .is_some_and(|(energy, gibbs)| {
+                    !energy.is_finite() || gibbs.is_some_and(|gibbs| !gibbs.is_finite())
+                })
             || self
                 .independent_endpoints
                 .as_ref()

@@ -613,6 +613,30 @@ impl Science {
     }
 
     /// Save independently optimized endpoints alongside the search they answer.
+    /// Save a 2→2 search's separated reactant energies (hartree) with it.
+    pub fn record_separated_reactants(
+        &mut self,
+        source: &Arc<CalcResult>,
+        reactants: (f64, Option<f64>),
+    ) {
+        let Some(stored) = self
+            .results
+            .iter_mut()
+            .find(|stored| Arc::ptr_eq(&stored.result, source))
+        else {
+            return;
+        };
+        let mut result = (**source).clone();
+        if let Some(search) = result
+            .run
+            .as_mut()
+            .and_then(|run| run.transition_state.as_mut())
+        {
+            search.separated_reactants_hartree = Some(reactants);
+            stored.result = Arc::new(result);
+        }
+    }
+
     pub fn record_independent_endpoints(
         &mut self,
         source: &Arc<CalcResult>,
