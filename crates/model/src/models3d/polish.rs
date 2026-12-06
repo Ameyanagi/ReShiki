@@ -149,10 +149,10 @@ impl Model3d {
 
     /// The file geometry's bonds it draws as dashed, not as sticks: a 2D
     /// bond with a dashed or dotted stroke (a partial bond), or one longer
-    /// than its two atoms' covalent radii allow. A drawn model's and a
-    /// crystal's bonds are all sticks.
+    /// than its two atoms' covalent radii allow. Any other model's bonds,
+    /// a saved conformer's included, are all sticks.
     pub(super) fn loose_bonds(&self, doc: &Document) -> HashSet<[usize; 2]> {
-        if self.generated.is_some() || self.cell.is_some() {
+        if !self.file_geometry || self.cell.is_some() {
             return HashSet::new();
         }
         let index: HashMap<_, _> = self

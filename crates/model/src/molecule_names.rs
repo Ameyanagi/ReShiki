@@ -135,9 +135,12 @@ pub fn is_caption(doc: &Document, id: u64) -> bool {
 
 /// A chemical connected component, independent of drawing groups and captions.
 pub fn component(doc: &Document, seed: u64) -> Vec<u64> {
-    if doc.atom(seed).is_none() {
-        return vec![];
-    }
+    components(doc, [seed]).pop().unwrap_or_default()
+}
+
+/// The distinct components holding `seeds`, from one pass over the bonds.
+/// Seeds not in `doc` hold none.
+pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<Vec<u64>> {
     let mut adjacent = HashMap::<u64, Vec<u64>>::new();
     // Fixed haptic targets belong to one molecule. A variable target list
     // denotes alternatives and does not join its possible target molecules.
@@ -150,20 +153,31 @@ pub fn component(doc: &Document, seed: u64) -> Vec<u64> {
         adjacent.entry(a).or_default().push(b);
         adjacent.entry(b).or_default().push(a);
     }
-    let mut found = HashSet::from([seed]);
-    let mut pending = vec![seed];
-    while let Some(id) = pending.pop() {
-        for id in adjacent.get(&id).into_iter().flatten() {
-            if found.insert(*id) {
-                pending.push(*id);
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for seed in seeds {
+        if seen.contains(&seed) || doc.atom(seed).is_none() {
+            continue;
+        }
+        let mut members = HashSet::from([seed]);
+        let mut pending = vec![seed];
+        while let Some(id) = pending.pop() {
+            for id in adjacent.get(&id).into_iter().flatten() {
+                if members.insert(*id) {
+                    pending.push(*id);
+                }
             }
         }
+        seen.extend(members.iter().copied());
+        found.push(
+            doc.atoms
+                .iter()
+                .filter(|atom| members.contains(&atom.id))
+                .map(|atom| atom.id)
+                .collect(),
+        );
     }
-    doc.atoms
-        .iter()
-        .filter(|atom| found.contains(&atom.id))
-        .map(|atom| atom.id)
-        .collect()
+    found
 }
 
 fn same_atoms(a: &[u64], b: &[u64]) -> bool {

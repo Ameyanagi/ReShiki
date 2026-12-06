@@ -3878,9 +3878,14 @@ fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
         commit(&mut doc, before.clone());
         assert_eq!(doc.models, before.models, "{name}");
     }
-    // A double bond the perception cannot read may hide an E/Z change.
-    let drops: [BondEdit; 4] = [
-        ("C=Br", |doc, _| doc.bonds[0].order = 2),
+    // A double bond the perception cannot read keeps the model, with a
+    // warning. Terminal Br could not set E/Z anyway.
+    let mut doc = before.clone();
+    doc.bonds[0].order = 2;
+    commit(&mut doc, before.clone());
+    assert_eq!(doc.models.len(), 1, "C=Br");
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+    let drops: [BondEdit; 3] = [
         ("wedged C–Cl", |doc, [c, _, cl]| {
             doc.add_bond(c, cl, 1, "wedge");
         }),
@@ -4157,4 +4162,149 @@ fn import_notes_are_optional_and_bounded_provenance() {
         doc.models[0].notes = notes;
         assert!(validate(&doc).is_err());
     }
+}
+
+/// Opening a ring two bonds from its double bond gives that bond E/Z: here
+/// the file geometry has it trans and the drawn hexagon cis.
+#[test]
+fn opening_a_ring_far_from_its_double_bond_checks_its_new_e_z() {
+    let (before, ids) = file_model(
+        &[
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, -1.2, 0.], Point::new(75., 26.)),
+            ("C", [3.5, -1.2, 0.], Point::new(60., 52.)),
+            ("C", [-1.5, 2.4, 0.], Point::new(30., 52.)),
+            ("C", [-0.7, 1.2, 0.], Point::new(15., 26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)],
+    );
+    let mut before = before;
+    set_order(&mut before, [ids[0], ids[1]], 2);
+    let mut doc = before.clone();
+    doc.bonds.retain(|b| (b.a, b.b) != (ids[3], ids[4]));
+    commit(&mut doc, before.clone());
+    assert!(doc.models.is_empty(), "drawn cis, trans in the file");
+}
+
+/// An alkene with two ethyls on one carbon, the methyl on the other drawn
+/// beside the first ethyl (`swap`: beside the second). Fluorinating the
+/// second ethyl's methyl gives the alkene E/Z, which the geometry must keep.
+fn diethyl_alkene(swap: bool) -> (Document, Vec<u64>) {
+    let side = |y: f32| if swap { -y } else { y };
+    let (mut doc, ids) = file_model(
+        &[
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+            ("C", [-0.7, 1.2, 0.], Point::new(15., side(-26.))),
+            ("C", [-2.2, 1.2, 0.], Point::new(0., side(-26.))),
+            ("C", [-0.7, -1.2, 0.], Point::new(15., side(26.))),
+            ("C", [-2.2, -1.2, 0.], Point::new(0., side(26.))),
+            ("H", [-2.6, -2.2, 0.], Point::new(-10., side(40.))),
+            ("H", [-2.6, -0.7, 0.9], Point::new(-15., side(20.))),
+            ("H", [-2.6, -0.7, -0.9], Point::new(-10., side(12.))),
+        ],
+        &[
+            (0, 1),
+            (1, 2),
+            (0, 3),
+            (3, 4),
+            (0, 5),
+            (5, 6),
+            (6, 7),
+            (6, 8),
+            (6, 9),
+        ],
+    );
+    set_order(&mut doc, [ids[0], ids[1]], 2);
+    (doc, ids)
+}
+
+#[test]
+fn a_new_e_z_far_from_the_edit_must_match_the_geometry() {
+    for (swap, kept) in [(false, true), (true, false)] {
+        let (before, ids) = diethyl_alkene(swap);
+        let mut doc = before.clone();
+        doc.atom_mut(ids[7]).unwrap().element = "F".into();
+        commit(&mut doc, before.clone());
+        assert_eq!(doc.models.len(), usize::from(kept), "swapped: {swap}");
+    }
+}
+
+/// A trans-but-2-ene drawn as in its file, bonded to a carbon with five
+/// fluorines (`oxo`: four, and a double-bonded oxygen) that no perception
+/// can read.
+fn butene_with_overvalent_carbon(oxo: bool) -> (Document, Vec<u64>) {
+    let mut at = vec![
+        ("C", [0., 0., 0.], Point::new(30., 0.)),
+        ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+        ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+        ("C", [-0.7, -1.2, 0.], Point::new(15., 26.)),
+        ("C", [-0.7, -2.7, 0.], Point::new(15., 56.)),
+    ];
+    let arms = [
+        [1.35, 0., 0.],
+        [-1.35, 0., 0.],
+        [0., 1.35, 0.],
+        [0., 0., 1.35],
+        [0., 0., -1.35],
+    ];
+    for (i, [x, y, z]) in arms.into_iter().enumerate() {
+        let element = if oxo && i == 4 { "O" } else { "F" };
+        at.push((
+            element,
+            [-0.7 + x, -2.7 - y, z],
+            Point::new(15. + 20. * x, 56. + 20. * y + i as f32),
+        ));
+    }
+    let mut bonds = vec![(0, 1), (1, 2), (0, 3), (3, 4)];
+    bonds.extend((5..10).map(|f| (4, f)));
+    let (mut doc, ids) = file_model(&at, &bonds);
+    set_order(&mut doc, [ids[0], ids[1]], 2);
+    if oxo {
+        set_order(&mut doc, [ids[4], ids[9]], 2);
+    }
+    (doc, ids)
+}
+
+/// Detaching the unreadable carbon leaves a readable butene: its matching
+/// E/Z keeps the model, and the carbon, without a double bond, needs no
+/// check.
+#[test]
+fn a_detached_unreadable_fragment_does_not_drop_the_model() {
+    let (before, ids) = butene_with_overvalent_carbon(false);
+    let mut doc = before.clone();
+    doc.bonds.retain(|b| (b.a, b.b) != (ids[3], ids[4]));
+    commit(&mut doc, before.clone());
+    assert_eq!(doc.models.len(), 1);
+    assert!(doc.models[0].notes.is_empty());
+}
+
+/// An edited molecule the perception cannot read, beside one whose E/Z
+/// matches, keeps the model and says its E/Z went unchecked.
+#[test]
+fn an_unreadable_edited_molecule_keeps_the_model_with_a_warning() {
+    let (before, ids) = butene_with_overvalent_carbon(true);
+    let mut doc = before.clone();
+    doc.bonds.retain(|b| (b.a, b.b) != (ids[3], ids[4]));
+    commit(&mut doc, before.clone());
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+}
+
+/// A saved conformer keeps every bond a stick, however long: only an
+/// opened file's geometry draws a bond it does not hold as dashed.
+#[test]
+fn a_saved_conformer_draws_a_long_bond_as_a_stick() {
+    let (mut doc, [c, _, cl]) = saddle_file();
+    doc.add_bond(c, cl, 1, "plain");
+    let mut conformer = doc.models[0].clone();
+    conformer.file_geometry = false;
+    assert!(conformer.generated.is_none() && conformer.cell.is_none());
+    assert!(
+        !doc.models[0].loose_bonds(&doc).is_empty(),
+        "C–Cl at 2.39 Å"
+    );
+    assert!(conformer.loose_bonds(&doc).is_empty());
 }

@@ -2231,11 +2231,29 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
         .filter_map(|mut model| {
             let old = before.models.iter().find(|old| same_geometry(old, &model));
             if model.is_file_derived() {
-                return (whole(doc, &model)
-                    && (old.is_none()
-                        || crystal_substitution(before, doc, &model.ids(), model.file_geometry)
-                            && (!model.file_geometry || double_bonds_match(before, doc, &model))))
-                .then_some(model);
+                if !whole(doc, &model) {
+                    return None;
+                }
+                if old.is_some() {
+                    if !crystal_substitution(before, doc, &model.ids(), model.file_geometry) {
+                        return None;
+                    }
+                    if model.file_geometry {
+                        match e_z_check(before, doc, &model) {
+                            EzCheck::Same => {}
+                            EzCheck::Changed => return None,
+                            // Kept with a warning rather than dropped.
+                            EzCheck::Unread => {
+                                if model.notes.len() < 16
+                                    && !model.notes.iter().any(|note| note == EZ_UNREAD_NOTE)
+                                {
+                                    model.notes.push(EZ_UNREAD_NOTE.into());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
                 model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
@@ -2381,80 +2399,90 @@ fn crystal_substitution(
     normalized(before) == normalized(doc)
 }
 
-/// Whether a file model's geometry keeps the drawing's E/Z at each double
-/// bond an edit touched: one at or next to an atom whose element or bonds
-/// changed. The drawing's stereo perception decides which double bonds have
-/// E/Z, so a terminal =CH₂, a small ring and an allene never count.
-fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> bool {
+/// What a file model's geometry says of the drawing's E/Z after an edit.
+#[derive(Debug, PartialEq)]
+enum EzCheck {
+    Same,
+    Changed,
+    /// No change found, but an edited molecule with a double bond could not
+    /// be read.
+    Unread,
+}
+
+/// Shown on a file model kept although an edited molecule's E/Z could not be
+/// compared with its geometry.
+pub const EZ_UNREAD_NOTE: &str =
+    "E/Z not checked against the file geometry: an edited molecule can't be read";
+
+/// Compare the drawing's E/Z with a file model's geometry at every double
+/// bond of each molecule an edit touched: one holding an atom whose element,
+/// charge or bonds changed. The stereo perception decides which double
+/// bonds have E/Z, so a terminal =CH₂, a small ring and an allene never
+/// count. Each molecule is read alone, so one it cannot read hides no other.
+fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
     let key = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b), bond.order);
     let old: HashSet<_> = before.bonds.iter().map(key).collect();
     let new: HashSet<_> = doc.bonds.iter().map(key).collect();
-    let elements: HashMap<u64, &str> = before
+    let atoms: HashMap<u64, (&str, i32)> = before
         .atoms
         .iter()
-        .map(|atom| (atom.id, atom.element.as_str()))
+        .map(|atom| (atom.id, (atom.element.as_str(), atom.charge)))
         .collect();
-    let mut edited: HashSet<u64> = old
+    let mut edited: Vec<u64> = old
         .symmetric_difference(&new)
         .flat_map(|&(a, b, _)| [a, b])
         .collect();
     edited.extend(
         doc.atoms
             .iter()
-            .filter(|atom| elements.get(&atom.id) != Some(&atom.element.as_str()))
+            .filter(|atom| atoms.get(&atom.id) != Some(&(atom.element.as_str(), atom.charge)))
             .map(|atom| atom.id),
     );
     if edited.is_empty() {
-        return true;
+        return EzCheck::Same;
     }
-    let near: HashSet<u64> = doc
-        .bonds
-        .iter()
-        .filter(|bond| edited.contains(&bond.a) || edited.contains(&bond.b))
-        .flat_map(|bond| [bond.a, bond.b])
-        .chain(edited.iter().copied())
-        .collect();
-    if !doc
-        .bonds
-        .iter()
-        .any(|bond| bond.order == 2 && (near.contains(&bond.a) || near.contains(&bond.b)))
-    {
-        return true;
-    }
-    // Only the molecules holding an edited atom: another fragment of the
-    // file has no say.
-    let mut reach = HashSet::new();
-    for &id in &edited {
-        if !reach.contains(&id) && doc.atom(id).is_some() {
-            reach.extend(crate::molecule_names::component(doc, id));
-        }
-    }
-    let (atoms, positions): (Vec<_>, Vec<_>) = model
+    let placed: HashMap<u64, [f64; 3]> = model
         .atoms
         .iter()
-        .filter(|atom| reach.contains(&atom.id))
-        .map(|atom| (Some(atom.id), atom.xyz.map(f64::from)))
-        .unzip();
-    if atoms.is_empty() {
-        return true;
+        .map(|atom| (atom.id, atom.xyz.map(f64::from)))
+        .collect();
+    let mut check = EzCheck::Same;
+    for molecule in crate::molecule_names::components(doc, edited) {
+        let members: HashSet<u64> = molecule.iter().copied().collect();
+        if !doc
+            .bonds
+            .iter()
+            .any(|bond| bond.order == 2 && members.contains(&bond.a))
+        {
+            continue;
+        }
+        let (atoms, positions): (Vec<_>, Vec<_>) = molecule
+            .iter()
+            .filter_map(|id| Some((Some(*id), *placed.get(id)?)))
+            .unzip();
+        // Only the positions count; the drawing gives the elements.
+        let frame = reshiki_qcdata::Frame {
+            numbers: vec![0; atoms.len()],
+            positions_angstrom: positions,
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        };
+        match crate::science::stereo_changes(doc, &atoms, &frame) {
+            Ok(changes)
+                if changes.iter().any(|change| {
+                    matches!(change, crate::science::StereoChange::DoubleBond { .. })
+                }) =>
+            {
+                return EzCheck::Changed;
+            }
+            Ok(_) => {}
+            Err(_) => check = EzCheck::Unread,
+        }
     }
-    // Only the positions count; the drawing gives the elements.
-    let frame = reshiki_qcdata::Frame {
-        numbers: vec![0; atoms.len()],
-        positions_angstrom: positions,
-        isotopes: vec![],
-        masses_amu: vec![],
-        charge: 0,
-        multiplicity: 1,
-        drawing_atoms: vec![],
-    };
-    // An edited molecule the perception cannot read drops the model.
-    crate::science::stereo_changes(doc, &atoms, &frame).is_ok_and(|changes| {
-        !changes.iter().any(|change| {
-            matches!(change, crate::science::StereoChange::DoubleBond { atoms }
-                if atoms.iter().any(|atom| near.contains(atom)))
-        })
-    })
+    check
 }
 
 /// The chemistry of these atoms and their bonds, without presentation. Bond
