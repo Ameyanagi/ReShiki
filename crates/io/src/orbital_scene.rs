@@ -250,7 +250,7 @@ pub struct View {
 }
 
 /// A path frame by its index, or by name: "R", "TS" or "P".
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum FrameRef {
     Index(usize),
