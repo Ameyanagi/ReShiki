@@ -705,6 +705,8 @@ jobs:
       # menus and commands that change with it. Keep any new test that depends
       # on the engine inside one of these modules. The step above built
       # the target's debug/reshiki, which serves as the InChI and naming helper.
+      # `test-fixtures` compiles the app tests that present real ts_search
+      # results; without it they are skipped silently.
       - name: Test the application's xTB code paths
         env:
           RESHIKI_INCHI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
