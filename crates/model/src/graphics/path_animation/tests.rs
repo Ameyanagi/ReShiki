@@ -430,6 +430,7 @@ fn big_orbital(center: [f32; 3], half: f32) -> Figure {
         normals,
         triangles,
         positive: vec![true, false, true, false, true, false],
+        orbital: vec![],
         esp: None,
         truncated: false,
     };
