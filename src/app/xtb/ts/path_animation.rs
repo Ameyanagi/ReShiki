@@ -655,25 +655,27 @@ impl App {
     }
 
     /// The readout for the object's current frame.
-    pub(in crate::app) fn path_animation_readout(&self, id: u64) -> String {
+    pub(in crate::app) fn path_animation_readout(&self, id: u64) -> (String, Option<String>) {
         let Some((_, animation)) = self.path_animation_of(id).filter(|(_, a)| !a.still_only) else {
-            return String::new();
+            return (String::new(), None);
         };
         let (frame, _) = self.path_animation_frame(id).unwrap_or_default();
         match animation.path.samples.get(frame) {
             Some(&sample) => {
                 let sample = PathSample::saved(sample, frame, animation.ts, animation.ends);
-                format!(
-                    "{} · {}",
-                    sample.readout(self.appearance.energy_unit, frame, animation.frames()),
-                    sample.direction()
+                (
+                    sample.frame_label(frame, animation.frames()),
+                    Some(sample.readout(self.appearance.energy_unit, frame, animation.frames())),
                 )
             }
-            None => format!(
-                "{} · frame {} / {}",
-                animation.frame_name(frame),
-                frame + 1,
-                animation.frames()
+            None => (
+                format!(
+                    "{} · frame {} of {}",
+                    animation.frame_name(frame),
+                    frame + 1,
+                    animation.frames()
+                ),
+                None,
             ),
         }
     }

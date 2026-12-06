@@ -1803,7 +1803,7 @@ async fn placed_figure_drag_matches_whole_preview() {
     }
 }
 
-mod drag_audit;
+pub(super) mod drag_audit;
 pub(super) use drag_audit::DRAG_ROUTES;
 
 // Visual review fixture: a selected arrow and shape surround an unselected

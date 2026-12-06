@@ -257,9 +257,10 @@ fn acetyl_arylamide_methyls_retain_their_shift_with_an_explicit_broad_match_note
                 .shifts()
                 .any(|shift| shift == (index, statistics.median))
         );
-        assert!(to_tsv(&report).contains(
-            "1\t3\t1.501\t2\t156\t0.507\t0.580\t2.730\tBroad match · Shell 2 · SD 0.507 ppm"
-        ));
+        assert!(
+            to_tsv(&report)
+                .contains("1\t3\t1.50\t2\t156\t0.51\t0.58\t2.73\tBroad match · SD 0.51 ppm")
+        );
     }
 }
 
@@ -404,35 +405,68 @@ fn the_embedded_index_is_the_source_at_under_60_percent_of_its_size() {
     assert!(BUNDLED_TSV.len() * 10 < source.len() * 6);
 }
 
-/// **Export…** writes the same TSV as before scripts could predict: these
-/// files were written by [`to_tsv`] before the change.
+/// Check the reported digits against expected rows and the metadata against the archived exports.
 #[test]
-fn the_exported_tsv_is_unchanged() {
+fn exported_tsv_uses_nucleus_precision_and_preserves_report_metadata() {
     let goldens = [
         (
             ethyl_acetate(),
             Nucleus::H1,
             include_str!("../../../../tests/fixtures/nmr/ethyl-acetate-1H.tsv"),
+            concat!(
+                "1\t3\t1.28\t4\t17\t0.06\t1.17\t1.40\tUnresolved attached-H group; not a stereospecific peak assignment\n",
+                "2\t2\t4.16\t3\t17\t0.37\t2.74\t4.45\tUnresolved attached-H group; not a stereospecific peak assignment\n",
+                "5\t3\t2.09\t4\t4\t0.02\t2.05\t2.10\tUnresolved attached-H group; not a stereospecific peak assignment\n",
+            ),
         ),
         (
             ethyl_acetate(),
             Nucleus::C13,
             include_str!("../../../../tests/fixtures/nmr/ethyl-acetate-carbon-desktop.tsv"),
+            concat!(
+                "1\t\t14.2\t3\t58\t0.5\t12.4\t16.9\t\n",
+                "2\t\t61.0\t2\t58\t1.4\t57.1\t65.9\t\n",
+                "4\t\t170.7\t2\t28\t1.3\t167.1\t175.1\t\n",
+                "5\t\t20.9\t3\t28\t1.0\t19.6\t25.8\t\n",
+            ),
         ),
         (
             from_smiles("CC(=O)Nc1ccc(O)cc1"),
             Nucleus::H1,
             include_str!("../../../../tests/fixtures/nmr/paracetamol-1H.tsv"),
+            concat!(
+                "1\t3\t1.50\t2\t156\t0.51\t0.58\t2.73\tBroad match · SD 0.51 ppm\n",
+                "4\t1\t\t\t\t\t\t\tExchangeable proton; solvent, concentration and exchange are not modeled\n",
+                "6\t1\t7.32\t2\t218\t0.40\t5.71\t8.30\t\n",
+                "7\t1\t6.74\t3\t6\t0.16\t6.56\t6.95\t\n",
+                "9\t1\t\t\t\t\t\t\tExchangeable proton; solvent, concentration and exchange are not modeled\n",
+                "10\t1\t6.74\t3\t6\t0.16\t6.56\t6.95\t\n",
+                "11\t1\t7.32\t2\t218\t0.40\t5.71\t8.30\t\n",
+            ),
         ),
         (
             from_smiles("CC(=O)Nc1ccc(O)cc1"),
             Nucleus::C13,
             include_str!("../../../../tests/fixtures/nmr/paracetamol-13C.tsv"),
+            concat!(
+                "1\t\t22.9\t2\t4\t0.6\t22.7\t24.0\t\n",
+                "2\t\t\t\t\t\t\t\tNo compatible environment with at least two independent reference molecules\n",
+                "5\t\t137.9\t2\t5\t2.9\t135.8\t143.4\t\n",
+                "6\t\t116.2\t2\t2\t5.9\t112.0\t120.3\tBroad match · SD 5.9 ppm\n",
+                "7\t\t115.6\t2\t33\t2.9\t107.3\t123.9\t\n",
+                "8\t\t155.4\t3\t25\t3.9\t145.3\t161.8\t\n",
+                "10\t\t115.6\t2\t33\t2.9\t107.3\t123.9\t\n",
+                "11\t\t116.2\t2\t2\t5.9\t112.0\t120.3\tBroad match · SD 5.9 ppm\n",
+            ),
         ),
     ];
-    for (doc, nucleus, golden) in goldens {
+    for (doc, nucleus, archive, expected) in goldens {
         let report = predict(&prepare(&doc, &[]).unwrap(), nucleus).unwrap();
-        assert_eq!(to_tsv(&report), golden, "{nucleus:?}");
+        let tsv = to_tsv(&report);
+        let (header, rows) = tsv.split_once("Limitations\n").unwrap();
+        let (archived_header, _) = archive.split_once("Limitations\n").unwrap();
+        assert_eq!(header, archived_header, "{nucleus:?}");
+        assert_eq!(rows, expected, "{nucleus:?}");
     }
 }
 

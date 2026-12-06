@@ -15,7 +15,7 @@ struct Selection {
     ids: HashSet<u64>,
 }
 
-fn is_page(tab: InspectorTab) -> bool {
+pub(super) fn is_page(tab: InspectorTab) -> bool {
     matches!(tab, InspectorTab::Names | InspectorTab::Assistant)
 }
 

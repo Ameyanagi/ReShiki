@@ -105,6 +105,74 @@ impl ViewHarness {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn previous_reaction_diagram_dims_each_energy_level() {
+    use iced::advanced::{Renderer as _, renderer};
+
+    let mut renderer = ViewHarness::new().await.renderer;
+    let physical = Size::new(200_u32, 100_u32);
+    let size = Size::new(physical.width as f32, physical.height as f32);
+    let viewport = Rectangle::with_size(size);
+    for theme in [Theme::Light, Theme::Dark] {
+        for previous in [false, true] {
+            let mut view: Element<'_, Message> = canvas(EnergyDiagram {
+                unit: EnergyUnit::KcalPerMol,
+                barrier: Some(26.),
+                product: Some(-12.),
+                previous,
+            })
+            .width(size.width)
+            .height(size.height)
+            .into();
+            let mut tree = Tree::new(view.as_widget());
+            let node =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let colors = theme.palette();
+            renderer.reset(viewport);
+            view.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &renderer::Style::default(),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let pixels = Headless::screenshot(&mut renderer, physical, 1., colors.background);
+            let image =
+                image::RgbaImage::from_raw(physical.width, physical.height, pixels).unwrap();
+            for (x, y, active) in [
+                (30, 68, colors.text),
+                (100, 19, colors.primary),
+                (170, 91, colors.text),
+            ] {
+                let ink = if previous {
+                    crate::appearance::muted(&theme)
+                } else {
+                    active
+                };
+                let expected = ink.into_rgba8();
+                let found = (y - 2..=y + 2).any(|row| {
+                    (x - 4..=x + 4).any(|column| {
+                        image
+                            .get_pixel(column, row)
+                            .0
+                            .iter()
+                            .zip(expected)
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 3)
+                    })
+                });
+                assert!(
+                    found,
+                    "{theme:?}, previous={previous}: expected {expected:?} near ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
 pub(in crate::app::xtb::ts) fn molecule(
     doc: &mut Document,
     atoms: &[(&str, u32)],
@@ -291,9 +359,9 @@ fn reaction_label_uses_names_then_formulas() {
     .unwrap();
     let app = app(doc, arrow);
     let label = app.xtb_reaction_label(arrow);
-    assert_eq!(label.title(), "allyl vinyl ether → C5H8O");
+    assert_eq!(label.title(), "allyl vinyl ether → C₅H₈O");
     assert_eq!(label.first_reactant(), Some("allyl vinyl ether"));
-    assert_eq!(label.formula(), "C5H8O → C5H8O");
+    assert_eq!(label.formula(), "C₅H₈O → C₅H₈O");
 }
 
 #[test]
@@ -310,7 +378,7 @@ fn reaction_label_prefers_drawn_compound_labels_and_custom_names() {
         .insert(smiles, "allyl vinyl ether".into());
     assert_eq!(
         app.xtb_reaction_label(arrow).title(),
-        "allyl vinyl ether → C5H8O"
+        "allyl vinyl ether → C₅H₈O"
     );
     reshiki::linked_properties::rename(
         &mut app.tab.doc,
@@ -322,7 +390,7 @@ fn reaction_label_prefers_drawn_compound_labels_and_custom_names() {
     .unwrap();
     assert_eq!(
         app.xtb_reaction_label(arrow).title(),
-        "Starting ether → C5H8O"
+        "Starting ether → C₅H₈O"
     );
     reshiki::compound_numbers::number(&mut app.tab.doc, &atoms, Default::default()).unwrap();
     let annotation = reshiki::compound_numbers::label(&app.tab.doc, &atoms)
@@ -337,10 +405,10 @@ fn reaction_label_prefers_drawn_compound_labels_and_custom_names() {
         .text = "1a".into();
     app.tab.doc.reactions[0].reactants[0].coefficient = 2;
     let label = app.xtb_reaction_label(arrow);
-    assert_eq!(label.title(), "2 1a → C5H8O");
+    assert_eq!(label.title(), "2 1a → C₅H₈O");
     assert_eq!(
         label.formula(),
-        "2 C5H8O → C5H8O",
+        "2 C₅H₈O → C₅H₈O",
         "the name line's tooltip keeps formulas and coefficients"
     );
 }
@@ -361,7 +429,7 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
     show_reaction_card(&mut app);
     let before = app.tab.doc.clone();
     let revision = app.tab.revision;
-    assert_eq!(app.xtb_reaction_label(arrow).title(), "C5H8O → C5H8O");
+    assert_eq!(app.xtb_reaction_label(arrow).title(), "C₅H₈O → C₅H₈O");
     assert!(app.start_caption_names().units() > 0);
     let smiles = app.tab.naming.caption_pending.clone().unwrap();
     assert_eq!(
@@ -374,7 +442,7 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
     app.caption_named(&smiles, Ok(Outcome::Structure(named)));
     assert_eq!(
         app.xtb_reaction_label(arrow).title(),
-        "allyl vinyl ether → C5H8O"
+        "allyl vinyl ether → C₅H₈O"
     );
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
@@ -715,7 +783,7 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
             "{id} must follow xTB availability"
         );
     }
-    assert!(reaction.texts.iter().any(|text| text == "C5H8O → C5H8O"));
+    assert!(reaction.texts.iter().any(|text| text == "C₅H₈O → C₅H₈O"));
     for selection in [vec![atom], vec![arrow, atom], vec![]] {
         app.tab.selected = selection;
         let molecule = ui.inspect(app.predict_inspector());
@@ -727,7 +795,7 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
                 .all(|node| !node.id.starts_with("xtb-ts-")),
             "a molecule or mixed selection must replace the reaction card"
         );
-        assert!(molecule.texts.iter().all(|text| text != "C5H8O → C5H8O"));
+        assert!(molecule.texts.iter().all(|text| text != "C₅H₈O → C₅H₈O"));
     }
     app.tab.selected = vec![arrow];
     assert_eq!(
@@ -814,7 +882,7 @@ async fn the_level_fits_the_inspector_width() {
     let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
     fits(&footer, &["xtb-run", "xtb-level-more"]);
     // Pick lists draw their choice without a text operation.
-    for text in ["Level", "More settings…"] {
+    for text in ["Level", "Advanced"] {
         assert!(
             footer.texts.iter().any(|t| t == text),
             "{text}: {:?}",
@@ -888,5 +956,26 @@ async fn the_level_lines_solvent_keeps_the_saved_method() {
             method: XtbMethod::GXtb,
             solvent: Some("water"),
         }
+    );
+}
+
+#[test]
+fn wave_one_reaction_title_subscripts_formula_counts() {
+    let (doc, arrow) = claisen();
+    let app = app(doc, arrow);
+    assert_eq!(app.xtb_reaction_label(arrow).title(), "C₅H₈O → C₅H₈O");
+}
+
+#[test]
+fn wave_one_legacy_esterification_uses_drawn_species_captions() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    let arrow = doc.reactions.first().unwrap().arrow;
+    let app = app(doc, arrow);
+    assert_eq!(
+        app.xtb_reaction_label(arrow).title(),
+        "Acetic acid + Ethanol → Ethyl acetate + Water"
     );
 }

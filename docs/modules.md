@@ -91,6 +91,7 @@ explains how the crates and modules fit together.
 - `src/app/figure_panels.rs`: Figure panels (Wrap in panel, titles, dividers) and lasting row, column and grid layouts.
 - `src/app/file_shortcuts.rs`
 - `src/app/files.rs`
+- `src/app/files/feedback.rs`: File results close to the drawing, with an action when the result can be used or retried.
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
@@ -364,7 +365,9 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
 - `src/canvas/paper/draft.rs`: Previews of drags that edit the draft document directly (tilts, pointer edits, transforms and moves) or select a region.
 - `src/canvas/paper/fragment.rs`: Render independent preview ink over the cached rest of the drawing.
+- `src/canvas/paper/fragment/cell.rs`: Repaint one cell at its original position between two retained paint bands.
 - `src/canvas/paper/fragment/edit.rs`: Keep the stationary drawing while a handle, member or attachment changes shape.
+- `src/canvas/paper/fragment/plots.rs`: Inputs that a stationary scientific diagram reads from a moving molecule.
 - `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
@@ -410,7 +413,7 @@ explains how the crates and modules fit together.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
-- `src/cli/ts.rs`: Gas-phase transition-state searches using the isolated xTB worker.
+- `src/cli/ts.rs`: Transition-state searches, in the gas phase or ALPB solvent, using the isolated xTB worker.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
@@ -1083,7 +1086,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/bond_rails.rs`: Screen-space offsets and per-end setbacks shared by every rail consumer.
 - `crates/model/src/scene/cage_bonds.rs`: Projected closed-cage bonds use the visibility of their incident faces.
 - `crates/model/src/scene/cage_crossings.rs`: Cage strokes share ordinary crossings and layers with other molecules.
-- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink and incident bonds.
+- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink, marks and incident bonds.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.

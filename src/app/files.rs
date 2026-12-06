@@ -7,6 +7,54 @@ use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod orca;
 
+pub(super) mod feedback;
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Shows a file in the system's file manager.
+pub(super) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in Explorer"
+} else {
+    "Open containing folder"
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) async fn reveal_file(path: PathBuf) -> Result<(), String> {
+    let show = move || -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&path)
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "open -R exited with {status}"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Explorer exits 1 even when it shows the file, so it is not awaited.
+            std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn()
+                .map(drop)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            open::that(path.parent().unwrap_or(&path))
+        }
+    };
+    reshiki::task::spawn_blocking(show)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not show the file: {error}"))
+}
+
 /// The name of Save As in Export, the toolbar and the palette. The browser
 /// saves .rsk only.
 pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
@@ -685,7 +733,7 @@ pub(super) fn prepare_qc_drawing(
                 .into_iter()
                 .collect();
             match reshiki::science::import(&mut drawing, 0, frame, frames, result) {
-                Ok(_) => notice.push_str(" · results in the palette"),
+                Ok(_) => notice.push_str(" · results available"),
                 Err(error) => notice.push_str(&format!(
                     " · Results could not be attached ({error}). Check the source geometry and open the file again."
                 )),
@@ -801,8 +849,8 @@ pub(super) async fn read(path: PathBuf) -> Opened {
     Some((path, result))
 }
 
-/// The Open dialog's title, which names what it opens: it has no filter.
-const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, GBW, cube, or Gaussian/ORCA/GAMESS file";
+/// The Open dialog's title. The dialog has no extension filter.
+const OPEN_TITLE: &str = "Open drawing or structure";
 
 /// Opens the files the user chooses, each in a tab.
 pub(super) fn open_dialog(
@@ -1116,23 +1164,30 @@ impl super::App {
                 return task;
             }
             Err(error) => {
+                self.file_open_failed(&error);
                 self.status = error;
                 self.error = true;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Ok(Prepared::Gbw(bytes)) => return self.start_gbw(path, bytes),
+            Ok(Prepared::Gbw(bytes)) => {
+                self.clear_file_open_error();
+                return self.start_gbw(path, bytes);
+            }
             Ok(Prepared::Cube(cube)) => return self.open_cube(&path, *cube),
             // Side by side, as an unsaved drawing with the file's name: Save
             // cannot write an SD file back.
             Ok(Prepared::Records(batch) | Prepared::Calculation(batch)) => {
                 let name = super::import::name(&path);
                 let Some((doc, placed, total)) = super::import::side_by_side(batch.drawings) else {
-                    self.status = format!("Could not open {name}: it has no structure");
+                    let error = format!("Could not open {name}: it has no structure");
+                    self.file_open_failed(&error);
+                    self.status = error;
                     self.error = true;
                     return Task::none();
                 };
                 self.open_target(None);
                 self.show_opened(doc, None);
+                self.file_opened(&path);
                 if let Some(stored) = self.tab.doc.science.results.last()
                     && (!calculation || has_calculated_results(&stored.result))
                 {
@@ -1167,7 +1222,16 @@ impl super::App {
                     if !self.status.is_empty() {
                         self.status.push_str(" · ");
                     }
-                    self.status.push_str(&warning);
+                    if let Some(status) = warning.strip_suffix(" · results available") {
+                        self.status.push_str(status);
+                        self.status.push_str(if self.xtb.dock.inspector {
+                            " · results at the right"
+                        } else {
+                            " · results below"
+                        });
+                    } else {
+                        self.status.push_str(&warning);
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if placed < total {
@@ -1175,6 +1239,7 @@ impl super::App {
                 }
             }
             Ok(Prepared::Frames(file)) => {
+                self.clear_file_open_error();
                 // One sheet at a time: files opened together wait their turn.
                 if self.frames_import.is_some() || !self.frames_queue.is_empty() {
                     self.frames_queue.push_back((path, *file));
@@ -1213,6 +1278,7 @@ impl super::App {
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
                     let result_status = opened_results_status(&path, &doc);
+                    self.file_opened(&path);
                     self.show_opened(*doc, Some(path));
                     if let Some(view) = view {
                         self.restore_view(view);
@@ -1226,6 +1292,7 @@ impl super::App {
             Ok(Prepared::Picture(doc, warning)) => {
                 self.open_target(None);
                 self.show_opened(*doc, None);
+                self.file_opened(&path);
                 self.tab.untitled_name = path
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned());
@@ -1650,6 +1717,7 @@ impl super::App {
     ) {
         match result {
             Ok(Some(saved)) => {
+                self.file_export_succeeded(&saved.path);
                 // The other ChemDraw format served this one file.
                 let chemical = self.tab.inspector_ui.chemical;
                 if chemical.chemdraw()
@@ -1669,6 +1737,7 @@ impl super::App {
                 self.error = false;
             }
             Err(e) => {
+                self.file_export_failed(&e, None);
                 self.status = e;
                 self.error = true;
             }
@@ -1766,4 +1835,10 @@ pub(super) fn export_status(path: &std::path::Path, details: &[String], browser:
         status.push_str(detail);
     }
     status
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wave_one_open_picker_has_a_short_title() {
+    assert_eq!(OPEN_TITLE, "Open drawing or structure");
 }

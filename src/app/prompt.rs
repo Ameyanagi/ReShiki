@@ -5,7 +5,7 @@
 use super::{
     App, Message,
     help::{Placement, modal},
-    workspace::{control, muted_text},
+    workspace::muted_text,
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{column, container, row, scrollable, stack, text};
@@ -32,9 +32,8 @@ pub(super) enum Prompt {
     KeepFormat(&'static str),
     /// The formats Save as offers.
     SaveAs,
-    /// Save found more than 5 MB of calculation results: Make lighter
-    /// (when it would drop anything: how many results, and the size after),
-    /// or save as is. Either goes on with `then`.
+    /// Save found more than 5 MB of reducible calculation results.
+    /// Either choice goes on with `then`.
     LargeResults {
         /// The document asked about; another in front cancels.
         tab: super::document_tab::TabId,
@@ -145,7 +144,11 @@ impl App {
             reshiki::accessibility::button(id.to_owned(), label, text(label.to_owned()).size(13))
                 .padding([7, 14])
                 .on_press(Message::Prompt(answer))
-                .style(control(primary))
+                .style(if primary {
+                    crate::appearance::primary
+                } else {
+                    crate::appearance::secondary
+                })
         };
         let (title, description, buttons) = match prompt {
             Prompt::Download { action, .. } => (
@@ -165,7 +168,8 @@ impl App {
                 format!("Do you want to save the changes you made to “{name}”?"),
                 "Your changes will be lost if you don’t save them.".to_owned(),
                 row![
-                    button("prompt-dont-save", "Don’t Save", Answer::DontSave, false),
+                    button("prompt-dont-save", "Don’t Save", Answer::DontSave, false)
+                        .style(crate::appearance::destructive),
                     button("prompt-cancel", "Cancel", Answer::Cancel, false),
                     button("prompt-save", "Save", Answer::Save, true),
                 ],
@@ -195,16 +199,22 @@ impl App {
                 row![button("prompt-cancel", "Cancel", Answer::Cancel, false),],
             ),
             Prompt::LargeResults { bytes, lighter, .. } => {
-                let (title, text) = super::xtb::palette::size_question(*bytes, *lighter);
-                let buttons = if lighter.is_some() {
-                    row![
-                        button("prompt-save-as-is", "Save as is", Answer::DontSave, false),
-                        button("prompt-make-lighter", "Make lighter", Answer::Save, true),
-                    ]
-                } else {
-                    row![button("prompt-save", "Save", Answer::Save, true)]
-                };
-                (title, text, buttons)
+                let title = format!("Save {} of results?", super::xtb::result_size(*bytes));
+                let mut buttons = row![button(
+                    "prompt-save-as-is",
+                    "Save all",
+                    Answer::DontSave,
+                    false
+                ),];
+                if let Some((_, after)) = lighter {
+                    let label = format!(
+                        "Make lighter ({}, keeps energies and geometries)",
+                        super::xtb::result_size(*after),
+                    );
+                    buttons =
+                        buttons.push(button("prompt-make-lighter", &label, Answer::Save, true));
+                }
+                (title, String::new(), buttons)
             }
             Prompt::Notice { title, text, .. } => (
                 title.clone(),
@@ -222,16 +232,16 @@ impl App {
                     .width(32)
                     .height(32)
                     .padding(0)
-                    .style(control(false))
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Prompt(Answer::Cancel)),
             ]
             .spacing(8)
             .align_y(Alignment::Start),
-            text(description)
+            (!description.is_empty()).then(|| text(description)
                 .size(13)
                 .width(Length::Fill)
                 .style(muted_text)
-                .wrapping(text::Wrapping::WordOrGlyph),
+                .wrapping(text::Wrapping::WordOrGlyph)),
         ]
         .spacing(10);
         let content = if let Prompt::Download { name, .. } = prompt {
@@ -281,10 +291,15 @@ impl App {
                 )),
         )
         .id("prompt-content");
+        let width = if matches!(prompt, Prompt::LargeResults { .. }) {
+            520.
+        } else {
+            440.
+        };
         modal(
             base,
             content.into(),
-            440.,
+            width,
             f32::INFINITY,
             if cfg!(target_os = "macos") {
                 Placement::Top

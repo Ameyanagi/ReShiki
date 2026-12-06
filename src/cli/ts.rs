@@ -1,4 +1,5 @@
-//! Gas-phase transition-state searches using the isolated xTB worker.
+//! Transition-state searches, in the gas phase or ALPB solvent, using the
+//! isolated xTB worker.
 
 mod geometry;
 mod output;
@@ -112,7 +113,7 @@ fn run_search(
         uhf: command.uhf,
         method: command.target_method(),
         conventions: Conventions::Axtb,
-        solvent: None,
+        solvent: command.solvent(),
         scf: reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
         gfnff: None,
         threads: 1,

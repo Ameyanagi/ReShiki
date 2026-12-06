@@ -1,0 +1,64 @@
+{
+  "version": 35,
+  "atoms": [
+    {"id": 1, "element": "C", "position": {"x": 36.372, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 2, "element": "C", "position": {"x": 0.0, "y": -42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 3, "element": "C", "position": {"x": -36.372, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 4, "element": "C", "position": {"x": -36.372, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 5, "element": "C", "position": {"x": 0.0, "y": 42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 6, "element": "C", "position": {"x": 36.372, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 7, "element": "C", "position": {"x": 72.744, "y": -42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 8, "element": "C", "position": {"x": 72.744, "y": 42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 9, "element": "C", "position": {"x": 305.172, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 10, "element": "C", "position": {"x": 268.80002, "y": -42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 11, "element": "C", "position": {"x": 232.428, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 12, "element": "C", "position": {"x": 232.428, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 13, "element": "C", "position": {"x": 268.80002, "y": 42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 14, "element": "C", "position": {"x": 305.172, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 15, "element": "C", "position": {"x": 341.544, "y": -42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 16, "element": "C", "position": {"x": 341.544, "y": 42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 17, "element": "C", "position": {"x": 573.97205, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 18, "element": "C", "position": {"x": 537.60004, "y": -42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 19, "element": "C", "position": {"x": 501.228, "y": -21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 20, "element": "C", "position": {"x": 501.228, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 21, "element": "C", "position": {"x": 537.60004, "y": 42.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 22, "element": "C", "position": {"x": 573.97205, "y": 21.0}, "charge": 0, "explicit_h": 1, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 23, "element": "C", "position": {"x": 610.344, "y": -42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null},
+    {"id": 24, "element": "C", "position": {"x": 610.344, "y": 42.0}, "charge": 0, "explicit_h": 3, "no_implicit": true, "map_num": 0, "stereo": null}
+  ],
+  "bonds": [
+    {"a": 1, "b": 2, "order": 2, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 2, "b": 3, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 3, "b": 4, "order": 2, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 4, "b": 5, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 5, "b": 6, "order": 2, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 1, "b": 7, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 6, "b": 8, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 9, "b": 10, "order": 7, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 10, "b": 11, "order": 7, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 11, "b": 12, "order": 7, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 12, "b": 13, "order": 7, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 13, "b": 14, "order": 7, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 14, "b": 9, "order": 5, "display": "dashed", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 9, "b": 15, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 14, "b": 16, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 17, "b": 18, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 18, "b": 19, "order": 2, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 19, "b": 20, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 20, "b": 21, "order": 2, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 21, "b": 22, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 22, "b": 17, "order": 1, "display": "plain", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 17, "b": 23, "order": 1, "display": "wedge", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []},
+    {"a": 22, "b": 24, "order": 1, "display": "wedge", "color": [0, 0, 0], "stereo": null, "stereo_atoms": []}
+  ],
+  "arrows": [
+    {"id": 25, "start": {"x": 121.8, "y": 0.0}, "end": {"x": 184.8, "y": 0.0}, "kind": "forward"},
+    {"id": 26, "start": {"x": 390.6, "y": 0.0}, "end": {"x": 453.6, "y": 0.0}, "kind": "forward"}
+  ],
+  "graphics": [
+    {"id": 31, "kind": "brackets", "origin": {"x": 210.0, "y": -71.4}, "axis_x": {"x": 151.2, "y": 0.0}, "axis_y": {"x": 0.0, "y": 142.8}, "style": {"stroke": [0, 0, 0], "fill": null, "width_pt": 0.6, "pattern": "solid"}, "sides": "both", "superscript": "‡", "phase": "solid", "phase_flipped": false, "layer": -32767}
+  ],
+  "reactions": [
+    {"arrow": 25, "reactants": [{"atoms": [1, 2, 3, 4, 5, 6, 7, 8], "coefficient": 1}], "products": [{"atoms": [17, 18, 19, 20, 21, 22, 23, 24], "coefficient": 1}]}
+  ]
+}

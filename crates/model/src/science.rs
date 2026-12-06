@@ -469,6 +469,22 @@ impl Science {
             .unwrap_or(0)
     }
 
+    /// Drop recomputable data while keeping placed figures' orbital rows.
+    pub fn make_lighter_with_pins(&mut self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> usize {
+        let mut changed = 0;
+        for stored in &mut self.results {
+            if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
+                let pinned = pins
+                    .get(&result_key(&stored.result))
+                    .map_or(&[][..], Vec::as_slice);
+                stored.result = Arc::new(stored.result.light(pinned));
+                stored.keep_full = false;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// Check what a file, a draft or an inserted drawing supplied: every
     /// frame and result valid, every reference resolved.
     fn validate(&self) -> Result<(), String> {
@@ -529,6 +545,53 @@ impl Science {
             .chain(self.results.iter().flat_map(|s| referenced(&s.result)))
             .collect();
         self.frames.retain(|f| kept.contains(&f.hash()));
+    }
+
+    /// Save independently optimized endpoints alongside the search they answer.
+    pub fn record_independent_endpoints(
+        &mut self,
+        source: &Arc<CalcResult>,
+        energy_kcal: f64,
+        gibbs_kcal: Option<f64>,
+        frames: [Vec<Arc<Frame>>; 2],
+    ) -> Result<(), String> {
+        let Some(index) = self
+            .results
+            .iter()
+            .position(|stored| Arc::ptr_eq(&stored.result, source))
+        else {
+            return Ok(());
+        };
+        let mut result = (**source).clone();
+        let Some(search) = result
+            .run
+            .as_mut()
+            .and_then(|run| run.transition_state.as_mut())
+        else {
+            return Ok(());
+        };
+        let old_frame_count = self.frames.len();
+        search.independent_endpoints = Some(reshiki_qcdata::IndependentEndpoints {
+            energy_kcal,
+            gibbs_kcal,
+            frames: frames.map(|side| {
+                side.into_iter()
+                    .map(|frame| self.insert_frame(frame))
+                    .collect()
+            }),
+        });
+        let Some(stored) = self.results.get_mut(index) else {
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut stored.result, Arc::new(result));
+        if let Err(reason) = self.check_budget() {
+            if let Some(stored) = self.results.get_mut(index) {
+                stored.result = old;
+            }
+            self.frames.truncate(old_frame_count);
+            return Err(reason);
+        }
+        Ok(())
     }
 
     fn insert_frame(&mut self, frame: Arc<Frame>) -> FrameHash {
@@ -636,6 +699,14 @@ fn referenced(result: &CalcResult) -> impl Iterator<Item = FrameHash> + '_ {
                 .endpoints
                 .iter()
                 .flat_map(|e| [e.reactant, e.product]),
+        )
+        .chain(
+            result
+                .run
+                .iter()
+                .filter_map(|run| run.transition_state.as_deref())
+                .filter_map(|search| search.independent_endpoints.as_ref())
+                .flat_map(|endpoints| endpoints.frames.iter().flatten().copied()),
         )
 }
 
@@ -1983,18 +2054,7 @@ pub fn set_keep_full(doc: &mut Document, index: usize, keep: bool) -> bool {
 /// be recomputed, are left alone. Returns how many results changed.
 pub fn make_lighter(doc: &mut Document) -> usize {
     let pins = doc.orbital_pins();
-    let mut changed = 0;
-    for stored in &mut doc.science.results {
-        if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
-            let pinned = pins
-                .get(&result_key(&stored.result))
-                .map_or(&[][..], Vec::as_slice);
-            stored.result = Arc::new(stored.result.light(pinned));
-            stored.keep_full = false;
-            changed += 1;
-        }
-    }
-    changed
+    doc.science.make_lighter_with_pins(&pins)
 }
 
 #[cfg(test)]

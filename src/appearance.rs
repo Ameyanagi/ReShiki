@@ -263,6 +263,44 @@ pub fn is_dark(theme: &Theme) -> bool {
     theme.extended_palette().is_dark
 }
 
+/// Colors for UI chrome, which can use a different mode from the drawing.
+pub struct PanelColors {
+    pub panel: Color,
+    pub card: Color,
+    pub raised: Color,
+    pub hover: Color,
+    pub border: Color,
+    pub control_border: Color,
+    pub disabled: Color,
+    pub selection: Color,
+    pub selected_segment: Color,
+    pub segment_muted_text: Color,
+    pub selection_text: Color,
+    pub tooltip: Color,
+    pub tooltip_text: Color,
+    danger: iced::theme::palette::Danger,
+}
+
+pub fn panel_colors(theme: &Theme) -> PanelColors {
+    let color = |light, dark| from_rgb(if is_dark(theme) { dark } else { light });
+    PanelColors {
+        panel: color([250, 251, 252], [24, 28, 34]),
+        card: color([255, 255, 255], [24, 28, 34]),
+        raised: color([242, 244, 246], [36, 42, 50]),
+        hover: color([233, 237, 241], [44, 51, 59]),
+        border: color([218, 225, 230], [72, 83, 94]),
+        control_border: color([126, 135, 144], [116, 127, 138]),
+        disabled: color([119, 128, 136], [109, 120, 132]),
+        selection: color([222, 240, 234], [29, 64, 55]),
+        selected_segment: color([255, 255, 255], [60, 70, 82]),
+        segment_muted_text: color([93, 101, 111], [179, 189, 200]),
+        selection_text: color([15, 103, 85], [162, 230, 207]),
+        tooltip: color([40, 48, 57], [49, 58, 68]),
+        tooltip_text: color([255, 255, 255], [245, 247, 250]),
+        danger: theme.extended_palette().danger,
+    }
+}
+
 /// Invert lightness while retaining hue, saturation and alpha. Black ink becomes
 /// white and white paper becomes black; chemical highlight colors retain their hue.
 pub fn color(dark: bool, c: Color) -> Color {
@@ -300,7 +338,7 @@ pub fn readable(seed: Color, backgrounds: &[Color], target: f64) -> Color {
 pub fn muted(theme: &Theme) -> Color {
     readable(
         themed(theme, Color::from_rgb8(107, 116, 127)),
-        &[theme.palette().background, surface(theme, Color::WHITE)],
+        &[theme.palette().background, panel_colors(theme).raised],
         reshiki::color_contrast::TEXT_TARGET,
     )
 }
@@ -310,7 +348,7 @@ pub fn focus_border(theme: &Theme, inner: Color) -> Color {
         &[
             inner,
             theme.palette().background,
-            surface(theme, Color::WHITE),
+            panel_colors(theme).raised,
         ],
         reshiki::color_contrast::OUTLINE_TARGET,
     )
@@ -390,17 +428,9 @@ pub fn dropdown(
     theme: &Theme,
     status: iced::widget::pick_list::Status,
 ) -> iced::widget::pick_list::Style {
-    let dark = is_dark(theme);
+    let colors = panel_colors(theme);
     let active = !matches!(status, iced::widget::pick_list::Status::Active);
-    let rgb = |light, night| {
-        let [r, g, b] = if dark { night } else { light };
-        Color::from_rgb8(r, g, b)
-    };
-    let background = if active {
-        rgb([242, 248, 246], [29, 43, 41])
-    } else {
-        rgb([247, 249, 250], [32, 37, 43])
-    };
+    let background = if active { colors.hover } else { colors.raised };
     iced::widget::pick_list::Style {
         text_color: theme.palette().text,
         placeholder_color: readable(
@@ -408,13 +438,13 @@ pub fn dropdown(
             &[background],
             reshiki::color_contrast::TEXT_TARGET,
         ),
-        handle_color: rgb([90, 109, 115], [163, 187, 181]),
+        handle_color: muted(theme),
         background: background.into(),
         border: iced::Border {
             color: if active {
                 focus_border(theme, background)
             } else {
-                rgb([210, 219, 224], [67, 78, 87])
+                colors.control_border
             },
             width: if active { 2. } else { 1. },
             radius: 6.0.into(),
@@ -423,26 +453,42 @@ pub fn dropdown(
 }
 
 pub fn dropdown_menu(theme: &Theme) -> iced::overlay::menu::Style {
-    let dark = is_dark(theme);
-    let rgb = |light, night| {
-        let [r, g, b] = if dark { night } else { light };
-        Color::from_rgb8(r, g, b)
-    };
+    let colors = panel_colors(theme);
     iced::overlay::menu::Style {
-        background: rgb([255, 255, 255], [27, 32, 38]).into(),
+        background: colors.card.into(),
         border: iced::Border {
-            color: rgb([210, 219, 224], [67, 78, 87]),
+            color: colors.border,
             width: 1.,
             radius: 6.0.into(),
         },
         text_color: theme.palette().text,
-        selected_text_color: rgb([15, 103, 85], [162, 230, 207]),
-        selected_background: rgb([222, 240, 234], [29, 64, 55]).into(),
+        selected_text_color: colors.selection_text,
+        selected_background: colors.selection.into(),
         shadow: surface_shadow(iced::Shadow {
-            color: Color::from_rgba(0., 0., 0., if dark { 0.25 } else { 0.1 }),
+            color: Color::from_rgba(0., 0., 0., if is_dark(theme) { 0.25 } else { 0.1 }),
             offset: iced::Vector::new(0., 3.),
             blur_radius: 12.,
         }),
+    }
+}
+
+/// A raised panel used by modal dialogs, menus and popovers.
+pub fn panel_surface(
+    theme: &Theme,
+    radius: f32,
+    shadow: iced::Shadow,
+) -> iced::widget::container::Style {
+    let colors = panel_colors(theme);
+    iced::widget::container::Style {
+        background: Some(colors.card.into()),
+        text_color: Some(theme.palette().text),
+        border: iced::Border {
+            color: colors.border,
+            width: 1.,
+            radius: radius.into(),
+        },
+        shadow: surface_shadow(shadow),
+        ..Default::default()
     }
 }
 
@@ -465,7 +511,7 @@ fn surface(theme: &Theme, c: Color) -> Color {
     {
         return Color {
             a: c.a,
-            ..Color::from_rgb8(24, 28, 34)
+            ..panel_colors(theme).panel
         };
     }
     themed(theme, c)
@@ -485,17 +531,6 @@ pub fn container(
             .text_color
             .map_or(theme.palette().text, |c| themed(theme, c)),
     );
-    style.border.color = themed(theme, style.border.color);
-    style
-}
-pub fn button(
-    theme: &Theme,
-    mut style: iced::widget::button::Style,
-) -> iced::widget::button::Style {
-    if let Some(iced::Background::Color(c)) = style.background {
-        style.background = Some(surface(theme, c).into());
-    }
-    style.text_color = themed(theme, style.text_color);
     style.border.color = themed(theme, style.border.color);
     style
 }
@@ -575,7 +610,10 @@ pub fn editor_style(
 pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
     let mut style = iced::widget::button::primary(theme, status);
     style.border.radius = 6.0.into();
-    if is_dark(theme) {
+    if status == iced::widget::button::Status::Disabled {
+        style.background = Some(panel_colors(theme).raised.into());
+        style.text_color = panel_colors(theme).disabled;
+    } else if is_dark(theme) {
         style.text_color = Color {
             a: style.text_color.a,
             ..Color::from_rgb8(14, 42, 32)
@@ -583,6 +621,33 @@ pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::wid
     }
     style
 }
+/// Final destructive commands use the theme's danger color.
+pub fn destructive(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    use iced::widget::button::{Status, Style};
+    if status == Status::Disabled {
+        return secondary(theme, status);
+    }
+    let danger = panel_colors(theme).danger;
+    let colors = if status == Status::Hovered {
+        danger.strong
+    } else {
+        danger.base
+    };
+    Style {
+        background: Some(colors.color.into()),
+        text_color: readable(
+            colors.text,
+            &[colors.color],
+            reshiki::color_contrast::TEXT_TARGET,
+        ),
+        border: iced::border::rounded(6),
+        ..Default::default()
+    }
+}
+
 /// A button with only a border, for choices beside a filled one and for
 /// actions that are easy to undo.
 pub fn outline(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
@@ -609,7 +674,7 @@ pub fn secondary(
     button::Style {
         background: Some(field.background),
         text_color: if matches!(status, button::Status::Disabled) {
-            field.placeholder_color
+            panel_colors(theme).disabled
         } else {
             field.text_color
         },

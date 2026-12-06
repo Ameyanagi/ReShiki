@@ -109,6 +109,7 @@ pub(super) struct Request {
     endpoint_fallback: Option<Vec<energy::Species>>,
     bonds: card::BondChanges,
     pub context: TransitionStateContext,
+    pub display_title: Option<String>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -130,6 +131,15 @@ impl Request {
         match self.retry {
             Some(Retry::Gxtb(parent)) => Some(parent),
             _ => None,
+        }
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    fn endpoint_task(&self) -> super::CalcTask {
+        if self.free_energy {
+            super::CalcTask::OptFreq
+        } else {
+            super::CalcTask::Optimize
         }
     }
 }
@@ -277,6 +287,8 @@ impl Live {
             && let Some(iteration) = self.iteration
         {
             format!("{label} · iteration {iteration}")
+        } else if let Some(step) = self.step {
+            format!("{label} · step {step}")
         } else {
             label.into()
         };
@@ -522,7 +534,7 @@ impl App {
             TransitionStateContext {
                 reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
                 product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
-                title: label.title(),
+                title: label.stored_title(),
                 reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
                 endpoint_complex: Some(plan.shape != (1, 1)),
             },
@@ -569,7 +581,7 @@ impl App {
         saved_search(result)
             .and_then(|search| search.context.as_ref())
             .map(|context| context.title.clone())
-            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).title()))
+            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
 }
@@ -962,7 +974,7 @@ impl App {
         let context = TransitionStateContext {
             reactant_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Reactant),
             product_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Product),
-            title: label.title(),
+            title: label.stored_title(),
             reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
             endpoint_complex: Some(plan.shape != (1, 1)),
         };
@@ -983,6 +995,7 @@ impl App {
                 endpoint_fallback,
                 bonds,
                 context,
+                display_title: Some(label.title()),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1137,7 +1150,11 @@ impl App {
                 live.step = Some(step);
             }
             Event::Done(Ok(report)) => {
+                let current = run.revision == (self.tab.file_epoch, self.tab.revision)
+                    && !run.cancel.is_cancelled();
                 let request = live.request.clone();
+                let level = request.level();
+                let endpoint_task = request.endpoint_task();
                 let attempt = run.attempt();
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
@@ -1165,6 +1182,7 @@ impl App {
                         ));
                     }
                     summary.transition_state = Some(Box::new(TransitionStateRun {
+                        independent_endpoints: None,
                         method: request.method,
                         refined_from: request.refined_from(),
                         arrow: Some(request.arrow),
@@ -1190,8 +1208,9 @@ impl App {
                     arrow: request.arrow,
                     freshness: Cell::new(None),
                 });
-                let line = view::presentation(&result, Some(&session))
-                    .status_line(self.appearance.energy_unit);
+                let presentation = view::presentation(&result, Some(&session));
+                let line = presentation.status_line(self.appearance.energy_unit);
+                let fallback = request.endpoint_fallback.zip(presentation.reason);
                 let pending = super::Pending {
                     pushed: false,
                     accepted: None,
@@ -1213,9 +1232,42 @@ impl App {
                 if let Some(discovered) = &session.extras.discovered_path {
                     paths.extend(discovered.segments.iter().map(|s| s.ts.clone()));
                 }
+                let has_discovered_path = session.extras.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                return self.xtb_queue_orbitals(paths, Some(request.arrow));
+                let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
+                // The path may start from a reactive conformer. When the search
+                // could not verify a barrier, calculate the requested endpoint
+                // energy separately and keep the candidate for inspection.
+                if current
+                    && !has_discovered_path
+                    && !self.error
+                    && let Some((species, reason)) = fallback
+                {
+                    let search = self
+                        .tab
+                        .doc
+                        .science
+                        .results
+                        .last()
+                        .filter(|stored| {
+                            saved_search(&stored.result)
+                                .is_some_and(|search| search.arrow == Some(request.arrow))
+                        })
+                        .map(|stored| Arc::clone(&stored.result));
+                    return Task::batch([
+                        orbitals,
+                        self.xtb_reaction_energy_begin_at_level(
+                            request.arrow,
+                            species,
+                            endpoint_task,
+                            Some(reason),
+                            level,
+                            search,
+                        ),
+                    ]);
+                }
+                return orbitals;
             }
             Event::Done(Err(failure)) => {
                 let current = run.revision == (self.tab.file_epoch, self.tab.revision);
@@ -1229,11 +1281,7 @@ impl App {
                         (
                             request.arrow,
                             species,
-                            if request.free_energy {
-                                super::CalcTask::OptFreq
-                            } else {
-                                super::CalcTask::Optimize
-                            },
+                            request.endpoint_task(),
                             request.level(),
                         )
                     });
@@ -1250,6 +1298,7 @@ impl App {
                         task,
                         Some(reason),
                         level,
+                        None,
                     );
                 }
                 return Task::none();

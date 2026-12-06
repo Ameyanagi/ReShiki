@@ -171,6 +171,16 @@ impl PathSample {
         }
     }
 
+    pub(crate) fn frame_label(self, frame: usize, len: usize) -> String {
+        let direction = self.direction();
+        let (first, rest) = direction.split_at(1);
+        format!(
+            "{}{rest} · frame {} of {len}",
+            first.to_ascii_uppercase(),
+            frame + 1
+        )
+    }
+
     pub(crate) fn readout(self, unit: EnergyUnit, frame: usize, len: usize) -> String {
         let s = if self.s.abs() < 0.05 { 0.0 } else { self.s };
         let s = format!("{s:.1}").replace('-', "−");

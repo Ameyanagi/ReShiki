@@ -12,6 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
+use std::borrow::Cow;
 mod inspector_divider;
 
 #[cfg(test)]
@@ -103,14 +104,68 @@ impl App {
                 ));
             }
         };
-        if !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id)) {
+        let all_grouped =
+            !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id));
+        if all_grouped {
+            if let [group] = groups.as_slice() {
+                if self
+                    .selected_ir_figure()
+                    .is_some_and(|(_, ir_group, _)| ir_group.id == *group)
+                {
+                    return "IR spectrum".into();
+                }
+                if self.selected_uv_figure().is_some_and(|(_, _, members)| {
+                    members.len() == covered.len() && members.iter().all(|id| covered.contains(id))
+                }) {
+                    return "UV–vis spectrum".into();
+                }
+            }
             add(groups.len(), "group");
         } else {
             add(atoms.saturating_sub(points), "atom");
             add(points, "point");
-            add(objects, "object");
         }
         add(bonds, "bond");
+        if !all_grouped {
+            if atoms == 0
+                && objects == 1
+                && let [id] = self.tab.selected.as_slice()
+            {
+                if let Some(graphic) = self
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .find(|graphic| graphic.id == *id)
+                {
+                    let piece = graphic
+                        .piece
+                        .as_ref()
+                        .and_then(|piece| piece.linked.as_ref())
+                        .and_then(|definition| definition.names.get("en"));
+                    parts.push(piece.cloned().unwrap_or_else(|| {
+                        if graphic.ir.is_some() {
+                            "IR spectrum".into()
+                        } else if graphic.uv.is_some() {
+                            "UV–vis spectrum".into()
+                        } else {
+                            graphic.kind.to_string()
+                        }
+                    }));
+                } else if self.tab.doc.annotations.iter().any(|text| text.id == *id) {
+                    parts.push("Text".into());
+                } else if self.tab.doc.arrows.iter().any(|arrow| arrow.id == *id) {
+                    parts.push("Arrow".into());
+                } else {
+                    parts.push("1 other".into());
+                }
+            } else if objects > 0 {
+                parts.push(format!(
+                    "{objects} other{}",
+                    if objects == 1 { "" } else { "s" }
+                ));
+            }
+        }
         if parts.is_empty() {
             "No selection".into()
         } else {
@@ -279,11 +334,11 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        #[cfg(target_arch = "wasm32")]
         // The stack stays when the notice goes, so the canvas keeps its state.
-        let paper: Element<'_, Message> = iced::widget::Stack::with_children([paper])
-            .extend(self.recovery_notice())
-            .into();
+        let paper = iced::widget::Stack::with_children([paper])
+            .extend(self.file_feedback_view().map(background));
+        #[cfg(target_arch = "wasm32")]
+        let paper = paper.extend(self.recovery_notice());
         let workspace = column![background(self.context_bar()), paper]
             .height(Length::Fill)
             .width(Length::Fill);
@@ -698,7 +753,7 @@ impl App {
             divider(),
             icon_button(
                 Icon::Undo,
-                keyed("Undo", &Message::Undo),
+                keyed(&self.history_command_name(false), &Message::Undo),
                 self.text_history_available(false)
                     .unwrap_or_else(|| self.tab.history.can_undo())
                     .then_some(Message::Undo),
@@ -706,7 +761,7 @@ impl App {
             ),
             icon_button(
                 Icon::Redo,
-                keyed("Redo", &Message::Redo),
+                keyed(&self.history_command_name(true), &Message::Redo),
                 self.text_history_available(true)
                     .unwrap_or_else(|| self.tab.history.can_redo())
                     .then_some(Message::Redo),
@@ -1388,7 +1443,10 @@ impl App {
 
     pub(super) fn context_bar(&self) -> Element<'_, Message> {
         if self.tube_bend_active() {
-            return context_frame(row![text("Tube bend").size(12)].align_y(Alignment::Center));
+            return context_frame(
+                row![text("Tube bend").size(12)].align_y(Alignment::Center),
+                46.,
+            );
         }
         if self.tab.optimization.is_some() {
             return context_frame(
@@ -1417,12 +1475,16 @@ impl App {
                 ]
                 .spacing(CONTEXT_GAP)
                 .align_y(Alignment::Center),
+                46.,
             );
         }
         if self.tab.joining.is_some() {
-            return context_frame(self.join_bar());
+            return context_frame(self.join_bar(), 46.);
         }
-        context_frame(responsive(move |size| self.context_row(size.width)).height(Length::Shrink))
+        context_frame(
+            responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
+            46.,
+        )
     }
 
     /// Tool name, options and commands, plus the arrange group for selection
@@ -1430,7 +1492,7 @@ impl App {
     fn context_row(&self, width: f32) -> Element<'_, Message> {
         let keyboard = self.keyboard_drawing_active();
         let (name, short) = if keyboard {
-            ("Keyboard", "Keys")
+            (Cow::Borrowed("Keyboard"), Cow::Borrowed("Keys"))
         } else {
             tool_name(self.tool)
         };
@@ -1464,8 +1526,8 @@ impl App {
             width,
             &Fold {
                 name: (
-                    text_width(name, 12.) + if keyboard { 18. } else { 0. },
-                    text_width(short, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&name, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&short, 12.) + if keyboard { 18. } else { 0. },
                 ),
                 options,
                 summary: summary
@@ -1479,7 +1541,7 @@ impl App {
         // A shortened name or hidden summary stays in the name's tooltip.
         let mut about = vec![];
         if fit.short {
-            about.push(name.to_owned());
+            about.push(name.to_string());
         }
         if let Some(summary) = summary.filter(|_| !fit.summary) {
             about.push(summary);
@@ -1784,21 +1846,45 @@ impl App {
                 ]
             }
             Tool::Atom => {
+                let invalid = self.custom_element_invalid;
+                let field = tool_input(
+                    scope,
+                    "element",
+                    if invalid {
+                        "Element symbol · Not an element · try Si, Fe, Na"
+                    } else {
+                        "Element symbol"
+                    },
+                    "Symbol: Si, Na, Fe…",
+                    &self.custom_element,
+                )
+                .on_input(Message::CustomElement)
+                .on_submit(Message::ApplyElement)
+                .size(12)
+                .padding(6)
+                .width(160)
+                .style(move |theme, status| {
+                    let mut style = crate::appearance::input_style(theme, status);
+                    if invalid {
+                        style.border.color = theme.palette().danger;
+                    }
+                    style
+                });
+                let hint = || {
+                    text("Not an element · try Si, Fe, Na")
+                        .size(11)
+                        .style(error_text)
+                };
+                let field = if scope == "properties" {
+                    column![field].push(invalid.then(hint)).spacing(3).into()
+                } else {
+                    let hint =
+                        invalid.then(|| container(hint()).padding([4, 8]).style(panel).into());
+                    Element::new(super::popover::popover(field, hint, Message::Escape).passive())
+                };
                 vec![
                     text(format!("Element: {}", self.element)).size(12).into(),
-                    tool_input(
-                        scope,
-                        "element",
-                        "Element symbol",
-                        "Symbol: Si, Na, Fe…",
-                        &self.custom_element,
-                    )
-                    .on_input(Message::CustomElement)
-                    .on_submit(Message::ApplyElement)
-                    .size(12)
-                    .padding(6)
-                    .width(160)
-                    .into(),
+                    field,
                     accessible_command(format!("{scope}-apply-element"), "Use element", "Use")
                         .on_press(Message::ApplyElement)
                         .into(),
@@ -2072,14 +2158,17 @@ impl App {
     }
 
     fn max_inspector_width(&self) -> f32 {
-        // Leave room for the tools and a usable strip of drawing canvas.
-        (self.window_size.width - PALETTE_WIDTH - 160.).max(260.)
+        let width = self.window_size.width;
+        (width / 2.)
+            .max(480.)
+            .min((width - PALETTE_WIDTH - 160.).max(0.))
     }
 
     pub(super) fn resize_inspector(&mut self, width: f32) {
         if self.inspector_open && width.is_finite() {
             let old_width = self.inspector_width();
-            self.inspector_preferred_width = width.round().clamp(260., self.max_inspector_width());
+            let max = self.max_inspector_width();
+            self.inspector_preferred_width = width.round().clamp(260., max.max(260.));
             self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
@@ -2138,11 +2227,12 @@ impl App {
         if self.inspector_tab == InspectorTab::Icons {
             return self.inspector_frame(self.icons_panel());
         }
-        let parent = self.inspector_parent_tab();
+        let selected_tab = (!super::inspector_pages::is_page(self.inspector_tab))
+            .then(|| self.inspector_parent_tab());
         let mut tabs = row![];
         for (label, tab) in INSPECTOR_TABS {
-            let selected =
-                parent == tab || (tab == InspectorTab::Templates && parent == InspectorTab::Import);
+            let selected = selected_tab == Some(tab)
+                || (tab == InspectorTab::Templates && selected_tab == Some(InspectorTab::Import));
             tabs = tabs.push(
                 reshiki::accessibility::button(
                     format!("inspector-tab-{tab:?}"),
@@ -2164,7 +2254,7 @@ impl App {
             .locate(self.tab.path.as_deref())
             .is_some()
             .then(|| {
-                let selected = parent == InspectorTab::Versions;
+                let selected = selected_tab == Some(InspectorTab::Versions);
                 hover_hint(
                     reshiki::accessibility::button(
                         "inspector-history",
@@ -3234,15 +3324,31 @@ impl App {
         if self.recovery_banner_shown() {
             status = status.push(self.recovery_banner());
         }
-        status = status.push(line);
-        if let Some((key, progress)) = self.engine_progress() {
-            status = status.push(text(progress).size(11)).push(hover_hint(
-                accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
-                    .on_press(Message::CancelEngine(key)),
-                "Cancel this operation · Esc",
-                tooltip::Position::Top,
-            ));
-        }
+        status = if let Some((key, progress, owns_status)) = self.engine_progress() {
+            let id = if owns_status {
+                "status-message"
+            } else {
+                "engine-progress"
+            };
+            let controls = row![
+                container(text(progress).size(11).style(muted_text)).id(id),
+                hover_hint(
+                    accessible_command("engine.cancel", "Cancel chemistry operation", "Cancel")
+                        .on_press(Message::CancelEngine(key)),
+                    "Cancel this operation · Esc",
+                    tooltip::Position::Top,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if owns_status {
+                status.push(controls.width(Length::Fill))
+            } else {
+                status.push(line).push(controls)
+            }
+        } else {
+            status.push(line)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((id, name)) = self.orca_progress() {
             status = status
@@ -3252,7 +3358,10 @@ impl App {
                         .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
                 );
         }
-        if self.xtb_running() {
+        if self.xtb_running()
+            && !self.xtb_live_path_controls_visible()
+            && !self.xtb_reaction_card_shows_live_search()
+        {
             status = status.push(hover_hint(
                 accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")
                     .on_press(Message::Xtb(super::xtb::Action::Cancel)),
@@ -3454,12 +3563,14 @@ const UNIT_FIELD: f32 = 54.;
 
 /// The context bar's frame, the full row width, around the tool row or the
 /// bar of a modal state (3D preview, Move & attach, Coordinate in place).
-fn context_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn context_frame<'a>(
+    content: impl Into<Element<'a, Message>>,
+    height: f32,
+) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
-        .height(46)
         .padding([5., CONTEXT_PADDING])
-        .center_y(46)
+        .center_y(height)
         .clip(true)
         .style(panel)
         .into()
@@ -3826,7 +3937,7 @@ pub(super) fn command(label: &str, message: Message) -> button::Button<'_, Messa
     button(text(label).size(12))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 /// A `command` with an accessibility id and name, for controls that
 /// assistive technology and tests activate by id. The caller sets its action.
@@ -3837,8 +3948,49 @@ pub(super) fn accessible_command<'a>(
 ) -> reshiki::accessibility::Button<'a, Message> {
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([7, 9])
+        .style(crate::appearance::secondary)
+}
+/// A fold's heading, with the state marker aligned to the panel's right edge.
+pub(super) fn disclosure_heading<'a>(
+    title: impl text::IntoFragment<'a>,
+    expanded: bool,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        text(title).size(13).width(Length::Fill),
+        text(if expanded { "−" } else { "+" })
+            .size(16)
+            .style(muted_text),
+    ]
+    .align_y(Alignment::Center)
+}
+
+pub(super) fn disclosure_control<'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    heading: impl Into<Element<'a, Message>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, heading)
+        .expanded(expanded)
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(control(false))
 }
+
+pub(super) fn disclosure<'a>(
+    id: impl Into<String>,
+    title: impl Into<std::borrow::Cow<'a, str>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    let title = title.into();
+    disclosure_control(
+        id,
+        title.to_string(),
+        disclosure_heading(title, expanded),
+        expanded,
+    )
+}
+
 /// A checkbox that publishes its id, name and checked state; `message` is
 /// the toggle, or `None` while it is unavailable.
 pub(super) fn accessible_checkbox<'a>(
@@ -3889,7 +4041,7 @@ pub(super) fn keyed_command<'a>(label: &str, message: Message) -> button::Button
     button(keyed_text(label, super::shortcuts::label(&message), ""))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 pub(super) fn icon_button(
     icon: Icon,
@@ -3982,6 +4134,14 @@ pub(super) fn muted_text(theme: &Theme) -> iced::widget::text::Style {
     }
 }
 
+/// Explicitly styled counts and details inside a segment keep their contrast on every state.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) fn segment_detail(theme: &Theme) -> iced::widget::text::Style {
+    iced::widget::text::Style {
+        color: Some(crate::appearance::panel_colors(theme).segment_muted_text),
+    }
+}
+
 pub(super) fn error_text(theme: &Theme) -> iced::widget::text::Style {
     iced::widget::text::Style {
         color: Some(crate::appearance::readable(
@@ -4004,28 +4164,20 @@ pub(super) fn caret(size: f32) -> iced::widget::Text<'static> {
         .shaping(text::Shaping::Basic)
 }
 pub(super) fn divider() -> Element<'static, Message> {
-    container(container(Space::new().width(1).height(20)).style(|theme| {
-        crate::appearance::container(
-            theme,
-            container::Style {
-                background: Some(Color::from_rgb8(223, 227, 232).into()),
-                ..Default::default()
-            },
-        )
-    }))
+    container(
+        container(Space::new().width(1).height(20)).style(|theme| container::Style {
+            background: Some(crate::appearance::panel_colors(theme).border.into()),
+            ..Default::default()
+        }),
+    )
     .padding([0, 5])
     .into()
 }
 pub(super) fn horizontal_line() -> Element<'static, Message> {
     container(
-        container(Space::new().height(1).width(Length::Fill)).style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::from_rgb8(230, 233, 237).into()),
-                    ..Default::default()
-                },
-            )
+        container(Space::new().height(1).width(Length::Fill)).style(|theme| container::Style {
+            background: Some(crate::appearance::panel_colors(theme).border.into()),
+            ..Default::default()
         }),
     )
     .padding([7, 0])
@@ -4071,127 +4223,85 @@ pub(super) fn element_control<'a>(
 
 pub(super) fn control(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
+        let colors = crate::appearance::panel_colors(theme);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let disabled = matches!(status, button::Status::Disabled);
-        if crate::appearance::is_dark(theme) && !disabled {
-            return button::Style {
-                background: Some(
-                    if active {
-                        Color::from_rgb8(29, 64, 55)
-                    } else if hovered {
-                        Color::from_rgb8(38, 46, 52)
-                    } else {
-                        Color::TRANSPARENT
-                    }
-                    .into(),
-                ),
-                text_color: if active {
-                    Color::from_rgb8(162, 230, 207)
-                } else {
-                    theme.palette().text
-                },
-                border: Border {
-                    color: if active {
-                        Color::from_rgb8(82, 193, 163)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: 1.,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            };
-        }
-        crate::appearance::button(
-            theme,
-            button::Style {
-                background: Some(
-                    if active {
-                        Color::from_rgb8(222, 240, 234)
-                    } else if hovered {
-                        Color::from_rgb8(233, 237, 241)
-                    } else {
-                        Color::TRANSPARENT
-                    }
-                    .into(),
-                ),
-                text_color: if disabled {
-                    Color::from_rgb8(183, 189, 195)
-                } else if active {
-                    Color::from_rgb8(15, 103, 85)
-                } else {
-                    ink()
-                },
-                border: Border {
-                    color: if active {
-                        crate::appearance::focus_border(theme, Color::from_rgb8(222, 240, 234))
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: 1.,
-                    radius: 5.0.into(),
-                },
-                ..Default::default()
-            },
-        )
-    }
-}
-/// The sunken track behind the inspector's tab segments.
-pub(in crate::app) fn segment_track(theme: &Theme) -> container::Style {
-    let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(17, 20, 25)
-            } else {
-                Color::from_rgb8(234, 237, 241)
-            }
-            .into(),
-        ),
-        border: Border {
-            radius: 8.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-/// A tab segment: the selected one is a raised surface on the track.
-pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let dark = crate::appearance::is_dark(theme);
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let rgb = |light: [u8; 3], night: [u8; 3]| {
-            let [r, g, b] = if dark { night } else { light };
-            Color::from_rgb8(r, g, b)
-        };
-        let background = if selected {
-            Some(rgb([255, 255, 255], [44, 51, 59]))
-        } else if hovered {
-            Some(rgb([222, 227, 233], [32, 37, 44]))
-        } else {
-            None
-        };
+        let disabled = status == button::Status::Disabled;
+        let active = active && !disabled;
         button::Style {
-            background: background.map(Into::into),
-            text_color: if selected {
-                theme.palette().text
+            background: if active {
+                Some(colors.selection.into())
+            } else if hovered {
+                Some(colors.hover.into())
             } else {
-                crate::appearance::muted(theme)
+                None
+            },
+            text_color: if disabled {
+                colors.disabled
+            } else if active {
+                colors.selection_text
+            } else {
+                theme.palette().text
             },
             border: Border {
-                color: if selected {
-                    rgb([214, 220, 227], [60, 70, 80])
+                color: if active {
+                    crate::appearance::focus_border(theme, colors.selection)
                 } else {
                     Color::TRANSPARENT
                 },
                 width: 1.,
                 radius: 6.0.into(),
             },
-            shadow: crate::appearance::surface_shadow(iced::Shadow {
-                color: Color::from_rgba(0., 0., 0., if selected { 0.08 } else { 0. }),
-                offset: iced::Vector::new(0., 1.),
-                blur_radius: 2.,
-            }),
+            ..Default::default()
+        }
+    }
+}
+
+/// The track behind a group of tab segments.
+pub(in crate::app) fn segment_track(theme: &Theme) -> container::Style {
+    let colors = crate::appearance::panel_colors(theme);
+    container::Style {
+        background: Some(colors.raised.into()),
+        border: Border {
+            color: colors.border,
+            width: 1.,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A tab segment: the selected one has its own surface inside the track.
+pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let colors = crate::appearance::panel_colors(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            Some(colors.selected_segment)
+        } else {
+            hovered.then_some(colors.hover)
+        };
+        button::Style {
+            background: background.map(Into::into),
+            text_color: if status == button::Status::Disabled {
+                background.map_or(colors.disabled, |surface| {
+                    crate::appearance::readable(colors.disabled, &[surface], 3.)
+                })
+            } else if selected {
+                theme.palette().text
+            } else if hovered {
+                colors.segment_muted_text
+            } else {
+                crate::appearance::muted(theme)
+            },
+            border: Border {
+                color: match (selected, crate::appearance::is_dark(theme)) {
+                    (true, true) => colors.border,
+                    (true, false) => colors.control_border,
+                    (false, _) => Color::TRANSPARENT,
+                },
+                width: 1.,
+                radius: 6.0.into(),
+            },
             ..Default::default()
         }
     }
@@ -4212,23 +4322,23 @@ fn palette_fade(theme: &Theme) -> container::Style {
     }
 }
 pub(super) fn panel(theme: &Theme) -> container::Style {
-    crate::appearance::container(
-        theme,
-        container::Style {
-            background: Some(Color::from_rgb8(250, 251, 252).into()),
-            border: Border {
-                color: Color::from_rgb8(224, 228, 233),
-                width: 1.,
-                radius: 0.0.into(),
-            },
+    let colors = crate::appearance::panel_colors(theme);
+    container::Style {
+        background: Some(colors.panel.into()),
+        text_color: Some(theme.palette().text),
+        border: Border {
+            color: colors.border,
+            width: 1.,
             ..Default::default()
         },
-    )
+        ..Default::default()
+    }
 }
-fn tip(_: &Theme) -> container::Style {
+fn tip(theme: &Theme) -> container::Style {
+    let colors = crate::appearance::panel_colors(theme);
     container::Style {
-        background: Some(Color::from_rgb8(40, 48, 57).into()),
-        text_color: Some(Color::WHITE),
+        background: Some(colors.tooltip.into()),
+        text_color: Some(colors.tooltip_text),
         border: Border {
             radius: 5.0.into(),
             ..Default::default()
@@ -4237,13 +4347,15 @@ fn tip(_: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (&'static str, &'static str) {
+fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
-        Tool::Select => return ("Select / move", "Select"),
-        Tool::Lasso => return ("Lasso select", "Lasso"),
-        Tool::Chain(reshiki::chains::ChainMode::Straight) => return ("Straight chain", "Chain"),
+        Tool::Select => return ("Select / move".into(), "Select".into()),
+        Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),
+        Tool::Chain(reshiki::chains::ChainMode::Straight) => {
+            return ("Straight chain".into(), "Chain".into());
+        }
         // "Max atoms" beside it still marks the snaking mode.
-        Tool::Chain(_) => return ("Snaking chain", "Chain"),
+        Tool::Chain(_) => return ("Snaking chain".into(), "Chain".into()),
         Tool::Tilt => "3D tilt",
         Tool::StretchBond { .. } => "Stretch bond",
         Tool::Atom => "Atom label",
@@ -4256,10 +4368,13 @@ fn tool_name(tool: Tool) -> (&'static str, &'static str) {
         Tool::Arrow => "Reaction arrow",
         Tool::Text => "Text label",
         Tool::Erase => "Eraser",
-        Tool::Graphic(_) => "Drawing object",
+        Tool::Graphic(kind) => {
+            let name = kind.to_string();
+            return (name.clone().into(), name.into());
+        }
         Tool::EditPoints => "Edit points",
     };
-    (name, name)
+    (name.into(), name.into())
 }
 
 #[cfg(test)]
@@ -4270,3 +4385,131 @@ mod inspector_motion_tests;
 mod selection_tests;
 #[cfg(test)]
 mod side_panel_tests;
+
+#[cfg(test)]
+#[test]
+fn wave_one_selection_names_the_graphic_kind() {
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.next_id();
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            id,
+            reshiki::graphics::GraphicKind::Rectangle,
+            reshiki::document::Point::default(),
+            reshiki::document::Point::new(40., 20.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+    app.tab.selected = vec![id];
+    assert_eq!(app.selection_summary(), "Rectangle");
+    assert_eq!(
+        tool_name(Tool::Graphic(reshiki::graphics::GraphicKind::Table)).0,
+        "Table"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn panel_styles_follow_surface_contrast_in_both_modes() {
+    use crate::app::tabs::tab_style;
+    use crate::appearance::{Mode, rgb};
+    use reshiki::color_contrast::{contrast, luminance};
+    let (mut app, _) = App::new();
+    for mode in [Mode::Light, Mode::Dark] {
+        app.appearance.mode = mode;
+        let theme = app.theme();
+        let shell = theme.palette().background;
+        let Some(iced::Background::Color(panel)) = panel(&theme).background else {
+            panic!("the panel must have an opaque surface");
+        };
+        let Some(iced::Background::Color(track)) = segment_track(&theme).background else {
+            panic!("the segment track must have an opaque surface");
+        };
+        let disabled = control(false)(&theme, button::Status::Disabled).text_color;
+        let unselected = segment(false)(&theme, button::Status::Active).text_color;
+        for surface in [shell, panel, track] {
+            assert_eq!(disabled.a, 1.);
+            assert!(
+                contrast(rgb(disabled), rgb(surface)) >= 3.,
+                "{mode}: disabled controls on {surface:?}"
+            );
+            assert!(contrast(rgb(theme.palette().text), rgb(surface)) >= 4.5);
+        }
+        let selected = segment(true)(&theme, button::Status::Active);
+        let Some(iced::Background::Color(selected_surface)) = selected.background else {
+            panic!("a selected segment must have an opaque surface");
+        };
+        let hovered = segment(false)(&theme, button::Status::Hovered);
+        let Some(iced::Background::Color(hover_surface)) = hovered.background else {
+            panic!("a hovered segment must have an opaque surface");
+        };
+        for other in [track, hover_surface] {
+            assert!(
+                luminance(rgb(selected_surface)) > luminance(rgb(other)),
+                "{mode}: selected segment must be lighter than {other:?}",
+            );
+        }
+        let active_document = tab_style(true)(&theme, button::Status::Active);
+        let Some(iced::Background::Color(active_tab)) = active_document.background else {
+            panic!("the active document tab must have an opaque surface");
+        };
+        let hovered_document = tab_style(false)(&theme, button::Status::Hovered);
+        let Some(iced::Background::Color(hovered_tab)) = hovered_document.background else {
+            panic!("the hovered document tab must have an opaque surface");
+        };
+        for other in [panel, hovered_tab] {
+            assert!(
+                luminance(rgb(active_tab)) > luminance(rgb(other)),
+                "{mode}: active document tab must be lighter than {other:?}",
+            );
+        }
+        let detail = segment_detail(&theme).color.unwrap();
+        assert_eq!(detail.a, 1.);
+        for surface in [selected_surface, hover_surface, panel, track] {
+            let ratio = contrast(rgb(detail), rgb(surface));
+            assert!(
+                ratio >= 4.5,
+                "{mode}: segment detail text on {surface:?} has {ratio:.2}:1 contrast",
+            );
+        }
+        assert!(contrast(rgb(hovered.text_color), rgb(hover_surface)) >= 4.5);
+        assert!(contrast(rgb(hovered_document.text_color), rgb(hovered_tab)) >= 4.5);
+        if mode == Mode::Dark {
+            for (surface, minimum) in [(track, 1.3), (hover_surface, 1.2)] {
+                assert!(contrast(rgb(selected_surface), rgb(surface)) >= minimum);
+            }
+            for (surface, minimum) in [(panel, 1.3), (hovered_tab, 1.2)] {
+                assert!(contrast(rgb(active_tab), rgb(surface)) >= minimum);
+            }
+        } else {
+            for surface in [selected_surface, track, hover_surface] {
+                assert!(contrast(rgb(selected.border.color), rgb(surface)) >= 3.);
+            }
+        }
+        let disabled_selected = segment(true)(&theme, button::Status::Disabled);
+        assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
+        let secondary = crate::appearance::secondary(&theme, button::Status::Active);
+        let primary = crate::appearance::primary(&theme, button::Status::Active);
+        let destructive = |status| crate::appearance::destructive(&theme, status);
+        for style in [
+            selected,
+            active_document,
+            secondary,
+            primary,
+            destructive(button::Status::Active),
+            destructive(button::Status::Hovered),
+        ] {
+            let Some(iced::Background::Color(background)) = style.background else {
+                panic!("the button must have an opaque surface");
+            };
+            assert!(
+                contrast(rgb(style.text_color), rgb(background)) >= 4.5,
+                "{mode}: button label on {background:?}"
+            );
+        }
+        assert!(contrast(rgb(unselected), rgb(track)) >= 4.5);
+    }
+}

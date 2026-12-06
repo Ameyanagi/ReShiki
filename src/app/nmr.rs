@@ -83,8 +83,7 @@ impl App {
     }
 
     pub(super) fn nmr_xtb_page_shown(&self) -> bool {
-        super::xtb::available()
-            && self.inspector_open
+        self.inspector_open
             && self.inspector_tab == InspectorTab::Predict
             && self.xtb.page == super::xtb::Page::Xtb
     }
@@ -203,9 +202,7 @@ impl App {
 
     fn nmr_predict(&mut self, nucleus: Nucleus, keep_labels: bool) -> Task<Message> {
         // An explicit NMR action selects NMR; restoring a dock does not.
-        if super::xtb::available() {
-            self.xtb.page = super::xtb::Page::Nmr;
-        }
+        self.xtb.page = super::xtb::Page::Nmr;
         if !keep_labels {
             self.tab.nmr.labels.visible = false;
         }
@@ -325,7 +322,10 @@ impl App {
                 status.push_str(&format!(" · {}H", row.hydrogen_count));
             }
             match &row.statistics {
-                Some(statistics) => status.push_str(&format!(" · {:.3} ppm", statistics.median)),
+                Some(statistics) => status.push_str(&format!(
+                    " · {} ppm",
+                    self.tab.nmr.job.nucleus.format_ppm(statistics.median)
+                )),
                 None => status.push_str(" · not predicted"),
             }
             self.set_selection(selected);
@@ -418,9 +418,6 @@ impl App {
     fn place_nmr_inspector(&mut self, dock: bool) {
         let old_width = self.inspector_width();
         if dock {
-            if !super::xtb::available() {
-                self.xtb.page = super::xtb::Page::Nmr;
-            }
             if self.inspector_tab != InspectorTab::Predict {
                 self.tab.nmr.dock.dock_return = Some((self.inspector_open, self.inspector_tab));
             }

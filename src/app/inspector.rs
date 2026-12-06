@@ -531,18 +531,17 @@ pub(super) fn card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Mes
     container(body)
         .width(Length::Fill)
         .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::WHITE.into()),
-                    border: Border {
-                        color: Color::from_rgb8(218, 225, 224),
-                        width: 1.,
-                        radius: 8.into(),
-                    },
-                    ..Default::default()
+            let colors = crate::appearance::panel_colors(theme);
+            container::Style {
+                background: Some(colors.card.into()),
+                text_color: Some(theme.palette().text),
+                border: Border {
+                    color: colors.border,
+                    width: 1.,
+                    radius: 8.into(),
                 },
-            )
+                ..Default::default()
+            }
         })
         .into()
 }
@@ -1036,32 +1035,26 @@ impl App {
     ) -> Element<'a, Message> {
         let expanded = self.tab.inspector_ui.expanded(section).unwrap_or(expanded);
         let summary = summary.into();
-        let mut heading = column![
-            row![
-                text(title).size(13).width(Length::Fill),
-                text(if expanded { "−" } else { "+" })
-                    .size(16)
-                    .style(muted_text)
-            ]
-            .align_y(Alignment::Center)
-        ]
-        .spacing(3);
+        let summary = if expanded && title == "Identity" {
+            String::new()
+        } else {
+            summary
+        };
+        let mut heading = column![super::workspace::disclosure_heading(title, expanded)].spacing(3);
         if !summary.is_empty() {
             heading = heading.push(text(summary).size(11).style(muted_text));
         }
         let mut body = column![
-            reshiki::accessibility::button(
+            super::workspace::disclosure_control(
                 format!("inspector-section-{section:?}"),
                 format!(
                     "{title}: {}",
                     if expanded { "expanded" } else { "collapsed" }
                 ),
-                heading
+                heading,
+                expanded,
             )
-            .expanded(expanded)
             .padding(10)
-            .width(Length::Fill)
-            .style(button::text)
             .on_press(Message::InspectorAction(Action::Section(
                 section, !expanded
             )))
@@ -1307,10 +1300,7 @@ impl App {
             )
             .padding([6, 8])
             .width(Length::Fill)
-            .style(|theme, status| iced::widget::button::Style {
-                text_color: crate::appearance::themed(theme, Color::from_rgb8(174, 57, 52)),
-                ..crate::appearance::secondary(theme, status)
-            })
+            .style(crate::appearance::secondary)
             .on_press(Message::Delete),
         )
         .into()
@@ -2668,7 +2658,7 @@ impl App {
                         text("Review").size(11)
                     )
                     .padding([3, 5])
-                    .style(button::text)
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Stereo(super::stereo::Action::Results(true))),
                 ]
                 .spacing(4)
@@ -2698,7 +2688,7 @@ impl App {
                         text("Show").size(11),
                     )
                     .padding([3, 5])
-                    .style(button::text)
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Canvas(crate::canvas::Edit::Select(
                         model.linked_ids(&self.tab.doc),
                     ))),
@@ -2707,17 +2697,30 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        if let Some(recent) = self.repeat_export() {
-            let label = recent.label();
-            body = body.push(
-                reshiki::accessibility::button("export-again", label.clone(), text(label).size(12))
-                    .width(Length::Fill)
-                    .padding([8, 10])
+        // Keep the format and Export controls in place when Again appears.
+        const AGAIN_WIDTH: f32 = 66.;
+        let again: Element<'_, Message> = self.repeat_export().map_or_else(
+            || Space::new().width(AGAIN_WIDTH).into(),
+            |recent| {
+                let label = recent.label();
+                hover_hint(
+                    reshiki::accessibility::button(
+                        "export-again",
+                        label.clone(),
+                        text("↻ Again").size(12).wrapping(text::Wrapping::None),
+                    )
+                    .width(AGAIN_WIDTH)
+                    .padding([7, 8])
+                    .style(crate::appearance::secondary)
                     .on_press_maybe(
                         (!self.tab.busy && !self.figure_exporting).then_some(Message::ExportAgain),
                     ),
-            );
-        }
+                    label,
+                    tooltip::Position::Bottom,
+                )
+                .into()
+            },
+        );
         let destinations = column![
             row![
                 text("Copy for Word & PowerPoint")
@@ -2738,7 +2741,7 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text("Picture file").size(12),
+                text("Picture").size(12),
                 self.figure_menu(figure),
                 reshiki::accessibility::button(
                     "export-figure",
@@ -2756,6 +2759,7 @@ impl App {
                     (!self.tab.busy && !self.figure_exporting)
                         .then_some(Message::ExportFigure(figure.code(), editable))
                 ),
+                again,
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -2772,7 +2776,7 @@ impl App {
                     text("Copy").size(12)
                 )
                 .padding([7, 8])
-                .style(super::workspace::control(false))
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     (!self.clipboard_working() && chemical.copy_format().available())
                         .then_some(Message::CopyAs(chemical.copy_format()))
@@ -2783,7 +2787,7 @@ impl App {
                     text("Export…").size(12)
                 )
                 .padding([7, 9])
-                .style(super::workspace::control(false))
+                .style(crate::appearance::secondary)
                 .on_press_maybe((!self.tab.busy).then_some(Message::Export(chemical.code()))),
             ]
             .spacing(6)
@@ -2802,9 +2806,9 @@ impl App {
                 ]
                 .align_y(Alignment::Center)
             )
-            .padding([7, 0])
+            .padding([7, 8])
             .width(Length::Fill)
-            .style(button::text)
+            .style(crate::appearance::secondary)
             .on_press(Message::Pages(super::pages::Action::Show)),
         ]
         .spacing(9);
@@ -2826,16 +2830,14 @@ impl App {
                         "Input for Gaussian / ORCA / GAMESS…",
                         Message::QcExport(super::qc_export::Action::Open),
                     )
-                    .padding([3, 0])
-                    .style(button::text),
-                    Space::new().width(Length::Fill),
+                    .padding([5, 6]),
                     panel_action(
                         "Reaction roles & export…",
                         Message::Reaction(super::reactions::Action::Open),
                     )
-                    .padding([3, 0])
-                    .style(button::text),
+                    .padding([5, 6]),
                 ]
+                .spacing(6)
                 .align_y(Alignment::Center),
             );
         let background = self.export_tab_background;
@@ -2924,8 +2926,8 @@ impl App {
                     "Open Settings at Copy & export",
                     text("Settings → Copy & export").size(11),
                 )
-                .padding(0)
-                .style(button::text)
+                .padding([4, 8])
+                .style(crate::appearance::secondary)
                 .on_press(Message::Settings(super::settings_page::Action::Open(Some(
                     super::settings_page::Section::CopyExport,
                 )))),

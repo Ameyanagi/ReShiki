@@ -538,8 +538,8 @@ impl NmrUi {
         let commands = footer.children().last().unwrap();
         assert_eq!(
             commands.children().len(),
-            5,
-            "Details, space, Copy, Export, corner"
+            4,
+            "Details or spacer, Copy, Export, corner"
         );
         commands.children().last().unwrap().bounds()
     }
@@ -764,7 +764,7 @@ async fn rendered_nmr_controls_publish_values_and_live_native_actions() {
         let site = find("nmr.site.1H.2");
         assert_eq!(site.role, Role::ToggleButton);
         assert_eq!(site.checked, Some(true));
-        for text in ["¹H", "C #2 · 2H", "4.160 ppm", "shell 3", "17 references"] {
+        for text in ["¹H", "C #2 · 2H", "4.16 ppm", "shell 3", "17 references"] {
             assert!(site.name.contains(text), "{text}: {}", site.name);
         }
         assert!(site.value.as_deref().unwrap().contains("CDCl3"));
@@ -1399,7 +1399,7 @@ fn predict_reopens_the_remembered_page_and_starts_nmr_only_on_nmr() {
 
         assert!(app.inspector_open);
         assert_eq!(app.inspector_tab, InspectorTab::Predict);
-        if page == Page::Xtb && xtb::available() {
+        if page == Page::Xtb {
             assert_eq!(app.xtb.page, Page::Xtb);
             assert!(app.tab.nmr.job.pending.is_none());
             assert!(!app.tab.nmr.open);
@@ -1425,8 +1425,7 @@ fn document_dock_restoration_preserves_the_windows_predict_page() {
         let _ = app.update(Message::Xtb(xtb::Action::Page(page)));
         let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(docked)));
 
-        let expected = if xtb::available() { page } else { Page::Nmr };
-        assert_eq!(app.xtb.page, expected);
+        assert_eq!(app.xtb.page, page);
         assert!(app.inspector_open && app.tab.nmr.dock.docked);
         assert_eq!(app.inspector_tab, InspectorTab::Predict);
         assert!(app.tab.nmr.job.pending.is_none());
@@ -1438,19 +1437,14 @@ fn document_dock_restoration_preserves_the_windows_predict_page() {
 }
 
 #[test]
-fn explicit_nmr_actions_select_nmr_from_xtb_when_available() {
-    use crate::app::xtb::{self, Page};
+fn explicit_nmr_actions_select_nmr_from_xtb() {
+    use crate::app::xtb::Page;
 
     for action in [Action::Open, Action::Dock, Action::Predict(Nucleus::H1)] {
         let mut app = ethyl_acetate();
         app.xtb.page = Page::Xtb;
-        let expected = if xtb::available() || matches!(action, Action::Dock) {
-            Page::Nmr
-        } else {
-            Page::Xtb
-        };
         let _ = app.nmr_action(action);
-        assert_eq!(app.xtb.page, expected);
+        assert_eq!(app.xtb.page, Page::Nmr);
         assert!(app.tab.nmr.job.pending.is_some());
     }
 }
@@ -1459,9 +1453,6 @@ fn explicit_nmr_actions_select_nmr_from_xtb_when_available() {
 fn showing_xtb_clears_only_the_status_nmr_still_owns() {
     use crate::app::xtb::{self, Page};
 
-    if !xtb::available() {
-        return;
-    }
     for path in ["page", "predict", "toggle", "palette"] {
         for unrelated in [false, true] {
             let mut app = ethyl_acetate();
@@ -1526,16 +1517,8 @@ fn nmr_completion_on_xtb_keeps_the_status_and_updates_the_card() {
         let _ = app.update(Message::Nmr(Action::Finished(key, result)));
 
         assert!(app.tab.nmr.job.pending.is_none());
-        if xtb::available() {
-            assert_eq!(app.status, STATUS_SENTINEL);
-            assert!(app.error);
-        } else if success {
-            assert_eq!(app.status, "¹H NMR · 3 of 3 atoms predicted");
-            assert!(!app.error);
-        } else {
-            assert_eq!(app.status, PREDICTION_ERROR);
-            assert!(app.error);
-        }
+        assert_eq!(app.status, STATUS_SENTINEL);
+        assert!(app.error);
         if success {
             assert!(Arc::ptr_eq(
                 app.tab.nmr.job.result.as_ref().unwrap(),
@@ -1554,9 +1537,6 @@ fn nmr_completion_on_xtb_keeps_the_status_and_updates_the_card() {
 fn background_nmr_completion_preserves_xtb_and_clears_its_parked_status_on_return() {
     use crate::app::xtb::{self, Page};
 
-    if !xtb::available() {
-        return;
-    }
     let mut app = ethyl_acetate();
     let report = predicted(&app.tab.doc, Nucleus::H1);
     let _ = app.nmr_action(Action::Dock);
@@ -1728,7 +1708,7 @@ async fn hybrid_nmr_docks_drags_resizes_and_links_plot_labels_without_canvas_edi
                 .iter()
                 .find(|n| n.id == "nmr.marker.13C.4")
                 .unwrap();
-            assert!(marker.name.contains("170.700 ppm") && marker.name.contains("C #4."));
+            assert!(marker.name.contains("170.7 ppm") && marker.name.contains("C #4."));
             fully_visible(marker);
             let point = marker.bounds.center();
             for event in [
@@ -3232,7 +3212,10 @@ fn selected_carbon_status_text_pins_linked_atom() {
     app.tab.nmr.job.notice = Some(NOTICE_SENTINEL.into());
     let _ = app.nmr_action(Action::SelectRow(0));
 
-    assert_eq!(app.status, format!("Atom #{atom_id} · {shift:.3} ppm"));
+    assert_eq!(
+        app.status,
+        format!("Atom #{atom_id} · {} ppm", Nucleus::C13.format_ppm(shift))
+    );
     assert!(app.error);
     assert_eq!(app.tab.nmr.job.notice.as_deref(), Some(NOTICE_SENTINEL));
     assert_eq!(app.tab.selected, [atom_id]);
@@ -3337,7 +3320,10 @@ fn selected_proton_status_text_pins_atom_hydrogen_count_and_shift() {
 
     assert_eq!(
         app.status,
-        format!("Atom #{atom_id} · {count}H · {shift:.3} ppm")
+        format!(
+            "Atom #{atom_id} · {count}H · {} ppm",
+            Nucleus::H1.format_ppm(shift)
+        )
     );
     assert!(app.error);
     assert_eq!(app.tab.nmr.job.notice.as_deref(), Some(NOTICE_SENTINEL));
@@ -3598,4 +3584,23 @@ async fn wheel_over_the_docked_report_scrolls_the_inspector() {
             .iter()
             .any(|message| matches!(message, Message::Canvas(_)))
     );
+}
+
+#[test]
+fn wave_zero_switching_to_xtb_clears_only_nmr_status() {
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::Nmr(Action::Dock));
+    assert_eq!(app.status, EMPTY_STATUS);
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Xtb,
+    )));
+    assert!(app.status.is_empty());
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Nmr,
+    )));
+    app.status = "Drawing saved".into();
+    let _ = app.update(Message::Xtb(super::super::xtb::Action::Page(
+        super::super::xtb::Page::Xtb,
+    )));
+    assert_eq!(app.status, "Drawing saved");
 }

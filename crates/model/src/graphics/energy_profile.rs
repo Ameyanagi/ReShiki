@@ -566,6 +566,17 @@ impl EnergyProfile {
         skip: Option<usize>,
     ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let mut layout = Layout::with_frame(self, style, Some(g), Some(source));
+        let pictures = std::mem::take(&mut layout.pictures);
+        Self::place_layout(g, source, &layout, pictures.into_iter(), skip)
+    }
+
+    fn place_layout(
+        g: &Graphic,
+        source: &Document,
+        layout: &Layout,
+        slots: impl Iterator<Item = PictureSlot>,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let (parts, labels) = layout.ink(g);
         let side = layout.picture_world_side(g);
         let scale = side / layout.picture_side;
@@ -574,8 +585,7 @@ impl EnergyProfile {
         }
         let change_bond_width = source.drawing_style.line_width_pt * 0.85;
         let outline_width = (side / 400.).clamp(0.6, 1.1);
-        let pictures = std::mem::take(&mut layout.pictures)
-            .into_iter()
+        let pictures = slots
             .filter(|slot| Some(slot.state) != skip)
             .flat_map(|slot| {
                 let centre = layout.world(g, slot.centre);
@@ -593,6 +603,66 @@ impl EnergyProfile {
             })
             .collect();
         (parts, labels, pictures)
+    }
+}
+/// The prepared state pictures are local to the saved profile and its frame
+/// axes. Moving the frame only places these primitives at their new slots.
+pub(crate) struct CachedLayout {
+    profile: EnergyProfile,
+    style: DrawingStyle,
+    axes: [Point; 2],
+    width: f32,
+    source_style: DrawingStyle,
+    canvas: crate::canvas_theme::CanvasTheme,
+    colors: crate::canvas_theme::ColorTheme,
+    theme: Option<Box<crate::theme_files::ThemeFile>>,
+    fonts: usize,
+    layout: Layout,
+}
+
+impl CachedLayout {
+    pub(crate) fn draw(
+        entries: &mut std::collections::HashMap<u64, Self>,
+        profile: &EnergyProfile,
+        g: &Graphic,
+        style: &DrawingStyle,
+        source: &Document,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
+        let axes = [g.axis_x, g.axis_y];
+        let fonts = style::font_generation();
+        let build = || Self {
+            profile: profile.clone(),
+            style: style.clone(),
+            axes,
+            width: g.style.width_pt,
+            source_style: source.drawing_style.clone(),
+            canvas: source.canvas_theme,
+            colors: source.color_theme,
+            theme: source.custom_theme.clone(),
+            fonts,
+            layout: Layout::with_frame(profile, style, Some(g), Some(source)),
+        };
+        let cached = entries.entry(g.id).or_insert_with(build);
+        if cached.profile != *profile
+            || cached.style != *style
+            || cached.axes != axes
+            || cached.width != g.style.width_pt
+            || cached.source_style != source.drawing_style
+            || cached.canvas != source.canvas_theme
+            || cached.colors != source.color_theme
+            || cached.theme != source.custom_theme
+            || cached.fonts != fonts
+        {
+            *cached = build();
+        }
+        EnergyProfile::place_layout(
+            g,
+            source,
+            &cached.layout,
+            cached.layout.pictures.iter().cloned(),
+            skip,
+        )
     }
 }
 fn valid_energy(v: f64) -> bool {
@@ -684,6 +754,7 @@ impl Label {
         (self.centre.offset(-w, -h), self.centre.offset(w, h))
     }
 }
+#[derive(Clone)]
 struct PictureSlot {
     state: usize,
     centre: Point,
@@ -697,6 +768,12 @@ impl PictureSlot {
         (self.centre.offset(-x, -y), self.centre.offset(x, y))
     }
 }
+#[derive(Clone, Default)]
+struct Connector {
+    path: Vec<PathCommand>,
+    endpoint_only: bool,
+}
+
 struct Layout {
     width: f32,
     height: f32,
@@ -706,7 +783,7 @@ struct Layout {
     labels: Vec<Label>,
     pictures: Vec<PictureSlot>,
     lines: Vec<Vec<Point>>,
-    curves: Vec<Vec<PathCommand>>,
+    curves: Vec<Connector>,
     bar: f32,
     line_width_pt: f32,
     bar_width_pt: f32,
@@ -796,7 +873,7 @@ impl Layout {
             labels: vec![],
             pictures: vec![],
             lines: vec![],
-            curves: vec![vec![]; profile.states.len().saturating_sub(1)],
+            curves: vec![Connector::default(); profile.states.len().saturating_sub(1)],
             bar,
             line_width_pt,
             bar_width_pt: (2. * line_width_pt).min(12.),
@@ -842,10 +919,10 @@ impl Layout {
             .collect();
         for step in profile.steps.iter().filter(|s| !s.unresolved) {
             if let Some(ts) = step.transition {
-                layout.connect(step.from, ts, &step.irc, 0., 0.5);
-                layout.connect(ts, step.to, &step.irc, 0.5, 1.);
+                layout.connect(step.from, ts, &step.irc, 0., 0.5, false);
+                layout.connect(ts, step.to, &step.irc, 0.5, 1., false);
             } else {
-                layout.connect(step.from, step.to, &step.irc, 0., 1.);
+                layout.connect(step.from, step.to, &step.irc, 0., 1., step.irc.is_empty());
             }
         }
         let default_source;
@@ -1062,7 +1139,7 @@ impl Layout {
                 && !self
                     .curves
                     .iter()
-                    .flat_map(|p| super::flattened(p))
+                    .flat_map(|curve| super::flattened(&curve.path))
                     .any(|p| hits_path(&p))
                 && !self.states.iter().any(|p| {
                     hits(
@@ -1084,14 +1161,24 @@ impl Layout {
     fn energy_y(&self, energy: f64) -> f32 {
         self.top + (self.bottom - self.top) * ((self.high - energy) / (self.high - self.low)) as f32
     }
-    fn connect(&mut self, from: usize, to: usize, irc: &[EnergyProfileSample], lo: f64, hi: f64) {
+    fn connect(
+        &mut self,
+        from: usize,
+        to: usize,
+        irc: &[EnergyProfileSample],
+        lo: f64,
+        hi: f64,
+        endpoint_only: bool,
+    ) {
         let (Some(&a), Some(&b)) = (self.states.get(from), self.states.get(to)) else {
             return;
         };
         let a = a.offset(self.bar / 2., 0.);
         let b = b.offset(-self.bar / 2., 0.);
         let mut path = vec![PathCommand::Move(a)];
-        if irc.is_empty() {
+        if endpoint_only {
+            path.push(PathCommand::Line(b));
+        } else if irc.is_empty() {
             let mx = (a.x + b.x) / 2.;
             path.push(PathCommand::Cubic(
                 Point::new(mx, a.y),
@@ -1106,7 +1193,10 @@ impl Layout {
             blend_irc_ends(&mut path, a, b, trace);
         }
         if let Some(curve) = self.curves.get_mut(from) {
-            *curve = path;
+            *curve = Connector {
+                path,
+                endpoint_only,
+            };
         }
     }
     /// The vertical edge of the curve within a label or model's column.
@@ -1122,7 +1212,7 @@ impl Layout {
             .get(start..end)
             .unwrap_or_default()
             .iter()
-            .flat_map(|curve| super::flattened(curve))
+            .flat_map(|curve| super::flattened(&curve.path))
             .fold(y, |edge, path| {
                 path.windows(2).fold(edge, |edge, pair| {
                     let [a, b] = pair else { return edge };
@@ -1209,13 +1299,26 @@ impl Layout {
                 )
             })
             .collect();
-        parts.extend(self.curves.iter().filter(|p| !p.is_empty()).map(|p| {
-            line_part(
-                g,
-                p.iter().map(|p| p.map(|p| self.world(g, p))).collect(),
-                self.line_width_pt,
-            )
-        }));
+        parts.extend(
+            self.curves
+                .iter()
+                .filter(|curve| !curve.path.is_empty())
+                .map(|curve| {
+                    let mut part = line_part(
+                        g,
+                        curve
+                            .path
+                            .iter()
+                            .map(|p| p.map(|p| self.world(g, p)))
+                            .collect(),
+                        self.line_width_pt,
+                    );
+                    if curve.endpoint_only && part.style.pattern == LinePattern::Solid {
+                        part.style.pattern = LinePattern::Dashed;
+                    }
+                    part
+                }),
+        );
         parts.extend(self.states.iter().map(|s| {
             let mut part = line_part(
                 g,

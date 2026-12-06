@@ -28,6 +28,16 @@ use std::{
 pub(super) mod species;
 mod view;
 
+pub(super) const ENDPOINT_WARNING: &str =
+    "An endpoint looks like a transition-state drawing. Assign reactants and products.";
+
+pub(in crate::app::xtb) struct EndpointWarning {
+    at: (u64, u64),
+    title: &'static str,
+    reason: String,
+    cycle: Option<u64>,
+}
+
 pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
@@ -673,6 +683,7 @@ pub(in crate::app::xtb) struct Dialog {
     mode: Mode,
     retry: Option<Retry>,
     explicit: bool,
+    endpoint_warning: bool,
     energy_fallback: bool,
     barrier_note: Option<&'static str>,
     inferred: bool,
@@ -1170,6 +1181,9 @@ impl Dialog {
     }
 
     fn needs_review(&self) -> bool {
+        if self.endpoint_warning {
+            return true;
+        }
         if self.energy_fallback && self.mode == Mode::Energy {
             return self.validate().is_err();
         }
@@ -1560,6 +1574,7 @@ impl Dialog {
 
     fn visible(&self) -> bool {
         self.explicit
+            || self.endpoint_warning
             || self.unmapped_isotope_hydrogen
             || !matches!(self.mapping, Mapping::Finding)
             || species::validate(&self.inputs).is_err()
@@ -1785,15 +1800,18 @@ impl App {
     }
 
     pub(in crate::app) fn ts_review_open(&self) -> bool {
-        self.tab
-            .xtb
-            .ts_review
-            .as_ref()
-            .is_some_and(|dialog| dialog.visible() || dialog.at == self.review_stamp())
+        self.tab.xtb.ts_endpoint_warning.is_some()
+            || self
+                .tab
+                .xtb
+                .ts_review
+                .as_ref()
+                .is_some_and(|dialog| dialog.visible() || dialog.at == self.review_stamp())
     }
 
     pub(in crate::app) fn ts_review_visible(&self) -> bool {
-        self.tab.xtb.ts_review.as_ref().is_some_and(Dialog::visible)
+        self.tab.xtb.ts_endpoint_warning.is_some()
+            || self.tab.xtb.ts_review.as_ref().is_some_and(Dialog::visible)
     }
 
     pub(in crate::app) fn xtb_automatic_mapping_pending(&self, arrow: u64) -> bool {
@@ -1836,6 +1854,24 @@ impl App {
     fn review_error(&mut self, error: String) -> Task<Message> {
         self.status = error;
         self.error = true;
+        Task::none()
+    }
+
+    /// A preparation error would prevent the ordinary review sheet from opening.
+    /// Let the warning be acknowledged before reporting that error.
+    pub(super) fn xtb_warn_before_endpoint_error(
+        &mut self,
+        title: &'static str,
+        reason: String,
+        cycle: Option<u64>,
+    ) -> Task<Message> {
+        self.tab.xtb.ts_endpoint_warning = Some(EndpointWarning {
+            at: self.review_stamp(),
+            title,
+            reason,
+            cycle,
+        });
+        self.error = false;
         Task::none()
     }
 
@@ -1894,10 +1930,16 @@ impl App {
             energy_fallback,
             free_energy: self.tab.xtb.ts_card.free_energy,
         };
-        match self.prepare_review(&self.tab.doc, arrow, options) {
+        let doc = &self.tab.doc;
+        let endpoint_warning = reactions::preview(doc, arrow)
+            .is_ok_and(|reaction| species::has_drawn_transition_state(doc, &reaction));
+        match self.prepare_review(doc, arrow, options, endpoint_warning) {
             // A review leaves the selection, and so the results dock, alone
             // until Run selects the reaction.
             Ok((dialog, task)) => self.show_prepared_review(dialog, task),
+            Err(reason) if endpoint_warning => {
+                self.xtb_warn_before_endpoint_error("Review reaction", reason, None)
+            }
             Err(reason) => self.review_error(reason),
         }
     }
@@ -1918,7 +1960,7 @@ impl App {
             energy_fallback: false,
             free_energy,
         };
-        match self.prepare_review(&document, arrow, options) {
+        match self.prepare_review(&document, arrow, options, false) {
             Ok((mut dialog, task)) => {
                 dialog.scheme = Some((index, Arc::new(document)));
                 dialog.detached_map = detached_map;
@@ -1933,6 +1975,7 @@ impl App {
         doc: &Document,
         arrow: u64,
         options: ReviewOptions,
+        endpoint_warning: bool,
     ) -> Result<(Dialog, Task<Message>), String> {
         let ReviewOptions {
             mut hydrogens,
@@ -2043,6 +2086,7 @@ impl App {
             mode,
             retry,
             explicit,
+            endpoint_warning,
             energy_fallback,
             barrier_note,
             task,
@@ -2113,6 +2157,30 @@ impl App {
 
     pub(super) fn xtb_review_action(&mut self, action: Action) -> Task<Message> {
         let at = self.review_stamp();
+        if self.tab.xtb.ts_endpoint_warning.is_some() {
+            return match action {
+                Action::Cancel => {
+                    self.tab.xtb.ts_endpoint_warning = None;
+                    crate::app::focus_drawing()
+                }
+                Action::Accept => {
+                    let Some(warning) = self.tab.xtb.ts_endpoint_warning.take() else {
+                        return Task::none();
+                    };
+                    let error = if warning.at != at {
+                        self.review_error(
+                            "The drawing changed. Open the reaction review again.".into(),
+                        )
+                    } else if warning.cycle.is_some() {
+                        self.xtb_scheme_setup_failed(warning.cycle, warning.reason)
+                    } else {
+                        self.review_error(warning.reason)
+                    };
+                    crate::app::focus_drawing().chain(error)
+                }
+                _ => Task::none(),
+            };
+        }
         let method = self.xtb_level().method;
         let Some(dialog) = self.tab.xtb.ts_review.as_mut() else {
             return Task::none();

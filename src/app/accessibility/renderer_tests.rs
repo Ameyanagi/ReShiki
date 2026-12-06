@@ -63,7 +63,7 @@ async fn changed_surfaces_expose_live_controls_and_mask_foreground_backgrounds()
         <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
             .await
             .unwrap();
-    for size in [iced::Size::new(1280., 820.), iced::Size::new(1040., 680.)] {
+    for size in [iced::Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let (mut app, _) = App::new();
         app.viewport = size;
         let a = app
