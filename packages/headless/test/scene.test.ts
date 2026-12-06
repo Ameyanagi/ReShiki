@@ -108,9 +108,11 @@ describe("orbital scenes", () => {
       await scene.showOrbital("HOMO");
       expect(await scene.render({ rotation: [0.9, 0.3, -0.2, 0.1] })).toContain("fill-rule");
       await scene.close();
-      await expect(
-        openScene(fixture("butadiene-gfn2.molden"), "xyz" as never),
-      ).rejects.toMatchObject({ code: "invalid_arguments" });
+      for (const format of ["xyz", null, 1]) {
+        await expect(
+          openScene(fixture("butadiene-gfn2.molden"), format as never),
+        ).rejects.toMatchObject({ code: "invalid_arguments" });
+      }
       await expect(openScene("CCO", "molden")).rejects.toMatchObject({ code: "failed" });
     },
     MESHES,

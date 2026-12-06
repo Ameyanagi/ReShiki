@@ -1115,3 +1115,16 @@ fn optimization_energy_stays_with_its_geometry() {
         assert!(result.trajectory.is_some());
     }
 }
+
+#[test]
+fn a_file_of_endless_section_headers_is_refused_at_the_limit() {
+    let mut junk = String::from("[Molden Format]\n");
+    for _ in 0..100_000 {
+        junk.push_str("[x]\n");
+    }
+    let error = read("junk.molden", junk.as_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("at most 1000 sections"), "{error}");
+    assert!(error.contains("1001"), "{error}");
+}

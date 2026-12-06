@@ -151,12 +151,15 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
 
 - `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
   the desktop reads it, so its lobes keep the desktop's signs and colours.
-  Shapes are drawn from PySCF 2 or later, ORCA's `orca_2mkl`, and xTB files
-  with only s and p functions (GFN1 and GFN2 for elements up to neon). For d
-  and f functions from other writers, including the d shells of g-xTB and of
-  GFN2's heavier elements, the reader has no verified convention: the scene still opens and lists the
-  levels with their energies, `scene.warnings` says why, and showing one
-  rejects with `failed`.
+  Shapes are drawn when the reader knows the writer's convention: every shell
+  from PySCF 2 or later; pure d and f shells from ORCA's `orca_2mkl` (not its
+  Cartesian d and f, nor g); s and p shells from any writer, which covers xTB
+  files for elements up to neon; and every shell of a file whose producer is
+  not named, by the Molden convention. Other d, f and g shells (g-xTB's, GFN2's
+  for heavier elements, and those from Gaussian, Psi4 and other named
+  programs) and ORCA files without the `orca_2mkl` title have no verified
+  convention: the scene still opens and lists the levels with their energies,
+  `scene.warnings` says why, and showing one rejects with `failed`.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
   reaction path. A path is drawn at its transition-state orbital sample, with
@@ -182,7 +185,7 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   Imported geometries can be larger, but meshing them in a single-threaded
   browser build would take minutes, so they are refused. A geometry with an
   atom of more than 12 bonded neighbours is refused too, whatever its size:
-  atoms piled on one another, but also dense metal clusters (in a 15-atom
+  atoms piled on one another in a reaction path, but also dense metal clusters (in a 15-atom
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 

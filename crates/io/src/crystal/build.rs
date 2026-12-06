@@ -171,6 +171,29 @@ struct Link {
     image: [i32; 3],
 }
 
+/// The bonds an opened XYZ or calculation geometry gets: atom pairs closer
+/// than their covalent radii plus [`TOLERANCE`].
+pub(crate) fn molecule_bonds(numbers: &[u8], positions: &[V3]) -> Vec<(usize, usize)> {
+    let atoms: Vec<Atom> = numbers
+        .iter()
+        .zip(positions)
+        .map(|(&z, &xyz)| Atom {
+            element: elements::from_number(z.into()).unwrap_or_default(),
+            charge: 0,
+            label: String::new(),
+            xyz,
+            adp: None,
+            asymmetric: false,
+        })
+        .collect();
+    // Without a lattice there are no images to reach, so this cannot fail.
+    links(&atoms, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| (l.a, l.b))
+        .collect()
+}
+
 /// Every bond by covalent radii, each once; across periodic images with a
 /// lattice.
 fn links(atoms: &[Atom], lattice: Option<&Lattice>) -> Result<Vec<Link>, Error> {

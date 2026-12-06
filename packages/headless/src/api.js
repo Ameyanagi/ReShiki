@@ -81,6 +81,9 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       ]);
     },
     async openScene(data, format = "rsk", options = {}) {
+      if (format !== "rsk" && format !== "molden") {
+        throw invalid(`openScene reads "rsk" or "molden", not ${String(format)}`);
+      }
       await api.init();
       const id = ++scenes;
       // The scene lives where it opened: that worker, or this thread.

@@ -421,6 +421,8 @@ pub(super) fn read(
     })
 }
 
+const MAX_SECTIONS: usize = 1_000;
+
 fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
     let mut sections: Vec<Section<'_>> = Vec::new();
     let mut offset = 0;
@@ -432,6 +434,13 @@ fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
             text: content,
         };
         if let Some(header) = content.trim().strip_prefix('[') {
+            // Real files have a dozen sections; a header per line would be one record each.
+            if sections.len() == MAX_SECTIONS {
+                return Err(Error::at(
+                    line.number,
+                    format!("A Molden file has at most {MAX_SECTIONS} sections"),
+                ));
+            }
             if let Some(section) = sections.last_mut() {
                 // Both offsets are sums of complete source lines and UTF-8 boundaries.
                 section.body = text.split_at(offset).0.split_at(body_start).1;

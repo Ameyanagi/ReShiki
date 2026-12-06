@@ -257,13 +257,29 @@ fn a_crowded_or_huge_frame_is_refused_before_bonding() {
     // Sixteen atoms on one spot: 15 neighbours each, 120 bonds in all.
     frame.numbers = vec![6; 16];
     frame.positions_angstrom = vec![[0.; 3]; 16];
-    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    assert!(matches!(bonds(&frame, true), Err(Problem::Failed(_))));
+    // An opened geometry bonds by covalent radii: a carbon 1.5 Å from 13
+    // others has 13 neighbours.
+    frame.numbers = vec![6; 14];
+    frame.positions_angstrom = (0..14)
+        .map(|i| {
+            let (z, turn) = (1. - 2. * i as f64 / 13., i as f64 * 2.4);
+            let r = (1. - z * z).sqrt();
+            [1.5 * r * turn.cos(), 1.5 * r * turn.sin(), 1.5 * z]
+        })
+        .collect();
+    frame.positions_angstrom[13] = [0.; 3];
+    assert!(matches!(bonds(&frame, false), Err(Problem::Failed(_))));
     frame.numbers = vec![1; MAX_ATOMS + 1];
     frame.positions_angstrom = (0..=MAX_ATOMS).map(|i| [i as f64 * 3., 0., 0.]).collect();
-    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    for path in [true, false] {
+        assert!(matches!(bonds(&frame, path), Err(Problem::Failed(_))));
+    }
     frame.numbers.pop();
     frame.positions_angstrom.pop();
-    assert_eq!(bonds(&frame).map(|b| b.len()).ok(), Some(0));
+    for path in [true, false] {
+        assert_eq!(bonds(&frame, path).map(|b| b.len()).ok(), Some(0));
+    }
 }
 
 fn scene_frame(doc: &Document) -> Frame {
@@ -370,6 +386,94 @@ fn a_molden_homo_is_the_desktops_placed_homo_of_that_file() {
         let [desktop, headless] = desktop_and_scene_homo(doc, &result, &mut scene);
         assert_eq!(headless, desktop, "{path}");
     }
+}
+
+/// A document's bonds as pairs of atom indices.
+fn bond_pairs(doc: &Document) -> std::collections::BTreeSet<(usize, usize)> {
+    let at = |id| doc.atoms.iter().position(|a| a.id == id).unwrap();
+    doc.bonds
+        .iter()
+        .map(|b| (at(b.a).min(at(b.b)), at(b.a).max(at(b.b))))
+        .collect()
+}
+
+/// The bonds the desktop draws for `frame` when it opens a calculation: the
+/// geometry written as XYZ and read by the structure importer.
+fn desktop_bonds(frame: &Frame) -> std::collections::BTreeSet<(usize, usize)> {
+    let mut xyz = format!("{}\n\n", frame.numbers.len());
+    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
+        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
+    }
+    let (doc, _) = crate::crystal::read("xyz", &xyz).unwrap();
+    assert_eq!(doc.atoms.len(), frame.numbers.len());
+    bond_pairs(&doc)
+}
+
+#[test]
+fn a_molden_scene_bonds_its_atoms_as_the_desktop_opens_them() {
+    for path in [GFN2_BUTADIENE, ORCA_WATER, PYSCF_CH2O] {
+        let bytes = molden(path);
+        let scene = Scene::open_molden(&bytes, None).unwrap();
+        let job = qcread::read_molden(path, &bytes).unwrap().jobs.remove(0);
+        let frame = job.result_step().unwrap().frame.clone();
+        let bonds = bond_pairs(&scene.doc);
+        assert!(!bonds.is_empty(), "{path}");
+        assert_eq!(bonds, desktop_bonds(&frame), "{path}");
+    }
+    // H2 at 0.90 Å is bonded on the desktop, though the reaction viewer's
+    // tighter rule would leave it apart.
+    let mut frame = scene_frame(&fixture("butadiene.rsk"));
+    frame.numbers = vec![1, 1];
+    frame.positions_angstrom = vec![[0.; 3], [0.9, 0., 0.]];
+    let scene: std::collections::BTreeSet<_> = bonds(&frame, false)
+        .unwrap()
+        .into_iter()
+        .map(|[a, b]| (a, b))
+        .collect();
+    assert_eq!(scene, desktop_bonds(&frame));
+    assert_eq!(scene.len(), 1);
+}
+
+#[test]
+fn a_molden_file_with_only_beta_levels_lists_and_draws_them_as_beta() {
+    // Alpha records without energies are dropped; beta's survive alone.
+    let text = String::from_utf8(molden(
+        "../../tests/fixtures/qc/cclib/molden5.7_dvb_un_sp.molden",
+    ))
+    .unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| {
+            !(line.trim_start().starts_with("Ene=")
+                && lines.get(i + 1).is_some_and(|next| next.contains("Alpha")))
+        })
+        .map(|(_, line)| *line)
+        .collect();
+    let mut scene = Scene::open_molden(kept.join("\n").as_bytes(), None).unwrap();
+    let info = scene.info();
+    assert!(!info.orbitals.is_empty());
+    assert!(
+        info.orbitals
+            .iter()
+            .all(|o| o.spin == Some(Spin::Beta) && o.available),
+        "{:?}",
+        info.orbitals.first()
+    );
+    let beta = Shown {
+        spin: Some(Spin::Beta),
+        ..shown(name("HOMO"))
+    };
+    scene.show(&[beta]).unwrap();
+    scene.show(&[shown(name("LUMO"))]).unwrap();
+    assert!(matches!(
+        scene.show(&[Shown {
+            spin: Some(Spin::Alpha),
+            ..shown(name("HOMO"))
+        }]),
+        Err(Problem::Invalid(_))
+    ));
 }
 
 #[test]

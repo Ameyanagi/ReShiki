@@ -86,8 +86,9 @@ struct Key {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Level {
-    /// A spin column of [`orbital_levels::columns`] and an index in it.
-    Canonical(usize, usize),
+    /// The spin whose rows hold a column of [`orbital_levels::columns`],
+    /// and an index in that column.
+    Canonical(Spin, usize),
     /// A ranked localized orbital.
     Localized(usize),
 }
@@ -107,7 +108,8 @@ pub enum Pick {
 #[serde(deny_unknown_fields)]
 pub struct Shown {
     pub orbital: Pick,
-    /// The spin column of an open shell; alpha when not given.
+    /// The spin column of an open shell; alpha when not given, unless the
+    /// file keeps only beta levels.
     #[serde(default)]
     pub spin: Option<Spin>,
     /// Isovalue in bohr⁻³⁄², 0.005 to 0.2.
@@ -280,7 +282,7 @@ impl Scene {
         missing: String,
     ) -> Result<Self, Problem> {
         let geometry = EnergyProfileGeometry {
-            bonds: bonds(&frame)?,
+            bonds: bonds(&frame, matches!(source, Source::Path { .. }))?,
             frame,
             forming: vec![],
             breaking: vec![],
@@ -303,8 +305,8 @@ impl Scene {
 
     pub fn info(&self) -> Info {
         let mut orbitals = vec![];
-        for (c, column) in self.columns().iter().enumerate() {
-            let spin = (c > 0 || !column.label.is_empty()).then_some(column_spin(c));
+        for column in &self.columns() {
+            let spin = label_spin(&column.label);
             for index in 0..column.energies_ev.len() {
                 orbitals.push(Listed {
                     orbital: match column.occupied {
@@ -315,7 +317,7 @@ impl Scene {
                     label: column.name(index),
                     energy_ev: column.energies_ev.get(index).copied(),
                     occupation: column.occupations.get(index).copied(),
-                    available: self.row(Level::Canonical(c, index)).is_some(),
+                    available: self.row(Level::Canonical(column.spin, index)).is_some(),
                 });
             }
         }
@@ -516,14 +518,25 @@ impl Scene {
 
     fn level(&self, pick: &Pick, spin: Option<Spin>) -> Result<Level, Problem> {
         let columns = self.columns();
-        let column = match spin {
-            Some(Spin::Beta) if columns.len() > 1 => 1,
-            Some(Spin::Beta) => return Err(invalid("This result has no separate beta orbitals")),
-            _ => 0,
+        if columns.is_empty() {
+            return Err(failed("This result has no orbitals"));
+        }
+        // A column is picked by its electrons' spin; a file may keep only beta's.
+        let spectrum = match spin {
+            None => columns
+                .iter()
+                .find(|c| label_spin(&c.label) != Some(Spin::Beta))
+                .unwrap_or(&columns[0]),
+            Some(spin) => columns
+                .iter()
+                .find(|c| label_spin(&c.label).unwrap_or(Spin::Alpha) == spin)
+                .ok_or_else(|| {
+                    invalid(match spin {
+                        Spin::Alpha => "This result has no alpha orbitals",
+                        Spin::Beta => "This result has no separate beta orbitals",
+                    })
+                })?,
         };
-        let spectrum = columns
-            .get(column)
-            .ok_or_else(|| failed("This result has no orbitals"))?;
         let levels = spectrum.energies_ev.len();
         let index = match pick {
             Pick::Index(index) => Some(*index),
@@ -553,28 +566,28 @@ impl Scene {
                 "No orbital {pick} among this result's {levels} levels (try HOMO, LUMO, HOMO-1 or an index)"
             ))
         })?;
-        Ok(Level::Canonical(column, index))
+        Ok(Level::Canonical(spectrum.spin, index))
     }
 
     /// The level's basis and coefficient row, when the file keeps them.
     fn row(&self, level: Level) -> Option<(&BasisSet, Vec<f64>)> {
         match (&self.source, level) {
-            (Source::Result(orbitals), Level::Canonical(column, index)) => {
+            (Source::Result(orbitals), Level::Canonical(spin, index)) => {
                 let basis = orbitals.basis.as_ref()?;
-                let set = match (&orbitals.beta, column) {
-                    (Beta::Unrestricted(beta), 1) => beta,
+                let set = match (&orbitals.beta, spin) {
+                    (Beta::Unrestricted(beta), Spin::Beta) => beta,
                     _ => &orbitals.alpha,
                 };
                 let at = set.rows.binary_search(&u32::try_from(index).ok()?).ok()?;
                 let n = basis.shells.iter().map(Shell::n_functions).sum::<usize>();
                 Some((basis, set.coefficients.get(at * n..(at + 1) * n)?.to_vec()))
             }
-            (Source::Path { diagram, sample }, Level::Canonical(column, index)) => {
+            (Source::Path { diagram, sample }, Level::Canonical(spin, index)) => {
                 let frame = diagram.frames.get(*sample)?;
                 // Beta has its own channel only when unrestricted.
                 let spectrum = frame
                     .channels
-                    .get(column)
+                    .get(usize::from(spin == Spin::Beta))
                     .or_else(|| frame.channels.first())?;
                 let n = spectrum.energies_hartree.len();
                 let row = spectrum.coefficients.get(index * n..(index + 1) * n)?;
@@ -638,34 +651,55 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     Some((Source::Path { diagram, sample }, frame))
 }
 
-/// The frame's bonds as the reaction viewer finds them, for a frame of
-/// molecule size whose atoms stand apart.
-fn bonds(frame: &Frame) -> Result<Vec<[usize; 2]>, Problem> {
+/// The frame's bonds as the desktop draws them: the reaction viewer's rule
+/// on a path, the import rule on an opened geometry. The frame must be of
+/// molecule size, with no atom of more than [`MAX_NEIGHBOURS`] neighbours.
+fn bonds(frame: &Frame, path: bool) -> Result<Vec<[usize; 2]>, Problem> {
     let atoms = frame.numbers.len();
     if atoms > MAX_ATOMS {
         return Err(failed(format!(
             "This geometry has {atoms} atoms; a scene draws up to {MAX_ATOMS}"
         )));
     }
-    let positions: Vec<f64> = frame
-        .positions_angstrom
-        .iter()
-        .flatten()
-        .map(|x| x / ANGSTROM_PER_BOHR)
-        .collect();
-    let bonds = reshiki_optimize::ts::bonds_at_most(&frame.numbers, &positions, MAX_NEIGHBOURS)
-        .map_err(|error| {
-            let reason = match error {
-                reshiki_optimize::ts::TsError::Invalid(reason) => reason,
-                other => other.to_string(),
-            };
-            failed(format!("This geometry cannot be drawn: {reason}"))
-        })?;
+    let cannot = |reason: String| failed(format!("This geometry cannot be drawn: {reason}"));
+    if path {
+        let positions: Vec<f64> = frame
+            .positions_angstrom
+            .iter()
+            .flatten()
+            .map(|x| x / ANGSTROM_PER_BOHR)
+            .collect();
+        let bonds = reshiki_optimize::ts::bonds_at_most(&frame.numbers, &positions, MAX_NEIGHBOURS)
+            .map_err(|error| {
+                cannot(match error {
+                    reshiki_optimize::ts::TsError::Invalid(reason) => reason,
+                    other => other.to_string(),
+                })
+            })?;
+        return Ok(bonds.into_iter().map(|(a, b)| [a, b]).collect());
+    }
+    let bonds = crate::crystal::molecule_bonds(&frame.numbers, &frame.positions_angstrom);
+    let mut neighbours = vec![0usize; atoms];
+    for &(a, b) in &bonds {
+        for atom in [a, b] {
+            neighbours[atom] += 1;
+            if neighbours[atom] > MAX_NEIGHBOURS {
+                return Err(cannot(format!(
+                    "atom {atom} has more than {MAX_NEIGHBOURS} bonded neighbours"
+                )));
+            }
+        }
+    }
     Ok(bonds.into_iter().map(|(a, b)| [a, b]).collect())
 }
 
-fn column_spin(column: usize) -> Spin {
-    if column == 0 { Spin::Alpha } else { Spin::Beta }
+/// The electrons' spin a column's label names: none for a closed shell.
+fn label_spin(label: &str) -> Option<Spin> {
+    match label {
+        "" => None,
+        "β" => Some(Spin::Beta),
+        _ => Some(Spin::Alpha),
+    }
 }
 
 /// A level's name in ASCII, without its spin label: "HOMO-1".
