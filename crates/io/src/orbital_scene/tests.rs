@@ -18,7 +18,7 @@ fn shown(orbital: Pick) -> Shown {
     Shown {
         orbital,
         spin: None,
-        iso: ISO,
+        iso: DEFAULT_ISO,
         colors: None,
     }
 }
@@ -116,29 +116,352 @@ fn several_orbitals_share_one_depth_sorted_picture_in_their_own_colours() {
     );
 }
 
+fn at(frame: FrameRef) -> View {
+    View {
+        frame: Some(frame),
+        ..View::default()
+    }
+}
+
+fn named_frame(name: &str) -> View {
+    at(FrameRef::Name(name.into()))
+}
+
+/// The samples built for `key`, in build order.
+fn samples(scene: &Scene, key: usize) -> Vec<usize> {
+    let key = scene.shown[key].0;
+    (scene.built.iter())
+        .filter(|(k, ..)| *k == key)
+        .map(|(_, s, _)| *s)
+        .collect()
+}
+
 #[test]
-fn a_path_draws_its_transition_state_canonical_and_localized_orbitals() {
-    let mut scene = open("diels-alder-ts.rsk");
+fn a_path_lists_its_frames_and_draws_any_of_them() {
+    let mut scene = open("claisen-path.rsk");
     let info = scene.info();
-    assert_eq!((info.kind, info.atoms), ("path", 16));
-    let pi = info
-        .orbitals
-        .iter()
-        .find(|o| o.orbital == Pick::Localized { ibo: 0 })
-        .unwrap();
-    assert!(pi.available);
-    assert!(!pi.label.is_empty());
-    assert!(
-        info.orbitals
-            .iter()
-            .any(|o| o.orbital == name("HOMO") && o.available)
+    assert_eq!((info.kind, info.atoms), ("path", 14));
+    assert_eq!(
+        info.path,
+        Some(PathInfo {
+            frames: 121,
+            ts: 60,
+            reactant: Some(0),
+            product: Some(120),
+            samples: 30,
+        })
     );
+    for orbital in [name("HOMO"), Pick::Localized { ibo: 0 }] {
+        assert!(
+            info.orbitals
+                .iter()
+                .any(|o| o.orbital == orbital && o.available && !o.label.is_empty())
+        );
+    }
+    let Source::Path(path) = &scene.source else {
+        unreachable!()
+    };
+    for (view, frame) in [
+        (View::default(), 60),
+        (named_frame("R"), 0),
+        (named_frame("ts"), 60),
+        (named_frame("P"), 120),
+        (at(FrameRef::Index(30)), 30),
+    ] {
+        assert_eq!(
+            view.frame.map_or(Ok(path.ts), |f| path.frame(&f)).ok(),
+            Some(frame)
+        );
+    }
+    // The molecule moves along the path; each frame draws on its own.
+    let pictures: Vec<_> = ["R", "TS", "P"]
+        .map(|frame| scene.render(&named_frame(frame)).unwrap())
+        .into();
+    assert!(pictures[0] != pictures[1] && pictures[1] != pictures[2]);
     for orbital in [name("HOMO"), Pick::Localized { ibo: 0 }] {
         scene.show(&[shown(orbital)]).unwrap();
         assert_eq!(
-            families(&scene.render(&View::default()).unwrap()),
+            families(&scene.render(&named_frame("TS")).unwrap()),
             [true, true, false, false]
         );
+    }
+}
+
+#[test]
+fn frames_a_scene_does_not_have_are_invalid() {
+    let mut path = open("claisen-path.rsk");
+    for view in [named_frame("X"), at(FrameRef::Index(121))] {
+        assert!(matches!(path.render(&view), Err(Problem::Invalid(_))));
+    }
+    let mut single = open("butadiene.rsk");
+    assert!(matches!(
+        single.render(&named_frame("TS")),
+        Err(Problem::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_path_builds_the_shown_frame_first_then_outward_together() {
+    let mut scene = open("claisen-path.rsk");
+    // Only the transition state's sample builds when shown.
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    assert_eq!(samples(&scene, 0), [15]);
+    // The reactant shows that sample until its own is built.
+    let early = scene.render(&named_frame("R")).unwrap();
+    assert_eq!(scene.drawn(), Some(15));
+    assert_eq!(
+        scene.build_next(30),
+        Progress {
+            remaining: 28,
+            nearer: true
+        }
+    );
+    assert_eq!(scene.drawn(), Some(0));
+    assert_ne!(scene.render(&named_frame("R")).unwrap(), early);
+    // Then the far end, which brings the reactant nothing nearer.
+    assert_eq!(
+        scene.build_next(30),
+        Progress {
+            remaining: 27,
+            nearer: false
+        }
+    );
+    // A second orbital reaches each sample with the first.
+    scene
+        .show(&[shown(name("HOMO")), shown(Pick::Localized { ibo: 0 })])
+        .unwrap();
+    assert_eq!(samples(&scene, 1), [15, 0]);
+    assert_eq!(scene.build_next(30).remaining, 27);
+    assert_eq!(samples(&scene, 1), [15, 0, 29]);
+    assert_eq!(scene.build_next(30).remaining, 26);
+    assert_eq!(samples(&scene, 0), [15, 0, 29, 1]);
+    assert_eq!(samples(&scene, 1), [15, 0, 29, 1]);
+    // A single geometry has nothing to build in the background.
+    let mut single = open("butadiene.rsk");
+    single.show(&[shown(name("HOMO"))]).unwrap();
+    assert_eq!(single.build_next(30), Progress::default());
+}
+
+#[test]
+fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once() {
+    let mut scene = open("claisen-path.rsk");
+    // The same orbital in other colours is one build.
+    let recoloured = Shown {
+        colors: Some(["#ff0000".into(), "#0000ff".into()]),
+        ..shown(name("HOMO"))
+    };
+    scene.show(&[shown(name("HOMO")), recoloured]).unwrap();
+    // The window: the frame's sample, the ends, the saddle's, then two either
+    // side of the frame's.
+    let window = |scene: &Scene, frame: usize| -> Vec<usize> {
+        let Source::Path(path) = &scene.source else {
+            unreachable!()
+        };
+        let mut window = path_animation::build_order(30, 15, path.nearest(frame));
+        window.truncate(6);
+        window.sort();
+        window
+    };
+    let built = |scene: &Scene| {
+        let mut built: Vec<usize> = scene.built.iter().map(|(_, s, _)| *s).collect();
+        built.sort();
+        built
+    };
+    scene.render(&at(FrameRef::Index(20))).unwrap();
+    while scene.build_next(5).remaining > 0 {}
+    let early = window(&scene, 20);
+    assert_eq!(built(&scene), early);
+    // Moving on drops the samples only the old window held.
+    scene.render(&at(FrameRef::Index(100))).unwrap();
+    while scene.build_next(5).remaining > 0 {}
+    let late = window(&scene, 100);
+    assert_eq!(built(&scene), late);
+    assert!(early.iter().any(|s| !late.contains(s)));
+}
+
+#[test]
+fn a_light_saved_path_draws_its_sampled_frames_without_orbitals() {
+    let mut doc = fixture("claisen-path.rsk");
+    let stored = &mut doc.science.results[0];
+    stored.result = Arc::new(stored.result.light(&[]));
+    assert!(Scene::open(&doc, None).is_err());
+    let mut scene = Scene::open(&doc, Some(0)).unwrap();
+    let info = scene.info();
+    let path = info.path.unwrap();
+    assert_eq!((path.frames, path.ts, path.samples), (30, 15, 30));
+    assert!(info.orbitals.iter().all(|o| !o.available));
+    assert!(matches!(
+        scene.show(&[shown(name("HOMO"))]),
+        Err(Problem::Failed(_))
+    ));
+    assert!(scene.render(&named_frame("P")).unwrap().contains("<path"));
+}
+
+/// A placed path animation's frame `frame` with `orbital` (the HOMO's
+/// track at the saddle) the desktop's way: its frames bonded as IRC playback
+/// bonds them, one reach for all, each frame's nearest sample meshed from the
+/// track's phase-aligned row at the sample's geometry and registered as a
+/// path mesh, the saddle's as the still orbital; drawn with no card in a
+/// square the scene's size. `kept` carries one playing session's scratch
+/// drawing from frame to frame, as the desktop's does.
+fn desktop_path_frame(
+    kept: &mut Scratch,
+    doc: &Document,
+    frame: usize,
+    rotation: [f32; 4],
+    theme: CanvasTheme,
+) -> String {
+    let result = &doc.science.results[0].result;
+    let irc = result
+        .run
+        .as_ref()
+        .unwrap()
+        .transition_state
+        .as_ref()
+        .unwrap();
+    let irc = irc.irc.as_ref().unwrap();
+    let diagram = irc.orbitals.get().unwrap();
+    let geometries: Vec<_> = (0..irc.steps())
+        .map(|i| {
+            let frame = irc.frame(i).unwrap();
+            let bohr: Vec<f64> = (frame.positions_angstrom.iter().flatten())
+                .map(|x| x / ANGSTROM_PER_BOHR)
+                .collect();
+            let bonds = reshiki_optimize::ts::bonds(&frame.numbers, &bohr).unwrap();
+            EnergyProfileGeometry {
+                frame,
+                bonds: bonds.into_iter().map(|(a, b)| [a, b]).collect(),
+                forming: vec![],
+                breaking: vec![],
+            }
+        })
+        .collect();
+    let reach = (geometries.iter())
+        .filter_map(|g| path_animation::frame_reach(g, Default::default()))
+        .fold(0., f32::max);
+    let saddle = (0..diagram.frames.len())
+        .find(|&k| diagram.frames[k].path_index == irc.ts_index)
+        .unwrap();
+    // The levels' smeared occupations leave the LUMO a trace: the HOMO is
+    // the last level more than half filled.
+    let homo = diagram.frames[saddle].channels[0]
+        .occupations
+        .iter()
+        .rposition(|&o| o > 1.)
+        .unwrap();
+    let track = (diagram.tracks.iter())
+        .find(|t| t.channel == 0 && t.levels[saddle] == homo as u32)
+        .unwrap();
+    let figure = |sample: usize| {
+        let point = diagram.point(track, sample).unwrap();
+        let row: Vec<f64> = point
+            .coefficients
+            .unwrap()
+            .iter()
+            .map(|&c| f64::from(c))
+            .collect();
+        let points: Vec<[f32; 3]> = (irc.orbital_frame(point.path_index).unwrap())
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|v| v as f32))
+            .collect();
+        let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
+        let field = orbital::OrbitalField::new(point.basis.unwrap(), &row, &centres).unwrap();
+        let key = format!("{}claisen-homo-{sample}", draw::PATH_ORBITAL);
+        if draw::path_registered(&key).is_none() {
+            let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
+            draw::register_path(key.clone(), Arc::new(meshes));
+        }
+        Figure {
+            orbital: OrbitalRef {
+                result: key,
+                spin: Spin::Alpha,
+                index: 0,
+            },
+            iso: DEFAULT_ISO,
+            look: Look::default(),
+            snapshot: None,
+        }
+    };
+    let coordinate = irc.orbital_coordinates()[frame];
+    let sample = path_animation::nearest_sample(&diagram, coordinate, |_| true).unwrap();
+    let animation = PathAnimation {
+        link: OrbitalPathLink {
+            result: String::new(),
+            attachment: 0,
+        },
+        path: PathFrames {
+            numbers: vec![],
+            charge: 0,
+            multiplicity: 1,
+            positions: Arc::from([]),
+            samples: vec![],
+        },
+        source: String::new(),
+        ts: irc.ts_index,
+        ends: irc.reached,
+        reach,
+        still: StillFrame::Ts,
+        still_geometry: geometries[irc.ts_index].clone(),
+        rotation: [1., 0., 0., 0.],
+        style: Default::default(),
+        orbital: None,
+        surface: Some(figure(saddle)),
+        card: false,
+        turn: false,
+        still_only: false,
+        repaired: false,
+    };
+    let g = Graphic::path_animation(0, Point::default(), SIDE, SIDE, animation.clone());
+    let source = Document {
+        canvas_theme: theme,
+        ..Document::default()
+    };
+    let (ink, _) = path_animation::frame_view(
+        kept,
+        &g,
+        &animation,
+        &geometries[frame],
+        rotation,
+        Some(&figure(sample)),
+        false,
+        &source,
+    )
+    .unwrap();
+    let (lo, hi) = g.frame_box();
+    let svg = scene::svg_part_on(&ink, lo, hi, theme, Some(theme.background()));
+    scene::inline_ids(&svg, Some("p"))
+}
+
+/// The scene's frame `frame` once its nearest sample is built, at
+/// `rotation` as given (the scene normalizes it).
+fn scene_path_frame(scene: &mut Scene, frame: usize, rotation: [f32; 4], theme: Theme) -> String {
+    let view = View {
+        frame: Some(FrameRef::Index(frame)),
+        rotation: Some(rotation),
+        theme,
+        id_prefix: Some("p".into()),
+        ..View::default()
+    };
+    scene.render(&view).unwrap();
+    scene.build_next(30);
+    scene.render(&view).unwrap()
+}
+
+#[test]
+fn a_path_frame_is_the_desktops_placed_animation_frame() {
+    let doc = fixture("claisen-path.rsk");
+    let mut scene = Scene::open(&doc, None).unwrap();
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    let given = PARITY_ROTATIONS[1];
+    let norm = given.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let rotation = given.map(|v| v / norm);
+    let mut kept = Scratch::default();
+    for frame in [30, 60] {
+        let headless = scene_path_frame(&mut scene, frame, given, Theme::Light);
+        let desktop = desktop_path_frame(&mut kept, &doc, frame, rotation, CanvasTheme::Light);
+        assert_eq!(headless, desktop);
+        assert_eq!(families(&headless), [true, true, false, false]);
     }
 }
 
@@ -313,7 +636,7 @@ fn desktop_and_scene_homo(
             spin: Spin::Alpha,
             index: homo as u32,
         },
-        iso: ISO,
+        iso: DEFAULT_ISO,
         look: Look::default(),
         snapshot: None,
     });
@@ -326,14 +649,14 @@ fn desktop_and_scene_homo(
     let points = model.frame_positions();
     let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
     let field = orbital::OrbitalField::new(basis, &row, &centres).unwrap();
-    let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+    let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
     draw::register(draw::key(&doc, model).unwrap(), Arc::new(meshes));
     let desktop = scene::svg(&doc);
 
     scene.show(&[shown(name("HOMO"))]).unwrap();
     let mut placed = doc;
     placed.models[0].surface.as_mut().unwrap().orbital.result = draw::EXPORT_ORBITAL.into();
-    let headless = draw::with_export_meshes(scene.merged.clone().unwrap(), || scene::svg(&placed));
+    let headless = draw::with_export_meshes(scene.merged(0).unwrap(), || scene::svg(&placed));
     assert!(desktop.contains("fill-rule"));
     [desktop, headless]
 }
@@ -548,14 +871,23 @@ pub const PARITY_ROTATIONS: [[f32; 4]; 6] = [
 fn parity_references() {
     let out = std::path::PathBuf::from(std::env::var("RESHIKI_SCENE_PARITY").unwrap());
     std::fs::create_dir_all(&out).unwrap();
+    // The Claisen HOMO at the reactant, midway, the saddle and the product.
+    let claisen = fixture("claisen-path.rsk");
+    for (theme, canvas) in [("light", CanvasTheme::Light), ("dark", CanvasTheme::Dark)] {
+        for (name, frame) in [("r", 0), ("mid", 30), ("ts", 60), ("p", 120)] {
+            for (i, rotation) in PARITY_ROTATIONS.iter().enumerate() {
+                let norm = rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let rotation = rotation.map(|v| v / norm);
+                let svg =
+                    desktop_path_frame(&mut Scratch::default(), &claisen, frame, rotation, canvas);
+                let file = format!("claisen-homo-{name}-{theme}-{i}.svg");
+                std::fs::write(out.join(file), svg).unwrap();
+            }
+        }
+    }
     let molden_scene = |path| Scene::open_molden(&molden(path), None).unwrap();
     for (scene, orbital, tag) in [
         (open("butadiene.rsk"), name("HOMO"), "butadiene-homo"),
-        (
-            open("diels-alder-ts.rsk"),
-            Pick::Localized { ibo: 0 },
-            "ts-ibo0",
-        ),
         (
             molden_scene(GFN2_BUTADIENE),
             name("HOMO"),
@@ -565,12 +897,12 @@ fn parity_references() {
         (molden_scene(PYSCF_CH2O), name("HOMO"), "molden-pyscf-homo"),
     ] {
         let level = scene.level(&orbital, None).unwrap();
-        let (basis, row) = scene.row(level).unwrap();
+        let (basis, row) = scene.row(level, 0).unwrap();
         let mut doc = scene.doc.clone();
         let points = doc.models[0].frame_positions();
         let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
         let field = orbital::OrbitalField::new(basis, &row, &centres).unwrap();
-        let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+        let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
         let key = format!("{}parity-{tag}", draw::PATH_ORBITAL);
         draw::register_path(key.clone(), Arc::new(meshes));
         doc.models[0].surface = Some(Figure {
@@ -579,7 +911,7 @@ fn parity_references() {
                 spin: Spin::Alpha,
                 index: 0,
             },
-            iso: ISO,
+            iso: DEFAULT_ISO,
             look: Look::default(),
             snapshot: None,
         });

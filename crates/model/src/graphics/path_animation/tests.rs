@@ -616,3 +616,23 @@ fn a_kept_scratch_draws_as_a_fresh_one_and_keeps_its_topology() {
         }
     }
 }
+
+#[test]
+fn a_frame_shows_the_nearest_usable_sample_and_samples_build_outward() {
+    let frames: Vec<_> = [-2., -0.5, 0., 0.5, 2.]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| serde_json::json!({"path_index": i, "coordinate": x, "channels": []}))
+        .collect();
+    let diagram: WalshDiagram =
+        serde_json::from_value(serde_json::json!({ "frames": frames })).unwrap();
+    assert_eq!(nearest_sample(&diagram, 0.2, |_| true), Some(2));
+    // Equally near: the first wins.
+    assert_eq!(nearest_sample(&diagram, 0.25, |_| true), Some(2));
+    assert_eq!(nearest_sample(&diagram, 0.2, |k| k != 2), Some(3));
+    assert_eq!(nearest_sample(&diagram, 0.2, |_| false), None);
+    // The shown sample, both ends and the saddle, then outward.
+    assert_eq!(build_order(5, 2, 1), [1, 0, 2, 4, 3]);
+    assert_eq!(build_order(1, 0, 0), [0]);
+    assert!(build_order(0, 0, 0).is_empty());
+}

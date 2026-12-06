@@ -7,7 +7,7 @@ use crate::document::{Document, Point};
 use crate::models3d::surface::Figure;
 use crate::models3d::{self, Background, Display, ForceField, Model3d, Placed, Style};
 use crate::scene::Primitive;
-use reshiki_qcdata::{Frame, IrcEndpoint};
+use reshiki_qcdata::{Frame, IrcEndpoint, walsh::WalshDiagram};
 use serde::{Deserialize, Serialize};
 
 /// The frame print, PDF and copy show, so a figure never catches a random one.
@@ -491,6 +491,39 @@ pub fn live_slot(g: &Graphic) -> Primitive {
         corners: g.frame_corners(),
         primitives: vec![],
     }
+}
+
+/// The orbital sample of `diagram` nearest `coordinate` along its path,
+/// among the samples `usable` admits: the sample a frame at that coordinate
+/// shows. The first of equally near samples wins.
+pub fn nearest_sample(
+    diagram: &WalshDiagram,
+    coordinate: f64,
+    usable: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    diagram
+        .frames
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| usable(*k))
+        .min_by(|(_, a), (_, b)| {
+            (a.coordinate - coordinate)
+                .abs()
+                .total_cmp(&(b.coordinate - coordinate).abs())
+        })
+        .map(|(k, _)| k)
+}
+
+/// The order a path's `samples` are meshed in: the shown one, the first,
+/// the saddle's (`ts`) and the last, then outward from the shown one.
+pub fn build_order(samples: usize, ts: usize, current: usize) -> Vec<usize> {
+    let mut order = vec![current, 0, ts, samples.saturating_sub(1)];
+    let mut rest: Vec<_> = (0..samples).collect();
+    rest.sort_by_key(|&k| k.abs_diff(current));
+    order.extend(rest);
+    let mut seen = std::collections::HashSet::new();
+    order.retain(|&k| k < samples && seen.insert(k));
+    order
 }
 
 /// A scratch drawing holding one frame's atoms and bonds, and its model.

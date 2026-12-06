@@ -272,6 +272,97 @@ const RENDER: CommandSpec = CommandSpec {
     body: render_help,
 };
 
+const RENDER_ORBITAL: CommandSpec = CommandSpec {
+    name: "render-orbital",
+    summary: "Render a molecular orbital surface to SVG or PNG",
+    usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]",
+    options: &[
+        OptionSpec {
+            flag: "-o",
+            value: Some("OUT"),
+            help: "Write to a .svg or .png file (required).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            equivalent: None,
+            ..FORCE
+        },
+        OptionSpec {
+            flag: "--orbital",
+            value: Some("NAME"),
+            help: "HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.",
+            default: Some(|| json!("HOMO")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--spin",
+            value: Some("SPIN"),
+            help: "For an open shell, select alpha (default) or beta.",
+            default: Some(|| json!("alpha")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--iso",
+            value: Some("X"),
+            help: "Surface isovalue from 0.005 to 0.2 (default 0.05).",
+            default: Some(|| json!(0.05)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--result",
+            value: Some("N"),
+            help: "Zero-based result index in a .rsk (default first result with orbital coefficients).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--rotation",
+            value: Some("W,X,Y,Z"),
+            help: "Nonzero view quaternion, normalized before drawing (default identity).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--theme",
+            value: Some("THEME"),
+            help: "Use light (default) or dark drawing colors.",
+            default: Some(|| json!("light")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--background",
+            value: Some("#rrggbb"),
+            help: "Paint a background color (default transparent).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--size",
+            value: Some("PX"),
+            help: "PNG edge length, 1 to 4096 pixels (default 1200).",
+            default: Some(|| json!(super::args::DEFAULT_ORBITAL_PNG_SIZE)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--method",
+            value: Some("METHOD"),
+            help: "For XYZ input, use gfn2 (default) or gxtb.",
+            default: Some(|| json!("gfn2")),
+            ..QC_OPTION
+        },
+        CHARGE_OPTION,
+        UHF_OPTION,
+        ALPB_OPTION,
+    ],
+    tools: &[],
+    operand: Some(Operand {
+        name: "FILE",
+        help: "Read a ReShiki .rsk with orbital results or the first frame of a .xyz structure.",
+        sets: None,
+    }),
+    body: render_orbital_help,
+};
+
 const COMPOSE: CommandSpec = CommandSpec {
     name: "compose",
     summary: "Lay out an assistant Proposal (JSON) and write it as a file",
@@ -328,6 +419,13 @@ const UHF_OPTION: OptionSpec = OptionSpec {
     flag: "--uhf",
     value: Some("N"),
     help: "Set unpaired electrons (default from valence count).",
+    ..QC_OPTION
+};
+
+const ALPB_OPTION: OptionSpec = OptionSpec {
+    flag: "--alpb",
+    value: Some("NAME"),
+    help: "Use the ALPB solvent model.",
     ..QC_OPTION
 };
 
@@ -656,14 +754,7 @@ const CALC: CommandSpec = CommandSpec {
             sets: None,
             equivalent: None,
         },
-        OptionSpec {
-            flag: "--alpb",
-            value: Some("NAME"),
-            help: "Use the ALPB solvent model.",
-            default: None,
-            sets: None,
-            equivalent: None,
-        },
+        ALPB_OPTION,
         OptionSpec {
             flag: "--gbsa",
             value: Some("NAME"),
@@ -1044,6 +1135,7 @@ const HELP: CommandSpec = CommandSpec {
 pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     CONVERT,
     RENDER,
+    RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
     PREDICT_NMR,
@@ -1068,6 +1160,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = DOCUMENTED_COMMANDS;
 pub(crate) const COMMANDS: &[CommandSpec] = &[
     CONVERT,
     RENDER,
+    RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
     PREDICT_NMR,
@@ -1090,7 +1183,8 @@ const OPTIONS_RULE: &str = XTB_OPTIONS_RULE;
 const OPTIONS_RULE: &str = "-- ends the options.";
 const STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty.";
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
@@ -1343,6 +1437,20 @@ Options:
         min = render.min_side,
         max = render.max_side,
         pixels = render.max_pixels,
+    )
+}
+
+fn render_orbital_help() -> String {
+    format!(
+        "Usage: {}\n\n\
+Draw one orbital from a single-geometry .rsk result or calculate the first\n\
+frame of an XYZ file with xTB. The calculation options --method, --charge,\n\
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no\n\
+coefficient rows, xTB recomputes them. Stored rows render in any build.\n\n\
+After writing the image, print one JSON line with file, orbital, spin,\n\
+energy_ev, iso and recomputed.\n\n{}",
+        RENDER_ORBITAL.usage,
+        option_help(&RENDER_ORBITAL, 20),
     )
 }
 
