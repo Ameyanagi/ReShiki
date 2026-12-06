@@ -154,11 +154,17 @@ impl EndpointResult {
 
 impl Totals {
     /// A 2→2 search's barrier from these separated reactants, ΔE‡ and ΔG‡
-    /// in kcal/mol.
+    /// in kcal/mol; none when the saddle is at another method or solvent.
     pub(in crate::app::xtb) fn separated_barrier(
         &self,
         search: &CalcResult,
     ) -> Option<(f64, Option<f64>)> {
+        let qcdata::Settings::Xtb(settings) = &search.settings else {
+            return None;
+        };
+        if !self.level.matches(settings) {
+            return None;
+        }
         let ts = search.energy_hartree?;
         let reactants = self.reactants?;
         let gibbs = reactants

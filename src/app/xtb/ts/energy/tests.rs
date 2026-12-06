@@ -297,6 +297,46 @@ fn a_separated_barrier_uses_every_reactant_and_only_reactants() {
     assert_eq!(total.separated_barrier(&ts).unwrap().1, None);
 }
 
+/// Species at one level and a saddle at another give no separated barrier:
+/// the card falls back to the one from the encounter complex.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_separated_barrier_needs_the_saddle_at_the_species_level() {
+    let (_, a) = result(-1.);
+    let (_, b) = result(-2.);
+    let reactant = species(false, 1);
+    let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+    let total = totals(
+        [(&reactant, &a), (&reactant, &b)],
+        CalcTask::Optimize,
+        level,
+    )
+    .unwrap();
+    let (_, ts) = result(-2.98);
+    let barrier = |edit: fn(&mut qcdata::XtbSettings)| {
+        let mut ts = ts.clone();
+        if let qcdata::Settings::Xtb(settings) = &mut ts.settings {
+            edit(settings);
+        }
+        total.separated_barrier(&ts)
+    };
+    assert!(barrier(|_| {}).is_some(), "same level");
+    assert_eq!(
+        barrier(|s| s.method = qcdata::XtbMethod::GXtb),
+        None,
+        "g-xTB saddle"
+    );
+    let water = |s: &mut qcdata::XtbSettings| {
+        s.solvent = Some(qcdata::Solvent {
+            model: qcdata::SolventModel::Alpb,
+            name: "water".into(),
+            state: Default::default(),
+            correction: None,
+        })
+    };
+    assert_eq!(barrier(water), None, "saddle in water");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_convergence() {
