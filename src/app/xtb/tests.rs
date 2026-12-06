@@ -87,10 +87,12 @@ fn frequencies_on_an_opened_complex_run_on_its_whole_model() {
         [chlorine],
         "the chloride is a molecule of its own"
     );
+    // The user marks the chloride; the run on the methyl bromide's model
+    // takes the whole model's charge without typing it.
+    app.tab.doc.atom_mut(chlorine).unwrap().charge = -1;
     let opened = app.tab.doc.models[0].frame_positions();
     app.tab.selected = vec![app.tab.doc.atoms[0].id];
     app.xtb.settings.task = CalcTask::Frequencies;
-    send(&mut app, Action::Charge("-1".into()));
     send(&mut app, Action::Run);
     assert!(!app.error, "{}", app.status);
     let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");

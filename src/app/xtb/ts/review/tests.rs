@@ -530,6 +530,50 @@ async fn calculate_ethylene_hydrogenation_with_real_gfn2() {
 }
 
 #[test]
+fn an_ion_pair_model_gives_each_ion_its_own_charge() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let mut doc = Document::default();
+    let ion = |doc: &mut Document, element: &str, charge: i32, x: f32| {
+        let id = doc.add_atom(element, Point::new(x, 0.));
+        doc.atom_mut(id).unwrap().charge = charge;
+        id
+    };
+    let sodium = ion(&mut doc, "Na", 1, 0.);
+    let chloride = ion(&mut doc, "Cl", -1, 40.);
+    let products = [ion(&mut doc, "Na", 1, 200.), ion(&mut doc, "Cl", -1, 240.)];
+    // The reactants are an opened ion pair: one model holds both ions.
+    let placed = [(sodium, 0.), (chloride, 2.4)]
+        .map(|(id, x)| Placed {
+            id,
+            xyz: [x, 0., 0.],
+        })
+        .to_vec();
+    doc.models
+        .push(Model3d::new(&doc, placed, vec![], ForceField::Mmff94s));
+    reshiki::models3d::require_version(&mut doc);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(80., 0.),
+        Point::new(160., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    let participant = |atoms: &[u64]| Participant {
+        atoms: atoms.to_vec(),
+        coefficient: 1,
+    };
+    reaction.reactants = vec![participant(&[sodium, chloride])];
+    reaction.products = vec![participant(&products)];
+    doc.reactions.push(reaction);
+    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
+    let charges: Vec<&str> = inputs.iter().map(|input| input.charge.as_str()).collect();
+    assert_eq!(charges, ["1", "-1", "1", "-1"]);
+    assert!(species::validate(&inputs).is_ok());
+}
+
+#[test]
 fn annotated_hydrogen_balances_review_inputs() {
     for condition in ["H2", "H₂", "1 H₂", "H₂, Pd/C"] {
         let (doc, _) = hydrogenation(false, Some(condition), false);

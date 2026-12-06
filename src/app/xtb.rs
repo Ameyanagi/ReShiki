@@ -863,7 +863,7 @@ impl App {
             return Task::none();
         };
         let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
-        let (charge, multiplicity) = science::drawn_state(&self.tab.doc, first);
+        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
         let drawn = (charge, multiplicity.saturating_sub(1));
         let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
@@ -989,8 +989,15 @@ impl App {
                 }
             };
         }
+        // A run the user starts takes the whole model, which may hold a
+        // complex; a reaction's run is for its one species.
         let launch = |doc: &Document| {
-            science::launch(
+            let launch = if run.reaction.is_none() {
+                science::launch_model
+            } else {
+                science::launch
+            };
+            launch(
                 doc,
                 atom,
                 run.config.charge,

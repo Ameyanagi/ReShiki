@@ -487,7 +487,7 @@ impl App {
 
     fn xtb_card_charge(&self, first: Option<u64>) -> ((i32, u32), bool) {
         let drawn = first.map_or((0, 0), |atom| {
-            let (charge, multiplicity) = reshiki::science::drawn_state(&self.tab.doc, atom);
+            let (charge, multiplicity) = reshiki::science::model_state(&self.tab.doc, atom);
             (charge, multiplicity.saturating_sub(1))
         });
         let typed = first.is_some() && self.xtb.settings.molecule == self.xtb_key();

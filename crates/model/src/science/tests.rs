@@ -2338,17 +2338,25 @@ fn launch_runs_a_model_of_several_whole_molecules() {
         Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
     doc.models.push(model);
     crate::models3d::require_version(&mut doc);
-    let start = launch(&doc, first, 0, 1).unwrap();
+    // A run for one molecule, a reaction's species, never takes the other.
+    assert!(matches!(
+        launch(&doc, first, 0, 1),
+        Err(ScienceError::Fragments)
+    ));
+    let start = launch_model(&doc, first, 0, 1).unwrap();
     assert_eq!(start.frame.numbers, [8, 8]);
     assert_eq!(start.atoms, [Some(first), Some(second)]);
-    // An ion pair's drawn charges and radicals are the whole model's.
+    // An ion pair's drawn charges and radicals: each molecule's own, and
+    // the whole model's for its run.
     doc.atom_mut(second).unwrap().charge = -1;
     doc.atom_mut(second).unwrap().radical_electrons = 1;
-    assert_eq!(drawn_state(&doc, first), (-1, 2));
+    assert_eq!(drawn_state(&doc, first), (0, 1));
+    assert_eq!(drawn_state(&doc, second), (-1, 2));
+    assert_eq!(model_state(&doc, first), (-1, 2));
     doc.atom_mut(second).unwrap().charge = 0;
     doc.atom_mut(second).unwrap().radical_electrons = 0;
     assert_eq!(
-        launch(&doc, second, 0, 1).unwrap().atoms,
+        launch_model(&doc, second, 0, 1).unwrap().atoms,
         start.atoms,
         "either molecule launches the whole model"
     );

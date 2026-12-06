@@ -1384,6 +1384,51 @@ mod execution {
     }
 
     #[test]
+    fn a_species_in_a_model_of_two_waters_runs_alone() {
+        use reshiki::models3d::{Display, ForceField, Hydrogen, Model3d, Placed};
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("O", Point::default());
+        let b = app.tab.doc.add_atom("O", Point::new(100., 50.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        // An opened water dimer: one model holds both species' waters.
+        let at = |xyz: [f64; 3], dx: f64| [(xyz[0] + dx) as f32, xyz[1] as f32, xyz[2] as f32];
+        let waters = [(a, 0.), (b, 3.)];
+        let placed = waters.map(|(id, dx)| Placed {
+            id,
+            xyz: at(START[0], dx),
+        });
+        let hydrogens = waters.iter().flat_map(|&(parent, dx)| {
+            START[1..].iter().map(move |&xyz| Hydrogen {
+                parent,
+                xyz: at(xyz, dx),
+            })
+        });
+        let mut model = Model3d::new(
+            &app.tab.doc,
+            placed.to_vec(),
+            hydrogens.collect(),
+            ForceField::default(),
+        );
+        model.display = Display::Both;
+        app.tab.doc.models.push(model);
+        reshiki::models3d::require_version(&mut app.tab.doc);
+
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        let launched = app.tab.xtb.run.as_ref().and_then(|run| run.launch.as_ref());
+        assert!(
+            launched.is_none_or(|launch| launch.frame.numbers.len() == 3),
+            "the run is for one water, never the dimer"
+        );
+        assert!(app.tab.doc.science.results.is_empty());
+        assert!(
+            app.status.contains("holds more than this molecule"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
     fn a_missing_model_and_existing_row_moves_commit_with_the_result() {
         let (mut app, _) = App::new();
         app.tab.busy = false;
