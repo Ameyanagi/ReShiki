@@ -51,14 +51,20 @@ pub struct SavePath {
 
 /// AppKit selects only the stem of a prefilled name with an allowed suffix.
 /// Supply the stem and let the panel complete the filename when saving.
-fn filename_suggestion(mut name: &str, matches_extension: impl Fn(&str) -> bool) -> &str {
-    while let Some((stem, extension)) = name.rsplit_once('.')
-        && !stem.is_empty()
-        && matches_extension(extension)
-    {
-        name = stem;
+fn filename_suggestion(name: &str, matches_extension: impl Fn(&str) -> bool) -> &str {
+    let Some((mut stem, extension)) = name.rsplit_once('.') else {
+        return name;
+    };
+    if stem.is_empty() || !matches_extension(extension) {
+        return name;
     }
-    name
+    while let Some((base, suffix)) = stem.rsplit_once('.')
+        && !base.is_empty()
+        && suffix.eq_ignore_ascii_case(extension)
+    {
+        stem = base;
+    }
+    stem
 }
 
 fn switched_filename(
@@ -307,6 +313,24 @@ mod tests {
             assert_eq!(
                 filename_suggestion(name, |extension| extension.eq_ignore_ascii_case(suffix)),
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn suggestions_strip_only_copies_of_the_final_suffix() {
+        for (name, expected) in [
+            ("experiment.mol.rsk", "experiment.mol"),
+            ("foo.RSK.rsk", "foo"),
+        ] {
+            assert_eq!(
+                filename_suggestion(name, |suffix| {
+                    ["mol", "rsk"]
+                        .iter()
+                        .any(|extension| extension.eq_ignore_ascii_case(suffix))
+                }),
+                expected,
+                "{name}"
             );
         }
     }
