@@ -404,9 +404,8 @@ pub const FORMING_DISTANCE_SCAN: u32 = 48;
 pub const CALC_LEVEL: u32 = 49;
 /// Placed MO diagram frames sized for the linear energy layout.
 pub const MO_ENERGY_AXES: u32 = 50;
-/// The route and level saved on a 2→2 search's encounter complex (same
-/// release).
-pub const ENCOUNTER_COMPLEXES: u32 = 50;
+/// The route and level saved on a 2→2 search's encounter complex.
+pub const ENCOUNTER_COMPLEXES: u32 = 51;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -475,7 +474,8 @@ pub const ENCOUNTER_COMPLEXES: u32 = 50;
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
 /// | 49 | The drawing's calculation level (method and solvent). |
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
-pub const VERSION: u32 = MO_ENERGY_AXES;
+/// | 51 | The route and level of a 2→2 search's encounter complex. |
+pub const VERSION: u32 = ENCOUNTER_COMPLEXES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;

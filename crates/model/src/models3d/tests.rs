@@ -530,6 +530,30 @@ fn native_files_round_trip_models_and_omit_the_key_without_one() {
     assert_eq!(json["version"], crate::document::DISTANCE_BONDS);
 }
 
+/// A build that reads up to main's newest version refuses a file with an
+/// encounter complex by its version number, instead of meeting the unknown
+/// field.
+#[test]
+fn an_encounter_complex_saves_above_every_older_version() {
+    use crate::document::{ENCOUNTER_COMPLEXES, MO_ENERGY_AXES};
+    let (mut doc, ..) = shown(Display::Both);
+    assert!(doc.file_version() < ENCOUNTER_COMPLEXES);
+    doc.models[0].encounter = Some(EncounterComplex {
+        form: vec![[0, 2]],
+        break_: vec![[1, 2]],
+        hydrogen_moves: vec![],
+        method: reshiki_qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water".into()),
+        free_energy: false,
+    });
+    let bytes = doc.file_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["version"], ENCOUNTER_COMPLEXES);
+    assert!(json["version"].as_u64() > Some(MO_ENERGY_AXES.into()));
+    let read = Document::from_json(&bytes).unwrap();
+    assert_eq!(read.models[0].encounter, doc.models[0].encounter);
+}
+
 #[test]
 fn validation_rejects_malformed_models_and_older_versions() {
     let (doc, atoms, methane) = drawing();
