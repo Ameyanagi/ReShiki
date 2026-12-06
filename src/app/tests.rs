@@ -1260,7 +1260,12 @@ fn library_authoring_is_independent_of_drawing_history_and_repeat_placement_keep
     app.tab.selected.clear();
     let _ = app.update(Message::Templates(A::Name("Methanol".into())));
     let _ = app.update(Message::Templates(A::SaveDetails));
-    assert_eq!(app.templates.library.templates[0].document, before);
+    let mut expected_template = before.clone();
+    expected_template.require_version(before.file_version());
+    assert_eq!(
+        app.templates.library.templates[0].document,
+        expected_template
+    );
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
     let index = app.template_index;
