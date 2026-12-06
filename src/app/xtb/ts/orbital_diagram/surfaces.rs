@@ -7,12 +7,14 @@ use super::{Action, send};
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::{App, Message};
 use iced::Task;
+use iced::time::Instant;
+use reshiki::graphics::path_animation;
 use reshiki::models3d::surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh};
 use reshiki::qcdata::{Frame, Spin, walsh::WalshDiagram};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A frame that stays this long counts as resting and gets the full-detail surface.
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
@@ -147,28 +149,6 @@ fn figure(key: &str, (iso, look): (f32, Look)) -> Figure {
         look,
         snapshot: None,
     }
-}
-
-/// The sample nearest a path coordinate.
-pub(super) fn nearest(plot: &Plot, coordinate: f64) -> usize {
-    (0..plot.samples())
-        .min_by(|&a, &b| {
-            (plot.coordinate(a) - coordinate)
-                .abs()
-                .total_cmp(&(plot.coordinate(b) - coordinate).abs())
-        })
-        .unwrap_or(0)
-}
-
-/// Build order: the shown frame, the three thumbnails, then outward from the frame.
-fn order(plot: &Plot, current: usize) -> Vec<usize> {
-    let mut order = vec![current, 0, plot.ts, plot.samples() - 1];
-    let mut rest: Vec<_> = (0..plot.samples()).collect();
-    rest.sort_by_key(|&k| k.abs_diff(current));
-    order.extend(rest);
-    let mut seen = std::collections::HashSet::new();
-    order.retain(|&k| seen.insert(k));
-    order
 }
 
 impl Surfaces {
@@ -310,18 +290,12 @@ impl App {
                 keys
             }
         };
-        let current = nearest(&plot, cursor);
+        let current = path_animation::nearest_sample(&plot.diagram, cursor, |_| true).unwrap_or(0);
         // Until the nearest sample is built, keep the nearest built one: no blank frames.
-        let built = (0..plot.samples())
-            .filter(|&k| {
-                keys.get(k)
-                    .is_some_and(|key| draw::path_registered(key).is_some())
-            })
-            .min_by(|&a, &b| {
-                (plot.coordinate(a) - cursor)
-                    .abs()
-                    .total_cmp(&(plot.coordinate(b) - cursor).abs())
-            });
+        let built = path_animation::nearest_sample(&plot.diagram, cursor, |k| {
+            keys.get(k)
+                .is_some_and(|key| draw::path_registered(key).is_some())
+        });
         // A moving preview draws the coarse turning mesh (about 3.5 ms a frame for
         // the Claisen HOMO, against about 96 ms for the fine one). After SETTLE at
         // one frame, the settle timer's message brings in the fine mesh.
@@ -418,12 +392,15 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.xtb_path_build_free()
-            && let Some((sample, key)) = order(&plot, current).into_iter().find_map(|k| {
-                let key = keys.get(k)?;
-                (draw::path_registered(key).is_none()
-                    && !self.tab.xtb.path_surfaces.failed.contains(key))
-                .then(|| (k, key.clone()))
-            })
+            && let Some((sample, key)) =
+                path_animation::build_order(plot.samples(), plot.ts, current)
+                    .into_iter()
+                    .find_map(|k| {
+                        let key = keys.get(k)?;
+                        (draw::path_registered(key).is_none()
+                            && !self.tab.xtb.path_surfaces.failed.contains(key))
+                        .then(|| (k, key.clone()))
+                    })
             && let Some((row, basis)) = row(&plot.diagram, orbital, sample).map(|(row, basis)| {
                 (
                     row.iter().copied().map(f64::from).collect::<Vec<_>>(),
@@ -618,7 +595,7 @@ pub(in crate::app::xtb) fn export_figure(
         .arc_lengths_sqrt_amu_bohr
         .get(frame)
         .ok_or("Missing orbital frame.")?;
-    let i = nearest(plot, coordinate);
+    let i = path_animation::nearest_sample(&plot.diagram, coordinate, |_| true).unwrap_or(0);
     if let Some(meshes) = cache.get(&i) {
         return Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes.clone()));
     }

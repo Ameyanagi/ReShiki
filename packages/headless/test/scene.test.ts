@@ -84,6 +84,42 @@ describe("orbital scenes", () => {
   );
 
   test(
+    "a reaction path draws any frame and builds nearer samples in the background",
+    async () => {
+      const scene = await openScene(fixture("claisen-path.rsk"));
+      expect([scene.kind, scene.atoms]).toEqual(["path", 14]);
+      expect(scene.path).toEqual({ frames: 121, ts: 60, reactant: 0, product: 120, samples: 30 });
+      const ts = await scene.render({ idPrefix: "f" });
+      expect(await scene.render({ frame: "TS", idPrefix: "f" })).toBe(ts);
+      expect(await scene.render({ frame: 60, idPrefix: "f" })).toBe(ts);
+      expect(await scene.render({ frame: "R", idPrefix: "f" })).not.toBe(ts);
+      // Shown after drawing the reactant: its sample builds with the
+      // transition state's.
+      await scene.showOrbital("HOMO");
+      expect(await scene.render({ frame: "R", idPrefix: "f" })).toContain("fill-rule");
+      // The middle frame shows a farther sample until its own is built.
+      const built = new Promise((resolve) =>
+        scene.addEventListener("built", resolve, { once: true }),
+      );
+      const early = await scene.render({ frame: 30, idPrefix: "f" });
+      await built;
+      expect(await scene.render({ frame: 30, idPrefix: "f" })).not.toBe(early);
+      for (const frame of [121, -1, 1.5, "X"]) {
+        await expect(scene.render({ frame } as never)).rejects.toMatchObject({
+          code: "invalid_arguments",
+        });
+      }
+      const single = await openScene(fixture("butadiene.rsk"));
+      await expect(single.render({ frame: "TS" })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+      await scene.close();
+      await single.close();
+    },
+    MESHES,
+  );
+
+  test(
     "rejects bad requests with the package's error codes",
     async () => {
       const scene = await openScene(fixture("butadiene.rsk"));
@@ -95,6 +131,44 @@ describe("orbital scenes", () => {
       });
       await expect(scene.showOrbital("HOMO-1")).rejects.toMatchObject({ code: "failed" });
       await expect(openScene("CCO")).rejects.toMatchObject({ code: "failed" });
+    },
+    MESHES,
+  );
+
+  test(
+    "a Molden file opens as the desktop reads it and draws its orbitals",
+    async () => {
+      const scene = await openScene(fixture("butadiene-gfn2.molden"), "molden");
+      expect([scene.result, scene.kind, scene.atoms]).toEqual([0, "single", 10]);
+      expect(scene.orbitals.find((o) => o.label === "HOMO")?.available).toBeTrue();
+      await scene.showOrbital("HOMO");
+      expect(await scene.render({ rotation: [0.9, 0.3, -0.2, 0.1] })).toContain("fill-rule");
+      await scene.close();
+      for (const format of ["xyz", null, 1]) {
+        await expect(
+          openScene(fixture("butadiene-gfn2.molden"), format as never),
+        ).rejects.toMatchObject({ code: "invalid_arguments" });
+      }
+      await expect(openScene("CCO", "molden")).rejects.toMatchObject({ code: "failed" });
+    },
+    MESHES,
+  );
+
+  test(
+    "a Molden file whose shapes the reader leaves out opens with its levels and says why",
+    async () => {
+      const orca = readFileSync(
+        new URL("../../../tests/fixtures/qc/orca/orca611_water_tzvp.molden", import.meta.url),
+        "utf8",
+      ).replace("Molden file created by orca_2mkl", "Molden file from ORCA");
+      const scene = await openScene(orca, "molden");
+      const why = scene.warnings.find((w) => w.startsWith("Orbital shapes left out"));
+      expect(why).toBeDefined();
+      expect(scene.orbitals.find((o) => o.label === "HOMO")?.available).toBeFalse();
+      await expect(scene.showOrbital("HOMO")).rejects.toMatchObject({
+        code: "failed",
+        message: why,
+      });
     },
     MESHES,
   );

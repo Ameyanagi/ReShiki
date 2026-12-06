@@ -4,7 +4,7 @@
 //! Drawing commands run on an in-process `HeadlessHost` through
 //! `ToolHost::call`, the operation layer `reshiki --mcp` serves, so both
 //! share the same import, analyze, render, compose and export semantics.
-//! `calc` and `ts` are CLI-only commands that call the isolated xTB worker.
+//! `calc`, `ts`, `path-orbitals` and `render-orbital` can call the isolated xTB worker.
 //! `calc` prints the raw worker result. `calculate` prints the tool's compact summary.
 //!
 //! # Output contract
@@ -12,9 +12,10 @@
 //! - stdout carries only the primary output: the converted, rendered or
 //!   composed file, a JSON result, or exactly one receipt
 //!   JSON line when `--receipt` is given with `-o FILE`. With `-o FILE` and
-//!   no `--receipt`, stdout stays empty. Every JSON line carries
+//!   no `--receipt`, stdout stays empty except for `render-orbital`. Every JSON line carries
 //!   `"experimental": true` except `schema proposal`, which prints the raw
-//!   JSON Schema, and `calc`, which prints the worker calculation result.
+//!   JSON Schema, `calc`, which prints the worker calculation result, and
+//!   `render-orbital`, which prints the rendered orbital's details.
 //!   Plain-text output carries no banner.
 //! - Warnings go to stderr as `reshiki: warning: {message}`, an operation
 //!   error as `reshiki: error[{code}]: {message}` with the operation error
@@ -44,11 +45,14 @@ mod host;
 mod io;
 mod mcp_usage;
 mod name;
+#[cfg(feature = "xtb")]
+mod path_orbitals;
 mod pieces;
 mod predict_nmr;
 mod read_output;
 mod reference;
 mod render;
+mod render_orbital;
 mod skill;
 #[cfg(any(feature = "xtb", test))]
 mod ts;
@@ -196,6 +200,18 @@ async fn run_command(
                 return Ok(FAILURE);
             }
         }
+        Command::PathOrbitals(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                path_orbitals::run(command, out, err).await
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
         Command::Calculate(command) => {
             #[cfg(feature = "xtb")]
             {
@@ -211,6 +227,7 @@ async fn run_command(
         Command::ReadOutput(command) => read_output::run(command, out, err).await,
         Command::Convert(convert) => convert::run(convert, out, err, terminal).await,
         Command::Render(render) => render::run(render, out, err, terminal).await,
+        Command::RenderOrbital(command) => render_orbital::run(command, out, err),
         Command::Compose(compose) => compose::run(compose, out, err, terminal).await,
         Command::Analyze(input) => analyze::run(input, out, err).await,
         Command::PredictNmr(command) => predict_nmr::run(command, out, err).await,

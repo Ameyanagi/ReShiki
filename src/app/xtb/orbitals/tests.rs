@@ -597,6 +597,90 @@ fn mo_diagram_placement_clears_the_model_panels_and_other_ink() {
     );
 }
 
+#[tokio::test]
+async fn placing_an_mo_diagram_reveals_it_beside_compact_properties() {
+    use crate::appearance::Mode;
+    use reshiki::{canvas_theme::CanvasTheme, document::Point, scene};
+
+    let evidence = std::env::var_os("RESHIKI_MO_PLACEMENT_QA").map(std::path::PathBuf::from);
+    let compact = iced::Size::new(1024., 700.);
+    for size in [iced::Size::new(1280., 820.), compact] {
+        if size != compact && evidence.is_none() {
+            continue;
+        }
+        let mut app = tab();
+        computed(&mut app);
+        let _ = app.update(Message::WindowSize(size));
+        app.inspector_open = false;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.dock.inspector = false;
+        app.tab.xtb.palette.collapsed = true;
+        app.guides.rulers = false;
+        app.tab.fit_to_view = false;
+        let height = size.height - 160.;
+        let viewport = iced::Size::new(app.canvas_column_width(), height);
+        let _ = app.update(Message::Viewport(viewport));
+        let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        app.tab.camera.center = Point::new(hi.x + 480., lo.y + 150.);
+        app.tab.camera.zoom = 0.55;
+        let before = app.tab.camera;
+
+        act(
+            &mut app,
+            Action::PlaceDiagram {
+                for_selection: false,
+            },
+        );
+        assert!(!app.error, "{}", app.status);
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+        let [graphic] = app.tab.doc.graphics.as_slice() else {
+            panic!("one placed MO diagram");
+        };
+        assert!(graphic.mo.is_some());
+        assert_eq!(app.tab.selected, [graphic.id]);
+
+        if let Some(dir) = &evidence {
+            std::fs::create_dir_all(dir).unwrap();
+            let actual = iced::Size::new(app.canvas_column_width(), height);
+            let _ = app.update(Message::Viewport(actual));
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            for (mode, canvas, theme) in [
+                (Mode::Light, CanvasTheme::Light, "light"),
+                (Mode::Dark, CanvasTheme::Dark, "dark"),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = canvas;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("placed-mo-diagram-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+
+        if size == compact {
+            assert_eq!(app.viewport, viewport);
+            let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+            let width = app.uncovered_paper_width(paper.width);
+            let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+            let original_right = before.screen(hi, paper).x;
+            assert!(
+                original_right > width && original_right <= paper.width,
+                "The diagram's right edge must start on the paper behind Properties: {original_right}"
+            );
+            assert_eq!(app.tab.camera.zoom, before.zoom);
+            let visible = iced::Rectangle::with_size(iced::Size::new(width, paper.height));
+            for point in [lo, hi] {
+                let screen = app.tab.camera.screen(point, paper);
+                assert!(
+                    visible.contains(screen),
+                    "The placed MO diagram must stay outside Properties: {screen:?} vs {visible:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn mo_diagram_picture_toggles_from_the_tab_and_canvas_without_editing_the_main_surface() {
     let mut app = tab();

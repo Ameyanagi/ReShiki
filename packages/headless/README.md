@@ -64,7 +64,7 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 | `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
 | `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
 | `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
-| `openScene(data, { result })`                      | A calculation's molecule and orbitals, drawn at any rotation (below).         |
+| `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).         |
 | `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
 | `smiles(data, format)`                             | The canonical SMILES.                                                         |
 | `inchi(data, format)`                              | The standard InChI.                                                           |
@@ -130,10 +130,11 @@ const mol = await convert(drawing, "rsk", "mol");
 
 ## Orbitals
 
-`openScene` opens a ReShiki drawing (`.rsk`) with xTB results and draws its
-orbitals as the desktop does: the same mesher, lobe colours, banded shading,
-outline and stick model. Each orbital is meshed once per isovalue in the
-rendering worker; `render` then redraws at any rotation.
+`openScene` opens a ReShiki drawing (`.rsk`) with xTB results, or a Molden
+file (`format: "molden"`), and draws its orbitals as the desktop does: the
+same mesher, lobe colours, banded shading, outline and stick model. Each
+orbital is meshed once per isovalue in the rendering worker; `render` then
+redraws at any rotation.
 
 ```js
 import { openScene } from "@ameyanagi/reshiki-headless";
@@ -148,10 +149,61 @@ await scene.showOrbital({ orbital: "HOMO", iso: 0.05 });
 figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" });
 ```
 
+- `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
+  the desktop reads it, so its lobes keep the desktop's signs and colours.
+  The reader decides for the whole basis: if one shell has no verified
+  convention, no orbital of the file is drawn. It draws:
+  - s and p shells from any writer, so GFN1 and GFN2 xTB files for elements
+    up to neon;
+  - every shell from PySCF 2 or later, recognized by PySCF's version header (a
+    file that names PySCF only in its title is not);
+  - pure d and f shells from ORCA's `orca_2mkl` (not its Cartesian d and f,
+    nor g);
+  - every shell of a file whose producer is not named, by the Molden
+    convention.
+
+  Other files open with their levels and energies only: g-xTB (it puts d
+  shells on carbon), GFN2 with heavier elements, Gaussian, Psi4 and other
+  named programs with d, f or g shells, and ORCA without the `orca_2mkl`
+  title. `scene.warnings` says why, and showing a level rejects with `failed`.
+
+- Bonds follow the desktop's import rule (covalent radii plus 0.45 Å). The
+  desktop then draws a sandwich ligand, as in ferrocene, as one bond to each
+  ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
-  reaction path. A path is drawn at its transition-state orbital sample, with
-  its canonical orbitals and its IBO-style localized orbitals (`{ ibo: 0 }`).
+  reaction path. A path lists its canonical orbitals as at its transition
+  state, and its IBO-style localized orbitals (`{ ibo: 0 }`).
+- A reaction path draws any of its frames as a placed path animation does:
+  one scale for every frame, each frame with its nearest orbital sample, and
+  each canonical orbital following its character along the path.
+  `scene.path` gives `frames`, the `ts` frame, the `reactant` and `product`
+  end frames when the path reached them, and its `samples`. A light save
+  keeps only the sampled frames, and no orbital coefficients.
+
+  ```js
+  const redraw = async () => (figure.innerHTML = await scene.render({ frame }));
+  const stop = new AbortController();
+  scene.addEventListener("built", redraw, { signal: stop.signal });
+  await scene.showOrbital("HOMO");
+  // Later: stop.abort(); await scene.close();
+  ```
+
+  `showOrbital` meshes the transition state's sample, which sets the scale,
+  and the sample nearest the frame rendered last. Up to 30 samples past
+  that one are meshed in the background, one per worker job, outward from
+  the frame rendered last, each only 300 ms after the worker's last job, a
+  build included, so drag frames never wait for a build. Moving on to a far
+  frame drops the meshes the new window does not reach, but for the
+  transition state's. Until then a frame shows the nearest sample already
+  meshed, and `built` fires when the frame rendered last has a nearer one:
+  render it again then. Several shown orbitals reach each sample together.
+  Scrub with `quality: "turning"` and draw `full` once the scrubbing stops,
+  as the desktop does: a new frame's full-detail surface takes several
+  hundred milliseconds. Without a worker the meshing would block the page,
+  so only the frame rendered last gets its own sample, after the same quiet
+  time, and nothing is meshed ahead.
+
 - `scene.orbitals` lists every level with its label, energy and whether the
   file keeps its coefficients. A light save keeps only the rows of placed
   orbitals; save with **Keep full results** to draw the others.
@@ -159,8 +211,9 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   or `"HOMO-2"`, `{ ibo: rank }`, or `{ orbital, spin, iso, colors }`.
   `showOrbitals([...])` shows several in one depth-sorted picture, each with
   its own `colors: ["#rrggbb", "#rrggbb"]` (positive, negative) if given.
-- `render({ rotation, theme, background, quality })` returns SVG over a fixed
-  square frame, so the picture keeps its place while it turns. `rotation` is a
+- `render({ rotation, theme, background, quality, frame })` returns SVG over a
+  fixed square frame, so the picture keeps its place while it turns. `frame`
+  is a path's frame index, or `"R"`, `"TS"` (the default) or `"P"`. `rotation` is a
   `[w, x, y, z]` quaternion, `background` is `transparent` or `#rrggbb`, and
   `quality: "turning"` draws the coarse mesh the desktop shows while a model
   turns; draw `full` once the turning stops.
@@ -173,7 +226,7 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   Imported geometries can be larger, but meshing them in a single-threaded
   browser build would take minutes, so they are refused. A geometry with an
   atom of more than 12 bonded neighbours is refused too, whatever its size:
-  atoms piled on one another, but also dense metal clusters (in a 15-atom
+  atoms piled on one another in a reaction path, but also dense metal clusters (in a 15-atom
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 

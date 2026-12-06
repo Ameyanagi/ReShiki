@@ -37,6 +37,9 @@ pub enum Role {
     ComboBox,
     /// A picture, named for what it shows. It takes no focus or actions.
     Image,
+    /// A picture that takes keyboard focus and its own keys, such as a 3D
+    /// box turned with the arrow keys. It can be focused, not clicked.
+    FocusImage,
 }
 
 impl Role {

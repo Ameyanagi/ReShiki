@@ -94,88 +94,9 @@ pub(super) fn run(
     err: &mut dyn std::io::Write,
 ) -> Result<(), super::host::CliError> {
     use super::host::CliError;
-    use reshiki_xtb_worker::{
-        client::{Cancel, Limits, Session},
-        protocol::{Compute, HessianRequest, Open, OrbitalOutput, ThermoRequest, Units},
-    };
     use serde_json::json;
 
-    let geometry = read_xyz(&command.file).map_err(CliError::Failed)?;
-    if let Some(request) = &command.cube {
-        // The worker infers unpaired electrons from the electron count's parity.
-        let electrons =
-            geometry.numbers.iter().map(|&z| i64::from(z)).sum::<i64>() - i64::from(command.charge);
-        let open_shell = command.uhf.map_or(electrons % 2 != 0, |uhf| uhf > 0);
-        let bytes = super::cube::preflight(
-            &request.dir,
-            &request.orbitals,
-            request.spacing,
-            &geometry.positions,
-            open_shell,
-        )
-        .map_err(CliError::Failed)?;
-        let _ = writeln!(
-            err,
-            "reshiki: writing cube files in {}, about {:.1} MB",
-            request.dir.display(),
-            bytes as f64 / 1e6
-        );
-    }
-    let executable = std::env::current_exe().map_err(|error| {
-        CliError::Failed(format!("cannot locate the xTB worker executable: {error}"))
-    })?;
-    let limits = Limits::default();
-    let open = Open {
-        numbers: geometry.numbers,
-        positions: geometry.positions,
-        units: Units::Angstrom,
-        charge: command.charge,
-        uhf: command.uhf,
-        method: command.method,
-        conventions: command.conventions,
-        solvent: command.solvent,
-        scf: command.scf.unwrap_or_default(),
-        gfnff: None,
-        threads: command.threads,
-        heap_bytes: limits.heap_bytes,
-    };
-    fn failed(error: impl std::fmt::Display) -> CliError {
-        CliError::Failed(error.to_string())
-    }
-    fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {
-        match error {
-            reshiki_xtb_worker::client::Error::Unsupported(message) => CliError::Failed(message),
-            error => failed(error),
-        }
-    }
-    let cancel = Cancel::default();
-    let (mut session, hello) =
-        Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
-    session.open(&open, &cancel).map_err(calculation_error)?;
-    let computed = session
-        .compute(
-            &Compute {
-                positions: None,
-                units: Units::Angstrom,
-                gradient: command.gradient || command.task == super::args::CalcTask::Gradient,
-                hessian: (command.task == super::args::CalcTask::Hessian).then(|| HessianRequest {
-                    thermo: ThermoRequest {
-                        temperature_k: command.thermo_temperature_k,
-                        ..ThermoRequest::default()
-                    },
-                    ..HessianRequest::default()
-                }),
-                bond_orders: command.bond_orders,
-                orbitals: if command.task == super::args::CalcTask::Orbitals {
-                    OrbitalOutput::All
-                } else {
-                    OrbitalOutput::None
-                },
-            },
-            &cancel,
-        )
-        .map_err(calculation_error)?;
-    session.close(&cancel).map_err(calculation_error)?;
+    let (computed, hello, geometry) = compute(&command, err)?;
     let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
     else {
         return Err(CliError::Failed(
@@ -208,7 +129,7 @@ pub(super) fn run(
         };
         let cubes = super::cube::write(
             &request.dir,
-            (&open.numbers, &open.positions),
+            (&geometry.numbers, &geometry.positions),
             orbitals,
             &request.orbitals,
             request.spacing,
@@ -234,12 +155,113 @@ pub(super) fn run(
     }
     writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
     if computed.near_degenerate {
-        let _ = writeln!(
-            err,
-            "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons."
-        );
+        let _ = writeln!(err, "{NEAR_DEGENERATE}");
     }
     Ok(())
+}
+
+#[cfg(feature = "xtb")]
+pub(super) const NEAR_DEGENERATE: &str = "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons.";
+
+#[cfg(feature = "xtb")]
+pub(super) fn compute(
+    command: &super::args::Calc,
+    err: &mut dyn std::io::Write,
+) -> Result<
+    (
+        reshiki_xtb_worker::protocol::Computed,
+        reshiki_xtb_worker::protocol::Hello,
+        Geometry,
+    ),
+    super::host::CliError,
+> {
+    use super::host::CliError;
+    use reshiki_xtb_worker::{
+        client::{Cancel, Limits, Session},
+        protocol::{Compute, HessianRequest, Open, OrbitalOutput, ThermoRequest, Units},
+    };
+
+    let geometry = read_xyz(&command.file).map_err(CliError::Failed)?;
+    let executable = std::env::current_exe().map_err(|error| {
+        CliError::Failed(format!("cannot locate the xTB worker executable: {error}"))
+    })?;
+    let limits = Limits::default();
+    let open = Open {
+        numbers: geometry.numbers,
+        positions: geometry.positions,
+        units: Units::Angstrom,
+        charge: command.charge,
+        uhf: command.uhf,
+        method: command.method,
+        conventions: command.conventions,
+        solvent: command.solvent.clone(),
+        scf: command.scf.clone().unwrap_or_default(),
+        gfnff: None,
+        threads: command.threads,
+        heap_bytes: limits.heap_bytes,
+    };
+    fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {
+        match error {
+            reshiki_xtb_worker::client::Error::Unsupported(message) => CliError::Failed(message),
+            error => failed(error),
+        }
+    }
+    let cancel = Cancel::default();
+    let (mut session, hello) =
+        Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
+    let opened = session.open(&open, &cancel).map_err(calculation_error)?;
+    if let Some(request) = &command.cube {
+        // The worker's resolved spin, which decides the cube names; its
+        // valence electron count need not share the total count's parity.
+        let bytes = super::cube::preflight(
+            &request.dir,
+            &request.orbitals,
+            request.spacing,
+            &open.positions,
+            opened.uhf > 0,
+        )
+        .map_err(CliError::Failed)?;
+        let _ = writeln!(
+            err,
+            "reshiki: writing cube files in {}, about {:.1} MB",
+            request.dir.display(),
+            bytes as f64 / 1e6
+        );
+    }
+    let computed = session
+        .compute(
+            &Compute {
+                positions: None,
+                units: Units::Angstrom,
+                gradient: command.gradient || command.task == super::args::CalcTask::Gradient,
+                hessian: (command.task == super::args::CalcTask::Hessian).then(|| HessianRequest {
+                    thermo: ThermoRequest {
+                        temperature_k: command.thermo_temperature_k,
+                        ..ThermoRequest::default()
+                    },
+                    ..HessianRequest::default()
+                }),
+                bond_orders: command.bond_orders,
+                orbitals: if command.task == super::args::CalcTask::Orbitals {
+                    OrbitalOutput::All
+                } else {
+                    OrbitalOutput::None
+                },
+            },
+            &cancel,
+        )
+        .map_err(calculation_error)?;
+    session.close(&cancel).map_err(calculation_error)?;
+    let geometry = Geometry {
+        numbers: open.numbers,
+        positions: open.positions,
+    };
+    Ok((computed, hello, geometry))
+}
+
+#[cfg(feature = "xtb")]
+fn failed(error: impl std::fmt::Display) -> super::host::CliError {
+    super::host::CliError::Failed(error.to_string())
 }
 
 #[cfg(test)]

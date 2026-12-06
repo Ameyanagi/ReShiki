@@ -263,14 +263,26 @@ fn problem(problem: orbital_scene::Problem) -> Error {
     }
 }
 
-/// Open a native drawing's calculation `result` (by default the first with
-/// orbital coefficients) as a scene.
+/// Open calculation `result` (by default the first with orbital
+/// coefficients) of a native drawing (`rsk`) or a Molden file (`molden`) as
+/// a scene.
 #[wasm_bindgen(js_name = openScene)]
-pub fn open_scene(data: Vec<u8>, result: Option<u32>) -> Result<Scene, Error> {
-    let doc = Document::from_native_file(&data).map_err(failed)?;
-    orbital_scene::Scene::open(&doc, result.map(|r| r as usize))
-        .map(Scene)
-        .map_err(problem)
+pub fn open_scene(data: Vec<u8>, format: &str, result: Option<u32>) -> Result<Scene, Error> {
+    let result = result.map(|r| r as usize);
+    match format {
+        "rsk" => {
+            let doc = Document::from_native_file(&data).map_err(failed)?;
+            orbital_scene::Scene::open(&doc, result)
+        }
+        "molden" => orbital_scene::Scene::open_molden(&data, result),
+        _ => {
+            return Err(invalid(format!(
+                "openScene reads rsk or molden, not {format}"
+            )));
+        }
+    }
+    .map(Scene)
+    .map_err(problem)
 }
 
 #[wasm_bindgen]
@@ -292,5 +304,11 @@ impl Scene {
         let view: orbital_scene::View =
             serde_json::from_str(view).map_err(|e| invalid(e.to_string()))?;
         self.0.render(&view).map_err(problem)
+    }
+
+    /// Build a path's next orbital sample, up to `ahead` samples past the
+    /// frame drawn last's; [`orbital_scene::Progress`] as JSON.
+    pub fn build(&mut self, ahead: usize) -> Result<String, Error> {
+        serde_json::to_string(&self.0.build_next(ahead)).map_err(|e| failed(e.to_string()))
     }
 }

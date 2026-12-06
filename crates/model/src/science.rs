@@ -107,6 +107,24 @@ pub struct Stored {
     pub keep_full: bool,
     /// Always has `keep_full` false; the flag above decides.
     pub result: Arc<CalcResult>,
+    /// This session's name for the row. Edits that copy the row or its
+    /// result keep it; a new calculation, a paste or a file read gets a new
+    /// one. Never saved.
+    #[serde(skip)]
+    pub row: u64,
+}
+
+impl Stored {
+    /// A new row, named for this session.
+    pub fn new(attachment: u64, keep_full: bool, result: Arc<CalcResult>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            attachment,
+            keep_full,
+            result,
+            row: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 impl Stored {
@@ -129,11 +147,7 @@ impl From<StoredWire> for Stored {
         let mut result = wire.result;
         let keep_full = wire.keep_full || result.keep_full;
         result.keep_full = false;
-        Self {
-            attachment: wire.attachment,
-            keep_full,
-            result: Arc::new(result),
-        }
+        Self::new(wire.attachment, keep_full, Arc::new(result))
     }
 }
 
@@ -690,10 +704,8 @@ impl Science {
         }
         for stored in other.results {
             if let Some(&attachment) = ids.get(&stored.attachment) {
-                self.results.push(Stored {
-                    attachment,
-                    ..stored
-                });
+                self.results
+                    .push(Stored::new(attachment, stored.keep_full, stored.result));
             }
         }
         ids
@@ -932,42 +944,54 @@ fn atomic_number(symbol: &str) -> Option<u8> {
 }
 
 /// Whether `ids` are whole molecules: every atom bonded to one of them is
-/// one of them. A calculation is for one molecule, a file's result can be
+/// one of them. A model, and so a calculation or a file's result, can be
 /// for a complex of several.
 fn closed(doc: &Document, ids: &[u64]) -> bool {
     let set: HashSet<u64> = ids.iter().copied().collect();
-    ids.iter().all(|&id| {
-        doc.atom(id).is_some()
-            && crate::molecule_names::component(doc, id)
-                .into_iter()
-                .all(|atom| {
-                    set.contains(&atom)
-                        || doc.atom(atom).is_some_and(|a| {
-                            a.attachment == Some(crate::attachments::Kind::MultiCenter)
-                        })
-                })
-    })
+    let molecules: HashSet<u64> = crate::molecule_names::components(doc, ids.iter().copied())
+        .into_iter()
+        .collect();
+    set.is_subset(&molecules)
+        && doc.atoms.iter().all(|a| {
+            !molecules.contains(&a.id)
+                || set.contains(&a.id)
+                || a.attachment == Some(crate::attachments::Kind::MultiCenter)
+        })
 }
 
+/// The chemistry of a model's atoms. With `molecule`, the run is for the
+/// molecule of that atom alone, which must be all the model holds; without,
+/// the model's atoms must be whole molecules: one, or a complex of several
+/// (a dimer, an ion pair, a saddle whose leaving group is not bonded).
 fn model_baseline(
     doc: &Document,
-    atom: u64,
+    molecule: Option<u64>,
     atoms: &[Option<u64>],
 ) -> Result<String, ScienceError> {
     let ids: Vec<u64> = atoms.iter().flatten().copied().collect();
-    let molecule: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .filter(|id| {
-            doc.atom(*id)
-                .is_some_and(|a| a.attachment != Some(crate::attachments::Kind::MultiCenter))
-        })
-        .collect();
-    if ids.iter().copied().collect::<HashSet<_>>() != molecule {
-        return Err(if ids.iter().all(|id| doc.atom(*id).is_some()) {
-            ScienceError::Fragments
-        } else {
-            ScienceError::StaleModel
-        });
+    if let Some(atom) = molecule {
+        let component: HashSet<u64> = crate::molecule_names::component(doc, atom)
+            .into_iter()
+            .collect();
+        let molecule: HashSet<u64> = doc
+            .atoms
+            .iter()
+            .filter(|a| {
+                component.contains(&a.id)
+                    && a.attachment != Some(crate::attachments::Kind::MultiCenter)
+            })
+            .map(|a| a.id)
+            .collect();
+        if ids.iter().copied().collect::<HashSet<_>>() != molecule {
+            let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
+            return Err(if ids.iter().all(|id| present.contains(id)) {
+                ScienceError::Fragments
+            } else {
+                ScienceError::StaleModel
+            });
+        }
+    } else if !closed(doc, &ids) {
+        return Err(ScienceError::StaleModel);
     }
     Ok(baseline(doc, &ids))
 }
@@ -976,9 +1000,21 @@ fn model_baseline(
 /// `atom`: its formal charges, and one unpaired electron per radical
 /// electron except on singlet atoms.
 pub fn drawn_state(doc: &Document, atom: u64) -> (i32, u32) {
-    let ids: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .collect();
+    state_of(doc, crate::molecule_names::component(doc, atom))
+}
+
+/// [`drawn_state`] for the whole 3D model showing `atom`, which may hold
+/// several molecules (an ion pair): what a run of that model starts from.
+pub fn model_state(doc: &Document, atom: u64) -> (i32, u32) {
+    let model = model_of(doc, atom)
+        .and_then(|index| doc.models.get(index))
+        .map_or(&[][..], |model| &model.linked_atoms);
+    let seeds = std::iter::once(atom).chain(model.iter().copied());
+    state_of(doc, crate::molecule_names::components(doc, seeds))
+}
+
+fn state_of(doc: &Document, ids: Vec<u64>) -> (i32, u32) {
+    let ids: HashSet<u64> = ids.into_iter().collect();
     let atoms = doc.atoms.iter().filter(|a| ids.contains(&a.id));
     atoms.fold((0i32, 1u32), |(charge, multiplicity), a| {
         let unpaired = if a.singlet {
@@ -1102,10 +1138,32 @@ fn linked_bonds(doc: &Document, linked: &HashMap<u64, usize>) -> Vec<(usize, usi
 /// geometry in model order, then the model's added hydrogens. A model that
 /// still shows a frame stored for this molecule exactly (an applied
 /// optimization) starts from that frame, so chained calculations keep full
-/// precision.
+/// precision. A model holding other molecules too fails with
+/// [`ScienceError::Fragments`]; [`launch_model`] runs all of them.
 pub fn launch(
     doc: &Document,
     atom: u64,
+    charge: i32,
+    multiplicity: u32,
+) -> Result<Launch, ScienceError> {
+    launch_for(doc, atom, Some(atom), charge, multiplicity)
+}
+
+/// [`launch`] for the whole 3D model showing `atom`, which may hold a
+/// complex of several molecules: a run the user starts on that model.
+pub fn launch_model(
+    doc: &Document,
+    atom: u64,
+    charge: i32,
+    multiplicity: u32,
+) -> Result<Launch, ScienceError> {
+    launch_for(doc, atom, None, charge, multiplicity)
+}
+
+fn launch_for(
+    doc: &Document,
+    atom: u64,
+    molecule: Option<u64>,
     charge: i32,
     multiplicity: u32,
 ) -> Result<Launch, ScienceError> {
@@ -1147,7 +1205,7 @@ pub fn launch(
         drawing_atoms: vec![],
     };
     frame.validate()?;
-    let baseline = model_baseline(doc, atom, &atoms)?;
+    let baseline = model_baseline(doc, molecule, &atoms)?;
     let shown = |stored: &Frame| {
         stored.numbers == frame.numbers
             && stored.isotopes == frame.isotopes
@@ -1242,11 +1300,9 @@ pub fn attach(
     {
         science.mark_orbitals_changed();
     }
-    science.results.push(Stored {
-        attachment,
-        keep_full,
-        result: Arc::new(result),
-    });
+    science
+        .results
+        .push(Stored::new(attachment, keep_full, Arc::new(result)));
     // Atoms deleted since launch leave the link, as on any edit.
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
     for link in &mut science.attachments {
@@ -1531,14 +1587,16 @@ pub(crate) fn for_figures_from(
                                 .all(|id| atoms.contains(id))
                     })
                 });
-            belongs.then(|| Stored {
-                attachment: stored.attachment,
-                keep_full: false,
-                result: Arc::new(
-                    stored
-                        .result
-                        .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
-                ),
+            belongs.then(|| {
+                Stored::new(
+                    stored.attachment,
+                    false,
+                    Arc::new(
+                        stored
+                            .result
+                            .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
+                    ),
+                )
             })
         })
         .collect();

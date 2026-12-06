@@ -194,6 +194,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
                     Action::Toggle => "F8",
                     // Keys of the keyboard drawing mode, through `keyboard_context_key`.
                     Action::Mark => "[",
+                    Action::ClearMark => "Esc",
                     Action::Connect => "]",
                     Action::Coordinate => "}",
                     _ => return None,

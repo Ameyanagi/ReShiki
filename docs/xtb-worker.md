@@ -423,7 +423,9 @@ Gaussian cube file in DIR, which is created if missing. The cube files must be n
 `--orbitals LIST` picks them by the app's names, `HOMO`, `LUMO`, `HOMO-1` or
 `LUMO+2`, or by 1-based MO number, comma-separated; the default is `HOMO,LUMO`.
 A closed shell writes `homo.cube`, `lumo+1.cube` or `mo-7.cube`; an open
-shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO.
+shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO. The
+shell is the one the worker resolves: without `--uhf` it counts valence
+electrons, so neutral CeF₃ (85 electrons in all) is a closed shell.
 
 Names may use the app's minus (`HOMO−1`) as copied from it, and numbers may have
 leading zeros (`007` is MO 7). Files named by

@@ -110,14 +110,14 @@ impl Front {
 
 #[test]
 fn tabs_shrink_to_a_minimum_then_the_rest_move_into_the_list() {
-    let widths = [150., 100., 120.];
+    let widths = [180., 130., 150.];
     let wide = 2000.;
     assert_eq!(fit(&widths, 0, wide), (0..3, f32::INFINITY));
     // Wide tabs shrink first, down to the others' width.
-    let room = 100. + 100. + 100. + 2. * TAB_GAP + BUTTON + SPACING;
+    let room = 3. * TAB_MIN + 2. * TAB_GAP;
     let (visible, limit) = fit(&widths, 0, room);
     assert_eq!(visible, 0..3);
-    assert!((limit - 100.).abs() < 0.01, "{limit}");
+    assert!((limit - TAB_MIN).abs() < 0.01, "{limit}");
     // Below the minimum width, the tabs around the active one show.
     let room = 2. * TAB_MIN + TAB_GAP + BUTTON + SPACING;
     assert_eq!(fit(&widths, 0, room).0, 0..2);
@@ -127,7 +127,7 @@ fn tabs_shrink_to_a_minimum_then_the_rest_move_into_the_list() {
     let room = TAB_FLOOR + BUTTON + SPACING;
     assert_eq!(fit(&widths, 2, room), (2..3, TAB_FLOOR));
     assert!(fit(&widths, 2, room - 1.).0.is_empty());
-    assert_eq!(fit(&widths[..1], 0, room), (0..1, TAB_FLOOR));
+    assert_eq!(fit(&widths[..1], 0, TAB_FLOOR), (0..1, TAB_FLOOR));
 }
 
 #[test]
@@ -1104,4 +1104,14 @@ fn undone_steps_still_count_toward_the_budget_of_all_tabs() {
     }
     assert_eq!(app.tab.doc.atoms.len(), BACKGROUND_STEPS);
     assert!(!app.tab.history.can_redo());
+}
+
+#[test]
+fn crowded_tabs_keep_a_readable_width_without_reserving_a_new_button() {
+    let widths = [160., 155., 150.];
+    let (visible, limit) = fit(&widths, 1, 360.);
+    assert!(visible.contains(&1));
+    assert_eq!(visible.len(), 2);
+    assert!(limit >= 130.);
+    assert_eq!(fit(&widths, 1, 394.).0, 0..3);
 }

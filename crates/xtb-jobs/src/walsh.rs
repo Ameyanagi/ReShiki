@@ -343,6 +343,150 @@ mod tests {
         assert_eq!(reaction_changes(&path, &wrong_plan).unwrap(), wrong_plan);
         assert_eq!(reaction_changes(&path, &[]).unwrap(), [[0, 1], [1, 2]]);
     }
+
+    /// The Claisen IRC of `qcdata/tests/fixtures/claisen-irc.json` (allyl vinyl
+    /// ether, GFN2) with its GFN2 path orbitals, saved with full results as the
+    /// headless scene's path fixture. Run with a worker built with `--features
+    /// engine`: `RESHIKI_XTB_EXECUTABLE=<worker> cargo test -p reshiki-xtb-jobs
+    /// claisen_path_fixture -- --ignored`.
+    #[test]
+    #[ignore = "writes crates/io/tests/fixtures/orbital-scene/claisen-path.rsk with a real worker"]
+    fn claisen_path_fixture() {
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("RESHIKI_XTB_EXECUTABLE").expect("RESHIKI_XTB_EXECUTABLE"),
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../qcdata/tests/fixtures/claisen-irc.json"))
+                .unwrap();
+        let mut t: Trajectory = serde_json::from_value(fixture["irc"].clone()).unwrap();
+        // The fixture keeps a relaxed minimum at each end; the traced path is between.
+        let width = t.numbers.len() * 3;
+        let last = t.steps() - 1;
+        t.positions_angstrom = t.positions_angstrom[width..width * last].to_vec();
+        t.energies_hartree = t.energies_hartree[1..last].to_vec();
+        let path = IrcPath::new(
+            t,
+            fixture["ts_index"].as_u64().unwrap() as usize - 1,
+            [IrcEndpoint::Reactant, IrcEndpoint::Product],
+            [true; 2],
+            std::array::from_fn(|_| IrcRelaxedEnd {
+                energy_hartree: 0.,
+                positions_angstrom: vec![],
+            }),
+        )
+        .unwrap();
+        let settings: XtbSettings =
+            serde_json::from_value(serde_json::json!({"method": "gfn2_xtb"})).unwrap();
+        // Allyl vinyl ether forms C1–C6 and breaks O3–C4.
+        let (forming, breaking) = ([[0, 5]], [[2, 3]]);
+        let diagram = calculate(
+            &executable,
+            &path,
+            &settings,
+            &forming,
+            &breaking,
+            &Cancel::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        path.orbitals.publish(std::sync::Arc::new(diagram));
+        // The worker that made the samples, for the result's provenance.
+        let (session, hello) =
+            Session::start(&executable, Limits::default(), &Cancel::default()).unwrap();
+        session.close(&Cancel::default()).unwrap();
+        let engine = hello.engine.unwrap();
+        let ts = path.frame(path.ts_index).unwrap();
+        // The transition-state result of the Diels–Alder scene fixture, made
+        // this path's: its frame, bonds and path.
+        let template: serde_json::Value = serde_json::from_str(include_str!(
+            "../../io/tests/fixtures/orbital-scene/diels-alder-ts.rsk"
+        ))
+        .unwrap();
+        let mut result = template["science"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["result"]["run"]["transition_state"].is_object())
+            .unwrap()["result"]
+            .clone();
+        let object = result.as_object_mut().unwrap();
+        for stale in [
+            "energy_terms",
+            "input_frame",
+            "gradient_hartree_per_bohr",
+            "charges",
+            "dipole_e_bohr",
+        ] {
+            object.remove(stale);
+        }
+        let ends = [
+            path.frame(0).unwrap(),
+            path.frame(path.steps() - 1).unwrap(),
+        ];
+        object.insert("frame".into(), serde_json::to_value(ts.hash()).unwrap());
+        object.insert(
+            "energy_hartree".into(),
+            path.trajectory.energies_hartree[path.ts_index].into(),
+        );
+        // The traced path stands in for the band the saddle was found on.
+        object.insert(
+            "trajectory".into(),
+            serde_json::to_value(&path.trajectory).unwrap(),
+        );
+        object.insert("settings".into(), serde_json::json!({"xtb": settings}));
+        object["provenance"] = serde_json::json!({
+            "program": engine.name,
+            "program_version": engine.version,
+            "method": "GFN2-xTB",
+            "source": {"calculated": {"engine_revision": engine.rev}},
+        });
+        // The template's run took its own time and SCF steps; this one has none.
+        let summary = object["run"].as_object_mut().unwrap();
+        for stale in ["finished", "scf_iterations"] {
+            summary.remove(stale);
+        }
+        summary.insert("seconds".into(), 0.into());
+        object.insert(
+            "endpoints".into(),
+            serde_json::json!({"reactant": ends[0].hash(), "product": ends[1].hash()}),
+        );
+        let run = object["run"]["transition_state"].as_object_mut().unwrap();
+        run.remove("arrow");
+        run.insert("diagnostics".into(), serde_json::json!([]));
+        run.insert("method".into(), "gfn2_xtb".into());
+        run.insert("climbing_image".into(), path.ts_index.into());
+        let energies = &path.trajectory.energies_hartree;
+        run.insert(
+            "endpoint_energies_hartree".into(),
+            serde_json::json!([energies[0], energies[energies.len() - 1]]),
+        );
+        run.insert("irc".into(), serde_json::to_value(&path).unwrap());
+        run.insert("forming_bonds".into(), serde_json::json!(forming));
+        run.insert("breaking_bonds".into(), serde_json::json!(breaking));
+        run.insert(
+            "mapping".into(),
+            serde_json::json!({"formed": [], "broken": [], "hydrogen_moves": [], "automatic": true}),
+        );
+        // The scheme context names the Diels–Alder template's chemistry.
+        run.remove("context");
+        let result: reshiki_qcdata::CalcResult = serde_json::from_value(result).unwrap();
+        let mut xyz = format!("{}\n\n", ts.numbers.len());
+        for (number, [x, y, z]) in ts.numbers.iter().zip(&ts.positions_angstrom) {
+            xyz.push_str(&format!("{number} {x} {y} {z}\n"));
+        }
+        let (mut doc, _) = reshiki_io::crystal::read("xyz", &xyz).unwrap();
+        reshiki_model::science::import(&mut doc, 0, ts, ends.to_vec(), result).unwrap();
+        for stored in &mut doc.science.results {
+            stored.keep_full = true;
+        }
+        let out = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../io/tests/fixtures/orbital-scene/claisen-path.rsk"
+        );
+        // Compact, as the other scene fixtures are kept.
+        let json: serde_json::Value = serde_json::from_slice(&doc.file_json().unwrap()).unwrap();
+        std::fs::write(out, serde_json::to_string(&json).unwrap()).unwrap();
+    }
 }
 
 #[cfg(test)]

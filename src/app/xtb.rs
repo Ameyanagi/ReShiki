@@ -757,7 +757,6 @@ impl App {
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return self
                 .xtb_step_preview()
-                .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
                 .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
@@ -872,7 +871,7 @@ impl App {
             return Task::none();
         };
         let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
-        let (charge, multiplicity) = science::drawn_state(&self.tab.doc, first);
+        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
         let drawn = (charge, multiplicity.saturating_sub(1));
         let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
@@ -892,6 +891,17 @@ impl App {
                 return Task::none();
             }
         };
+        // A model's target holds all its molecules; a search moves one. A
+        // stale model of one molecule is regenerated below instead.
+        if config.task == CalcTask::Conformers && {
+            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+            atoms.iter().any(|id| !molecule.contains(id))
+        } {
+            self.xtb_fail(state::Failure::Other(
+                "Conformers needs a model of one molecule".into(),
+            ));
+            return Task::none();
+        }
         let search = match config.task {
             CalcTask::Conformers => match self.xtb.conformers.config(None) {
                 Ok(search) => Some(search),
@@ -998,8 +1008,16 @@ impl App {
                 }
             };
         }
+        // A run the user starts takes the whole model, which may hold a
+        // complex; a reaction's species and a conformer search take one
+        // molecule.
         let launch = |doc: &Document| {
-            science::launch(
+            let launch = if run.reaction.is_none() && run.search.is_none() {
+                science::launch_model
+            } else {
+                science::launch
+            };
+            launch(
                 doc,
                 atom,
                 run.config.charge,
@@ -1969,6 +1987,12 @@ pub(super) use run::{Report as RunReport, example_computed, example_engine};
 
 #[cfg(test)]
 impl App {
+    /// The job the run in flight sends its worker, once its input is ready.
+    pub(super) fn xtb_job(&self) -> Option<run::Job> {
+        let run = self.tab.xtb.run.as_ref()?;
+        Some(job(&run.config, &run.launch.as_ref()?.frame, vec![]))
+    }
+
     /// Answer the run in flight as its worker would.
     pub(super) fn xtb_answer(&mut self, event: run::Event) {
         let serial = self.tab.xtb.run.as_ref().expect("a run in flight").serial;

@@ -24,6 +24,40 @@ fn place(app: &mut App, arrow: u64) -> u64 {
 }
 
 #[test]
+fn placing_an_energy_profile_reveals_it_beside_compact_properties() {
+    let (mut app, arrow) = irc_profile::finished();
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    app.inspector_open = false;
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.tab.fit_to_view = false;
+    let viewport = iced::Size::new(app.canvas_column_width(), 490.);
+    let _ = app.update(Message::Viewport(viewport));
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let doc = &app.tab.doc;
+    let (lo, hi) = scene::selection_bounds(doc, &doc.all_ids()).unwrap();
+    app.tab.camera.zoom = 1.;
+    app.tab.camera.center = Point::new((lo.x + hi.x) * 0.5 - paper.width * 0.27, hi.y + 150.);
+    let before = app.tab.camera;
+
+    let id = place(&mut app, arrow);
+
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    let width = app.uncovered_paper_width(paper.width);
+    let visible = iced::Rectangle::with_size(iced::Size::new(width, paper.height));
+    let (lo, hi) = scene::selection_bounds(&app.tab.doc, &[id]).unwrap();
+    assert!(before.screen(hi, paper).x > width);
+    for point in [lo, hi] {
+        let screen = app.tab.camera.screen(point, paper);
+        assert!(
+            visible.contains(screen),
+            "The placed energy profile must stay outside Properties: {screen:?} vs {visible:?}"
+        );
+    }
+}
+
+#[test]
 fn placed_profile_sits_below_the_model_row_and_skips_an_obstacle() {
     let (mut app, arrow) = irc_profile::finished();
     let doc = &mut app.tab.doc;

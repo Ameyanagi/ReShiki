@@ -514,13 +514,29 @@ fn the_tile_cache_keeps_to_its_budget() {
     let bytes = (TILE * TILE * 4) as usize;
     let count = (BUDGET / bytes + 20) as u64;
     for key in 0..count {
-        let tile = cache.get(key, [TILE as u32; 2], || Some(vec![0; bytes]));
+        let tile = cache.get(key, 0, [TILE as u32; 2], || Some(vec![0; bytes]));
         assert!(tile.is_some() && cache.bytes <= BUDGET);
         // The first tile stays in use, so it outlives the ones after it.
-        let _ = cache.get(0, [TILE as u32; 2], || None);
+        let _ = cache.get(0, 0, [TILE as u32; 2], || None);
     }
     assert!(cache.tiles.contains_key(&0) && cache.tiles.contains_key(&(count - 1)));
     assert!(!cache.tiles.contains_key(&1));
+}
+
+/// An image another box draws again is that box's: forgetting the first box
+/// keeps it, forgetting the second frees it.
+#[test]
+fn a_shared_model_image_goes_with_the_box_that_drew_it_last() {
+    let (key, first, second) = (u64::MAX - 7, u64::MAX - 1, u64::MAX - 2);
+    let draw = |owner| {
+        MODEL_IMAGES.with_borrow_mut(|cache| cache.get(key, owner, [1, 1], || Some(vec![0; 4])))
+    };
+    let held = |owner| MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().any(|t| t.3 == owner));
+    assert!(draw(first).is_some() && draw(second).is_some());
+    forget_model_images(first);
+    assert!(held(second), "the second box still shows it");
+    forget_model_images(second);
+    assert!(MODEL_IMAGES.with_borrow(|cache| !cache.tiles.contains_key(&key)));
 }
 
 /// Tiles render only the primitives reaching them, yet each matches the
