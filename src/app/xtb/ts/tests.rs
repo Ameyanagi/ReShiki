@@ -3196,11 +3196,12 @@ fn a_two_to_two_search_adds_its_encounter_complex_once() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
-/// A 2→2 barrier is measured from the encounter complex, and says so; the
-/// reactant energies that ran with the search do not make it "previous".
+/// A 2→2 barrier leads from the separated species; the one from the
+/// encounter complex follows as a note. The reactant energies that ran with
+/// the search do not make it "previous".
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn a_two_to_two_barrier_names_the_encounter_complex() {
+async fn a_two_to_two_barrier_leads_from_the_separated_species() {
     let (app, arrow, ..) = two_to_two_search();
     let ui = card::tests::ViewHarness::new().await;
     let texts = ui.inspect(app.xtb_reaction_card(arrow)).texts;
@@ -3209,10 +3210,41 @@ async fn a_two_to_two_barrier_names_the_encounter_complex() {
         .position(|text| text.ends_with("Barrier ΔE‡"))
         .unwrap_or_else(|| panic!("{texts:?}"));
     assert!(!texts[barrier].contains("Previous"), "{texts:?}");
+    let after = &texts[barrier..];
+    let reference = after
+        .iter()
+        .position(|text| text == "separated species")
+        .unwrap_or_else(|| panic!("{texts:?}"));
+    let note = after
+        .iter()
+        .position(|text| text.starts_with("From the encounter complex: ΔE‡ "))
+        .unwrap_or_else(|| panic!("{texts:?}"));
+    assert!(reference < note, "{texts:?}");
+}
+
+/// The placed profile of a 2→2 search plots the barrier from the separated
+/// species and names the encounter-complex barrier beside the method.
+#[test]
+fn a_two_to_two_profile_reads_from_the_separated_species() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    let profile = app.tab.doc.graphics.last().unwrap();
+    let profile = profile.energy_profile.as_ref().unwrap();
+    use reshiki::graphics::EnergyProfileStateKind::{Product, Reactant, TransitionState};
+    let kinds: Vec<_> = profile.states.iter().map(|state| state.kind).collect();
+    assert_eq!(kinds, [Reactant, TransitionState, Product]);
+    let separated =
+        (search.energy_hartree.unwrap() + 2. * 5.070176) * reshiki::qcdata::KCAL_PER_HARTREE;
+    assert!((profile.states[1].energy_kcal - separated).abs() < 1e-6);
     assert!(
-        texts[barrier..]
-            .iter()
-            .any(|text| text == "from the encounter complex"),
-        "{texts:?}"
+        profile
+            .method
+            .contains("from the separated species · encounter-complex barrier"),
+        "{}",
+        profile.method
     );
 }

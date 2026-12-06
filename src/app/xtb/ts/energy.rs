@@ -116,6 +116,10 @@ pub(in crate::app::xtb) struct Totals {
     pub level: Level,
     pub energy: f64,
     pub gibbs: Option<f64>,
+    /// The separated reactants' electronic energy and Gibbs free energy
+    /// (hartree): the zero a 2→2 barrier is measured from. Not saved with
+    /// a search's independent endpoints.
+    pub reactants: Option<(f64, Option<f64>)>,
 }
 
 pub(super) struct EndpointResult {
@@ -141,6 +145,7 @@ impl EndpointResult {
                 level: Level::of(settings),
                 energy: endpoints.energy_kcal,
                 gibbs: endpoints.gibbs_kcal,
+                reactants: None,
             },
             frames,
         })
@@ -148,6 +153,23 @@ impl EndpointResult {
 }
 
 impl Totals {
+    /// A 2→2 search's barrier from these separated reactants, ΔE‡ and ΔG‡
+    /// in kcal/mol.
+    pub(in crate::app::xtb) fn separated_barrier(
+        &self,
+        search: &CalcResult,
+    ) -> Option<(f64, Option<f64>)> {
+        let ts = search.energy_hartree?;
+        let reactants = self.reactants?;
+        let gibbs = reactants
+            .1
+            .zip(search.thermo.as_ref())
+            .map(|(reactants, thermo)| {
+                (ts + thermo.gibbs_correction_hartree - reactants) * KCAL_PER_HARTREE
+            });
+        Some(((ts - reactants.0) * KCAL_PER_HARTREE, gibbs))
+    }
+
     fn line(&self, unit: EnergyUnit) -> String {
         format!(
             "Reaction energy · ΔE {} · {}",
@@ -489,6 +511,7 @@ fn totals<'a>(
 ) -> Option<Totals> {
     let mut energy = 0.;
     let mut gibbs = (task == CalcTask::OptFreq).then_some(0.);
+    let mut reactants = (0., gibbs);
     for (species, result) in values {
         if result.status != qcdata::Status::Converged
             || !matches!(&result.settings, qcdata::Settings::Xtb(settings) if level.matches(settings))
@@ -498,9 +521,15 @@ fn totals<'a>(
         let coefficient = f64::from(species.coefficient) * if species.product { 1. } else { -1. };
         let electronic = result.energy_hartree.filter(|e| e.is_finite())?;
         energy += coefficient * electronic;
+        if !species.product {
+            reactants.0 -= coefficient * electronic;
+        }
         if let Some(total) = &mut gibbs {
             let correction = result.thermo.as_ref()?.gibbs_correction_hartree;
             *total += coefficient * (electronic + correction);
+            if let Some(reactants) = reactants.1.as_mut().filter(|_| !species.product) {
+                *reactants -= coefficient * (electronic + correction);
+            }
         }
     }
     let energy = energy * KCAL_PER_HARTREE;
@@ -509,6 +538,7 @@ fn totals<'a>(
         level,
         energy,
         gibbs,
+        reactants: Some(reactants),
     })
 }
 

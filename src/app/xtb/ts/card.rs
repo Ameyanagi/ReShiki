@@ -1071,6 +1071,14 @@ impl App {
         // 2→2 measures the barrier from the encounter complex, whose
         // reactant energies ran with this search.
         let encounter = plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2));
+        // With those energies, the barrier from the separated species leads
+        // and the one from the complex becomes a note.
+        let separated = batch
+            .as_ref()
+            .zip(result)
+            .filter(|_| encounter && barrier.is_some())
+            .and_then(|(totals, result)| totals.separated_barrier(result))
+            .map(|(energy, gibbs)| (energy, gibbs.filter(|_| barrier_gibbs.is_some())));
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -1114,6 +1122,29 @@ impl App {
                             format!("Barrier not available: {reason}")
                         };
                         line(reason, Tone::Muted)
+                    } else if let Some((energy, gibbs)) = separated {
+                        let complex = unit.format(barrier.unwrap_or_default());
+                        let complex = barrier_gibbs.map_or_else(
+                            || format!("ΔE‡ {complex}"),
+                            |g| format!("ΔE‡ {complex} · ΔG‡ {}", unit.format(g)),
+                        );
+                        column![
+                            energy_number(
+                                unit,
+                                method,
+                                "Barrier ΔE‡",
+                                Some(energy),
+                                Some("separated species"),
+                                "ΔG‡",
+                                gibbs,
+                            ),
+                            line(
+                                format!("From the encounter complex: {complex}"),
+                                Tone::Muted
+                            ),
+                        ]
+                        .spacing(1)
+                        .into()
                     } else {
                         energy_number(
                             unit,

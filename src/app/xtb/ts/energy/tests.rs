@@ -260,6 +260,43 @@ fn gibbs_includes_the_same_weighted_electronic_energies_and_thermal_corrections(
     );
 }
 
+/// A 2→2 barrier: the TS against both separated reactants, each weighted,
+/// with ΔG‡ from the same thermal corrections.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_separated_barrier_uses_every_reactant_and_only_reactants() {
+    let (frame, mut a) = result(-1.);
+    let (_, mut b) = result(-2.);
+    let (_, mut c) = result(-3.5);
+    let (_, mut ts) = result(-2.98);
+    let thermo =
+        crate::app::xtb::tests::optfreq(&frame.positions_angstrom, &frame.positions_angstrom)
+            .computed
+            .thermo
+            .unwrap();
+    for (result, correction) in [
+        (&mut a, 0.01),
+        (&mut b, 0.02),
+        (&mut c, 0.03),
+        (&mut ts, 0.04),
+    ] {
+        result.thermo = Some(qcdata::Thermo {
+            gibbs_correction_hartree: correction,
+            ..thermo.clone()
+        });
+    }
+    let reactant = species(false, 1);
+    let product = species(true, 1);
+    let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+    let values = [(&reactant, &a), (&reactant, &b), (&product, &c)];
+    let total = totals(values, CalcTask::OptFreq, level).unwrap();
+    let (energy, gibbs) = total.separated_barrier(&ts).unwrap();
+    assert!((energy - 0.02 * KCAL_PER_HARTREE).abs() < 1e-9);
+    assert!((gibbs.unwrap() - 0.03 * KCAL_PER_HARTREE).abs() < 1e-9);
+    let total = totals(values, CalcTask::Optimize, level).unwrap();
+    assert_eq!(total.separated_barrier(&ts).unwrap().1, None);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_convergence() {

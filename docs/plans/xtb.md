@@ -168,8 +168,8 @@ Grids, meshes and animation frames are never saved.
   (`InHess Read`), NEB-TS and IRC; GAMESS `RUNTYP=SADPOINT`. Keywords are checked against the
   current manuals and permissively licensed sample files before release.
 - Limits: up to 120 atoms; intramolecular, 1 → 2, 2 → 1 and 2 → 2 reactions. A 2 → 2 search
-  starts from an encounter complex of the two reactants, added to the drawing as a 3D model, and the
-  barrier is reported from that complex. Saved: the TS
+  starts from an encounter complex of the two reactants, added to the drawing as a 3D model; the
+  barrier is reported from the separated species, with the complex barrier as a note. Saved: the TS
   frame, both endpoints, path energies and settings; path images, IRC points and the Hessian are
   recomputed or regenerated on export.
 - Validation: known reactions (Claisen, Diels–Alder, SN2, HCN → HNC) give one imaginary mode and

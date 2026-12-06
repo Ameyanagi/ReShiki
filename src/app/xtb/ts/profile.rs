@@ -687,11 +687,14 @@ impl App {
         Some(profile)
     }
 
+    /// `barrier`: a 2→2 search's barriers from the separated species and
+    /// from the encounter complex (kcal/mol); the first is plotted.
     fn xtb_endpoint_energy_profile(
         &self,
         doc: &Document,
         reaction: &Reaction,
         EndpointResult { totals, frames }: EndpointResult,
+        barrier: Option<(f64, f64)>,
     ) -> EnergyProfile {
         let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
         let mut states = vec![
@@ -702,7 +705,15 @@ impl App {
             let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
             state.geometry = super::thumbnails::profile_side(&frames);
         }
-        self.make_energy_profile(doc, reaction, totals.level.label(), states, vec![])
+        let mut method = totals.level.label();
+        if let Some((separated, complex)) = barrier {
+            states.insert(1, state(Kind::TransitionState, "TS‡".into(), separated));
+            method = format!(
+                "{method} · from the separated species · encounter-complex barrier {}",
+                self.appearance.energy_unit.format(complex)
+            );
+        }
+        self.make_energy_profile(doc, reaction, method, states, vec![])
     }
 
     fn make_energy_profile(
@@ -741,7 +752,18 @@ impl App {
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
         if let Some(batch) = answer.batch {
-            return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch));
+            let barrier = answer
+                .result
+                .filter(|_| !answer.stale)
+                .zip(answer.presentation.and_then(|view| view.refined_kcal))
+                .filter(|_| {
+                    super::review::scheme_plan(doc, reaction.arrow)
+                        .is_ok_and(|plan| plan.shape == (2, 2))
+                })
+                .and_then(|(result, complex)| {
+                    Some((batch.totals.separated_barrier(result)?.0, complex))
+                });
+            return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch, barrier));
         }
         let result = answer.result.filter(|_| !answer.stale)?;
         self.xtb_saved_energy_profile(
@@ -809,7 +831,7 @@ impl App {
         let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
             refresh(
                 &mut next,
-                self.xtb_endpoint_energy_profile(doc, &reaction, batch),
+                self.xtb_endpoint_energy_profile(doc, &reaction, batch, None),
             )
         });
         if next != *doc {
