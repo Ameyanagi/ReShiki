@@ -298,6 +298,8 @@ async fn save_path_in(
         dialog.save_file().await?.path().to_owned()
     };
     let path = reshiki::storage::with_default_extension(&original, extension);
+    #[cfg(target_os = "macos")]
+    let path = reshiki_macos::save_panel::correct_visible_extension(path);
     confirm_completed_path(&original, path).await
 }
 
@@ -432,6 +434,8 @@ fn pick_save_as(
                 return Ok(None);
             };
             let completed = save_as_target(&path, format)?;
+            #[cfg(target_os = "macos")]
+            let completed = reshiki_macos::save_panel::correct_visible_extension(completed);
             Ok(confirm_completed_path(&path, completed).await)
         })
     })

@@ -7,7 +7,7 @@ use objc2_app_kit::{
     NSView, NSWindow,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL,
+    MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -39,6 +39,27 @@ fn filename_suggestion(mut name: &str, matches_extension: impl Fn(&str) -> bool)
         name = stem;
     }
     name
+}
+
+/// Finder can force the extension visible, leaving it behind when AppKit
+/// selects the stem. Remove that extra suffix before the caller checks the
+/// actual destination for an existing file.
+pub fn correct_visible_extension(path: PathBuf) -> PathBuf {
+    let key = NSString::from_str("AppleShowAllExtensions");
+    if NSUserDefaults::standardUserDefaults().boolForKey(&key)
+        && let Some(corrected) = without_repeated_extension(&path)
+    {
+        return corrected;
+    }
+    path
+}
+
+fn without_repeated_extension(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, extension) = name.rsplit_once('.')?;
+    let (base, previous) = stem.rsplit_once('.')?;
+    (!base.is_empty() && !extension.is_empty() && extension.eq_ignore_ascii_case(previous))
+        .then(|| path.with_file_name(stem))
 }
 
 define_class!(
@@ -205,7 +226,8 @@ pub async fn save_fixed(
 
 #[cfg(test)]
 mod tests {
-    use super::filename_suggestion;
+    use super::{filename_suggestion, without_repeated_extension};
+    use std::path::Path;
 
     #[test]
     fn suggestions_leave_the_allowed_suffix_for_the_panel_to_add() {
@@ -220,6 +242,23 @@ mod tests {
             assert_eq!(
                 filename_suggestion(name, |extension| extension.eq_ignore_ascii_case(suffix)),
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn appkit_can_add_one_repeated_suffix_when_extensions_are_visible() {
+        for (name, expected) in [
+            ("folder/foo.rsk.rsk", Some("folder/foo.rsk")),
+            ("foo.RSK.rsk", Some("foo.RSK")),
+            ("foo.rsk.rsk.rsk", Some("foo.rsk.rsk")),
+            ("foo.cdxml.rsk", None),
+            ("foo.cdxml", None),
+            (".rsk.rsk", None),
+        ] {
+            assert_eq!(
+                without_repeated_extension(Path::new(name)).as_deref(),
+                expected.map(Path::new)
             );
         }
     }
