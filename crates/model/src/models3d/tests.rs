@@ -3863,7 +3863,7 @@ fn saddle_file() -> (Document, [u64; 3]) {
 fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
     let (before, [c, br, cl]) = saddle_file();
     type BondEdit = (&'static str, fn(&mut Document, [u64; 3]));
-    let edits: [BondEdit; 4] = [
+    let edits: [BondEdit; 3] = [
         ("partial C···Cl", |doc, [c, _, cl]| {
             doc.add_bond(c, cl, 7, "dashed");
         }),
@@ -3871,7 +3871,6 @@ fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
             doc.add_bond(c, cl, 1, "plain");
         }),
         ("C–Br removed", |doc, _| doc.bonds.clear()),
-        ("C=Br", |doc, _| doc.bonds[0].order = 2),
     ];
     for (name, edit) in edits {
         let mut doc = before.clone();
@@ -3879,7 +3878,9 @@ fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
         commit(&mut doc, before.clone());
         assert_eq!(doc.models, before.models, "{name}");
     }
-    let drops: [BondEdit; 3] = [
+    // A double bond the perception cannot read may hide an E/Z change.
+    let drops: [BondEdit; 4] = [
+        ("C=Br", |doc, _| doc.bonds[0].order = 2),
         ("wedged C–Cl", |doc, [c, _, cl]| {
             doc.add_bond(c, cl, 1, "wedge");
         }),
@@ -3939,18 +3940,24 @@ fn a_drawn_bond_the_file_geometry_does_not_hold_draws_dashed() {
     doc.add_bond(c, cl, 1, "plain");
     commit(&mut doc, near.clone());
     assert_eq!(dashed_halves(&doc), 0);
-    // There Partial (solid / dashed) still draws dashed.
-    let mut doc = near.clone();
-    doc.add_bond(c, cl, 7, "plain");
-    if let Some(bond) = doc.bonds.iter_mut().find(|b| [b.a, b.b] == [c, cl]) {
-        bond.secondary_display = Some("dashed".into());
+    // There order 7 alone, and a dashed second stroke alone, still draw
+    // dashed. The second stroke goes on a C=O the perception reads.
+    let mut oxygen = near.clone();
+    oxygen.atom_mut(cl).unwrap().element = "O".into();
+    oxygen.models[0].atoms[2].xyz = [0., 0., -1.72];
+    for (order, secondary, near) in [(7, None, &near), (2, Some("dashed"), &oxygen)] {
+        let mut doc = near.clone();
+        doc.add_bond(c, cl, order, "plain");
+        if let Some(bond) = doc.bonds.iter_mut().find(|b| [b.a, b.b] == [c, cl]) {
+            bond.secondary_display = secondary.map(str::to_string);
+        }
+        commit(&mut doc, near.clone());
+        assert_eq!(
+            dashed_halves(&doc),
+            2,
+            "order {order}, second stroke {secondary:?} at a covalent length"
+        );
     }
-    commit(&mut doc, near.clone());
-    assert_eq!(
-        dashed_halves(&doc),
-        2,
-        "solid / dashed at a covalent length"
-    );
 }
 
 /// A file model of `at` (element, ångström, drawn point) with single bonds
@@ -4065,6 +4072,45 @@ fn a_substituent_drawn_across_from_its_file_position_drops_the_model() {
         commit(&mut doc, before.clone());
         assert_eq!(!doc.models.is_empty(), kept, "drawn beside: {beside}");
     }
+}
+
+/// A five-valent carbon elsewhere in the same file model, which the stereo
+/// perception cannot read, does not hide an E/Z change in the edited molecule.
+#[test]
+fn an_unreadable_fragment_elsewhere_does_not_hide_an_e_z_change() {
+    let mut at = vec![
+        ("C", [0., 0., 0.], Point::new(30., 0.)),
+        ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+        ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+        ("H", [-0.55, -0.93, 0.], Point::new(15., -26.)),
+        ("H", [-0.55, 0.93, 0.], Point::new(15., 26.)),
+        ("C", [10., 0., 0.], Point::new(200., 0.)),
+    ];
+    let arms = [
+        [1.35, 0., 0.],
+        [-1.35, 0., 0.],
+        [0., 1.35, 0.],
+        [0., -1.35, 0.],
+        [0., 0., 1.35],
+    ];
+    for (i, [x, y, z]) in arms.into_iter().enumerate() {
+        at.push((
+            "F",
+            [10. + x, y, z],
+            Point::new(200. + 20. * x, 20. * y + i as f32),
+        ));
+    }
+    let mut bonds = vec![(0, 3), (0, 4), (0, 1), (1, 2)];
+    bonds.extend((6..11).map(|f| (5, f)));
+    let (mut before, ids) = file_model(&at, &bonds);
+    set_order(&mut before, [ids[0], ids[1]], 2);
+    let mut doc = before.clone();
+    doc.atom_mut(ids[3]).unwrap().element = "Cl".into();
+    commit(&mut doc, before.clone());
+    assert!(
+        doc.models.is_empty(),
+        "the chlorine is drawn beside the methyl"
+    );
 }
 
 #[test]

@@ -58,6 +58,8 @@ pub struct Ellipsoid {
 
 /// Ångström per dash and gap of a dashed bond.
 const DASH_PERIOD: f32 = 0.3;
+/// Dashes per bond at most; a longer bond gets longer dashes.
+const MAX_DASHES: usize = 64;
 
 /// Extract the stored conformer's visible atoms and bonds without recalculating
 /// chemistry. Frozen generated elements and bonds take precedence over live
@@ -68,8 +70,17 @@ const DASH_PERIOD: f32 = 0.3;
 /// the cylinder radius for isolated atom dots. Resizing the frame on the page
 /// does not change these radii. ORTEP uses the same displacement tensors and
 /// probability as the renderer, with fixed 0.18 Å balls wherever no thermal
-/// ellipsoid is drawn.
+/// ellipsoid is drawn. Dashed bonds are left out, as STL leaves them.
 pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
+    build(doc, model, false)
+}
+
+/// [`geometry`] with each dashed bond as short sticks, for GLB.
+pub fn glb_geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
+    build(doc, model, true)
+}
+
+fn build(doc: &Document, model: &Model3d, dashed: bool) -> Result<Geometry, String> {
     let ids: HashSet<_> = model.atoms.iter().map(|atom| atom.id).collect();
     if model.atoms.is_empty()
         || model.atoms.len() > MAX_ATOMS
@@ -272,7 +283,7 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
             })
         })
         .collect();
-    let dashes = if model.style == Style::SpaceFilling {
+    let dashes = if !dashed || model.style == Style::SpaceFilling {
         vec![]
     } else {
         model
@@ -282,7 +293,12 @@ pub fn geometry(doc: &Document, model: &Model3d) -> Result<Geometry, String> {
             .filter_map(|[a, b]| {
                 let (start, end) = (*rotated.get(a)?, *rotated.get(b)?);
                 let (color_a, color_b) = (*colors.get(a)?, *colors.get(b)?);
-                let count = (length(sub(end, start)) / DASH_PERIOD).round().max(1.);
+                // Coincident atoms have no axis to draw along.
+                let span = length(sub(end, start));
+                if span < 1e-3 {
+                    return None;
+                }
+                let count = (span / DASH_PERIOD).round().clamp(1., MAX_DASHES as f32);
                 let at = move |t: f32| super::zip3(start, end, |s, e| s + (e - s) * t);
                 // Each dash takes 60% of its period, in its nearer atom's color.
                 Some((0..count as usize).map(move |i| {
@@ -411,7 +427,11 @@ mod tests {
         legacy.atoms[0].xyz = [2.3, 3., 4.];
         legacy.atoms[1].xyz = [3.7, 3., 4.];
         doc.bonds[0].display = "dashed".into();
-        let geometry = geometry(&doc, &legacy).unwrap();
+        assert!(
+            geometry(&doc, &legacy).unwrap().dashes.is_empty(),
+            "STL has none"
+        );
+        let geometry = glb_geometry(&doc, &legacy).unwrap();
         assert!(geometry.bonds.is_empty());
         let dashes = &geometry.dashes;
         assert_eq!(dashes.len(), 5, "1.4 Å at 0.3 Å a dash");
@@ -422,6 +442,15 @@ mod tests {
         assert_eq!(dashes[0].start_color, element_color(&doc, "C"));
         assert_eq!(dashes[4].end_color, element_color(&doc, "O"));
         assert!(dashes[0].start[0] > -0.7 && dashes[4].end[0] < 0.7);
+
+        // Coincident atoms give no dash; a 100 Å bond, at most 64.
+        legacy.atoms[1].xyz = legacy.atoms[0].xyz;
+        assert!(glb_geometry(&doc, &legacy).unwrap().dashes.is_empty());
+        legacy.atoms[1].xyz = [102.3, 3., 4.];
+        assert_eq!(
+            glb_geometry(&doc, &legacy).unwrap().dashes.len(),
+            MAX_DASHES
+        );
     }
 
     #[test]

@@ -29,7 +29,10 @@ impl Format {
 
 /// Export the model's geometry and orientation, independent of its page placement.
 pub fn encode(doc: &Document, model: &Model3d, format: Format) -> Result<Vec<u8>, String> {
-    let geometry = export_geometry::geometry(doc, model)?;
+    let geometry = match format {
+        Format::Glb => export_geometry::glb_geometry(doc, model)?,
+        Format::Stl { .. } => export_geometry::geometry(doc, model)?,
+    };
     match format {
         Format::Glb => glb::encode(&geometry, model.style),
         Format::Stl { longest_mm } => stl::encode(&geometry, longest_mm),

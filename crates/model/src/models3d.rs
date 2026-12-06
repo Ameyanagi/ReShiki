@@ -2389,6 +2389,11 @@ fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> boo
     let key = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b), bond.order);
     let old: HashSet<_> = before.bonds.iter().map(key).collect();
     let new: HashSet<_> = doc.bonds.iter().map(key).collect();
+    let elements: HashMap<u64, &str> = before
+        .atoms
+        .iter()
+        .map(|atom| (atom.id, atom.element.as_str()))
+        .collect();
     let mut edited: HashSet<u64> = old
         .symmetric_difference(&new)
         .flat_map(|&(a, b, _)| [a, b])
@@ -2396,13 +2401,12 @@ fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> boo
     edited.extend(
         doc.atoms
             .iter()
-            .filter(|atom| {
-                before
-                    .atom(atom.id)
-                    .is_none_or(|was| was.element != atom.element)
-            })
+            .filter(|atom| elements.get(&atom.id) != Some(&atom.element.as_str()))
             .map(|atom| atom.id),
     );
+    if edited.is_empty() {
+        return true;
+    }
     let near: HashSet<u64> = doc
         .bonds
         .iter()
@@ -2410,24 +2414,46 @@ fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> boo
         .flat_map(|bond| [bond.a, bond.b])
         .chain(edited.iter().copied())
         .collect();
-    let atoms: Vec<_> = model.atoms.iter().map(|atom| Some(atom.id)).collect();
+    if !doc
+        .bonds
+        .iter()
+        .any(|bond| bond.order == 2 && (near.contains(&bond.a) || near.contains(&bond.b)))
+    {
+        return true;
+    }
+    // Only the molecules holding an edited atom: another fragment of the
+    // file has no say.
+    let mut reach = HashSet::new();
+    for &id in &edited {
+        if !reach.contains(&id) && doc.atom(id).is_some() {
+            reach.extend(crate::molecule_names::component(doc, id));
+        }
+    }
+    let (atoms, positions): (Vec<_>, Vec<_>) = model
+        .atoms
+        .iter()
+        .filter(|atom| reach.contains(&atom.id))
+        .map(|atom| (Some(atom.id), atom.xyz.map(f64::from)))
+        .unzip();
+    if atoms.is_empty() {
+        return true;
+    }
     // Only the positions count; the drawing gives the elements.
     let frame = reshiki_qcdata::Frame {
         numbers: vec![0; atoms.len()],
-        positions_angstrom: model.atoms.iter().map(|a| a.xyz.map(f64::from)).collect(),
+        positions_angstrom: positions,
         isotopes: vec![],
         masses_amu: vec![],
         charge: 0,
         multiplicity: 1,
         drawing_atoms: vec![],
     };
-    // A drawing the perception cannot read keeps the model, as before.
-    let Ok(changes) = crate::science::stereo_changes(doc, &atoms, &frame) else {
-        return true;
-    };
-    !changes.iter().any(|change| {
-        matches!(change, crate::science::StereoChange::DoubleBond { atoms }
-            if atoms.iter().any(|atom| near.contains(atom)))
+    // An edited molecule the perception cannot read drops the model.
+    crate::science::stereo_changes(doc, &atoms, &frame).is_ok_and(|changes| {
+        !changes.iter().any(|change| {
+            matches!(change, crate::science::StereoChange::DoubleBond { atoms }
+                if atoms.iter().any(|atom| near.contains(atom)))
+        })
     })
 }
 
