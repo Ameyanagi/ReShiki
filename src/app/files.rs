@@ -272,21 +272,33 @@ async fn save_path_in(
     extension: &str,
     directory: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_file_name(name);
-    let dialog = match directory {
-        Some(directory) => dialog.set_directory(directory),
-        None => dialog,
+    #[cfg(target_os = "macos")]
+    let original = {
+        let extensions = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            reshiki::compatibility::NATIVE_EXTENSIONS
+        } else {
+            &[extension]
+        };
+        reshiki_macos::save_panel::save_fixed(title, name, directory, extensions).await?
     };
-    let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
-        dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
-    } else {
-        dialog.add_filter(extension, &[extension])
+    #[cfg(not(target_os = "macos"))]
+    let original = {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_file_name(name);
+        let dialog = match directory {
+            Some(directory) => dialog.set_directory(directory),
+            None => dialog,
+        };
+        let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
+        } else {
+            dialog.add_filter(extension, &[extension])
+        };
+        dialog.save_file().await?.path().to_owned()
     };
-    let file = dialog.save_file().await?;
-    let path = reshiki::storage::with_default_extension(file.path(), extension);
-    confirm_completed_path(file.path(), path).await
+    let path = reshiki::storage::with_default_extension(&original, extension);
+    confirm_completed_path(&original, path).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]

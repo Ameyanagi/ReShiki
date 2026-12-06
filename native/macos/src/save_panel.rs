@@ -1,7 +1,11 @@
-//! One AppKit Save panel with a format picker and a short explanation.
+//! The AppKit Save panel for drawings and fixed-format exports.
 use block2::RcBlock;
+use dispatch2::run_on_main;
 use objc2::{DefinedClass, MainThreadOnly, define_class, rc::Retained, sel};
-use objc2_app_kit::{NSModalResponseOK, NSPopUpButton, NSSavePanel, NSTextField, NSView};
+use objc2_app_kit::{
+    NSApplication, NSModalResponse, NSModalResponseOK, NSPopUpButton, NSSavePanel, NSTextField,
+    NSView, NSWindow,
+};
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
@@ -23,6 +27,18 @@ struct Picker {
     panel: Retained<NSSavePanel>,
     description: Retained<NSTextField>,
     formats: [Format; 4],
+}
+
+/// AppKit selects only the stem of a prefilled name with an allowed suffix.
+/// Supply the stem and let the panel complete the filename when saving.
+fn filename_suggestion(mut name: &str, matches_extension: impl Fn(&str) -> bool) -> &str {
+    while let Some((stem, extension)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && matches_extension(extension)
+    {
+        name = stem;
+    }
+    name
 }
 
 define_class!(
@@ -47,31 +63,64 @@ impl Picker {
             return;
         };
         let entered = self.panel.nameFieldStringValue().to_string();
-        let path = Path::new(&entered);
-        let stem = if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                self.formats
-                    .iter()
-                    .any(|f| ext.eq_ignore_ascii_case(f.extension))
-            }) {
-            path.file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&entered)
-        } else {
-            &entered
-        };
-        let extensions = NSArray::from_retained_slice(&[NSString::from_str(format.extension)]);
-        // An extension is accepted even when macOS has no registered document
-        // type for a chemistry format.
-        #[allow(deprecated)]
-        self.panel.setAllowedFileTypes(Some(&extensions));
+        let stem = filename_suggestion(&entered, |ext| {
+            self.formats
+                .iter()
+                .any(|format| ext.eq_ignore_ascii_case(format.extension))
+        });
+        set_extensions(&self.panel, [format.extension]);
         self.panel
-            .setNameFieldStringValue(&NSString::from_str(&format!("{stem}.{}", format.extension)));
+            .setNameFieldStringValue(&NSString::from_str(stem));
         self.description
             .setStringValue(&NSString::from_str(format.description));
     }
+}
+
+fn set_extensions<'a>(panel: &NSSavePanel, extensions: impl IntoIterator<Item = &'a str>) {
+    let extensions: Vec<_> = extensions.into_iter().map(NSString::from_str).collect();
+    let extensions = NSArray::from_retained_slice(&extensions);
+    // Chemistry formats can have extensions with no registered system type.
+    #[allow(deprecated)]
+    panel.setAllowedFileTypes(Some(&extensions));
+}
+
+fn save_panel(
+    main: MainThreadMarker,
+    title: &str,
+    directory: Option<&Path>,
+) -> Retained<NSSavePanel> {
+    let panel = NSSavePanel::savePanel(main);
+    panel.setMessage(Some(&NSString::from_str(title)));
+    panel.setCanCreateDirectories(true);
+    panel.setCanSelectHiddenExtension(false);
+    panel.setExtensionHidden(true);
+    panel.setAllowsOtherFileTypes(false);
+    if let Some(directory) = directory.and_then(NSURL::from_directory_path) {
+        panel.setDirectoryURL(Some(&directory));
+    }
+    panel
+}
+
+fn show(
+    window: &NSWindow,
+    panel: Retained<NSSavePanel>,
+    action: Option<Retained<FormatAction>>,
+    send: oneshot::Sender<Option<PathBuf>>,
+) {
+    let result_panel = panel.clone();
+    let send = Cell::new(Some(send));
+    let finish = RcBlock::new(move |response: NSModalResponse| {
+        // Retain the accessory's target until the sheet closes.
+        let _ = &action;
+        result_panel.orderOut(None);
+        let path = (response == NSModalResponseOK)
+            .then(|| result_panel.URL().and_then(|url| url.to_file_path()))
+            .flatten();
+        if let Some(send) = send.take() {
+            let _ = send.send(path);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &finish);
 }
 
 pub fn choose(
@@ -89,16 +138,8 @@ pub fn choose(
     // here runs on the main thread, and the panel retains its parent sheet.
     let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
     let window = view.window().ok_or("The Save panel needs an open window")?;
-    let panel = NSSavePanel::savePanel(main);
-    panel.setMessage(Some(&NSString::from_str("Save drawing")));
-    panel.setCanCreateDirectories(true);
-    panel.setCanSelectHiddenExtension(false);
-    panel.setExtensionHidden(false);
-    panel.setAllowsOtherFileTypes(false);
+    let panel = save_panel(main, "Save drawing", directory);
     panel.setNameFieldStringValue(&NSString::from_str(name));
-    if let Some(directory) = directory.and_then(NSURL::from_directory_path) {
-        panel.setDirectoryURL(Some(&directory));
-    }
 
     let frame = |x, y, width, height| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
     let accessory = NSView::initWithFrame(NSView::alloc(main), frame(0., 0., 360., 58.));
@@ -133,17 +174,53 @@ pub fn choose(
     panel.setAccessoryView(Some(&accessory));
 
     let (send, receive) = oneshot::channel();
-    let send = Cell::new(Some(send));
-    let finish = RcBlock::new(move |response| {
-        let panel = &action.ivars().panel;
-        panel.orderOut(None);
-        let path = (response == NSModalResponseOK)
-            .then(|| panel.URL().and_then(|url| url.to_file_path()))
-            .flatten();
-        if let Some(send) = send.take() {
-            let _ = send.send(path);
-        }
-    });
-    panel.beginSheetModalForWindow_completionHandler(&window, &finish);
+    show(&window, panel, Some(action), send);
     Ok(receive)
+}
+
+pub async fn save_fixed(
+    title: &str,
+    name: &str,
+    directory: Option<&Path>,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    let name = filename_suggestion(name, |suffix| {
+        extensions
+            .iter()
+            .any(|ext| suffix.eq_ignore_ascii_case(ext))
+    });
+    let (send, receive) = oneshot::channel();
+    run_on_main(move |main| {
+        let app = NSApplication::sharedApplication(main);
+        let Some(window) = app.mainWindow().or_else(|| app.windows().firstObject()) else {
+            return;
+        };
+        let panel = save_panel(main, title, directory);
+        set_extensions(&panel, extensions.iter().copied());
+        panel.setNameFieldStringValue(&NSString::from_str(name));
+        show(&window, panel, None, send);
+    });
+    receive.await.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filename_suggestion;
+
+    #[test]
+    fn suggestions_leave_the_allowed_suffix_for_the_panel_to_add() {
+        for (name, suffix, expected) in [
+            ("drawing.rsk", "rsk", "drawing"),
+            ("drawing.rsk.rsk", "rsk", "drawing"),
+            ("drawing.v2.PNG", "png", "drawing.v2"),
+            ("drawing.v2", "png", "drawing.v2"),
+            ("drawing", "png", "drawing"),
+            (".rsk", "rsk", ".rsk"),
+        ] {
+            assert_eq!(
+                filename_suggestion(name, |extension| extension.eq_ignore_ascii_case(suffix)),
+                expected
+            );
+        }
+    }
 }
