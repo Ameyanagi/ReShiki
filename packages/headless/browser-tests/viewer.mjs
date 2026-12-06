@@ -1,0 +1,302 @@
+// Optional real-browser checks for <reshiki-viewer>, after scripts/build_wasm.sh:
+//
+//   bun packages/headless/browser-tests/viewer.mjs [chromium|firefox|webkit|software]...
+//
+// "software" is Chromium with the GPU off. The pages are served from this
+// checkout through Playwright's request routing, so no server runs. Install
+// Playwright separately and set RESHIKI_PLAYWRIGHT_MODULE to its index.mjs
+// when it is not installed in this checkout. Each browser prints one JSON
+// line of drag timing.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { extname, resolve, sep } from "node:path";
+
+const playwright = await import(process.env.RESHIKI_PLAYWRIGHT_MODULE ?? "playwright");
+const root = resolve(import.meta.dirname, "../../..");
+const origin = "http://reshiki.test";
+const demo = `${origin}/packages/headless/examples/viewer.html`;
+const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+const names = process.argv.slice(2);
+
+const serve = async (route) => {
+  const file = resolve(root, `.${new URL(route.request().url()).pathname}`);
+  if (!file.startsWith(root + sep)) return route.fulfill({ status: 404 });
+  try {
+    const body = await readFile(file);
+    const type = types[extname(file)] ?? "application/octet-stream";
+    await route.fulfill({ status: 200, body, headers: { "content-type": type } });
+  } catch {
+    await route.fulfill({ status: 404 });
+  }
+};
+
+const open = async (browser, options = {}) => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, ...options });
+  await context.route(`${origin}/**`, serve);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(demo);
+  await page.evaluate(() =>
+    Promise.all([...document.querySelectorAll("reshiki-viewer")].map((viewer) => viewer.ready)),
+  );
+  return { page, errors };
+};
+
+// The viewer's state, read through its public members and shadow root.
+const state = (page, id) =>
+  page.evaluate((id) => {
+    const viewer = document.getElementById(id);
+    const shadow = viewer.shadowRoot;
+    const box = shadow
+      .querySelector(".picture > svg")
+      .getAttribute("viewBox")
+      .split(/[\s,]+/);
+    return {
+      rotation: viewer.rotation,
+      frame: viewer.frame,
+      zoom: viewer.zoom,
+      width: Number(box[2]),
+      focus: shadow.activeElement?.getAttribute("part") ?? null,
+      host: document.activeElement?.id ?? null,
+    };
+  }, id);
+
+const near = (actual, expected, message) =>
+  assert.ok(
+    actual.every((value, i) => Math.abs(value - expected[i]) < 1e-9),
+    `${message}: ${actual} ≠ ${expected}`,
+  );
+
+const percentile = (values, p) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
+};
+
+// 60 moves of 4 px to the right, about 60 a second, then let go. Returns each
+// turning picture's time from its move and checks the final picture is the
+// full one at the last move's rotation.
+const drag = async (page) => {
+  const stage = page.locator("#claisen").locator(".stage");
+  const box = await stage.boundingBox();
+  await page.evaluate(() => {
+    const viewer = document.getElementById("claisen");
+    viewer.rotation = [1, 0, 0, 0];
+    window.paints = [];
+    window.moves = [];
+    window.changes = [];
+    viewer.addEventListener("pointermove", () => window.moves.push(performance.now()));
+    new MutationObserver(() => window.paints.push(performance.now())).observe(
+      viewer.shadowRoot.querySelector(".picture"),
+      { childList: true },
+    );
+    viewer.addEventListener("change", (event) => window.changes.push(event.detail));
+  });
+  const [x, y] = [box.x + box.width / 2 - 120, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const started = await page.evaluate(() => performance.now());
+  for (let i = 1; i <= 60; i += 1) {
+    await page.mouse.move(x + 4 * i, y);
+    await page.waitForTimeout(16);
+  }
+  await page.mouse.up();
+  await page.waitForFunction(() => window.changes.length > 0);
+  // 240 px at 0.01 rad a pixel: 2.4 rad about the vertical axis.
+  near((await state(page, "claisen")).rotation, [Math.cos(1.2), 0, Math.sin(1.2), 0], "drag");
+  await page.waitForFunction(
+    async () => {
+      const viewer = document.getElementById("claisen");
+      const plain = (html) => {
+        const holder = document.createElement("div");
+        holder.innerHTML = html;
+        holder.querySelector("svg").removeAttribute("viewBox");
+        return holder.innerHTML;
+      };
+      const full = await viewer.scene.render({
+        rotation: viewer.rotation,
+        frame: viewer.frame,
+        theme: "light",
+      });
+      return plain(viewer.shadowRoot.querySelector(".picture").innerHTML) === plain(full);
+    },
+    undefined,
+    { timeout: 10000 },
+  );
+  const { paints, moves, changes } = await page.evaluate(() => ({
+    paints: window.paints,
+    moves: window.moves,
+    changes: window.changes,
+  }));
+  assert.equal(changes.length, 1, "one change event after the drag");
+  near(changes[0].rotation, [Math.cos(1.2), 0, Math.sin(1.2), 0], "change detail");
+  // Each turning picture's time from the move it shows.
+  const frames = paints
+    .filter((time) => time >= started && time < moves.at(-1) + 150)
+    .map((time) => time - moves.findLast((move) => move <= time));
+  return {
+    moves: moves.length,
+    pictures: frames.length,
+    frameP50: Number(percentile(frames, 50).toFixed(1)),
+    frameP95: Number(percentile(frames, 95).toFixed(1)),
+    restToFull: Number((paints.at(-1) - moves.at(-1)).toFixed(1)),
+  };
+};
+
+const keys = async (page) => {
+  await page.evaluate(() => {
+    document.getElementById("claisen").rotation = [1, 0, 0, 0];
+  });
+  await page.locator("#claisen").locator(".stage").focus();
+  await page.keyboard.press("ArrowRight");
+  const half = (5 * Math.PI) / 180;
+  near((await state(page, "claisen")).rotation, [Math.cos(half), 0, Math.sin(half), 0], "→ key");
+  await page.keyboard.press("ArrowLeft");
+  near((await state(page, "claisen")).rotation, [1, 0, 0, 0], "← key");
+  const frame = (await state(page, "claisen")).frame;
+  await page.keyboard.press("PageDown");
+  assert.equal((await state(page, "claisen")).frame, frame + 1, "PageDown steps a frame");
+  await page.keyboard.press("+");
+  assert.equal((await state(page, "claisen")).zoom, 1.25, "+ zooms in");
+  await page.keyboard.press("0");
+  assert.equal((await state(page, "claisen")).zoom, 1, "0 fits");
+  assert.equal((await state(page, "claisen")).focus, "stage", "keys keep focus");
+};
+
+// Tab and Escape never trap focus; a pick leaves focus in the viewer.
+const focus = async (page) => {
+  await page.locator("#claisen").locator(".stage").focus();
+  const prevented = await page.evaluate(() => {
+    const stage = document.getElementById("claisen").shadowRoot.querySelector(".stage");
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+    stage.dispatchEvent(escape);
+    return escape.defaultPrevented;
+  });
+  assert.equal(prevented, false, "Escape is left to the page");
+  await page.keyboard.press("Tab");
+  // WebKit, like Safari, skips buttons and sliders, so Tab lands on the picker.
+  const next = (await state(page, "claisen")).focus;
+  assert.ok(["button play", "picker"].includes(next), `Tab leaves the stage: ${next}`);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal((await state(page, "claisen")).focus, "stage", "Shift+Tab comes back");
+  // Tab runs through the bar and out to the next viewer.
+  for (let i = 0; i < 12 && (await state(page, "claisen")).host === "claisen"; i += 1) {
+    await page.keyboard.press("Tab");
+  }
+  assert.equal((await state(page, "butadiene")).host, "butadiene", "Tab reaches the next viewer");
+  assert.equal((await state(page, "butadiene")).focus, "stage");
+
+  const picker = page.locator("#butadiene").locator("select");
+  await picker.focus();
+  await picker.selectOption({ label: "LUMO" });
+  await page.waitForFunction(
+    () => document.getElementById("butadiene").getAttribute("orbital") === "LUMO",
+  );
+  await page.keyboard.press("Escape");
+  assert.equal((await state(page, "butadiene")).host, "butadiene", "a pick keeps focus");
+  assert.equal((await state(page, "butadiene")).focus, "picker");
+};
+
+const zoom = async (page, name) => {
+  const viewer = page.locator("#butadiene");
+  const stage = viewer.locator(".stage");
+  const box = await stage.boundingBox();
+  const base = (await state(page, "butadiene")).width;
+  await page.evaluate(() => {
+    window.wheels = [];
+    window.addEventListener("wheel", (event) => window.wheels.push(event.defaultPrevented));
+  });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.wheels.length === 1);
+  assert.equal((await state(page, "butadiene")).zoom, 1, "a plain wheel does not zoom");
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up("Control");
+  await page.waitForFunction(() => window.wheels.length === 2);
+  const wheels = await page.evaluate(() => window.wheels);
+  assert.deepEqual(wheels, [false, true], "only Ctrl with the wheel is taken");
+  const zoomed = await state(page, "butadiene");
+  assert.ok(zoomed.zoom > 1, "Ctrl with the wheel zooms in");
+  assert.ok(Math.abs(zoomed.width - base / zoomed.zoom) < 1e-6, "the viewBox follows the zoom");
+  await viewer.locator("[part~=fit]").click();
+  await viewer.locator("[part~=zoom-in]").click();
+  assert.equal((await state(page, "butadiene")).zoom, 1.25, "the + button zooms in");
+  await viewer.locator("[part~=fit]").click();
+  assert.equal((await state(page, "butadiene")).zoom, 1, "Fit goes back");
+
+  if (name !== "chromium" && name !== "software") return;
+  // A pinch: two touches spreading from 60 px to 120 px apart.
+  const cdp = await page.context().newCDPSession(page);
+  const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+  const touch = (type, spread) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints:
+        type === "touchEnd"
+          ? []
+          : [
+              { x: cx - spread, y: cy, id: 1 },
+              { x: cx + spread, y: cy, id: 2 },
+            ],
+    });
+  await touch("touchStart", 30);
+  for (const spread of [35, 40, 45, 50, 55, 60]) await touch("touchMove", spread);
+  await touch("touchEnd");
+  const pinched = (await state(page, "butadiene")).zoom;
+  assert.ok(Math.abs(pinched - 2) < 0.05, `a pinch to twice the spread zooms 2×: ${pinched}`);
+  near(
+    (await state(page, "butadiene")).rotation,
+    [0.92, 0.38, 0, 0].map((v) => v / Math.hypot(0.92, 0.38)),
+    "a pinch does not turn",
+  );
+};
+
+const play = async (page) => {
+  const viewer = page.locator("#claisen");
+  await viewer.locator("[part~=play]").click();
+  const from = (await state(page, "claisen")).frame;
+  await page.waitForFunction((from) => document.getElementById("claisen").frame !== from, from);
+  await viewer.locator("[part~=play]").click();
+  const stopped = (await state(page, "claisen")).frame;
+  await page.waitForTimeout(200);
+  assert.equal((await state(page, "claisen")).frame, stopped, "pause stops the frames");
+  // Reduced motion hides playback, and stops it if it runs.
+  await viewer.locator("[part~=play]").click();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(
+    () =>
+      document.getElementById("claisen").shadowRoot.querySelector("[part~=play]").hidden === true,
+  );
+  const still = (await state(page, "claisen")).frame;
+  await page.waitForTimeout(200);
+  assert.equal((await state(page, "claisen")).frame, still, "reduced motion stops playback");
+};
+
+for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
+  assert.ok(["chromium", "firefox", "webkit", "software"].includes(name), `Unknown: ${name}`);
+  const engine = playwright[name === "software" ? "chromium" : name];
+  const browser = await engine.launch({
+    headless: true,
+    args: name === "software" ? ["--disable-gpu", "--disable-gpu-compositing"] : [],
+  });
+  try {
+    const { page, errors } = await open(browser, {
+      hasTouch: name === "chromium" || name === "software",
+    });
+    const timing = await drag(page);
+    await keys(page);
+    await focus(page);
+    await zoom(page, name);
+    await play(page);
+    assert.deepEqual(errors, [], "no page errors");
+    console.log(JSON.stringify({ browser: name, ...timing }));
+  } finally {
+    await browser.close();
+  }
+}

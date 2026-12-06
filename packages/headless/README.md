@@ -230,6 +230,53 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 
+## Viewer element
+
+`@ameyanagi/reshiki-headless/viewer` defines `<reshiki-viewer>`: a scene a
+reader can turn, zoom and, on a reaction path, scrub or play.
+
+```html
+<script type="module">
+  import "@ameyanagi/reshiki-headless/viewer";
+</script>
+<reshiki-viewer src="claisen.rsk" orbital="HOMO" frame="TS"></reshiki-viewer>
+```
+
+- A drag or one finger turns the model as the desktop does. A pinch,
+  Ctrl/⌘ with the wheel, or the − + buttons zoom, and two fingers or Shift
+  with a drag pan. A plain wheel scrolls the page. Lines grow with the
+  zoom, as zooming into a figure does. While it turns, the viewer draws the
+  turning mesh, then the full picture 150 ms after the last move.
+- With the model focused, the arrow keys turn it by 10°, `+` and `-` zoom,
+  `0` fits, Home resets, and Page Up and Page Down step a path's frames. Tab
+  and Escape are left to the page, so focus never stays in the viewer.
+- On a path, ▶ plays the frames from reactant to product at about 15 a
+  second, and the slider scrubs them. Playback is not offered when the
+  reader asks for reduced motion.
+- Attributes: `src` (a `.rsk`, or a `.molden` file), `format` and `result`
+  as `openScene` takes them; `orbital`, one or more orbitals to show (`HOMO`,
+  `LUMO+1`, an index, `ibo:0`, each after `beta:` for the beta column);
+  `orbitals`, the picker's list (by default HOMO−3 to LUMO+3, where the file
+  keeps their coefficients, and a path's localized orbitals); `iso`; `frame`
+  (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
+  `dark` or `auto`); and `controls`, the controls to show out of `frame`,
+  `play`, `picker`, `iso`, `zoom` and `reset` (all by default).
+- `rotation`, `frame`, `zoom`, `iso`, `reset()` and `fit()` set the view from
+  script; `scene` is the open scene and `ready` settles once the first
+  orbital is drawn. `change` fires when a turn, pick or frame settles, with
+  the view in `event.detail`; `error` fires when a file cannot be drawn. A
+  light save shows "Orbital needs full results".
+- It renders in a shadow root. Style it through `::part()` (`stage`,
+  `picture`, `status`, `bar`, `button`, `frame`, `picker`, `iso`, …) and the
+  `--reshiki-viewer-ink`, `-muted`, `-bar`, `-border`, `-accent`, `-button` and
+  `-min-height` custom properties. Every viewer on a page shares the
+  package's one rendering worker.
+
+`examples/viewer.html` shows three viewers; serve it with
+`bun packages/headless/examples/serve.ts` after building. The optional
+`browser-tests/viewer.mjs` checks dragging, keys, focus, zoom and playback in
+Chromium, Firefox and WebKit through Playwright, without a server.
+
 ## Predict NMR
 
 ```js
