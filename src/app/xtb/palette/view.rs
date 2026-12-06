@@ -172,16 +172,19 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
-        // Give stacked spectra and Path thumbnails room above their pinned footer.
-        let height = if self.tab.xtb.palette.collapsed {
+        let collapsed = self.tab.xtb.palette.collapsed;
+        let view = self.tab.xtb.palette.view;
+        // The Path figure needs a taller budget for molecular thumbnails;
+        // the middle still scrolls between the pinned header and footer.
+        let height = if collapsed {
             Length::Shrink
         } else {
-            let tall_uv_vis = self.tab.xtb.palette.view == View::UvVis
+            let tall_uv_vis = view == View::UvVis
                 && !self.compact_inspector()
                 && self.xtb_uv_vis_stacks_in_dock();
             Length::Fixed(if tall_uv_vis {
                 super::sizing::stacked_spectrum_dock_height(self.window_size.height)
-            } else if self.tab.xtb.palette.view == View::Path || self.xtb_scheme_palette_visible() {
+            } else if view == View::Path || self.xtb_scheme_palette_visible() {
                 super::sizing::path_dock_height(self.window_size.height)
             } else {
                 super::sizing::dock_height(self.window_size.height)
