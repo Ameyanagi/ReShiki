@@ -365,4 +365,29 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn switching_a_plain_filename_needs_no_path_correction() -> Result<(), &'static str> {
+        let change = switched_filename("foo.rsk", "rsk", "cdxml", None)
+            .ok_or("Expected the field to switch to CDXML")?;
+        assert_eq!(change.name, "foo.cdxml");
+        assert_eq!(change.corrected_path(Path::new("foo.cdxml")), None);
+        assert_eq!(change.corrected_path(Path::new("foo.rsk.cdxml")), None);
+        Ok(())
+    }
+
+    #[test]
+    fn editing_the_stem_between_switches_drops_the_previous_correction() -> Result<(), &'static str>
+    {
+        let first = switched_filename("foo.rsk.rsk", "rsk", "cdxml", None)
+            .ok_or("Expected the first switch to correct the repeated suffix")?;
+        assert!(first.corrected_path(Path::new("foo.rsk.cdxml")).is_some());
+
+        let second = switched_filename("bar.rsk.cdxml", "cdxml", "mol", Some(&first))
+            .ok_or("Expected the new field to switch to MOL")?;
+        assert_eq!(second.name, "bar.rsk.mol");
+        assert_eq!(second.corrected_path(Path::new("bar.rsk.mol")), None);
+        assert_eq!(second.corrected_path(Path::new("foo.rsk.mol")), None);
+        Ok(())
+    }
 }
