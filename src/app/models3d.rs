@@ -156,6 +156,11 @@ impl CalculationModel {
         }
     }
 
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn model(&self) -> &models3d::Model3d {
+        &self.model
+    }
+
     /// Whether applying this model would remove a 2→2 search's encounter
     /// complex.
     pub(super) fn replaces_encounter(&self) -> bool {

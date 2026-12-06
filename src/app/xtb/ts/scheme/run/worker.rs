@@ -883,6 +883,7 @@ impl Backend for Native {
             context,
             plan: input.plan.clone(),
             images: input.images,
+            placed_hydrogens: Vec::new(),
             retry: None,
         };
         let drawn = input

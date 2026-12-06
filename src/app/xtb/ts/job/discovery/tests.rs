@@ -293,6 +293,7 @@ fn request() -> crate::app::xtb::ts::Request {
             atoms: 2,
         },
         images: 5,
+        placed_hydrogens: Vec::new(),
         retry: None,
     }
 }
