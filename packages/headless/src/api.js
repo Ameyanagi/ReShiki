@@ -4,7 +4,12 @@ import { createScenes, sceneOperations } from "./scenes.js";
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // The rule the renderer checks, so a bad prefix fails here, before it is sent.
 const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
-const VIEW = ["rotation", "theme", "background", "quality", "idPrefix"];
+const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame"];
+const FRAMES = ["R", "TS", "P"];
+// The calling thread's backend: no worker could start.
+const DIRECT = 0;
+// Orbital samples a path builds in the background past the frame drawn last's.
+const AHEAD = 30;
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -90,22 +95,88 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
         report: true,
       });
+      // Set as soon as close() is called, even if that close must be retried.
+      let closed = false;
       let closing;
+      let building = false;
+      // A call made while a build ran asks for another look once it settles:
+      // the frame drawn last may have moved past the window that build saw.
+      let again = false;
+      // Counts selections the scene took, so a build begun before one stays
+      // quiet; `showing` settles once the latest orbital change has.
+      let selection = 0;
+      let showing = Promise.resolve();
+      const builds = new AbortController();
+      const scene = new EventTarget();
+      // A path builds its other samples one per background job, nearest the
+      // frame drawn last first, and says when that frame has a nearer one.
+      // Without a worker they would block this thread, so only the frame
+      // drawn last gets its own sample.
+      const build = () => {
+        if (info.kind !== "path" || closed) return;
+        if (building) {
+          again = true;
+          return;
+        }
+        building = true;
+        again = false;
+        let shown;
+        figure("buildScene", [id, pin === DIRECT ? 0 : AHEAD], {
+          pin,
+          background: true,
+          signal: builds.signal,
+          start: () => (shown = selection),
+        }).then(
+          // An orbital change asked for while this build ran decides
+          // whether its news is still news.
+          ({ remaining, nearer }) =>
+            showing.then(() => {
+              building = false;
+              if (closed) return;
+              // A build that began before a new selection speaks for the old
+              // one: build again for the new.
+              if (shown !== selection) return build();
+              if (nearer) scene.dispatchEvent(new Event("built"));
+              if (remaining > 0 || again) build();
+            }),
+          () => {
+            building = false;
+            if (again) build();
+          },
+        );
+      };
       const call = (operation, ...args) =>
-        closing
+        closed
           ? Promise.reject(invalid("This scene is closed"))
-          : figure(operation, [id, ...args], { pin });
+          : figure(operation, [id, ...args], { pin }).then((value) => {
+              build();
+              return value;
+            });
       const spec = (shown) =>
         typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
-      return {
+      const show = (list) => {
+        const request = call("showOrbitals", JSON.stringify(list)).then(() => {
+          selection += 1;
+        });
+        showing = request.catch(() => {});
+        return request;
+      };
+      return Object.assign(scene, {
         ...info,
-        showOrbital: (shown) =>
-          call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
-        showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
+        showOrbital: (shown) => show(shown == null ? [] : [spec(shown)]),
+        showOrbitals: (list) => show(list.map(spec)),
         render: async (view = {}) => {
           const unknown = Object.keys(view).filter((key) => !VIEW.includes(key));
           if (unknown.length)
             throw invalid(`Unknown view option ${unknown.join(", ")}; use ${VIEW.join(", ")}`);
+          // JSON would send NaN or Infinity as null: the default frame.
+          const { frame } = view;
+          if (
+            frame !== undefined &&
+            !(Number.isInteger(frame) && frame >= 0) &&
+            !FRAMES.includes(frame)
+          )
+            throw invalid('frame must be a frame index, "R", "TS" or "P"');
           return call(
             "renderScene",
             JSON.stringify({
@@ -114,18 +185,22 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
               background: view.background,
               quality: view.quality,
               idPrefix: idPrefix(view.idPrefix),
+              frame: view.frame,
             }),
           );
         },
         // One close at a time; a close the queue turned away can be retried.
         // A scene whose worker stopped is already gone.
-        close: () =>
-          (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+        close: () => {
+          closed = true;
+          builds.abort();
+          return (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
             if (error.lost) return;
             closing = undefined;
             throw error;
-          })),
-      };
+          }));
+        },
+      });
     },
     async renderPng(data, format, options = {}) {
       await api.init();
