@@ -195,11 +195,6 @@ impl State {
     /// Leaving the tab: its boxes keep their cameras, not their frames, so
     /// only the shown tab's two boxes hold kept images.
     pub(in crate::app::xtb) fn leave(&mut self) {
-        let kept = self.frames.iter().map(|frames| &frames.kept);
-        for kept in kept.chain(self.vibration.iter().map(|vibration| &vibration.kept)) {
-            let owner = kept.lock().unwrap_or_else(|e| e.into_inner()).owner.0;
-            crate::canvas::forget_model_images(owner);
-        }
         self.frames = None;
         self.vibration = None;
     }
@@ -513,6 +508,13 @@ pub(crate) struct Kept {
 
 /// A box's own id, new for every box.
 struct Owner(u64);
+
+/// A box's pixels go with it: replaced, left, closed or its tab reset.
+impl Drop for Kept {
+    fn drop(&mut self) {
+        crate::canvas::forget_model_images(self.owner.0);
+    }
+}
 
 impl Default for Owner {
     fn default() -> Self {

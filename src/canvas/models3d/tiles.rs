@@ -47,7 +47,9 @@ impl Cache {
     ) -> Option<Handle> {
         self.clock += 1;
         if let Some(tile) = self.tiles.get_mut(&key) {
+            // It now belongs to whoever drew it last.
             tile.2 = self.clock;
+            tile.3 = owner;
             return Some(tile.0.clone());
         }
         let pixels = render()?;

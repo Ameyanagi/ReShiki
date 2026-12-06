@@ -998,6 +998,8 @@ fn a_background_tab_keeps_its_box_camera_not_its_frames() {
         owner = image.owner();
     }
     assert!(crate::canvas::model_images_of(owner) > 0, "pixels cached");
+    // The next view drops the last frame's widgets, and their box with them.
+    drop(viewer);
     let (origin, index) = (app.tab.id, app.tabs.active);
     app.add_tab();
     assert_eq!(
@@ -1041,4 +1043,63 @@ fn the_box_keeps_each_phase_image_for_its_view() {
         first.iter().zip(&turned).all(|(a, b)| !a.same(b)),
         "a turned box draws every phase again"
     );
+}
+
+/// Draw every phase of the shown vibration's box; its pixels' owner.
+fn drawn_vibration(app: &App) -> u64 {
+    let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    let mut owner = 0;
+    for phase in 0.. {
+        let Some(viewer) = app.xtb_vibration_viewer(phase, "Mode".into(), Some(0.4), true) else {
+            break;
+        };
+        let image = viewer.image(240., 180., false, theme);
+        assert!(image.rasterize(theme), "phase {phase} rasterized");
+        owner = image.owner();
+    }
+    assert!(crate::canvas::model_images_of(owner) > 0, "pixels cached");
+    owner
+}
+
+/// A box replaced by the next mode's takes its pixels with it, and leaving
+/// frees the second's.
+#[test]
+fn a_replaced_box_leaves_no_pixels_behind() {
+    use crate::app::xtb::vibrations::Action as Vib;
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    let first = drawn_vibration(&app);
+    let _ = app.update(Message::Xtb(XtbAction::Vibrations(Vib::Mode(1))));
+    assert_eq!(
+        crate::canvas::model_images_of(first),
+        0,
+        "mode 1's pixels go"
+    );
+    let second = drawn_vibration(&app);
+    assert_ne!(first, second);
+    app.tab.xtb.palette.irc_viewer.leave();
+    assert_eq!(
+        crate::canvas::model_images_of(second),
+        0,
+        "mode 2's go on leave"
+    );
+}
+
+/// Closing the dock frees its boxes' pixels.
+#[test]
+fn closing_the_dock_leaves_no_pixels_behind() {
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    let owner = drawn_vibration(&app);
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Close,
+    )));
+    assert_eq!(crate::canvas::model_images_of(owner), 0);
+}
+
+/// A tab reset (a new document in it) frees its boxes' pixels.
+#[test]
+fn a_reset_tab_leaves_no_pixels_behind() {
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    let owner = drawn_vibration(&app);
+    app.reset_tab();
+    assert_eq!(crate::canvas::model_images_of(owner), 0);
 }

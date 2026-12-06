@@ -523,6 +523,22 @@ fn the_tile_cache_keeps_to_its_budget() {
     assert!(!cache.tiles.contains_key(&1));
 }
 
+/// An image another box draws again is that box's: forgetting the first box
+/// keeps it, forgetting the second frees it.
+#[test]
+fn a_shared_model_image_goes_with_the_box_that_drew_it_last() {
+    let (key, first, second) = (u64::MAX - 7, u64::MAX - 1, u64::MAX - 2);
+    let draw = |owner| {
+        MODEL_IMAGES.with_borrow_mut(|cache| cache.get(key, owner, [1, 1], || Some(vec![0; 4])))
+    };
+    let held = |owner| MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().any(|t| t.3 == owner));
+    assert!(draw(first).is_some() && draw(second).is_some());
+    forget_model_images(first);
+    assert!(held(second), "the second box still shows it");
+    forget_model_images(second);
+    assert!(MODEL_IMAGES.with_borrow(|cache| !cache.tiles.contains_key(&key)));
+}
+
 /// Tiles render only the primitives reaching them, yet each matches the
 /// whole model rendered over it, and no ink lies outside them.
 #[test]
