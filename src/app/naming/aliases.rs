@@ -256,10 +256,18 @@ impl App {
             let source = provenance
                 .cloned()
                 .unwrap_or_else(|| record.provenance.label());
+            let check = if matches!(
+                record.name_status,
+                Some(naming::NameStatus::NotPreferred(
+                    naming::NameReason::RadicalIon
+                ))
+            ) {
+                "Checked on the neutral parent"
+            } else {
+                "Checked by parsing it back"
+            };
             content = content.push(hover_hint(
-                text("Checked by parsing it back")
-                    .size(11)
-                    .style(muted_text),
+                text(check).size(11).style(muted_text),
                 source.clone(),
                 iced::widget::tooltip::Position::Top,
             ));

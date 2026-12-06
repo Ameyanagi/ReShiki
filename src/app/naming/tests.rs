@@ -1176,6 +1176,89 @@ async fn controls_publish_named_native_actions_and_editable_values() -> Result<(
 }
 
 #[tokio::test]
+async fn radical_cation_name_shows_the_neutral_parent_check() -> Result<(), String> {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use iced::advanced::widget::{Id, Operation};
+    use reshiki::canvas_theme::CanvasTheme;
+
+    #[derive(Default)]
+    struct CheckText(Option<(String, iced::Rectangle)>);
+    impl Operation for CheckText {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, text: &str) {
+            if text.starts_with("Checked ") {
+                self.0 = Some((text.into(), bounds));
+            }
+        }
+    }
+
+    let smiles = "[CH+]1[CH]C=CC=C1";
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    app.tab.doc = prepare_preview(
+        LocalEngine::in_process(),
+        record(smiles),
+        smiles.into(),
+        Default::default(),
+    )
+    .await
+    .map_err(|error| error.to_string())?
+    .document;
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut app.tab.doc);
+    app.tab.selected = app.tab.doc.atoms.iter().map(|atom| atom.id).collect();
+    let identity = naming::selected_identity(&app.tab.doc, &app.tab.selected)?;
+    let generated = naming::generate_name(&identity, naming::Cancel::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        generated.systematic_name.as_deref(),
+        Some("benzene radical cation")
+    );
+    test_support::generated(&mut app, generated);
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Names;
+
+    if let Some(directory) = std::env::var_os("RESHIKI_NEUTRAL_PARENT_QA") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+            let _ = app.update(Message::WindowSize(size));
+            app.set_viewport(iced::Size::new(
+                size.width - 104. - app.inspector_width(),
+                size.height - 180.,
+            ));
+            let _ = app.update(Message::Fit);
+            for (theme, mode, paper) in [
+                ("light", Mode::Light, CanvasTheme::Light),
+                ("dark", Mode::Dark, CanvasTheme::Dark),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = paper;
+                let mut ui = Ui::new(size, false).await;
+                ui.capture(
+                    &app,
+                    Some(&directory.join(format!("neutral-parent-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+    }
+
+    let size = iced::Size::new(1024., 700.);
+    let mut ui = Ui::new(size, false).await;
+    let mut check = CheckText::default();
+    ui.operate(&app, &mut check);
+    let (label, bounds) = check.0.ok_or("Name check label missing")?;
+    assert_eq!(label, "Checked on the neutral parent");
+    assert!(bounds.width > 0. && bounds.x >= 0. && bounds.x + bounds.width <= size.width);
+    assert!(bounds.height > 0. && bounds.y >= 0. && bounds.y + bounds.height <= size.height);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "Opt-in real renderer scrolled preview pointer regression"]
 async fn scrolled_insert_click_reaches_button_instead_of_preview() -> Result<(), String> {
     use iced::advanced::renderer::Headless;
