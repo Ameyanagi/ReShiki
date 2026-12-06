@@ -548,6 +548,12 @@ impl Scene {
     }
 }
 
+/// Whether `result` keeps the coefficient rows [`Scene::open`] looks for
+/// when no result is named.
+pub fn keeps_rows(doc: &Document, result: &CalcResult) -> bool {
+    single(doc, result, true).is_some() || path(result, true).is_some()
+}
+
 /// A result with stored rows and their basis, at its own geometry.
 fn single(doc: &Document, result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     let orbitals = result.orbitals.as_ref()?;

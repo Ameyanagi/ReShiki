@@ -7,7 +7,7 @@ use super::{
 use crate::qcdata::Spin;
 use reshiki_io::{
     export,
-    orbital_scene::{Listed, Pick, Problem, Scene, Shown},
+    orbital_scene::{Listed, Pick, Problem, Scene, Shown, keeps_rows},
 };
 use reshiki_model::document::Document;
 use std::{io::Write, path::Path};
@@ -47,20 +47,7 @@ pub(super) fn run(
         OrbitalInput::Native { file, result } => native(&file, result)?,
         OrbitalInput::Xyz(calc) => (calculate(calc)?, Some(0)),
     };
-    let mut scene = match Scene::open(&doc, result) {
-        // No result keeps coefficient rows: take the first canonical one, recomputed.
-        Err(error) if result.is_none() => match doc
-            .science
-            .results
-            .iter()
-            .position(|stored| stored.result.orbitals.is_some())
-        {
-            Some(first) => Scene::open(&doc, Some(first)),
-            None => Err(error),
-        },
-        scene => scene,
-    }
-    .map_err(problem)?;
+    let mut scene = open(&doc, result).map_err(problem)?;
     let result = scene.info().result;
     let mut listed = find(&scene, &command.shown)?;
     // A light save keeps only the rows of placed orbitals: the app recomputes the rest.
@@ -95,6 +82,28 @@ pub(super) fn run(
     writeln!(out, "{record}").map_err(CliError::Stdout)
 }
 
+/// Result `result`, or by default the scene's pick: the first result with
+/// coefficient rows. Only when no result keeps rows does it take the first
+/// canonical one, to be recomputed.
+pub(super) fn open(doc: &Document, result: Option<usize>) -> Result<Scene, Problem> {
+    let results = &doc.science.results;
+    match Scene::open(doc, result) {
+        Err(error)
+            if result.is_none()
+                && !results.iter().any(|stored| keeps_rows(doc, &stored.result)) =>
+        {
+            match results
+                .iter()
+                .position(|stored| stored.result.orbitals.is_some())
+            {
+                Some(first) => Scene::open(doc, Some(first)),
+                None => Err(error),
+            }
+        }
+        scene => scene,
+    }
+}
+
 /// The scene's entry for the orbital `shown` picks.
 fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
     let spin = shown.spin.unwrap_or(Spin::Alpha);
@@ -121,8 +130,8 @@ fn native(file: &Path, result: Option<usize>) -> Result<(Document, Option<usize>
     Ok((doc, result))
 }
 
-/// A reaction path's orbitals are recomputed only by the app.
-const PATH_KEEPS_NO_ROWS: &str = "this file keeps no coefficients for that orbital of the reaction path; save it from ReShiki with the orbital placed, or with Keep full results";
+/// A light save drops a reaction path's coefficients, placed orbitals included.
+const PATH_KEEPS_NO_ROWS: &str = "this file keeps no coefficients for that orbital of the reaction path; save it from ReShiki with Keep full results";
 
 /// Recomputes every row of result `index` with the app's own recompute.
 #[cfg(feature = "xtb")]

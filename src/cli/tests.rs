@@ -862,6 +862,44 @@ async fn render_orbital_prefers_a_result_with_rows_and_names_orbitals_as_the_fla
     assert!(err.contains("no separate beta orbitals"), "{err}");
 }
 
+/// A result with rows that cannot be drawn is reported, never swapped for
+/// another molecule's light result. In memory: files refuse such a geometry.
+#[test]
+fn render_orbital_reports_the_default_result_it_cannot_draw() {
+    use reshiki_model::science::Stored;
+    use std::sync::Arc;
+
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    let full = doc.science.results[0].clone();
+    let mut bad = crate::qcdata::Frame::clone(doc.science.frame(&full.result.frame).unwrap());
+    bad.numbers[0] = 0;
+    let mut rows = crate::qcdata::CalcResult::clone(&full.result);
+    rows.frame = bad.hash();
+    doc.science.frames.push(Arc::new(bad));
+    let light = Arc::new(full.result.light(&[]));
+    doc.science.results = vec![
+        Stored::new(full.attachment, false, light),
+        Stored::new(full.attachment, true, Arc::new(rows)),
+    ];
+    let Err(reshiki_io::orbital_scene::Problem::Failed(error)) =
+        super::render_orbital::open(&doc, None)
+    else {
+        panic!("the undrawable result with rows was replaced");
+    };
+    assert!(error.contains("This geometry cannot be drawn"), "{error}");
+    // Without rows anywhere, the first canonical result is taken.
+    doc.science.results.truncate(1);
+    assert_eq!(
+        super::render_orbital::open(&doc, None)
+            .unwrap()
+            .info()
+            .result,
+        0
+    );
+}
+
 #[cfg(not(feature = "xtb"))]
 #[tokio::test]
 async fn render_orbital_reports_when_xtb_is_needed() {
