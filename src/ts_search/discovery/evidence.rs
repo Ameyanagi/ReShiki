@@ -52,7 +52,7 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
     };
     drop(cold);
     open.scf.max_iterations = Some(1);
-    let (tx, _rx) = mpsc::unbounded();
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
     let mut workers = [
         Worker::start(executable.clone(), open.clone(), limits, cancel.clone())
             .unwrap()
@@ -149,11 +149,6 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
         displayed.result.status,
         qcdata::Status::NotConverged { .. }
     ));
-    assert!(
-        super::super::super::view::presentation(&displayed.result, None)
-            .refined_kcal
-            .is_none()
-    );
 
     // A fresh session forces the first Hessian request to retry as well.
     backend.workers[0] = Worker::start(executable, open, limits, cancel.clone())
@@ -258,7 +253,7 @@ fn manual_captured_claisen_retains_the_unexpected_conformer_and_searches_its_gap
         product: &path[path.len() - 1].positions,
         options: &options,
     };
-    let (tx, _rx) = mpsc::unbounded();
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
     let initial = ts::refine_from_band(&mut workers[0], &search, &path, true, |_| {
         control(&cancel, &tx)
     })

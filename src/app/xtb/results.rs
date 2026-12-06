@@ -96,16 +96,9 @@ impl View {
     }
 }
 
+pub(crate) use reshiki::xtb_data::RunInfo;
+#[cfg(test)]
 pub(crate) use reshiki_xtb_jobs::Evaluation;
-
-/// What this session knows about a run beyond the stored result.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct RunInfo {
-    pub gap_ev: Option<f64>,
-    pub near_degenerate: bool,
-    pub evaluations: Vec<Evaluation>,
-    pub numerics: String,
-}
 
 /// "GFN2-xTB · axtb 0.2.0 · water (ALPB) · charge 0 · multiplicity 1 · 25 Nov 2026 14:03".
 pub(crate) fn method_line(result: &CalcResult, frame: &Frame) -> String {

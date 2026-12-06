@@ -15,8 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(in crate::app::xtb::ts) mod drawn;
-
 pub(super) struct Request {
     pub(super) drawings: Drawings,
     pub plan: Plan,

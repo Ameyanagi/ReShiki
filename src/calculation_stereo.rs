@@ -3,7 +3,7 @@
 // tables are built from those graphs and share their atom and bond indices.
 #![allow(clippy::indexing_slicing)]
 
-use reshiki::chemistry::{
+use crate::chemistry::{
     document,
     graph::Graph,
     kekulize::Direction,
@@ -14,7 +14,35 @@ use reshiki::chemistry::{
         wedging::{self, Conformer},
     },
 };
-use reshiki::document::{AtomStereo, Document};
+use crate::document::{AtomStereo, Document};
+use crate::qcdata::Frame;
+
+/// A drawing whose 3D model is `frame`, as program outputs open.
+pub fn drawing(frame: &Frame) -> Result<(Document, Vec<String>), String> {
+    let mut xyz = format!("{}\n\n", frame.numbers.len());
+    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
+        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
+    }
+    let (mut doc, warnings) = crate::crystal::read("xyz", &xyz).map_err(|e| e.to_string())?;
+    if let Some(model) = doc
+        .models
+        .first()
+        .filter(|m| m.atoms.len() == frame.numbers.len())
+    {
+        let isotopes: Vec<_> = model
+            .atoms
+            .iter()
+            .zip(&frame.isotopes)
+            .map(|(atom, isotope)| (atom.id, *isotope))
+            .collect();
+        for (id, isotope) in isotopes {
+            if let Some(atom) = doc.atom_mut(id) {
+                atom.isotope = u32::from(isotope);
+            }
+        }
+    }
+    Ok((doc, warnings))
+}
 
 #[derive(Clone, Copy)]
 struct Neighbor {
@@ -180,15 +208,15 @@ fn alkene_candidate(graph: &Graph, adjacent: &[Vec<Neighbor>], index: usize) -> 
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[derive(PartialEq, Eq)]
-pub(in crate::app) struct MappedStereo {
+pub(crate) struct MappedStereo {
     centers: Vec<u8>,
     bonds: Vec<(usize, usize, u8)>,
 }
 
 /// Compare windings and double-bond stereo in the fixed atom order of an IRC.
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-pub(in crate::app) fn mapped_stereo(frame: &reshiki::qcdata::Frame) -> Option<MappedStereo> {
-    let (doc, _) = super::drawing(frame).ok()?;
+pub(crate) fn mapped_stereo(frame: &Frame) -> Option<MappedStereo> {
+    let (doc, _) = drawing(frame).ok()?;
     if doc.atoms.len() != frame.numbers.len()
         || doc
             .models
@@ -219,7 +247,7 @@ pub(in crate::app) fn mapped_stereo(frame: &reshiki::qcdata::Frame) -> Option<Ma
     })
 }
 
-pub(super) fn perceive(graph: &Graph, positions: &[[f64; 3]]) -> BondGeometry {
+pub fn perceive(graph: &Graph, positions: &[[f64; 3]]) -> BondGeometry {
     let mut result = BondGeometry {
         metadata: Metadata::unspecified(graph),
         directions: vec![Direction::None; graph.bonds.len()],
@@ -390,7 +418,7 @@ fn perceive_component(
 
 /// Preserve the folded graph's winding and double-bond controls by drawing ID.
 /// Seed ordinary stereo marks so 2D cleanup can adjust them to its new layout.
-pub(super) fn draw(doc: &mut Document, graph: &Graph, metadata: &Metadata) {
+pub fn draw(doc: &mut Document, graph: &Graph, metadata: &Metadata) {
     if doc.atoms.len() != graph.atoms.len() || doc.bonds.len() != graph.bonds.len() {
         return;
     }
@@ -495,7 +523,7 @@ fn draw_component_wedges(doc: &mut Document, component: &Component) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reshiki::chemistry::graph::{Atom, Bond};
+    use crate::chemistry::graph::{Atom, Bond};
 
     fn atom(atomic_number: u8) -> Atom {
         Atom {

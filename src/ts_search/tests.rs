@@ -73,7 +73,7 @@ fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverif
         done.trace.scf.by_stage.insert(stage, 1);
         let report = complete(&launch, done).unwrap();
         assert_eq!(
-            super::super::view::presentation(&report.result, None).reliable(),
+            (report.result.status == qcdata::Status::Converged),
             reliable
         );
         assert_eq!(report.frames.len(), 3);
@@ -105,7 +105,7 @@ fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
 
 #[test]
 fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site() {
-    use reshiki::reactions::ts_plan::{DihydrogenMapping, HydrogenAssignment};
+    use crate::reactions::ts_plan::{DihydrogenMapping, HydrogenAssignment};
 
     let mut plan = plan(Side::Product);
     plan.start_atoms = vec![20, 80, 90];
@@ -189,9 +189,46 @@ fn explicit_mapped_hydrogen_is_not_reassigned_to_an_implicit_move() {
 
 #[test]
 fn keto_enol_inferred_transfer_skips_the_closest_stationary_mapped_hydrogen() {
-    let (doc, arrow) = super::super::card::tests::hydrogen_transfer();
-    let plan = reshiki::reactions::ts_plan::plan(&doc, arrow).unwrap();
-    let id = |map| doc.atoms.iter().find(|a| a.map_num == map).unwrap().id;
+    use crate::{
+        document::{Arrow, Document, Point},
+        reactions::{Participant, Reaction},
+    };
+
+    let mut doc = Document::default();
+    let mut species = |bonds: &[(usize, usize, u8)]| {
+        let atoms = ["C", "C", "O", "C", "H"]
+            .map(|element| doc.add_atom(element, Point::new(doc.atoms.len() as f32 * 28., 0.)));
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a - 1], atoms[b - 1], order, "plain");
+        }
+        for (i, &atom) in atoms.iter().enumerate() {
+            doc.atom_mut(atom).unwrap().map_num = (i + 1) as u32;
+        }
+        atoms
+    };
+    let left = species(&[(1, 4, 1), (2, 4, 1), (3, 4, 2), (2, 5, 1)]);
+    let right = species(&[(1, 4, 1), (2, 4, 2), (3, 4, 1), (2, 5, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::default(),
+        Point::new(100., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants.push(Participant {
+        atoms: left.to_vec(),
+        coefficient: 1,
+    });
+    reaction.products.push(Participant {
+        atoms: right.to_vec(),
+        coefficient: 1,
+    });
+    doc.reactions.push(reaction);
+    doc.validate().unwrap();
+    let plan = crate::reactions::ts_plan::plan(&doc, arrow).unwrap();
+    let id = |map: usize| left[map - 1];
     assert_eq!(plan.mapped_hydrogens, [id(5)]);
     assert_eq!(plan.hydrogen_moves, [(id(2), id(3))]);
     assert!(plan.form.is_empty() && plan.break_.is_empty());
@@ -417,7 +454,7 @@ pub(super) fn completion() -> (Launch, Completion) {
         baseline: "test".into(),
     };
     let masses = engine_masses(&launch.frame).unwrap();
-    let mut checked = crate::app::xtb::run::example_computed(-1., 1.);
+    let mut checked = reshiki_xtb_jobs::run::example_computed(-1., 1.);
     checked.hessian = vec![0.5; 36];
     checked.vibrations = Some(
         serde_json::from_value(serde_json::json!({
@@ -438,7 +475,7 @@ pub(super) fn completion() -> (Launch, Completion) {
         endpoint_thermo: None,
         method: qcdata::XtbMethod::Gfn2Xtb,
         solvent: None,
-        engine: crate::app::xtb::run::example_engine(),
+        engine: reshiki_xtb_jobs::run::example_engine(),
         changes: Changes {
             form: vec![(0, 1)],
             break_: Vec::new(),
@@ -558,13 +595,13 @@ fn search_diagnostics_record_the_algorithm_counts_checks_and_stage_times() {
 }
 
 #[test]
-fn result_energy_is_the_refined_search_energy_for_every_presentation() {
+fn result_retains_the_refined_search_energy_and_reactant_reference() {
     let (launch, mut done) = completion();
     done.report.ts.energy = -1.05;
     let report = complete(&launch, done).unwrap();
     assert_eq!(report.result.energy_hartree, Some(-1.05));
-    let presentation = super::super::view::presentation(&report.result, None);
-    assert!((presentation.refined_kcal.unwrap() - 1.95 * 627.509_474_063).abs() < 1e-8);
+    assert_eq!(report.extras.endpoint_energies_hartree[0], -3.);
+    assert_eq!(report.result.status, qcdata::Status::Converged);
 }
 
 fn endpoint_computed() -> Computed {
@@ -694,7 +731,7 @@ fn endpoint_free_energy_rejects_significant_imaginary_modes_and_propagates_cance
 }
 
 #[test]
-fn wrong_irc_endpoint_classes_never_present_a_headline_barrier() {
+fn wrong_irc_endpoint_classes_keep_the_result_unverified() {
     for reached in [
         [Reached::Reactant; 2],
         [Reached::Product; 2],
@@ -707,13 +744,11 @@ fn wrong_irc_endpoint_classes_never_present_a_headline_barrier() {
             branch.reached = reached;
         }
         let report = complete(&launch, done).unwrap();
-        let presentation = super::super::view::presentation(&report.result, None);
-        assert!(!presentation.reliable());
-        assert!(
-            !presentation
-                .status_line(crate::appearance::EnergyUnit::KcalPerMol)
-                .contains("kcal/mol")
-        );
+        assert!(matches!(
+            report.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
+        assert!(!report.extras.connects);
     }
 }
 
@@ -764,30 +799,23 @@ fn failed_endpoint_relaxation_keeps_all_finished_traces_in_the_log() {
             }
         );
         assert!(!report.extras.connects);
-        let session = super::super::Session {
-            extras: report.extras,
-            arrow: 1,
-            freshness: Default::default(),
-        };
-        let log = super::super::view::search_log(
-            &report.result,
-            Some(&session),
-            crate::appearance::EnergyUnit::default(),
-        );
-        assert!(log.contains(&format!("{failed_label}: endpoint relaxation failed · length cap · accepted steps: 2 · gradient calls: 9")), "{log}");
+        let diagnostics = report.extras.diagnostics;
+        assert!(diagnostics.iter().any(|(label, detail)| label == failed_label
+            && detail.starts_with("endpoint relaxation failed · length cap · accepted steps: 2 · gradient calls: 9")));
         assert!(
-            log.contains("IRC error: endpoint minimization reached its step limit"),
-            "{log}"
+            diagnostics
+                .iter()
+                .any(|(label, detail)| label == "IRC error"
+                    && detail == "endpoint minimization reached its step limit")
         );
         if index == 0 {
-            assert!(!log.contains("IRC −mode:"));
+            assert!(!diagnostics.iter().any(|(label, _)| label == "IRC −mode"));
         } else {
-            assert!(
-                log.contains(
-                    "IRC +mode: reactant · converged · accepted steps: 0 · gradient calls: 0"
-                ),
-                "{log}"
-            );
+            assert!(diagnostics.iter().any(|(label, detail)| {
+                label == "IRC +mode"
+                    && detail
+                        .starts_with("reactant · converged · accepted steps: 0 · gradient calls: 0")
+            }));
         }
     }
 }
@@ -875,9 +903,6 @@ fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
                 report.result.status == qcdata::Status::Converged,
                 !failed_check
             );
-            if failed_check {
-                assert!(!super::super::view::presentation(&report.result, None).reliable());
-            }
         }
     }
 
@@ -893,7 +918,7 @@ fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
     );
     assert_eq!(report.result.hessian_hartree_per_bohr2, [0.25; 36]);
     assert!(report.extras.worker_frequencies.is_empty());
-    assert!(!super::super::view::presentation(&report.result, None).reliable());
+    assert_ne!(report.result.status, qcdata::Status::Converged);
 }
 
 #[test]
@@ -939,9 +964,6 @@ fn method_refinement_keeps_target_endpoints_and_irc_without_inventing_a_neb_band
             report.result.status == qcdata::Status::Converged,
             !failed_check
         );
-        if failed_check {
-            assert!(!super::super::view::presentation(&report.result, None).reliable());
-        }
         report.result.validate(&report.frames[0]).unwrap();
     }
 }
@@ -1030,8 +1052,7 @@ fn live_band_events_throttle_intermediate_samples_and_always_publish_the_final_b
 #[test]
 fn cancellation_and_dropped_receiver_stop_progress() {
     let cancel = Cancel::default();
-    let (tx, rx) = mpsc::unbounded();
-    drop(rx);
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Break(()));
     assert!(matches!(control(&cancel, &tx), ControlFlow::Break(())));
     assert!(cancel.is_cancelled());
     assert!(send(&tx, &cancel, Event::Stage(Stage::Endpoints)).is_err());

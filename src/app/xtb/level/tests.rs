@@ -2,6 +2,7 @@
 use super::*;
 use crate::app::xtb::Action as XtbAction;
 use reshiki::document::{CALC_LEVEL, Document};
+use reshiki::qcdata;
 
 const WATER: Level = Level {
     method: XtbMethod::GXtb,

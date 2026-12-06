@@ -8,8 +8,8 @@ use reshiki_optimize::{
 use std::cell::RefCell;
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct Discovered {
-    pub drawn: std::collections::BTreeMap<usize, super::super::scheme::run::DrawnSpecies>,
+pub struct Discovered {
+    pub drawn: BTreeMap<usize, DrawnSpecies>,
     pub minima: Vec<ts::Minimum>,
     pub minimum_gibbs_corrections_hartree: Vec<Option<f64>>,
     pub order: Vec<usize>,
@@ -19,14 +19,14 @@ pub(in crate::app::xtb::ts) struct Discovered {
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct DiscoveredEdge {
+pub struct DiscoveredEdge {
     pub reactant: usize,
     pub product: usize,
     pub report: Arc<Report>,
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct DiscoveredGap {
+pub struct DiscoveredGap {
     pub reactant: usize,
     pub product: usize,
     pub reason: String,
@@ -44,12 +44,12 @@ struct Analysis {
 /// separate, ordered path only when the calculation found additional minima.
 pub(super) fn complete_scheme(
     launch: &Launch,
-    request: &super::super::Request,
+    request: &Request,
     done: Completion,
     scope: ThermoScope,
     workers: &mut [Worker],
     cancel: &Cancel,
-    tx: &mpsc::UnboundedSender<Event>,
+    tx: &Arc<Progress>,
 ) -> Result<Report, Failure> {
     let Completion {
         report,
@@ -98,7 +98,7 @@ pub(super) fn complete_scheme(
     let mut original = complete(report.clone(), initial.clone(), changes)?;
     let mut backend = Native {
         single_arrow: scope == ThermoScope::Endpoints,
-        references: super::super::scheme::run::References::new(&request.drawings),
+        references: References::new(&request.drawings),
         workers,
         frame: &launch.frame,
         numbers: &launch.frame.numbers,
@@ -279,7 +279,7 @@ fn apply_discovery_verification<T>(original: &mut Report, found: &discovery::Rep
         original
             .extras
             .diagnostics
-            .push((super::super::view::DISCOVERED_PATH.into(), summary));
+            .push((DISCOVERED_PATH.into(), summary));
     }
     let reason = if let Some(error) = &found.error {
         original
@@ -344,7 +344,7 @@ fn local_changes(numbers: &[u8], report: &TsReport) -> Result<Changes, Failure> 
 
 struct Native<'a> {
     single_arrow: bool,
-    references: super::super::scheme::run::References<'a>,
+    references: References<'a>,
     workers: &'a mut [Worker],
     frame: &'a Frame,
     numbers: &'a [u8],
@@ -352,7 +352,7 @@ struct Native<'a> {
     method: qcdata::XtbMethod,
     images: usize,
     cancel: &'a Cancel,
-    tx: &'a mpsc::UnboundedSender<Event>,
+    tx: &'a Arc<Progress>,
     free: bool,
     minimum_thermo: Vec<(Vec<f64>, f64)>,
 }

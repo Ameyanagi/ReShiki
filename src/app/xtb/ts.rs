@@ -14,6 +14,10 @@ use reshiki::qcdata::{
 use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::reactions::{Reaction, Role};
 use reshiki::science::ScienceError;
+use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING};
+pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::ts::{SCF_ENDPOINT_WARNING, SCF_VERIFICATION_WARNING};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -79,25 +83,6 @@ pub(crate) enum Action {
     Animation(path_animation::Action),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Retry {
-    FinerPath,
-    RefineHighest,
-    Gxtb(TransitionStateId),
-}
-
-const SCF_RETRY_WARNING: &str = "SCF retries";
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-const SCF_VERIFICATION_WARNING: &str = "SCF barrier verification";
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-const SCF_ENDPOINT_WARNING: &str = "Barrier unverified because endpoints used SCF retry settings";
-
-#[derive(Clone, Debug)]
-pub(crate) struct FailedSearch {
-    band: Vec<reshiki_optimize::ts::Minimum>,
-    scf_warning: Option<String>,
-}
-
 #[derive(Clone)]
 pub(super) struct Request {
     pub method: XtbMethod,
@@ -140,33 +125,6 @@ impl Request {
             super::CalcTask::OptFreq
         } else {
             super::CalcTask::Optimize
-        }
-    }
-}
-
-#[cfg_attr(
-    not(all(not(target_arch = "wasm32"), feature = "xtb")),
-    allow(dead_code)
-)]
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) enum Stage {
-    #[default]
-    Endpoints,
-    Idpp,
-    Neb,
-    Saddle,
-    Irc,
-    Thermochemistry,
-}
-
-impl Stage {
-    fn step_index(self) -> usize {
-        match self {
-            Self::Endpoints => 0,
-            Self::Idpp | Self::Neb => 1,
-            Self::Saddle => 2,
-            Self::Irc => 3,
-            Self::Thermochemistry => 4,
         }
     }
 }
@@ -327,38 +285,8 @@ impl Live {
     }
 }
 
-/// Worker data for storing the result and previewing the NEB band in this session.
-#[derive(Clone, Debug)]
-struct Extras {
-    discovered_path: Option<Arc<scheme::run::DiscoveredPath>>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    endpoint_energies_hartree: [f64; 2],
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    endpoint_thermo: Option<[Option<reshiki::qcdata::Thermo>; 2]>,
-    image_positions: Vec<Vec<[f64; 3]>>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    neb_converged: bool,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    candidate: Option<reshiki_optimize::ts::SaddleCandidate>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    reached_positions_angstrom: Vec<[f64; 3]>,
-    saddle_converged: bool,
-    num_imaginary: usize,
-    diagnostics: Vec<(String, String)>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    irc: Option<reshiki::qcdata::IrcPath>,
-    connects: bool,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    forming: Vec<[usize; 2]>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    breaking: Vec<[usize; 2]>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    worker_frequencies: Vec<f64>,
-    climbing: usize,
-    engine_imaginary: Option<f64>,
-}
-
 pub(super) struct Session {
+    discovered_path: Option<Arc<scheme::run::DiscoveredPath>>,
     extras: Extras,
     pub(super) arrow: u64,
     freshness: Cell<Option<((u64, u64), bool)>>,
@@ -1202,8 +1130,8 @@ impl App {
                         context: Some(request.context),
                     }));
                 }
-                extras.discovered_path = path.map(Arc::new);
                 let session = Rc::new(Session {
+                    discovered_path: path.map(Arc::new),
                     extras,
                     arrow: request.arrow,
                     freshness: Cell::new(None),
@@ -1229,10 +1157,10 @@ impl App {
                 if irc::saved(&pending.result).is_some() {
                     paths.push(Arc::new(pending.result.clone()));
                 }
-                if let Some(discovered) = &session.extras.discovered_path {
+                if let Some(discovered) = &session.discovered_path {
                     paths.extend(discovered.segments.iter().map(|s| s.ts.clone()));
                 }
-                let has_discovered_path = session.extras.discovered_path.is_some();
+                let has_discovered_path = session.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
                 let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));

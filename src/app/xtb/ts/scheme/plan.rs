@@ -5,13 +5,12 @@
 //! molecule; a formula match alone never chooses between structural isomers.
 use reshiki::document::{Document, Point};
 use reshiki::reactions::{self, Participant, Reaction};
+use reshiki::xtb_data::species::calculation;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod chemistry;
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-pub(super) use chemistry::calculation;
 #[cfg(test)]
 mod tests;
 
@@ -526,7 +525,7 @@ impl Plan {
     pub fn refresh_calculations(&mut self, doc: &Document) {
         for species in &mut self.species {
             if !species.atoms.is_empty() {
-                species.calculation = chemistry::calculation(doc, &species.atoms);
+                species.calculation = calculation(doc, &species.atoms);
             }
         }
     }

@@ -16,7 +16,13 @@ fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
         branch.end.positions[5] += 0.15;
         branch.path = vec![branch.end.clone()];
     }
-    let (tx, mut events) = mpsc::unbounded();
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let tx: Arc<Progress> = Arc::new(move |event| {
+        if let Some(event) = event {
+            events_tx.send(event).unwrap();
+        }
+        ControlFlow::Continue(())
+    });
     let mut request = request();
     request.free_energy = true;
     let result = finish_search(
@@ -67,12 +73,7 @@ fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
             .unwrap()
             .gibbs_correction_hartree;
     assert!(delta_g.is_finite() && delta_g > 0.);
-    let session = super::super::super::Session {
-        arrow: request.arrow,
-        freshness: Default::default(),
-        extras: result.extras,
-    };
-    assert!(super::super::super::view::presentation(&result.result, Some(&session)).reliable());
+    assert!(result.extras.connects);
 }
 
 fn tetrahedral_enantiomers() -> [ts::Minimum; 2] {
@@ -230,7 +231,7 @@ fn a_failed_single_step_keeps_its_specific_reason_and_recovery() {
             .extras
             .diagnostics
             .iter()
-            .all(|(label, _)| label != super::super::super::view::DISCOVERED_PATH)
+            .all(|(label, _)| label != DISCOVERED_PATH)
     );
     assert_eq!(report.result.status, original);
 }
@@ -257,28 +258,11 @@ fn fatal_discovery_error_is_retained_without_additional_minima() {
     assert!(report.discovered.is_none());
 }
 
-fn request() -> crate::app::xtb::ts::Request {
-    crate::app::xtb::ts::Request {
-        method: qcdata::XtbMethod::Gfn2Xtb,
-        solvent: None,
-        arrow: 1,
+fn request() -> Request {
+    Request {
+        level: super::super::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
         free_energy: false,
         drawings: Default::default(),
-        endpoint_fallback: None,
-        bonds: crate::app::xtb::ts::card::BondChanges(qcdata::TransitionStateMapping {
-            formed: Vec::new(),
-            broken: Vec::new(),
-            hydrogen_moves: Vec::new(),
-            automatic: true,
-        }),
-        context: qcdata::TransitionStateContext {
-            reactant_chemistry: "reactant".into(),
-            product_chemistry: "product".into(),
-            title: "Single step".into(),
-            reactant: "Reactant".into(),
-            endpoint_complex: Some(false),
-        },
-        display_title: None,
         plan: TsPlan {
             start: Side::Reactant,
             start_atoms: vec![20, 90],
@@ -293,7 +277,6 @@ fn request() -> crate::app::xtb::ts::Request {
             atoms: 2,
         },
         images: 5,
-        retry: None,
     }
 }
 
@@ -308,7 +291,7 @@ fn exact_single_step_uses_the_planners_corrected_irc_and_worker_acceptance() {
             positions: branch.end.positions.clone(),
         }];
     }
-    let (tx, _rx) = mpsc::unbounded();
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
     let report = complete_scheme(
         &launch,
         &request(),
@@ -334,7 +317,7 @@ fn canonicalization_checks_cancellation_before_any_worker_evaluation() {
     let (launch, done) = completion();
     let cancel = Cancel::default();
     cancel.cancel();
-    let (tx, _rx) = mpsc::unbounded();
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
     let mut backend = Native {
         single_arrow: false,
         references: Default::default(),
@@ -358,7 +341,7 @@ fn canonicalization_checks_cancellation_before_any_worker_evaluation() {
 struct TestEngine<'a> {
     report: TsReport,
     frame: &'a Frame,
-    references: crate::app::xtb::ts::scheme::run::References<'a>,
+    references: References<'a>,
 }
 impl discovery::Backend for TestEngine<'_> {
     type Verification = ();
@@ -443,36 +426,44 @@ fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
         assert_eq!(found.edges.len(), limit);
         let mut report = complete(&launch, done).unwrap();
         apply_discovery_verification(&mut report, &found);
-        let session = super::super::super::Session {
-            arrow: 1,
-            freshness: Default::default(),
-            extras: report.extras,
-        };
-        let view = super::super::super::view::presentation(&report.result, Some(&session));
         assert!(
-            view.status_line(reshiki::graphics::EnergyUnit::KcalPerMol)
-                .contains(expected),
-            "{:?}",
-            view
+            report
+                .extras
+                .diagnostics
+                .iter()
+                .any(|(label, summary)| label == DISCOVERED_PATH && summary == expected)
         );
-        assert!(!view.reliable());
+        assert!(matches!(
+            report.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
     }
 }
 
 #[test]
 fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_arrow() {
-    use crate::app::xtb::ts::scheme::{
-        plan::Plan,
-        run::{Drawings, References},
+    use crate::{
+        document::{Arrow, Document, Point},
+        reactions::{Participant, Reaction},
     };
-    use reshiki::{document::Point, reactions::Participant};
-    let (mut doc, plan) = Plan::example();
+
+    let mut doc = Document::default();
     let a = doc.add_atom("Cl", Point::new(0., 300.));
     let b = doc.add_atom("Cl", Point::new(32., 300.));
     doc.add_bond(a, b, 1, "plain");
+    for row in [0., 150.] {
+        let arrow = doc.next_id();
+        doc.arrows.push(Arrow::new(
+            arrow,
+            Point::new(50., row),
+            Point::new(150., row),
+            Default::default(),
+            Default::default(),
+        ));
+        doc.reactions.push(Reaction::new(arrow));
+    }
     doc.reactions
-        .iter_mut()
-        .find(|r| r.arrow == plan.arrows[1])
+        .last_mut()
         .unwrap()
         .products
         .push(Participant {
@@ -521,8 +512,7 @@ fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_ar
 
 #[test]
 fn one_stereo_unassigned_drawing_keeps_both_measured_enantiomers_and_their_connection() {
-    use crate::app::xtb::ts::scheme::run::{Drawings, References};
-    use reshiki::document::{Document, Point};
+    use crate::document::{Document, Point};
 
     let mut doc = Document::default();
     let carbon = doc.add_atom("C", Point::default());

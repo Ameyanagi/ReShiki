@@ -510,7 +510,6 @@ fn example_report(launch: &Launch) -> Arc<job::Report> {
         transition_state: None,
     });
     let extras = Extras {
-        discovered_path: None,
         endpoint_energies_hartree: [-5., -5.02],
         endpoint_thermo: None,
         neb_converged: true,
