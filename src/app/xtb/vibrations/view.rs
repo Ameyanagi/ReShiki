@@ -279,16 +279,11 @@ fn thermochemistry<'a>(
     shown: &Shown<'a>,
     saved: &Thermo,
 ) -> Element<'a, Message> {
-    let toggle = accessible_command(
+    let toggle = crate::app::workspace::disclosure(
         "xtb-thermochemistry",
-        "Show or hide the thermochemistry",
-        if settings.thermo {
-            "Thermochemistry ▾"
-        } else {
-            "Thermochemistry ▸"
-        },
+        "Thermochemistry",
+        settings.thermo,
     )
-    .expanded(settings.thermo)
     .on_press(send(Action::Thermo));
     if !settings.thermo {
         return toggle.into();
