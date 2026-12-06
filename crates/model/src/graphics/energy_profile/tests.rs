@@ -677,6 +677,71 @@ fn irc_ends_label_and_dot_only_the_visible_gap_to_a_minimum() {
 }
 
 #[test]
+fn irc_end_labels_clear_bars_curves_and_value_labels_and_skip_crowded_ends() {
+    use crate::atom_labels::segment_hits_rect;
+
+    let mut p = profile(&[0., 13.8, -46.1]);
+    p.models = EnergyProfileModels::Off;
+    p.steps[0].irc = [(0.04, -0.2), (0.5, 13.8), (0.9, -30.), (0.96, -40.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .into();
+    let mut layout = Layout::new(&p, &style::DEFAULT);
+    let mut ends = layout.labels.iter().filter(|label| label.text == "IRC end");
+    let label = ends.next().expect("a clear label by the product IRC end");
+    assert!(ends.next().is_none());
+    let (lo, hi) = label.bounds(&layout.font);
+    let intersects = |a, b, width_pt| {
+        let half = style::DEFAULT.world(width_pt) / 2.;
+        segment_hits_rect(a, b, lo.offset(-half, -half), hi.offset(half, half))
+    };
+    assert!(layout.labels.iter().all(|other| {
+        std::ptr::eq(label, other) || !overlaps((lo, hi), other.bounds(&layout.font))
+    }));
+    assert!(layout.states.iter().all(|bar| !intersects(
+        bar.offset(-layout.bar / 2., 0.),
+        bar.offset(layout.bar / 2., 0.),
+        layout.bar_width_pt,
+    )));
+    assert!(
+        layout
+            .curves
+            .iter()
+            .flat_map(Connector::subpaths)
+            .all(|path| path
+                .windows(2)
+                .all(|points| { !intersects(points[0], points[1], layout.line_width_pt) }))
+    );
+
+    layout.labels.retain(|label| label.text != "IRC end");
+    layout.pictures.push(PictureSlot {
+        state: 2,
+        centre: layout.states[2],
+        half_size: Point::new(layout.width, layout.height * 2.),
+        ink_centre: Point::default(),
+        artwork: vec![],
+    });
+    layout.add_irc_end_labels();
+    assert!(layout.labels.iter().all(|label| label.text != "IRC end"));
+    assert!(layout.curves[1].joins[1].is_some());
+}
+
+#[test]
+fn multistep_irc_description_identifies_the_step_and_side_of_each_end() {
+    let mut p = profile(&[0., 18., -6., 12., -17.]);
+    for (step, energies) in p.steps.iter_mut().zip([[1., 18., -5.8], [-6.2, 12., -14.]]) {
+        step.irc = [0.04, 0.5, 0.96]
+            .into_iter()
+            .zip(energies)
+            .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+            .collect();
+    }
+    let description = p.irc_description().unwrap();
+    assert!(description.contains("Step 1 reactant side IRC end · 1.0 kcal/mol"));
+    assert!(description.contains("Step 2 product side IRC end · −14.0 kcal/mol"));
+    assert_eq!(description.matches("IRC end").count(), 2);
+}
+
+#[test]
 fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
     let mut p = profile(&[0., 20., -8.]);
     p.steps[0].irc = vec![
@@ -996,8 +1061,12 @@ fn playback_marker_follows_drawn_irc_blends_and_every_level_after_affine_placeme
             .all(|label| label.text != "Reaction coordinate")
     );
     let bars = &parts[parts.len() - p.states.len()..];
+    let axes = Layout::with_frame(&p, &style::DEFAULT, Some(&g), Some(&source))
+        .lines
+        .len();
     let paths: Vec<_> = parts
         .iter()
+        .skip(axes)
         .flat_map(|part| super::super::flattened(&part.commands))
         .collect();
     for (index, step) in p.steps.iter().enumerate() {

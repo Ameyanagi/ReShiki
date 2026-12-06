@@ -404,9 +404,9 @@ impl EnergyProfile {
                 Some((state, role, name))
             })
     }
-    /// The trace samples inside the synthesized 0 and 1 anchors are the
-    /// actual IRC ends. The bars retain the independently optimized energies.
-    fn separated_irc_ends(&self, step: &EnergyProfileStep) -> [Option<EnergyProfileSample>; 2] {
+    /// The actual reactant and product IRC ends whose energies differ by more
+    /// than 0.5 kcal/mol from their separately optimized bars.
+    pub fn separated_irc_ends(&self, step: &EnergyProfileStep) -> [Option<EnergyProfileSample>; 2] {
         const VISIBLE_GAP_KCAL: f64 = 0.5;
         if step.transition.is_none() {
             return [None, None];
@@ -450,11 +450,19 @@ impl EnergyProfile {
             .map(|(_, (state, role, _))| self.minimum_name(&role, state.energy_kcal))
             .peekable();
         markers.peek()?;
-        let ends = self.steps.iter().flat_map(|step| {
+        let ends = self.steps.iter().enumerate().flat_map(|(index, step)| {
             self.separated_irc_ends(step)
                 .into_iter()
-                .flatten()
-                .map(|end| self.marker_name("IRC end", end.energy_kcal))
+                .zip(["reactant", "product"])
+                .filter_map(move |(end, side)| {
+                    let end = end?;
+                    Some(if self.steps.len() > 1 {
+                        let name = format!("Step {} {side} side IRC end", index + 1);
+                        self.marker_name(&name, end.energy_kcal)
+                    } else {
+                        self.marker_name("IRC end", end.energy_kcal)
+                    })
+                })
         });
         Some(format!(
             "Energy profile · {}",
@@ -1182,24 +1190,13 @@ impl Layout {
                         })
                     })
             };
-            label.centre = positions
+            if let Some(centre) = positions
                 .map(|(x, y)| join.trace.offset(x, y))
                 .find(|&p| clear(p))
-                .unwrap_or_else(|| {
-                    let (top, bottom) = self
-                        .label_and_model_bounds()
-                        .fold((self.top, self.bottom), |(top, bottom), (lo, hi)| {
-                            (top.min(lo.y), bottom.max(hi.y))
-                        });
-                    let x = (join.trace.x + dx).clamp(w + gap, self.width - w - gap);
-                    let y = if dy < 0. {
-                        top - h - gap - stroke
-                    } else {
-                        bottom + h + gap + stroke
-                    };
-                    Point::new(x, y)
-                });
-            self.labels.push(label);
+            {
+                label.centre = centre;
+                self.labels.push(label);
+            }
         }
     }
     fn fit_frame(

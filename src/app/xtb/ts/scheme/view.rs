@@ -1,7 +1,7 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
 use super::run::{StepOptions, StepStatus, StepValue};
 use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
-use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style};
+use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
 use crate::app::help::{Placement, modal};
 use crate::app::models3d::thumbnail::Thumbnail;
 use crate::app::workspace::{accessible_command, named_checkbox};
@@ -11,7 +11,7 @@ use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Space, canvas, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
-use reshiki::graphics::{EnergyProfile, EnergyProfileStateKind};
+use reshiki::graphics::{EnergyProfile, EnergyProfileSample, EnergyProfileStateKind};
 
 const CYCLE_SESSION_NOTE: &str =
     "Step details are available during this session. Calculate again after reopening to see them.";
@@ -861,6 +861,7 @@ struct SchemeChart {
     energy_kind: &'static str,
     thumbnails: Vec<Thumbnail>,
     untraced_steps: Vec<Vec<Sample>>,
+    irc_joins: Vec<[Sample; 2]>,
     traced: bool,
 }
 
@@ -868,31 +869,25 @@ impl SchemeChart {
     fn new(energy: EnergyProfile, doc: &reshiki::document::Document, stale: bool) -> Self {
         let coordinates = profile_coordinates(&energy);
         let mut thumbnails = vec![];
-        let mut stationary: Vec<_> = energy
-            .states
-            .iter()
-            .zip(&coordinates)
-            .map(|(state, &x)| Sample {
-                x,
-                energy: state.energy_kcal,
-            })
-            .collect();
-        stationary.sort_by(|a, b| a.x.total_cmp(&b.x));
-        let (traces, untraced_steps) = step_traces(&energy, &coordinates);
-        let traced = !traces.is_empty();
+        let StepTraces {
+            samples,
+            untraced_steps,
+            irc_joins,
+        } = step_traces(&energy, &coordinates);
+        let traced = !samples.is_empty();
         let samples = if traced {
-            let mut samples = vec![];
-            for trace in traces {
-                if !samples.is_empty() {
-                    samples.push(Sample {
-                        x: f64::NAN,
-                        energy: f64::NAN,
-                    });
-                }
-                samples.extend(trace);
-            }
             samples
         } else {
+            let mut stationary: Vec<_> = energy
+                .states
+                .iter()
+                .zip(&coordinates)
+                .map(|(state, &x)| Sample {
+                    x,
+                    energy: state.energy_kcal,
+                })
+                .collect();
+            stationary.sort_by(|a, b| a.x.total_cmp(&b.x));
             stationary
         };
         let markers = energy
@@ -945,6 +940,7 @@ impl SchemeChart {
             energy_kind: energy.energy_kind.label(),
             thumbnails,
             untraced_steps,
+            irc_joins,
             traced,
         }
     }
@@ -968,45 +964,68 @@ impl SchemeChart {
     }
 }
 
-/// Only saved IRC samples make a curve; an untraced step has a dashed guide
-/// between its calculated stationary states, with no invented barrier.
-fn step_traces(
-    profile: &EnergyProfile,
-    coordinates: &[f64],
-) -> (Vec<Vec<Sample>>, Vec<Vec<Sample>>) {
-    let mut traces = vec![];
-    let mut untraced = vec![];
+#[derive(Default)]
+struct StepTraces {
+    samples: Vec<Sample>,
+    untraced_steps: Vec<Vec<Sample>>,
+    irc_joins: Vec<[Sample; 2]>,
+}
+
+/// Draw saved IRC samples as a curve, with dotted joins to separated minima.
+/// An untraced step has a dashed guide between its stationary states.
+fn step_traces(profile: &EnergyProfile, coordinates: &[f64]) -> StepTraces {
+    let stationary = |index: usize| {
+        Some(Sample {
+            x: *coordinates.get(index)?,
+            energy: profile.states.get(index)?.energy_kcal,
+        })
+    };
+    let mut traces = StepTraces::default();
     for (index, step) in profile.steps.iter().enumerate() {
         if step.unresolved {
             continue;
         }
+        let [start, end] = profile.separated_irc_ends(step);
+        let plot_sample = |sample: &EnergyProfileSample| Sample {
+            x: index as f64 + sample.x,
+            energy: sample.energy_kcal,
+        };
         let trace: Vec<_> = step
             .irc
             .iter()
             .filter(|sample| sample.x.is_finite() && sample.energy_kcal.is_finite())
-            .map(|sample| Sample {
-                x: index as f64 + sample.x,
-                energy: sample.energy_kcal,
+            .filter(|sample| {
+                start.is_none_or(|start| sample.x >= start.x)
+                    && end.is_none_or(|end| sample.x <= end.x)
             })
+            .map(plot_sample)
             .collect();
         if trace.len() >= 2 {
-            traces.push(trace);
+            if !traces.samples.is_empty() {
+                traces.samples.push(Sample {
+                    x: f64::NAN,
+                    energy: f64::NAN,
+                });
+            }
+            traces.samples.extend(trace);
+            for (sample, state) in [(start, step.from), (end, step.to)] {
+                if let Some(sample) = sample
+                    && let Some(minimum) = stationary(state)
+                {
+                    traces.irc_joins.push([plot_sample(&sample), minimum]);
+                }
+            }
         } else {
-            untraced.push(
+            traces.untraced_steps.push(
                 std::iter::once(step.from)
                     .chain(step.transition)
                     .chain(std::iter::once(step.to))
-                    .filter_map(|index| {
-                        Some(Sample {
-                            x: *coordinates.get(index)?,
-                            energy: profile.states.get(index)?.energy_kcal,
-                        })
-                    })
+                    .filter_map(stationary)
                     .collect(),
             );
         }
     }
-    (traces, untraced)
+    traces
 }
 
 fn profile_coordinates(profile: &EnergyProfile) -> Vec<f64> {
@@ -1067,6 +1086,13 @@ impl canvas::Program<Message> for SchemeChart {
                     },
                     ..canvas::Stroke::default().with_color(ink).with_width(0.8)
                 },
+            );
+        }
+        let muted = crate::appearance::muted(theme);
+        for &[end, minimum] in &self.irc_joins {
+            frame.stroke(
+                &canvas::Path::line(layout.point(end), layout.point(minimum)),
+                relaxation_stroke(muted),
             );
         }
         if self.traced {
