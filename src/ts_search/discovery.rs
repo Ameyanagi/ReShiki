@@ -677,8 +677,17 @@ fn minimum_thermochemistry(
     correction.is_finite().then_some(correction)
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod evidence;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod test_fixtures;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use {
+    evidence::retried_intermediate,
+    test_fixtures::{limited_single_arrow, ordinary_single_arrow},
+};
 
 #[cfg(test)]
-mod evidence;
+mod tests;

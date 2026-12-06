@@ -129,7 +129,7 @@ trait Backend {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String>;
 }
 
@@ -498,7 +498,7 @@ fn calculate(
                     cancel,
                     &mut |event| {
                         match event {
-                            job::Event::Stage(stage) => {
+                            job::Progress::Stage(stage) => {
                                 progress.stage = Some(stage);
                                 progress.label = match stage {
                                     Stage::Endpoints => "Building both ends",
@@ -509,14 +509,14 @@ fn calculate(
                                 }
                                 .into();
                             }
-                            job::Event::Neb { iteration, .. } => {
+                            job::Progress::Neb { iteration, .. } => {
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
-                            job::Event::Discovery(label) => progress.label = label,
-                            job::Event::ScfRetry(temperature) => {
+                            job::Progress::Discovery(label) => progress.label = label,
+                            job::Progress::ScfRetry(temperature) => {
                                 progress.label = format!("SCF retried at {temperature} K")
                             }
-                            job::Event::Saddle { step } => {
+                            job::Progress::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
                             }
@@ -830,7 +830,7 @@ impl Backend for Native {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
             drawings,
@@ -916,7 +916,7 @@ impl Backend for Native {
                             discovered,
                         });
                     }
-                    event => progress(event),
+                    job::Event::Progress(event) => progress(event),
                 }
             }
             Err("The transition-state worker ended before returning a result".into())

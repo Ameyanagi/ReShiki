@@ -274,7 +274,7 @@ impl Backend for Fake {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
             optimized,
@@ -286,7 +286,7 @@ impl Backend for Fake {
         self.transitions.push(arrow);
         self.order.push(Job::Transition(arrow));
         self.optimized_starts += usize::from(optimized.is_some());
-        progress(job::Event::Stage(Stage::Saddle));
+        progress(job::Progress::Stage(Stage::Saddle));
         if self.fail_ts.contains(&arrow) {
             return Err("Fake TS worker failure".into());
         }

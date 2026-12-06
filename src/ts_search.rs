@@ -63,8 +63,6 @@ pub enum Event {
         forward: bool,
         step: usize,
     },
-    /// A stream adapter publishes the returned result as its final event.
-    Done(Result<Arc<Report>, Failure>),
 }
 
 #[derive(Clone, Debug)]
@@ -1550,6 +1548,11 @@ fn failed(error: impl Into<ts::TsError>) -> Failure {
         error => Failure::Other(error.to_string()),
     }
 }
+
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+pub mod test_fixtures;
 
 #[cfg(test)]
 mod tests;

@@ -1060,23 +1060,27 @@ impl App {
             return Task::none();
         };
         match event {
-            Event::Stage(stage) => live.advance(stage, Instant::now()),
-            Event::Discovery(label) => live.discovery = Some(label),
-            Event::ScfRetry(temperature) => live.scf_retry_temperature_k = Some(temperature),
-            Event::FailedSearch(search) => live.failed_search = Some(search),
-            Event::IrcSkipped => live.irc_skipped = true,
-            Event::Neb {
-                iteration,
-                energies,
-            } => {
-                live.iteration = Some(iteration);
-                live.energies = energies;
-            }
-            Event::Saddle { step } => live.step = Some(step),
-            Event::Irc { forward, step } => {
-                live.forward = forward;
-                live.step = Some(step);
-            }
+            Event::Progress(progress) => match progress {
+                job::Progress::Stage(stage) => live.advance(stage, Instant::now()),
+                job::Progress::Discovery(label) => live.discovery = Some(label),
+                job::Progress::ScfRetry(temperature) => {
+                    live.scf_retry_temperature_k = Some(temperature)
+                }
+                job::Progress::FailedSearch(search) => live.failed_search = Some(search),
+                job::Progress::IrcSkipped => live.irc_skipped = true,
+                job::Progress::Neb {
+                    iteration,
+                    energies,
+                } => {
+                    live.iteration = Some(iteration);
+                    live.energies = energies;
+                }
+                job::Progress::Saddle { step } => live.step = Some(step),
+                job::Progress::Irc { forward, step } => {
+                    live.forward = forward;
+                    live.step = Some(step);
+                }
+            },
             Event::Done(Ok(report)) => {
                 let current = run.revision == (self.tab.file_epoch, self.tab.revision)
                     && !run.cancel.is_cancelled();

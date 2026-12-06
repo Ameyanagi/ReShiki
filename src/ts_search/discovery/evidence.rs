@@ -1,11 +1,24 @@
 //! Numerical checks using the production worker and discovery backend.
 
+use super::super::test_fixtures::completion;
 use super::*;
+#[cfg(test)]
 use reshiki_optimize::Potential;
-use std::{path::PathBuf, sync::mpsc as std_mpsc, thread};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::{sync::mpsc as std_mpsc, thread};
 
 #[test]
 fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
+    if let Some(report) = retried_intermediate() {
+        assert!(matches!(
+            report.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
+    }
+}
+
+pub fn retried_intermediate() -> Option<Report> {
     let Some(executable) = std::env::var_os("RESHIKI_XTB_EXECUTABLE")
         .or_else(|| std::env::var_os("RESHIKI_INCHI_HELPER"))
         .map(PathBuf::from)
@@ -14,9 +27,9 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
             std::env::var_os("CI").is_none(),
             "set RESHIKI_XTB_EXECUTABLE or RESHIKI_INCHI_HELPER to an xTB-enabled ReShiki executable"
         );
-        return;
+        return None;
     };
-    let (launch, mut done) = super::super::tests::completion();
+    let (launch, mut done) = completion();
     let frame = Frame {
         numbers: vec![8, 1, 1],
         positions_angstrom: vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
@@ -142,13 +155,9 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
     );
     assert!(backend.minimum_thermo.is_empty());
     assert!(scf.summary().by_stage.is_empty());
-    let (display_launch, display_done) = super::super::tests::completion();
+    let (display_launch, display_done) = completion();
     let mut displayed = complete(&display_launch, display_done).unwrap();
     apply_discovery_verification(&mut displayed, &found);
-    assert!(matches!(
-        displayed.result.status,
-        qcdata::Status::NotConverged { .. }
-    ));
 
     // A fresh session forces the first Hessian request to retry as well.
     backend.workers[0] = Worker::start(executable, open, limits, cancel.clone())
@@ -167,6 +176,7 @@ fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
             .is_some_and(|e| e.retry_rung.is_some_and(|rung| rung > 0))
     );
     assert!(backend.minimum_thermo.is_empty());
+    Some(displayed)
 }
 
 #[test]

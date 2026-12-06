@@ -1,7 +1,12 @@
 //! Focused deterministic checks: these never start a worker process.
 
+use super::test_fixtures::{
+    IRC_ENDPOINT_MISMATCHES, SCF_RETRY_STAGES, completion, endpoint_relaxation_failure,
+    method_refinement, point, refined_energy, scf_retry, target_method, ts_report,
+    wrong_irc_endpoints,
+};
 use super::*;
-use reshiki_optimize::ts::{IrcBranch, Minimum, Reached};
+use reshiki_optimize::ts::Reached;
 
 fn launch() -> Launch {
     Launch {
@@ -62,16 +67,8 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 
 #[test]
 fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverified() {
-    for (stage, reliable) in [
-        ("neb", true),
-        ("endpoints", false),
-        ("saddle", false),
-        ("frequencies", false),
-        ("irc", false),
-    ] {
-        let (launch, mut done) = completion();
-        done.trace.scf.by_stage.insert(stage, 1);
-        let report = complete(&launch, done).unwrap();
+    for (stage, reliable) in SCF_RETRY_STAGES {
+        let report = scf_retry(stage);
         assert_eq!(
             (report.result.status == qcdata::Status::Converged),
             reliable
@@ -388,110 +385,6 @@ fn ordered_irc_keeps_unknown_end_classes_and_handles_missing_branches() {
     assert_eq!(ordered_irc(&report, &frame, true).unwrap(), None);
 }
 
-fn point(energy: f64, distance: f64) -> Minimum {
-    Minimum {
-        energy,
-        positions: vec![0., 0., 0., 0., 0., distance],
-    }
-}
-
-fn ts_report() -> TsReport {
-    let reactant = point(-3., 2.);
-    let product = point(-2., 4.);
-    TsReport {
-        reactant: reactant.clone(),
-        product: product.clone(),
-        path: vec![reactant.clone(), point(-1.1, 3.), product.clone()],
-        neb_converged: true,
-        climbing_image: 1,
-        ts: point(-1., 3.),
-        saddle_converged: true,
-        saddle_reason: ts::SaddleReason::Stationary,
-        saddle_diagnostics: Vec::new(),
-        hessian: vec![0.25; 36],
-        frequencies_cm1: vec![-60.],
-        imaginary: 1,
-        transition_mode: vec![0., 0., -1., 0., 0., 1.],
-        irc: Some([
-            IrcBranch {
-                energies: vec![-1., -3.],
-                path: Vec::new(),
-                reason: ts::IrcReason::Converged,
-                gradient_calls: 0,
-                path_length: 0.,
-                end: reactant,
-                reached: Reached::Reactant,
-            },
-            IrcBranch {
-                energies: vec![-1., -2.],
-                path: Vec::new(),
-                reason: ts::IrcReason::Converged,
-                gradient_calls: 0,
-                path_length: 0.,
-                end: product,
-                reached: Reached::Product,
-            },
-        ]),
-        irc_error: None,
-        connects: true,
-        evaluations: 12,
-        hessians: 2,
-    }
-}
-
-pub(super) fn completion() -> (Launch, Completion) {
-    let launch = Launch {
-        frame: Arc::new(Frame {
-            numbers: vec![3, 17],
-            positions_angstrom: vec![[0., 0., 0.], [0., 0., 2.]],
-            isotopes: Vec::new(),
-            masses_amu: Vec::new(),
-            charge: 0,
-            multiplicity: 1,
-            drawing_atoms: Vec::new(),
-        }),
-        atoms: vec![Some(20), Some(90)],
-        baseline: "test".into(),
-    };
-    let masses = engine_masses(&launch.frame).unwrap();
-    let mut checked = reshiki_xtb_jobs::run::example_computed(-1., 1.);
-    checked.hessian = vec![0.5; 36];
-    checked.vibrations = Some(
-        serde_json::from_value(serde_json::json!({
-            "conventions": "test",
-            "frequencies_cm1": [-55.],
-            "ir_intensities_km_mol": [12.],
-            "reduced_masses_amu": [1.],
-            "force_constants_mdyn_per_angstrom": [1.],
-            "masses_amu": masses,
-            "linear": true,
-        }))
-        .unwrap(),
-    );
-    checked.normal_modes = vec![0.5; 6];
-    let done = Completion {
-        report: ts_report(),
-        checked: Ok(checked),
-        endpoint_thermo: None,
-        method: qcdata::XtbMethod::Gfn2Xtb,
-        solvent: None,
-        engine: reshiki_xtb_jobs::run::example_engine(),
-        changes: Changes {
-            form: vec![(0, 1)],
-            break_: Vec::new(),
-        },
-        evaluations: vec![Evaluation {
-            energy: -1.,
-            scf_iterations: 7,
-            seconds: 0.1,
-        }],
-        masses,
-        seconds: 0.25,
-        trace: SearchTrace::default(),
-    };
-    (launch, done)
-}
-
 #[test]
 fn result_retains_worker_hessian_endpoint_hashes_and_energy_only_band() {
     let (launch, done) = completion();
@@ -596,9 +489,7 @@ fn search_diagnostics_record_the_algorithm_counts_checks_and_stage_times() {
 
 #[test]
 fn result_retains_the_refined_search_energy_and_reactant_reference() {
-    let (launch, mut done) = completion();
-    done.report.ts.energy = -1.05;
-    let report = complete(&launch, done).unwrap();
+    let report = refined_energy();
     assert_eq!(report.result.energy_hartree, Some(-1.05));
     assert_eq!(report.extras.endpoint_energies_hartree[0], -3.);
     assert_eq!(report.result.status, qcdata::Status::Converged);
@@ -732,18 +623,8 @@ fn endpoint_free_energy_rejects_significant_imaginary_modes_and_propagates_cance
 
 #[test]
 fn wrong_irc_endpoint_classes_keep_the_result_unverified() {
-    for reached in [
-        [Reached::Reactant; 2],
-        [Reached::Product; 2],
-        [Reached::Other, Reached::Product],
-        [Reached::Other; 2],
-    ] {
-        let (launch, mut done) = completion();
-        done.report.connects = false;
-        for (branch, reached) in done.report.irc.as_mut().unwrap().iter_mut().zip(reached) {
-            branch.reached = reached;
-        }
-        let report = complete(&launch, done).unwrap();
+    for reached in IRC_ENDPOINT_MISMATCHES {
+        let report = wrong_irc_endpoints(reached);
         assert!(matches!(
             report.result.status,
             qcdata::Status::NotConverged { .. }
@@ -773,25 +654,9 @@ fn worker_disagreement_keeps_candidate_with_cli_reason() {
 }
 
 #[test]
-fn failed_endpoint_relaxation_keeps_all_finished_traces_in_the_log() {
+fn failed_endpoint_relaxation_retains_branch_diagnostics() {
     for (index, failed_label) in [(0, "IRC +mode"), (1, "IRC −mode")] {
-        let (launch, mut done) = completion();
-        let mut traces = done.report.irc_diagnostics();
-        let failed = traces[index].as_mut().unwrap();
-        failed.reason = ts::IrcReason::LengthCap;
-        failed.steps = 2;
-        failed.gradient_calls = 9;
-        failed.reached = None;
-        if index == 0 {
-            traces[1] = None;
-        }
-        done.report.connects = false;
-        done.report.irc = None;
-        done.report.irc_error = Some(ts::IrcFailure {
-            cause: ts::TsError::Failed("endpoint minimization reached its step limit".into()),
-            traces,
-        });
-        let report = complete(&launch, done).unwrap();
+        let report = endpoint_relaxation_failure(index);
         assert_eq!(
             report.result.status,
             qcdata::Status::NotConverged {
@@ -873,17 +738,9 @@ fn failed_worker_check_keeps_engine_candidate_and_cancellation_discards_it() {
 
 #[test]
 fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
-    use reshiki_xtb_worker::protocol::Method;
-
     for method in [qcdata::XtbMethod::Gfn2Xtb, qcdata::XtbMethod::GXtb] {
-        for failed_check in [false, true] {
-            let (launch, mut done) = completion();
-            done.method = method;
-            done.checked.as_mut().unwrap().method = reshiki_xtb_jobs::run::worker_method(method);
-            if failed_check {
-                done.checked = Err(ts::TsError::Failed("frequency worker timed out".into()));
-            }
-            let report = complete(&launch, done).unwrap();
+        for response_method in [Some(method), None] {
+            let report = target_method(method, response_method);
             let qcdata::Settings::Xtb(settings) = &report.result.settings else {
                 panic!("xTB settings must be retained");
             };
@@ -901,17 +758,14 @@ fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
             );
             assert_eq!(
                 report.result.status == qcdata::Status::Converged,
-                !failed_check
+                response_method.is_some()
             );
         }
     }
 
     // An unexpected response from another method is a failed independent check;
     // neither its Hessian nor its frequencies become the target result.
-    let (launch, mut done) = completion();
-    done.method = qcdata::XtbMethod::GXtb;
-    assert_eq!(done.checked.as_ref().unwrap().method, Method::Gfn2);
-    let report = complete(&launch, done).unwrap();
+    let report = target_method(qcdata::XtbMethod::GXtb, Some(qcdata::XtbMethod::Gfn2Xtb));
     assert!(
         matches!(&report.result.status, qcdata::Status::NotConverged { reason }
         if reason.contains("GFN2-xTB for a g-xTB calculation"))
@@ -924,21 +778,7 @@ fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
 #[test]
 fn method_refinement_keeps_target_endpoints_and_irc_without_inventing_a_neb_band() {
     for failed_check in [false, true] {
-        let (launch, mut done) = completion();
-        done.method = qcdata::XtbMethod::GXtb;
-        done.checked.as_mut().unwrap().method = reshiki_xtb_worker::protocol::Method::Gxtb;
-        done.trace.retry = Some(Retry::Gxtb(
-            complete(&launch, completion().1)
-                .unwrap()
-                .result
-                .transition_state_id()
-                .unwrap(),
-        ));
-        done.report.neb_converged = false;
-        if failed_check {
-            done.checked = Err(ts::TsError::Failed("target check failed".into()));
-        }
-        let report = complete(&launch, done).unwrap();
+        let report = method_refinement(failed_check);
         assert!(report.result.trajectory.is_none());
         assert!(report.extras.image_positions.is_empty());
         assert!(!report.extras.neb_converged);

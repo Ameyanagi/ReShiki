@@ -1,5 +1,5 @@
 //! Exercise the normal app flow with fabricated worker events.
-use super::*;
+use super::{job::Progress, *};
 use crate::app::xtb::{
     palette, results, run,
     tests::{f32s, model},
@@ -9,6 +9,9 @@ use reshiki::geometry::Point3;
 use reshiki::qcdata::{Endpoints, Status, Trajectory, Vibrations};
 use reshiki::reactions::ts_plan;
 use reshiki::science::Launch;
+
+#[cfg(feature = "test-fixtures")]
+mod search_presentation;
 
 fn send(app: &mut App, action: XtbAction) {
     let _ = app.update(Message::Xtb(action));
@@ -1100,7 +1103,7 @@ fn candidate_retry_times_refinement_and_marks_an_untraced_irc_skipped() {
             Todo
         ]
     );
-    let _ = app.xtb_ts_event(serial, Event::IrcSkipped);
+    let _ = app.xtb_ts_event(serial, Event::Progress(Progress::IrcSkipped));
     let live = app.tab.xtb.run.as_mut().unwrap().ts.as_mut().unwrap();
     live.advance(Stage::Thermochemistry, start + Duration::from_millis(70));
     assert_eq!(
@@ -1353,10 +1356,10 @@ fn live_path_has_the_full_dock_height_before_the_first_energies() {
             &mut app,
             XtbAction::TsEvent(
                 serial,
-                Event::Neb {
+                Event::Progress(Progress::Neb {
                     iteration: 1,
                     energies: vec![-5., -4.93, -5.01],
-                },
+                }),
             ),
         );
         assert_eq!(height(&app), expected, "{previous:?} dock with energies");
@@ -1380,7 +1383,7 @@ async fn running_path_shows_one_cancel_in_the_whole_window() {
         let serial = app.tab.xtb.run.as_ref().unwrap().serial;
         send(
             &mut app,
-            XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+            XtbAction::TsEvent(serial, Event::Progress(Progress::Stage(Stage::Neb))),
         );
         let ui = card::tests::ViewHarness::new().await.at_size(size);
         let waiting = ui.inspect(app.view());
@@ -1394,10 +1397,10 @@ async fn running_path_shows_one_cancel_in_the_whole_window() {
             &mut app,
             XtbAction::TsEvent(
                 serial,
-                Event::Neb {
+                Event::Progress(Progress::Neb {
                     iteration: 6,
                     energies: vec![-5., -4.97, -4.96, -4.92, -4.94, -4.99, -5.01],
-                },
+                }),
             ),
         );
 
@@ -1516,17 +1519,17 @@ async fn running_reaction_keeps_molecule_summary_until_show_live_path_is_chosen(
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     send(
         &mut app,
-        XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+        XtbAction::TsEvent(serial, Event::Progress(Progress::Stage(Stage::Neb))),
     );
     for (iteration, energies) in [(0, vec![-5., -4.93, -5.01]), (1, vec![-5., -4.92, -5.02])] {
         send(
             &mut app,
             XtbAction::TsEvent(
                 serial,
-                Event::Neb {
+                Event::Progress(Progress::Neb {
                     iteration,
                     energies: energies.clone(),
-                },
+                }),
             ),
         );
         assert_eq!(app.xtb_live_ts().unwrap().energies, energies);
@@ -1575,16 +1578,16 @@ fn search_progress_and_finish_keep_the_drawing_and_open_a_previewable_path() {
     let selected = report.frames[0].positions_angstrom[0].map(|x| x as f32);
     send(
         &mut app,
-        XtbAction::TsEvent(serial, Event::Stage(Stage::Neb)),
+        XtbAction::TsEvent(serial, Event::Progress(Progress::Stage(Stage::Neb))),
     );
     send(
         &mut app,
         XtbAction::TsEvent(
             serial,
-            Event::Neb {
+            Event::Progress(Progress::Neb {
                 iteration: 120,
                 energies: vec![-5., -4.96, -5.02],
-            },
+            }),
         ),
     );
     assert_eq!(app.status, "GFN2-xTB · Finding a path · iteration 120");

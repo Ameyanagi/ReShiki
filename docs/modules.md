@@ -494,7 +494,9 @@ explains how the crates and modules fit together.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/ts_search/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
+- `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/test_fixtures.rs`: Shared transition-state search fixtures for the library and desktop tests.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
 - `src/updates/install.rs`: Download only official stable artifacts; stage before touching the running app.

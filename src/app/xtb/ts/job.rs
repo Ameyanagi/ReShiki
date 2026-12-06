@@ -8,10 +8,16 @@ use reshiki::ts_search::{self, ThermoScope};
 use reshiki_xtb_worker::client::Cancel;
 use std::{ops::ControlFlow, sync::Arc};
 
-pub(crate) use reshiki::ts_search::Event;
+pub(super) use reshiki::ts_search::Event as Progress;
 #[cfg(test)]
 pub(super) use reshiki::ts_search::{Discovered, DiscoveredEdge, DiscoveredGap, worker_open};
 pub(super) use reshiki::ts_search::{Report, SearchPath, bohr};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Event {
+    Progress(Progress),
+    Done(Result<Arc<Report>, Failure>),
+}
 
 pub(super) fn start(
     launch: Launch,
@@ -76,7 +82,7 @@ fn start_with_scope(
                 &cancel,
                 move |event| {
                     let closed = match event {
-                        Some(event) => progress.unbounded_send(event).is_err(),
+                        Some(event) => progress.unbounded_send(Event::Progress(event)).is_err(),
                         None => progress.is_closed(),
                     };
                     if closed {

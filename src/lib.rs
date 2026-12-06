@@ -76,6 +76,7 @@ pub mod office_addin;
 pub mod path_orbitals;
 pub mod printing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
 pub mod ts_search;
 pub mod updates;
 #[cfg(not(target_arch = "wasm32"))]
