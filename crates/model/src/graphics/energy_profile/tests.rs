@@ -614,6 +614,69 @@ fn owned_geometries_render_as_vector_models_with_thematic_bond_changes() {
 }
 
 #[test]
+fn irc_ends_label_and_dot_only_the_visible_gap_to_a_minimum() {
+    for (reactant_gap, product_gap, joins) in [(0.2, 6., 1), (-1., 4., 2), (0.2, 0.3, 0)] {
+        let mut p = profile(&[0., 16., -46.1]);
+        p.models = EnergyProfileModels::Off;
+        p.steps[0].irc = [
+            (0., 0.),
+            (0.04, reactant_gap),
+            (0.15, 8.),
+            (0.5, 16.),
+            (0.75, -22.),
+            (0.96, -46.1 + product_gap),
+            (1., -46.1),
+        ]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .to_vec();
+        let graphic = placed(p);
+        let (parts, labels) = graphic.energy_profile_parts(&style::DEFAULT);
+        let dots: Vec<_> = parts
+            .iter()
+            .filter(|part| part.style.pattern == LinePattern::Dotted)
+            .collect();
+        assert_eq!(dots.len(), joins);
+        assert!(dots.iter().all(|part| matches!(
+            part.commands.as_slice(),
+            [PathCommand::Move(_), PathCommand::Line(_)]
+        )));
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| label.text == "IRC end")
+                .count(),
+            joins
+        );
+        assert!(labels.iter().any(|label| label.text == "P −46.1"));
+        assert_frame_contains(&graphic, &parts, &labels, &[]);
+        let p = graphic.energy_profile.as_deref().unwrap();
+        let name = p.irc_description().unwrap();
+        assert!(name.contains("R · 0.0 kcal/mol (separately optimized)"));
+        assert!(name.contains("P · −46.1 kcal/mol (separately optimized)"));
+        assert_eq!(name.matches("IRC end").count(), joins);
+        let layout = Layout::with_frame(p, &style::DEFAULT, Some(&graphic), None);
+        let bar = layout.world(&graphic, layout.states[2]);
+        assert_eq!(
+            layout.irc_hover(p, &graphic, bar, 1.).as_deref(),
+            Some("P · −46.1 kcal/mol (separately optimized)")
+        );
+        for join in layout
+            .curves
+            .iter()
+            .flat_map(|curve| curve.joins.into_iter().flatten())
+        {
+            let end = layout.world(&graphic, join.trace);
+            assert!(
+                layout
+                    .irc_hover(p, &graphic, end, 100.)
+                    .unwrap()
+                    .starts_with("IRC end")
+            );
+        }
+    }
+}
+
+#[test]
 fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
     let mut p = profile(&[0., 20., -8.]);
     p.steps[0].irc = vec![
@@ -623,7 +686,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
         EnergyProfileSample {
             x: 0.04,
-            energy_kcal: 2.,
+            energy_kcal: 0.25,
         },
         EnergyProfileSample {
             x: 0.1,
@@ -639,7 +702,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
         EnergyProfileSample {
             x: 0.96,
-            energy_kcal: -5.,
+            energy_kcal: -7.75,
         },
         EnergyProfileSample {
             x: 1.,
@@ -935,8 +998,6 @@ fn playback_marker_follows_drawn_irc_blends_and_every_level_after_affine_placeme
     let bars = &parts[parts.len() - p.states.len()..];
     let paths: Vec<_> = parts
         .iter()
-        .rev()
-        .take(p.states.len() + p.steps.len() * 2)
         .flat_map(|part| super::super::flattened(&part.commands))
         .collect();
     for (index, step) in p.steps.iter().enumerate() {

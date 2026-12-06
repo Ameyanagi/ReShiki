@@ -465,6 +465,7 @@ impl App {
             }),
         })
         .shifted(crate::canvas::State::shifts)
+        .describe(MoleculeCanvas::describe_energy_profiles)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

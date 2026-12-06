@@ -1,5 +1,5 @@
 //! Keep the drawing's expensive bond and label scene while a molecular model moves.
-use super::{Document, Primitive, Resolve, SceneGraphics, primitives_with_tables};
+use super::{Document, Point, Primitive, Resolve, SceneGraphics, primitives_with_tables};
 use std::{ops::Range, rc::Rc};
 
 /// An independent canvas drag. Orbital pictures must be laid out against the
@@ -67,6 +67,44 @@ pub struct PlotLayouts {
 }
 
 impl PlotLayouts {
+    pub fn irc_profile_hover(
+        &self,
+        doc: &Document,
+        point: Point,
+        tolerance: f32,
+    ) -> Option<String> {
+        use crate::graphics::energy_profile::CachedLayout;
+        for graphic in doc.graphics.iter().rev() {
+            let Some(profile) = graphic.energy_profile.as_deref().filter(|profile| {
+                profile
+                    .steps
+                    .iter()
+                    .any(|step| step.transition.is_some() && !step.irc.is_empty())
+            }) else {
+                continue;
+            };
+            let (lo, hi) = graphic.shape_bounds();
+            if point.x < lo.x - tolerance
+                || point.x > hi.x + tolerance
+                || point.y < lo.y - tolerance
+                || point.y > hi.y + tolerance
+            {
+                continue;
+            }
+            if let Some(name) = CachedLayout::hover_text(
+                &mut self.profiles.borrow_mut(),
+                profile,
+                graphic,
+                doc,
+                point,
+                tolerance,
+            ) {
+                return Some(name);
+            }
+        }
+        None
+    }
+
     pub fn scene(&self, doc: &Document) -> Vec<Primitive> {
         drag_primitives(
             doc,

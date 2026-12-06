@@ -1070,6 +1070,90 @@ fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgb8(c[0], c[1], c[2])
 }
 
+impl MoleculeCanvas<'_> {
+    pub(crate) fn describe_energy_profiles(
+        &self,
+        bounds: Rectangle,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        use reshiki::accessibility::{Node, Role};
+        let paper = self.guides.paper(bounds);
+        for graphic in &self.doc.graphics {
+            let Some(name) = graphic
+                .energy_profile
+                .as_deref()
+                .and_then(|p| p.irc_description())
+            else {
+                continue;
+            };
+            let (lo, hi) = graphic.shape_bounds();
+            let lo = self.camera.screen(lo, paper);
+            let hi = self.camera.screen(hi, paper);
+            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
+            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+            let Some(bounds) = area.intersection(&paper) else {
+                continue;
+            };
+            operation.custom(
+                None,
+                bounds,
+                &mut Node {
+                    id: format!("energy-profile-{}", graphic.id),
+                    name,
+                    role: Role::Image,
+                    enabled: true,
+                    focused: false,
+                    checked: None,
+                    expanded: None,
+                    value: None,
+                    bounds,
+                    visible_bounds: Some(bounds),
+                },
+            );
+        }
+    }
+
+    fn draw_irc_tip(
+        &self,
+        frame: &mut layered::Frame<'_>,
+        state: &State,
+        theme: &Theme,
+        paper: Rectangle,
+        cursor: mouse::Cursor,
+    ) {
+        if state.gesture.is_some() || !self.tool.selects() {
+            return;
+        }
+        let Some(at) = cursor.position_in(paper) else {
+            return;
+        };
+        let world = self.camera.world(at, paper);
+        let Some(content) = state.scene.borrow().plots.irc_profile_hover(
+            self.doc,
+            world,
+            self.camera.world_len(6.),
+        ) else {
+            return;
+        };
+        let width = crate::app::text_width(&content, 12.) + 12.;
+        let height = 22.;
+        let origin = Point::new(
+            (at.x + 10.).min(paper.width - width - 4.).max(4.),
+            (at.y - height - 6.).max(4.),
+        );
+        let colors = crate::appearance::panel_colors(theme);
+        frame.fill_rectangle(origin, iced::Size::new(width, height), colors.tooltip);
+        frame.fill_text(canvas::Text {
+            content,
+            position: origin + Vector::new(6., 3.),
+            color: colors.tooltip_text,
+            size: 12.into(),
+            font: iced::Font::with_name(reshiki::style::ui_font_family()),
+            ..Default::default()
+        });
+    }
+}
+
 impl canvas::Program<Edit> for MoleculeCanvas<'_> {
     type State = State;
     fn update(
@@ -1242,6 +1326,7 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
                 );
             }
         }
+        self.draw_irc_tip(&mut frame, state, theme, paper, cursor);
         let (mut layers, shifts) = frame.finish_shifted();
         *state.shifts.borrow_mut() = shifts;
         let mut frame = layered::Frame::new(renderer, bounds.size()).with_theme(theme);

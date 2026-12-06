@@ -81,6 +81,8 @@ const MO_DIAGRAM_TEXT_SIZE_NOTICE: &str =
 pub const ENERGY_PROFILE_EXPORT_NOTICE: &str = "CDXML/CDX exports energy profiles as grouped lines and text, without 3D models or calculation links. Save a .rsk file to retain the complete profile.";
 const ENERGY_PROFILE_TEXT_SIZE_NOTICE: &str =
     "Energy profile label sizes are adjusted to the supported 4–144 pt range.";
+const ENERGY_PROFILE_DOTS_NOTICE: &str =
+    "Dotted energy profile lines are exported as dashes in ChemDraw.";
 
 pub(crate) fn mo_diagram_export_notice(document: &Document) -> Option<String> {
     let mut diagrams = document.graphics.iter().filter(|g| g.mo.is_some());
@@ -104,17 +106,21 @@ pub(crate) fn energy_profile_export_notice(document: &Document) -> Option<String
         .iter()
         .filter(|g| g.energy_profile.is_some());
     let first = profiles.next()?;
-    let adjusted = std::iter::once(first).chain(profiles).any(|g| {
-        g.energy_profile_parts(&document.drawing_style)
-            .1
+    let mut adjusted = false;
+    let mut dotted = false;
+    for graphic in std::iter::once(first).chain(profiles) {
+        let (parts, labels) = graphic.energy_profile_parts(&document.drawing_style);
+        adjusted |= labels
             .iter()
-            .any(|a| !(4. ..=144.).contains(&a.format.style.size_pt))
-    });
-    Some(if adjusted {
-        format!("{ENERGY_PROFILE_EXPORT_NOTICE} {ENERGY_PROFILE_TEXT_SIZE_NOTICE}")
-    } else {
-        ENERGY_PROFILE_EXPORT_NOTICE.into()
-    })
+            .any(|a| !(4. ..=144.).contains(&a.format.style.size_pt));
+        dotted |= parts
+            .iter()
+            .any(|part| part.style.pattern == crate::graphics::LinePattern::Dotted);
+    }
+    let mut notices = vec![ENERGY_PROFILE_EXPORT_NOTICE];
+    notices.extend(adjusted.then_some(ENERGY_PROFILE_TEXT_SIZE_NOTICE));
+    notices.extend(dotted.then_some(ENERGY_PROFILE_DOTS_NOTICE));
+    Some(notices.join(" "))
 }
 
 fn label_excerpt(label: &str) -> String {
