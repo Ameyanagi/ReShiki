@@ -1314,6 +1314,16 @@ impl App {
                         .xtb
                         .energy_state
                         .link_search(request.arrow, level, &result);
+                    // A placed profile now reads from the separated species,
+                    // in the search's Undo step.
+                    let mut next = self.tab.doc.clone();
+                    if self.xtb_refresh_reaction_profile(&mut next, request.arrow, None) {
+                        self.note_profile_zero_reset();
+                    }
+                    if next != self.tab.doc {
+                        let before = std::mem::replace(&mut self.tab.doc, next);
+                        self.changed_continuing(before, true);
+                    }
                 }
                 let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
                 // The path may start from a reactive conformer. When the search

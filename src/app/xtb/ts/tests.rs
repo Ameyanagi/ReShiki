@@ -3294,6 +3294,38 @@ async fn a_two_to_two_barrier_leads_from_the_separated_species() {
     assert!(reference < note, "{texts:?}");
 }
 
+/// A profile placed before a 2→2 re-run follows the new search from the
+/// separated species, in the search's Undo step.
+#[test]
+fn a_placed_profile_follows_a_two_to_two_rerun() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    calculate(&mut app, arrow);
+    let running = app.tab.doc.clone();
+    complete(&mut app);
+    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let profile = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|g| g.energy_profile.as_deref())
+        .unwrap();
+    let separated =
+        (search.energy_hartree.unwrap() + 2. * 5.070176) * reshiki::qcdata::KCAL_PER_HARTREE;
+    assert!(
+        (profile.states[1].energy_kcal - separated).abs() < 1e-6,
+        "{}",
+        profile.method
+    );
+    assert!(profile.method.contains("from the separated species"));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, running, "one Undo step");
+}
+
 /// The placed profile of a 2→2 search plots the barrier from the separated
 /// species and names the encounter-complex barrier beside the method.
 #[test]
