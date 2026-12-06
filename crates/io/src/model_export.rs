@@ -9,6 +9,8 @@ use reshiki_model::{
     models3d::{Model3d, export_geometry},
 };
 
+pub const GLB_LABEL: &str = "3D model (GLB)";
+
 #[derive(Debug, Clone, Copy)]
 pub enum Format {
     Glb,

@@ -2116,6 +2116,7 @@ fn export_file(
 fn export_format_label(format: &str) -> String {
     match format {
         "svg-office" => inspector::FigureFormat::SvgOffice.to_string(),
+        "glb" => reshiki::model_export::GLB_LABEL.into(),
         _ => format.to_uppercase(),
     }
 }

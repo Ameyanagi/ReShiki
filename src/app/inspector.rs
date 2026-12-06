@@ -190,9 +190,7 @@ impl FigureFormat {
                 "Vector artwork for layout and illustration. Text becomes outlines unless you keep it editable."
             }
             Self::SvgOffice => "Physical-size picture for Microsoft Office. Text becomes outlines.",
-            Self::Png => {
-                "Pixels at the resolution below. Large drawings use a lower one. The size in centimeters stays the same."
-            }
+            Self::Png => "",
             #[cfg(windows)]
             Self::Emf => {
                 "Vector picture for Microsoft Office at its physical size. Text becomes outlines."
@@ -299,6 +297,7 @@ pub enum Action {
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
     ExportModel(reshiki::model_export::Format),
+    StlOptions(bool),
     StlSize(String),
     Chemical(ChemicalFormat),
     ChemicalMenu(bool),
@@ -399,6 +398,7 @@ pub(super) struct State {
     resolution_menu: bool,
     pub(super) chemical: ChemicalFormat,
     pub(super) stl_size: Option<String>,
+    pub(super) stl_options: bool,
     chemical_menu: bool,
     pending: Option<PropertyKey>,
     pending_revision: u64,
@@ -496,6 +496,7 @@ impl State {
                 self.close_menu();
                 self.chemical_menu = open;
             }
+            Action::StlOptions(open) => self.stl_options = open,
             Action::StlSize(value) => self.stl_size = Some(value),
             Action::BackPage
             | Action::DismissMolecule
@@ -964,7 +965,10 @@ impl App {
                 self.export_tab_editable = editable;
                 Task::none()
             }
-            Action::ExportModel(format) => self.export_3d_model(format),
+            Action::ExportModel(format) => {
+                self.tab.inspector_ui.stl_options = false;
+                self.export_3d_model(format)
+            }
             other => {
                 if let Action::Section(Section::Molecule, expanded) = &other {
                     self.tabs.molecular_expanded = Some(*expanded);
@@ -2514,6 +2518,11 @@ impl App {
                             .size(11)
                             .style(muted_text)
                     }),
+                    preview.and_then(|p| p.limited_dpi(chosen)).map(|dpi| {
+                        text(format!("Large drawing: {dpi} dpi used"))
+                            .size(11)
+                            .style(muted_text)
+                    }),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -2967,7 +2976,10 @@ impl App {
             );
         }
         body.push(options)
-            .push(text(figure.description()).size(11).style(muted_text))
+            .extend(
+                (figure != FigureFormat::Png)
+                    .then(|| text(figure.description()).size(11).style(muted_text).into()),
+            )
             .push(self.export_picture(figure))
             .push(
                 reshiki::accessibility::button(
@@ -2986,6 +2998,7 @@ impl App {
     pub(super) fn reset_export_panel_options(&mut self) {
         self.export_tab_editable = None;
         self.export_tab_background = None;
+        self.tab.inspector_ui.stl_options = false;
     }
 
     pub(super) fn toggle_inspector(&mut self) -> Task<Message> {
