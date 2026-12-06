@@ -151,15 +151,25 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
 
 - `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
   the desktop reads it, so its lobes keep the desktop's signs and colours.
-  Shapes are drawn when the reader knows the writer's convention: every shell
-  from PySCF 2 or later; pure d and f shells from ORCA's `orca_2mkl` (not its
-  Cartesian d and f, nor g); s and p shells from any writer, which covers xTB
-  files for elements up to neon; and every shell of a file whose producer is
-  not named, by the Molden convention. Other d, f and g shells (g-xTB's, GFN2's
-  for heavier elements, and those from Gaussian, Psi4 and other named
-  programs) and ORCA files without the `orca_2mkl` title have no verified
-  convention: the scene still opens and lists the levels with their energies,
-  `scene.warnings` says why, and showing one rejects with `failed`.
+  The reader decides for the whole basis: if one shell has no verified
+  convention, no orbital of the file is drawn. It draws:
+  - s and p shells from any writer, so GFN1 and GFN2 xTB files for elements
+    up to neon;
+  - every shell from PySCF 2 or later, recognized by PySCF's version header (a
+    file that names PySCF only in its title is not);
+  - pure d and f shells from ORCA's `orca_2mkl` (not its Cartesian d and f,
+    nor g);
+  - every shell of a file whose producer is not named, by the Molden
+    convention.
+
+  Other files open with their levels and energies only: g-xTB (it puts d
+  shells on carbon), GFN2 with heavier elements, Gaussian, Psi4 and other
+  named programs with d, f or g shells, and ORCA without the `orca_2mkl`
+  title. `scene.warnings` says why, and showing a level rejects with `failed`.
+
+- Bonds follow the desktop's import rule (covalent radii plus 0.45 Å). The
+  desktop then draws a sandwich ligand, as in ferrocene, as one bond to each
+  ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
   reaction path. A path is drawn at its transition-state orbital sample, with

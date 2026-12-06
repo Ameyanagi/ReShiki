@@ -964,6 +964,13 @@ fn finish_mo(
     } else {
         &mut molecular.alpha
     };
+    // A spin has at most one orbital per basis function.
+    let most = basis.map_or(MAX_BASIS_FUNCTIONS, |b| b.n_ao);
+    if channel.occupations.len() == most {
+        return Err(Error::Invalid(format!(
+            "[MO] has more than {most} orbitals of one spin"
+        )));
+    }
     channel.occupations.push(mo.occupation);
     let Some(energy) = mo.energy else {
         molecular.missing_energies += 1;
@@ -1484,14 +1491,21 @@ fn writer(sections: &[Section<'_>]) -> Writer {
     }
 }
 
+/// Comment and title lines searched for a producer; writers name it at the top.
+const PRODUCER_LINES: usize = 64;
+
 fn producer(text: &str, sections: &[Section<'_>]) -> Option<String> {
     let metadata = sections
         .iter()
         .filter(|s| matches!(s.name.as_str(), "TITLE" | "MOLDEN FORMAT"))
-        .flat_map(|s| s.lines().map(|l| l.text));
-    let comments = text.lines().filter(|line| {
-        line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
-    });
+        .flat_map(|s| s.lines().map(|l| l.text))
+        .take(PRODUCER_LINES);
+    let comments = text
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
+        })
+        .take(PRODUCER_LINES);
     let lines: Vec<_> = comments.chain(metadata).collect();
     let mut generic_molden = false;
     // Explicit generators win over titles such as "Molden output".
