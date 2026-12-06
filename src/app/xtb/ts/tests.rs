@@ -3088,27 +3088,52 @@ fn optimize_species(app: &mut App) {
             .map(|id| app.tab.doc.atom(*id).unwrap().element.clone())
             .collect();
         let carbon = elements.iter().position(|e| e == "C");
-        let mut positions: Vec<_> = elements
+        // Carbon's tetrahedral directions: halogens first, then hydrogens.
+        let direction = |k: usize, length: f64| {
+            let turn = (k as f64 - 1.) * std::f64::consts::TAU / 3.;
+            if k == 0 {
+                Point3 {
+                    x: length,
+                    y: 0.,
+                    z: 0.,
+                }
+            } else {
+                Point3 {
+                    x: -length / 3.,
+                    y: 0.943 * length * turn.cos(),
+                    z: 0.943 * length * turn.sin(),
+                }
+            }
+        };
+        let on_carbon = |id: u64| {
+            carbon
+                .and_then(|c| order.get(c))
+                .is_some_and(|&c| app.tab.doc.bond_between(c, id).is_some())
+        };
+        let mut halogens = 0;
+        let mut positions: Vec<_> = order
             .iter()
-            .map(|e| Point3 {
-                x: if carbon.is_some() && e != "C" {
-                    1.9
+            .map(|&id| {
+                if on_carbon(id) {
+                    halogens += 1;
+                    direction(halogens - 1, 1.9)
                 } else {
-                    0.
-                },
-                y: 0.,
-                z: 0.,
+                    Point3 {
+                        x: if carbon.is_some() && app.tab.doc.atom(id).unwrap().element != "C" {
+                            -6.
+                        } else {
+                            0.
+                        },
+                        y: 0.,
+                        z: 0.,
+                    }
+                }
             })
             .collect();
         let mut parents = vec![];
         if let Some(carbon) = carbon {
-            for k in 0..3 {
-                let turn = f64::from(k) * std::f64::consts::TAU / 3.;
-                positions.push(Point3 {
-                    x: -0.36,
-                    y: 1.03 * turn.cos(),
-                    z: 1.03 * turn.sin(),
-                });
+            for k in halogens..4 {
+                positions.push(direction(k, 1.09));
                 parents.push(carbon);
             }
         }
@@ -3245,26 +3270,137 @@ fn a_rerun_rebuilds_the_encounter_complex() {
     }
 }
 
-/// A complex is reused only for the route it was placed for: one noted for
-/// other bonds, as after a re-map, is replaced by a new one.
-#[test]
-fn an_encounter_complex_for_another_route_is_not_reused() {
-    let (mut app, arrow, reactants @ [_, c, _], _) = two_to_two_search();
-    let complex = app
-        .tab
-        .doc
-        .models
-        .iter_mut()
-        .find(|m| m.contains(c))
-        .unwrap();
-    assert_eq!(complex.notes.len(), 2, "{:?}", complex.notes);
-    assert_eq!(complex.notes[1], "Forms Cl1···C2; breaks C2–Br3");
-    complex.notes[1] = "Forms Br3···C2; breaks C2–Cl1".into();
-    calculate(&mut app, arrow);
+/// Cl⁻ + CH₂Br₂ → CH₂BrCl + Br⁻, the leaving bromine mapped 3: either
+/// C–Br is a site, and swapping the two bromines' maps picks the other.
+fn dibromomethane() -> (Document, u64, [u64; 4]) {
+    use reshiki::document::{Arrow, Point};
+    use reshiki::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(120., 0.),
+        Point::new(200., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let atom = |doc: &mut Document, element: &str, map: u32, charge: i32, x: f32, y: f32| {
+        let id = doc.add_atom(element, Point::new(x, y));
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = map;
+        atom.charge = charge;
+        id
+    };
+    let cl = atom(&mut doc, "Cl", 1, -1, 0., 0.);
+    let c = atom(&mut doc, "C", 2, 0, 40., 0.);
+    let br = atom(&mut doc, "Br", 3, 0, 68., 0.);
+    let other = atom(&mut doc, "Br", 4, 0, 40., 28.);
+    doc.add_bond(c, br, 1, "plain");
+    doc.add_bond(c, other, 1, "plain");
+    let c2 = atom(&mut doc, "C", 2, 0, 240., 0.);
+    let cl2 = atom(&mut doc, "Cl", 1, 0, 268., 0.);
+    let other2 = atom(&mut doc, "Br", 4, 0, 240., 28.);
+    doc.add_bond(c2, cl2, 1, "plain");
+    doc.add_bond(c2, other2, 1, "plain");
+    let br2 = atom(&mut doc, "Br", 3, -1, 320., 0.);
+    let mut reaction = Reaction::new(arrow);
+    let participant = |atoms: Vec<u64>| Participant {
+        atoms,
+        coefficient: 1,
+    };
+    reaction.reactants = vec![participant(vec![cl]), participant(vec![c, br, other])];
+    reaction.products = vec![participant(vec![c2, cl2, other2]), participant(vec![br2])];
+    doc.reactions.push(reaction);
+    (doc, arrow, [cl, c, br, other])
+}
+
+/// Run every species the batch asks for, then report whether the search
+/// built a new complex.
+fn search_builds_a_complex(app: &mut App, arrow: u64) -> bool {
+    calculate(app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(app);
+    }
     let run = app.tab.xtb.run.as_ref().expect("the search starts");
     assert!(run.ts.is_some(), "{}", app.status);
-    assert!(run.generated.is_some(), "a new complex");
+    run.generated.is_some()
+}
+
+/// A complex is reused only for the bonds it was placed for. Re-mapping
+/// CH₂Br₂ so the other bromine leaves keeps every element and map label of
+/// the route, but not its atoms: a new complex replaces the old one.
+#[test]
+fn a_complex_for_the_other_c_br_site_is_not_reused() {
+    let (doc, arrow, [cl, c, br, other]) = dibromomethane();
+    let mut app = reaction_app(doc, arrow);
+    assert!(search_builds_a_complex(&mut app, arrow));
     complete(&mut app);
+    assert!(
+        !search_builds_a_complex(&mut app, arrow),
+        "same site: reused"
+    );
+    send(&mut app, XtbAction::Cancel);
+    // The reactant's bromines swap maps: the one mapped 3 now leaves.
+    for (id, map) in [(br, 4), (other, 3)] {
+        app.tab.doc.atom_mut(id).unwrap().map_num = map;
+    }
+    assert!(search_builds_a_complex(&mut app, arrow), "the other site");
+    complete(&mut app);
+    let complexes = app.tab.doc.models.iter().filter(|m| m.encounter.is_some());
+    assert_eq!(complexes.count(), 1);
+    assert!(
+        app.tab
+            .doc
+            .models
+            .iter()
+            .any(|m| m.contains(cl) && m.contains(c))
+    );
+}
+
+/// The complex is reused after save and reopen: its route and level are
+/// saved with it.
+#[test]
+fn a_reopened_complex_is_reused() {
+    let (app, arrow, ..) = two_to_two_search();
+    let file = app.tab.doc.file_json().unwrap();
+    let mut reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    assert!(!search_builds_a_complex(&mut reopened, arrow));
+}
+
+/// A complex placed from water geometries is not reused for the gas phase.
+#[test]
+fn a_gas_run_after_water_builds_its_own_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let level = |solvent| crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent,
+    };
+    app.xtb_set_level(level(Some("water")));
+    assert!(search_builds_a_complex(&mut app, arrow), "water");
+    complete(&mut app);
+    app.xtb_set_level(level(None));
+    assert!(search_builds_a_complex(&mut app, arrow), "gas again");
+    complete(&mut app);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// Cancelling a re-run partway leaves the drawing's complex in place: the
+/// reactants' new geometries stay with their results.
+#[test]
+fn a_cancelled_rerun_keeps_the_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let models = app.tab.doc.models.clone();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    calculate(&mut app, arrow);
+    for _ in 0..2 {
+        optimize_species(&mut app);
+        assert_eq!(app.tab.doc.models, models, "{}", app.status);
+    }
+    send(&mut app, XtbAction::Cancel);
+    assert_eq!(app.tab.doc.models, models);
     assert_eq!(complex_models(&app, reactants), 1);
 }
 

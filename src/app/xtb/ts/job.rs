@@ -773,12 +773,8 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
             .positions_angstrom
             .get(acceptor)
             .ok_or_else(|| Failure::Other("Invalid hydrogen acceptor".into()))?;
-        let hydrogen = frame
-            .numbers
-            .iter()
-            .enumerate()
-            .filter(|&(h, &z)| z == 1 && !used.contains(&h) && bonds.contains(&pair(donor, h)))
-            .filter_map(|(h, _)| {
+        let hydrogen = super::encounter::free_hydrogens(&frame.numbers, &bonds, &used, donor)
+            .filter_map(|h| {
                 frame.positions_angstrom.get(h).map(|xyz| {
                     let distance: f64 = xyz.iter().zip(target).map(|(a, b)| (a - b).powi(2)).sum();
                     (h, distance)

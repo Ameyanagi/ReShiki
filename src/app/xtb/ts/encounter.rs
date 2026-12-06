@@ -1,46 +1,83 @@
 //! The encounter complex a 2→2 search starts from: the two reactants'
 //! optimized geometries, placed for the planned bond changes and added to
 //! the drawing as one 3D model.
-use super::ENCOUNTER_NOTE as NOTE;
+use crate::app::xtb::level::Level;
 use reshiki::document::Document;
-use reshiki::models3d::{Display, ForceField, Hydrogen, Model3d, Placed};
+use reshiki::models3d::{Display, EncounterComplex, ForceField, Hydrogen, Model3d, Placed};
+use reshiki::qcdata;
 use reshiki::reactions::ts_plan::TsPlan;
 use reshiki_optimize::ANGSTROM_PER_BOHR;
+use std::collections::BTreeSet;
 
-/// The bond changes a complex was placed for, by element and atom map, kept
-/// as a note on it: a later search reuses the complex only for the same
-/// route.
-pub(in crate::app::xtb) fn route(doc: &Document, plan: &TsPlan) -> String {
-    let label = |id: u64| match doc.atom(id) {
-        Some(atom) if atom.map_num > 0 => format!("{}{}", atom.element, atom.map_num),
-        Some(atom) => format!("{} #{id}", atom.element),
-        None => format!("#{id}"),
+/// Shown on the complex in Properties; [`Model3d::encounter`] identifies it.
+pub(super) const NOTE: &str = "Encounter complex of the reactants for the transition-state search";
+
+/// Hydrogens a donor may give: bonded to it (`bonds` holds sorted pairs),
+/// neither mapped nor taken by another change (`used`), in frame order.
+/// Placement takes the first; the search's worker, on the placed complex,
+/// the one nearest the acceptor, which placement put beyond that same one.
+pub(super) fn free_hydrogens<'a>(
+    numbers: &'a [u8],
+    bonds: &'a [(usize, usize)],
+    used: &'a BTreeSet<usize>,
+    donor: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    numbers
+        .iter()
+        .enumerate()
+        .filter(move |&(h, &number)| {
+            number == 1 && !used.contains(&h) && bonds.contains(&(donor.min(h), donor.max(h)))
+        })
+        .map(|(h, _)| h)
+}
+
+/// Whether `model` is an encounter complex placed for this route and level.
+pub(super) fn fits(model: &Model3d, plan: &TsPlan, level: Level, free_energy: bool) -> bool {
+    let Some(complex) = &model.encounter else {
+        return false;
     };
-    let list = |pairs: &[(u64, u64)], bond: &str| {
+    let sources = model.frame_sources();
+    let local = |id: u64| sources.iter().position(|source| *source == Some(id));
+    let pairs = |pairs: &[(u64, u64)]| {
         pairs
             .iter()
-            .map(|&(a, b)| format!("{}{bond}{}", label(a), label(b)))
-            .collect::<Vec<_>>()
-            .join(", ")
+            .map(|&(a, b)| Some((local(a)?, local(b)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(|pairs| canonical(&pairs))
     };
-    [
-        ("Forms", list(&plan.form, "···")),
-        ("breaks", list(&plan.break_, "–")),
-        ("moves H", list(&plan.hydrogen_moves, "→")),
-    ]
-    .into_iter()
-    .filter(|(_, pairs)| !pairs.is_empty())
-    .map(|(verb, pairs)| format!("{verb} {pairs}"))
-    .collect::<Vec<_>>()
-    .join("; ")
+    let moves: Option<Vec<_>> = plan
+        .hydrogen_moves
+        .iter()
+        .map(|&(donor, acceptor)| Some([local(donor)?, local(acceptor)?]))
+        .collect();
+    pairs(&plan.form).as_ref() == Some(&complex.form)
+        && pairs(&plan.break_).as_ref() == Some(&complex.break_)
+        && moves.is_some_and(|moves| {
+            moves.iter().copied().eq(complex
+                .hydrogen_moves
+                .iter()
+                .map(|&[donor, _, acceptor]| [donor, acceptor]))
+        })
+        && complex.method == level.method
+        && complex.solvent.as_deref() == level.solvent
+        && complex.free_energy == free_energy
+}
+
+fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {
+    let mut pairs: Vec<_> = pairs.iter().map(|&(a, b)| [a.min(b), a.max(b)]).collect();
+    pairs.sort_unstable();
+    pairs
 }
 
 /// One model of both reactants, each `(frame, drawing atom of each frame
-/// atom)`, with molecule B turned to meet A for the plan's bond changes.
+/// atom)`, with molecule B turned to meet A for the plan's bond changes,
+/// recording the route and the reactants' `level`.
 pub(super) fn model(
     doc: &Document,
     reactants: &[super::energy::ReactantFrame],
     plan: &TsPlan,
+    level: Level,
+    free_energy: bool,
 ) -> Result<Model3d, String> {
     let [(a, a_atoms), (b, b_atoms)] = reactants else {
         return Err("it needs two reactants".into());
@@ -51,13 +88,16 @@ pub(super) fn model(
     if a_atoms.len() != split || ids.len() != numbers.len() {
         return Err("a reactant result changed".into());
     }
-    let positions: Vec<f64> = a
-        .positions_angstrom
-        .iter()
-        .chain(&b.positions_angstrom)
-        .flatten()
-        .map(|x| x / ANGSTROM_PER_BOHR)
-        .collect();
+    let bohr = |frame: &qcdata::Frame| -> Vec<f64> {
+        frame
+            .positions_angstrom
+            .iter()
+            .flatten()
+            .map(|x| x / ANGSTROM_PER_BOHR)
+            .collect()
+    };
+    let (a_positions, b_positions) = (bohr(a), bohr(b));
+    let positions = [a_positions.as_slice(), &b_positions].concat();
     let index = |id: u64| ids.iter().position(|atom| *atom == Some(id));
     let pairs = |pairs: &[(u64, u64)]| {
         pairs
@@ -67,38 +107,39 @@ pub(super) fn model(
             .ok_or("a changed bond is not in the reactants")
     };
     let (mut form, mut break_) = (pairs(&plan.form)?, pairs(&plan.break_)?);
-    // A moved hydrogen is the donor's nearest free one: it breaks from the
-    // donor and forms to the acceptor.
-    let frame: Vec<(usize, u8, [f64; 3])> = numbers
-        .iter()
-        .zip(a.positions_angstrom.iter().chain(&b.positions_angstrom))
-        .enumerate()
-        .map(|(i, (&number, &xyz))| (i, number, xyz))
+    let (drawn_form, drawn_break) = (form.clone(), break_.clone());
+    // Each molecule's own bonds, in the combined numbering.
+    let perceive = |numbers: &[u8], positions: &[f64]| {
+        reshiki_optimize::ts::bonds(numbers, positions).map_err(|error| error.to_string())
+    };
+    let bonds: Vec<_> = perceive(&a.numbers, &a_positions)?
+        .into_iter()
+        .chain(
+            perceive(&b.numbers, &b_positions)?
+                .into_iter()
+                .map(|(x, y)| (x + split, y + split)),
+        )
         .collect();
+    // Mapped hydrogens and those in a drawn change are not free to move.
+    let mut used: BTreeSet<usize> = form
+        .iter()
+        .chain(&break_)
+        .flat_map(|&(x, y)| [x, y])
+        .chain(plan.mapped_hydrogens.iter().filter_map(|&id| index(id)))
+        .filter(|&i| numbers.get(i) == Some(&1))
+        .collect();
+    let mut moves = Vec::new();
     for &(donor, acceptor) in &plan.hydrogen_moves {
-        let (Some(&(donor, _, centre)), Some(acceptor)) =
-            (index(donor).and_then(|i| frame.get(i)), index(acceptor))
-        else {
+        let (Some(donor), Some(acceptor)) = (index(donor), index(acceptor)) else {
             return Err("a moved hydrogen's atoms are not in the reactants".into());
         };
-        let distance = |xyz: &[f64; 3]| {
-            xyz.iter()
-                .zip(&centre)
-                .map(|(x, c)| (x - c).powi(2))
-                .sum::<f64>()
-        };
-        let hydrogen = frame
-            .iter()
-            .filter(|&&(h, number, _)| {
-                number == 1
-                    && (h < split) == (donor < split)
-                    && !form.iter().chain(&break_).any(|&(x, y)| x == h || y == h)
-            })
-            .min_by(|x, y| distance(&x.2).total_cmp(&distance(&y.2)))
-            .ok_or("the hydrogen donor has no hydrogen")?
-            .0;
+        let hydrogen = free_hydrogens(&numbers, &bonds, &used, donor)
+            .next()
+            .ok_or("the hydrogen donor has no free hydrogen")?;
+        used.insert(hydrogen);
         break_.push((donor, hydrogen));
         form.push((acceptor, hydrogen));
+        moves.push([donor, hydrogen, acceptor]);
     }
     let placed =
         reshiki_optimize::ts::encounter_complex(&numbers, &positions, split, &form, &break_)
@@ -134,7 +175,33 @@ pub(super) fn model(
     }
     let mut model = Model3d::new(doc, atoms, hydrogens, ForceField::default());
     model.display = Display::Both;
-    model.notes = vec![NOTE.into(), route(doc, plan)];
+    model.notes = vec![NOTE.into()];
+    // The route in the model's own frame order, found by position.
+    let frame = model.frame_positions();
+    let local = |i: usize| {
+        let point = xyz.get(i)?;
+        frame.iter().position(|p| p == point)
+    };
+    let local_pairs = |pairs: &[(usize, usize)]| {
+        pairs
+            .iter()
+            .map(|&(x, y)| Some((local(x)?, local(y)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(|pairs| canonical(&pairs))
+            .ok_or("the complex lost an atom")
+    };
+    model.encounter = Some(EncounterComplex {
+        form: local_pairs(&drawn_form)?,
+        break_: local_pairs(&drawn_break)?,
+        hydrogen_moves: moves
+            .iter()
+            .map(|m| Some(m.map(local)).and_then(|[d, h, a]| Some([d?, h?, a?])))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("the complex lost an atom")?,
+        method: level.method,
+        solvent: level.solvent.map(str::to_owned),
+        free_energy,
+    });
     Ok(model)
 }
 

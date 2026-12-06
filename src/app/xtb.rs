@@ -1011,13 +1011,15 @@ impl App {
         // A 2→2 search starts from both reactants in one model: their
         // encounter complex.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        let route = run
+        let request = run
             .ts
             .as_ref()
-            .and_then(|live| live.request.encounter_route(&self.tab.doc));
+            .map(|live| &live.request)
+            .filter(|request| request.encounter());
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let encounter = request.is_some();
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        let route: Option<String> = None;
-        let encounter = route.is_some();
+        let encounter = false;
         // A run the user starts takes the whole model, which may hold a
         // complex; a reaction's species and a conformer search take one
         // molecule.
@@ -1041,13 +1043,20 @@ impl App {
             } else {
                 Err(science::ScienceError::StaleModel)
             }
+        } else if run.reaction.is_some()
+            && !encounter
+            && ts::in_encounter_complex(&self.tab.doc, atom)
+        {
+            // A species never runs in a 2→2 search's encounter complex,
+            // which stays in the drawing until the search's result.
+            Err(science::ScienceError::Fragments)
         } else {
             launch(&self.tab.doc)
         };
-        // A complex already in the drawing for the same route is reused;
-        // otherwise one is built.
+        // A complex already in the drawing for the same route and level is
+        // reused; otherwise one is built.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if let Some(route) = &route
+        if let Some(request) = request
             && run.generated.is_none()
             && !(launch.as_ref().is_ok_and(|launch| {
                 launch.atoms.iter().flatten().count() == run.atoms.len()
@@ -1057,7 +1066,7 @@ impl App {
                 .doc
                 .models
                 .iter()
-                .any(|model| model.contains(atom) && model.notes.contains(route)))
+                .any(|model| model.contains(atom) && request.encounter_fits(model)))
         {
             return self.xtb_ts_encounter();
         }
@@ -1548,12 +1557,21 @@ impl App {
             qcdata::Task::Optimize | qcdata::Task::Conformers
         );
         let same_file = pending.source_epoch == Some(self.tab.file_epoch);
-        let moved = pending.generated.as_ref().is_some_and(|model| {
-            !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
-        }) || pending.accepted.as_ref().map_or_else(
-            || !shows(&doc, &pending.launch),
-            |accepted| !model_shows(&doc, &pending.launch.atoms, accepted),
-        );
+        // A reactant of a 2→2 re-run leaves the encounter complex in the
+        // drawing: its geometry stays with its result until the search's
+        // own result replaces the complex.
+        let withheld = pending.energy_serial.is_some()
+            && pending
+                .generated
+                .as_ref()
+                .is_some_and(|model| model.replaces_encounter());
+        let moved = !withheld
+            && (pending.generated.as_ref().is_some_and(|model| {
+                !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
+            }) || pending.accepted.as_ref().map_or_else(
+                || !shows(&doc, &pending.launch),
+                |accepted| !model_shows(&doc, &pending.launch.atoms, accepted),
+            ));
         if attached.freshness == Freshness::Stale {
             notes.push(
                 "The molecule changed during the calculation: the result is kept, the 3D model is unchanged."
@@ -1605,6 +1623,7 @@ impl App {
             );
         }
         let applied = optimized
+            && !withheld
             && !unconverged_push
             && !moved
             && attached.freshness == Freshness::Current

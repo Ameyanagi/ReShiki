@@ -2390,8 +2390,8 @@ async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
     assert!(median < 16., "a frame takes {median:.2} ms");
 }
 
-/// At the window width where the box first sits beside the chart (1280 px)
-/// and just under it, both playback sliders keep a usable track.
+/// Around the 1280 px window width, and wider, both playback sliders keep a
+/// usable track whichever way the dock lays out its box and controls.
 #[tokio::test]
 #[ignore = "Opt-in renderer layout check"]
 async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
