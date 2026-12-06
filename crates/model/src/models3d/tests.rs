@@ -4362,6 +4362,56 @@ fn a_substituent_on_the_bond_axis_leaves_e_z_unchecked() {
     assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
 }
 
+/// A diene whose first double bond has a substituent on its axis: a drag
+/// across the second, readable one still drops the model, since a definite
+/// mismatch outweighs a bond that can't be read.
+#[test]
+fn a_mismatch_beside_an_unreadable_double_bond_drops_the_model() {
+    let (before, ids) = file_model(
+        &[
+            ("C", [-1.5, 0., 0.], Point::new(15., -26.)),
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+            ("C", [3.38, 1.2, 0.], Point::new(105., -26.)),
+            ("C", [4.08, 0., 0.], Point::new(120., 0.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)],
+    );
+    let mut before = before;
+    set_order(&mut before, [ids[1], ids[2]], 2);
+    set_order(&mut before, [ids[3], ids[4]], 2);
+    let mut doc = before.clone();
+    doc.translate(&[ids[5]], 0., -52.);
+    commit(&mut doc, before);
+    assert!(
+        doc.models.is_empty(),
+        "drawn trans at C3=C4, cis in the file"
+    );
+}
+
+/// A substituent on the axis to f32 precision, as an importer stores it,
+/// leaves E/Z unchecked instead of reading a ~104° dihedral.
+#[test]
+fn a_rounded_on_axis_substituent_leaves_e_z_unchecked() {
+    let (before, ids) = file_model(
+        &[
+            ("C", [-1.32, -0.66, -0.22], Point::new(15., -26.)),
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.2, 0.6, 0.2], Point::new(60., 0.)),
+            ("C", [1.9, 1.7, 0.2], Point::new(75., -26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3)],
+    );
+    let mut before = before;
+    set_order(&mut before, [ids[1], ids[2]], 2);
+    let mut doc = before.clone();
+    doc.atom_mut(ids[0]).unwrap().element = "N".into();
+    commit(&mut doc, before);
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.models[0].notes, [EZ_UNREAD_NOTE]);
+}
+
 /// An edit in one file model leaves another model's E/Z alone.
 #[test]
 fn an_edit_checks_only_its_own_model() {
