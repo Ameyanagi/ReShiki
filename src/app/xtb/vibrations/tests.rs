@@ -2490,8 +2490,8 @@ fn the_mode_export_uses_the_box_view() {
     assert!(after > before + before / 5, "{before} → {after}");
 }
 
-/// At the window width where the box first sits beside the chart (1280 px)
-/// and just under it, both playback sliders keep a usable track.
+/// Around the 1280 px window width, and wider, both playback sliders keep a
+/// usable track whichever way the dock lays out its box and controls.
 #[tokio::test]
 #[ignore = "Opt-in renderer layout check"]
 async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {

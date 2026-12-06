@@ -31,8 +31,15 @@ const BOX_HEIGHT: f32 = 200.;
 const NAME_WIDTH: f32 = 76.;
 const VALUE_WIDTH: f32 = 52.;
 const MIN_TRACK: f32 = 120.;
-/// The window width from which the box fits beside the chart in the dock.
-const BOX_BESIDE_WIDTH: f32 = 1280.;
+/// Space between the dock row's columns, and the dock's own inset from the
+/// drawing column's edges.
+const ROW_SPACING: f32 = 18.;
+const DOCK_INSET: f32 = 40.;
+/// The playback controls' narrowest width that keeps a slider's name, track
+/// and value on one line. The chart and the controls share what the fixed
+/// columns leave, 5 : 3, so that share must be 8/3 of it.
+const CONTROLS_MIN_WIDTH: f32 = NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK;
+const SHARED_MIN_WIDTH: f32 = CONTROLS_MIN_WIDTH * 8. / 3.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -94,10 +101,16 @@ impl App {
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
         let controls = self.xtb_animation_controls(shown);
-        // The mode plays in its own 3D box; the drawing stays as drawn. A
-        // window too narrow to add it beside the chart puts it under the chart,
-        // so the animation sliders keep their width.
-        let beside = self.window_size.width >= BOX_BESIDE_WIDTH;
+        // The mode plays in its own 3D box; the drawing stays as drawn. The
+        // dock spans the drawing column, beside Properties when that is
+        // docked. The box goes beside the chart only when the animation
+        // sliders keep their usable width, else under the chart; the spectrum
+        // controls go under the playback controls when even that would
+        // squeeze them.
+        let room = self.canvas_column_width() - DOCK_INSET - LIST_WIDTH;
+        let spectrum_column = SPECTRUM_CONTROLS_WIDTH + ROW_SPACING;
+        let beside = room >= BOX_WIDTH + spectrum_column + 3. * ROW_SPACING + SHARED_MIN_WIDTH;
+        let spectrum_under = room < spectrum_column + 2. * ROW_SPACING + SHARED_MIN_WIDTH;
         let (on_canvas, blocked) = (self.xtb_plays_on_canvas(), self.xtb_canvas_blocked());
         let model = self.xtb_vibration_box_viewer().map(|viewer| {
             let owner = self.xtb_box_owner(1);
@@ -121,6 +134,14 @@ impl App {
             // Everything fits the dock's short body: list, chart, the mode's
             // box, then the animation and spectrum controls side by side.
             let (beside, under) = if beside { (model, None) } else { (None, model) };
+            let (controls, spectrum_beside) = if spectrum_under {
+                (controls.push(spectrum_controls), None)
+            } else {
+                (
+                    controls,
+                    Some(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH)),
+                )
+            };
             body = body.push(
                 row![
                     left,
@@ -134,8 +155,8 @@ impl App {
                 ]
                 .extend(beside)
                 .push(controls.width(Length::FillPortion(3)))
-                .push(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH))
-                .spacing(18)
+                .extend(spectrum_beside.map(Element::from))
+                .spacing(ROW_SPACING)
                 .align_y(Alignment::Start),
             );
         }
