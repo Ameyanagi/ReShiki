@@ -369,7 +369,7 @@ fn desktop_path_frame(
         let field = orbital::OrbitalField::new(point.basis.unwrap(), &row, &centres).unwrap();
         let key = format!("{}claisen-homo-{sample}", draw::PATH_ORBITAL);
         if draw::path_registered(&key).is_none() {
-            let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+            let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
             draw::register_path(key.clone(), Arc::new(meshes));
         }
         Figure {
@@ -378,7 +378,7 @@ fn desktop_path_frame(
                 spin: Spin::Alpha,
                 index: 0,
             },
-            iso: ISO,
+            iso: DEFAULT_ISO,
             look: Look::default(),
             snapshot: None,
         }
