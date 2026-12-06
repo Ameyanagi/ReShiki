@@ -992,11 +992,11 @@ fn a_new_molecule_on_a_reused_attachment_id_is_not_offered() {
     // The new calculation is of its own geometry.
     source.frame = ammonia;
     source.input_frame = None;
-    app.tab.doc.science.results.push(reshiki::science::Stored {
-        attachment: own,
-        keep_full: false,
-        result: Arc::new(source),
-    });
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(own, false, Arc::new(source)));
     let Link::Outdated(_, newer) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("its calculation is gone");
     };

@@ -2,6 +2,23 @@
 use reshiki_qcdata::{self as qcdata, CalcResult, Frame, Orbitals};
 use reshiki_xtb_worker::client::Cancel;
 
+/// The settings and worker method that recompute `result`, or why it cannot be.
+pub fn method(
+    result: &CalcResult,
+) -> Result<(&qcdata::XtbSettings, reshiki_xtb_worker::protocol::Method), String> {
+    use reshiki_xtb_worker::protocol::Method;
+
+    let qcdata::Settings::Xtb(settings) = &result.settings else {
+        return Err("Imported orbitals cannot be recomputed".into());
+    };
+    let method = match settings.method {
+        qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
+        qcdata::XtbMethod::GXtb => Method::Gxtb,
+        qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
+    };
+    Ok((settings, method))
+}
+
 /// Orbitals `rows` of `result` at its own frame, from the worker, in the
 /// canonical contract. The engine is pinned, so the levels match the
 /// stored ones; a mismatch is reported rather than shown.
@@ -12,16 +29,9 @@ pub fn recompute(
     cancel: &Cancel,
 ) -> Result<Orbitals, String> {
     use reshiki_xtb_worker::client::{Limits, Session};
-    use reshiki_xtb_worker::protocol::{Compute, Method, Open, OrbitalOutput, ScfSettings, Units};
+    use reshiki_xtb_worker::protocol::{Compute, Open, OrbitalOutput, ScfSettings, Units};
 
-    let qcdata::Settings::Xtb(settings) = &result.settings else {
-        return Err("Imported orbitals cannot be recomputed".into());
-    };
-    let method = match settings.method {
-        qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
-        qcdata::XtbMethod::GXtb => Method::Gxtb,
-        qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
-    };
+    let (settings, method) = method(result)?;
     let limits = Limits::default();
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let (mut session, _) =

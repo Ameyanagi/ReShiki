@@ -154,8 +154,10 @@ fn gxtb_water_with_alpb_renders_homo() {
     assert!(svg.matches("<path ").count() > 100);
 }
 
+/// The receipt names the orbital as `--orbital` takes it: no spin prefix,
+/// an ASCII minus.
 #[test]
-fn an_open_shell_renders_the_beta_homo() {
+fn an_open_shell_renders_a_beta_orbital_under_its_flag_name() {
     let dir = tempfile::tempdir().unwrap();
     let water = fixtures().join("water.xyz");
     let (info, _) = render(
@@ -170,9 +172,11 @@ fn an_open_shell_renders_the_beta_homo() {
             "1",
             "--spin",
             "beta",
+            "--orbital",
+            "homo−1",
         ],
     );
-    assert_eq!(info["orbital"], "β HOMO");
+    assert_eq!(info["orbital"], "HOMO-1");
     assert_eq!(info["spin"], "beta");
     let svg = fs::read_to_string(dir.path().join("beta.svg")).unwrap();
     assert!(svg.matches("<path ").count() > 100);

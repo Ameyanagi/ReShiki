@@ -314,13 +314,13 @@ const RENDER_ORBITAL: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--result",
             value: Some("N"),
-            help: "Zero-based result index in a .rsk (default first result with orbitals).",
+            help: "Zero-based result index in a .rsk (default first result with orbital coefficients).",
             ..QC_OPTION
         },
         OptionSpec {
             flag: "--rotation",
             value: Some("W,X,Y,Z"),
-            help: "View quaternion, normalized before drawing (default identity).",
+            help: "Nonzero view quaternion, normalized before drawing (default identity).",
             ..QC_OPTION
         },
         OptionSpec {
@@ -953,6 +953,48 @@ const TS: CommandSpec = CommandSpec {
     body: ts_help,
 };
 
+const PATH_ORBITALS: CommandSpec = CommandSpec {
+    name: "path-orbitals",
+    summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
+    usage: "reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]",
+    options: &[
+        ts_option(
+            "--from",
+            Some("DIR"),
+            "Read irc-path.json from a ts --out-dir and use its method, solvent and charge.",
+        ),
+        ts_option(
+            "--json",
+            Some("FILE"),
+            "Write frames, tracks, crossings, labels, verdict and localized orbitals.",
+        ),
+        ts_option(
+            "--svg",
+            Some("FILE"),
+            "Write the figure the Path tab exports for the view, as Place in drawing adds it.",
+        ),
+        ts_option(
+            "--diagram",
+            Some("VIEW"),
+            "Show energy, symmetry (S/A labels) or wh (the correlation diagram).",
+        ),
+        ts_option(
+            "--light",
+            None,
+            "Promote one electron from HOMO to LUMO in the wh verdict and figure.",
+        ),
+        ts_option(
+            "--coefficients",
+            None,
+            "Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.",
+        ),
+    ],
+    tools: &[],
+    operand: None,
+    body: path_orbitals_help,
+};
+
 const PIECES: CommandSpec = CommandSpec {
     name: "pieces",
     summary: "Check or render equipment piece files",
@@ -1103,6 +1145,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     NAME,
     CALC,
     TS,
+    PATH_ORBITALS,
     PIECES,
     INFO,
     TOOLS,
@@ -1491,6 +1534,26 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         crate::science::SOLVENTS.join(", "),
         reshiki_optimize::ts::MAX_ATOMS,
         option_help(&TS, 28),
+    )
+}
+
+fn path_orbitals_help() -> String {
+    format!(
+        "Usage: {}\n\n\
+Compute the canonical and localized orbitals along the IRC of a ts --out-dir,\n\
+as the app's Path tab does, at the path's own level: its method, solvent and\n\
+charge. Rerun ts for another level. The bonds that form and break are the ts\n\
+--form and --break pairs, or the endpoints' bond changes.\n\
+Without --diagram, a path with mirror symmetry through its forming bonds shows\n\
+the wh correlation diagram, and any other path the energy view.\n\
+A summary goes to stdout and progress to stderr. Output files must be new.\n\n\
+{}\n\
+Examples:\n  \
+reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da\n  \
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg\n  \
+reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n",
+        PATH_ORBITALS.usage,
+        option_help(&PATH_ORBITALS, 28),
     )
 }
 

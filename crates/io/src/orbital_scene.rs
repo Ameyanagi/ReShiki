@@ -23,6 +23,8 @@ use std::sync::Arc;
 const SIZE: f32 = 240.;
 /// The desktop's default isovalue.
 pub const DEFAULT_ISO: f32 = 0.05;
+/// The isovalues a scene draws, in bohr⁻³⁄².
+pub const ISO_RANGE: std::ops::RangeInclusive<f32> = 0.005..=0.2;
 /// Orbitals one render may show.
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
@@ -294,7 +296,7 @@ impl Scene {
         }
         let mut next = Vec::with_capacity(shown.len());
         for spec in shown {
-            if !(0.005..=0.2).contains(&spec.iso) {
+            if !ISO_RANGE.contains(&spec.iso) {
                 return Err(invalid("Orbital isovalue must be between 0.005 and 0.2"));
             }
             let key = Key {

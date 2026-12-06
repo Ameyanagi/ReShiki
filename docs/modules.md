@@ -274,14 +274,13 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
 - `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
-- `src/app/xtb/ts/irc/viewer.rs`: The Path tab's own 3D box
+- `src/app/xtb/ts/irc/viewer.rs`: The dock's own 3D box
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
 - `src/app/xtb/ts/job/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 - `src/app/xtb/ts/orbital_diagram/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
-- `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
@@ -405,6 +404,7 @@ explains how the crates and modules fit together.
 - `src/cli/io.rs`: The CLI's file and standard-input access
 - `src/cli/mcp_usage.rs`: Shared MCP help and heap limits for headless entry points.
 - `src/cli/name.rs`: `reshiki --cli name`
+- `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
 - `src/cli/predict_nmr.rs`: `reshiki --cli predict-nmr`
 - `src/cli/read_output.rs`: `reshiki --cli read-output`
@@ -482,6 +482,14 @@ explains how the crates and modules fit together.
 - `src/naming/worker.rs`: One bounded native naming request, before GUI/runtime startup.
 - `src/native_process.rs`: Mechanical pipe operations; native worker policies remain in their callers.
 - `src/office_addin.rs`: The optional Microsoft 365 task pane acknowledges the exact native save only after Office reads back the intended embedded object.
+- `src/path_orbitals.rs`: What the Path tab shows for a transition-state path's orbitals, without the window
+- `src/path_orbitals/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
+- `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
+- `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
+- `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
+- `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
+- `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
+- `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.

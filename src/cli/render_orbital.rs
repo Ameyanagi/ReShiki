@@ -34,11 +34,34 @@ pub(super) fn run(
             command.output.display()
         )));
     }
+    if let Some(parent) = command.output.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        return Err(CliError::Failed(format!(
+            "{} is not a directory",
+            parent.display()
+        )));
+    }
     let (mut doc, result) = match command.input {
         OrbitalInput::Native { file, result } => native(&file, result)?,
-        OrbitalInput::Xyz(calc) => (calculate(calc)?, 0),
+        OrbitalInput::Xyz(calc) => (calculate(calc)?, Some(0)),
     };
-    let mut scene = Scene::open(&doc, Some(result)).map_err(problem)?;
+    let mut scene = match Scene::open(&doc, result) {
+        // No result keeps coefficient rows: take the first canonical one, recomputed.
+        Err(error) if result.is_none() => match doc
+            .science
+            .results
+            .iter()
+            .position(|stored| stored.result.orbitals.is_some())
+        {
+            Some(first) => Scene::open(&doc, Some(first)),
+            None => Err(error),
+        },
+        scene => scene,
+    }
+    .map_err(problem)?;
+    let result = scene.info().result;
     let mut listed = find(&scene, &command.shown)?;
     // A light save keeps only the rows of placed orbitals: the app recomputes the rest.
     let recomputed = !listed.available;
@@ -58,7 +81,11 @@ pub(super) fn run(
     io::write_output(&command.output, &bytes, command.force).map_err(CliError::Failed)?;
     let record = serde_json::to_string(&Receipt {
         file: command.output.display().to_string(),
-        orbital: listed.label,
+        orbital: match listed.orbital {
+            Pick::Name(name) => name,
+            Pick::Index(index) => (index + 1).to_string(),
+            Pick::Localized { .. } => listed.label,
+        },
         spin: listed.spin,
         energy_ev: listed.energy_ev,
         iso: command.shown.iso,
@@ -71,9 +98,13 @@ pub(super) fn run(
 /// The scene's entry for the orbital `shown` picks.
 fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
     let spin = shown.spin.unwrap_or(Spin::Alpha);
-    let mut column = scene
-        .info()
-        .orbitals
+    let orbitals = scene.info().orbitals;
+    if spin == Spin::Beta && orbitals.iter().all(|item| item.spin != Some(Spin::Beta)) {
+        return Err(CliError::Failed(
+            "this result has no separate beta orbitals".into(),
+        ));
+    }
+    let mut column = orbitals
         .into_iter()
         .filter(|item| item.spin.unwrap_or(Spin::Alpha) == spin);
     match &shown.orbital {
@@ -83,34 +114,26 @@ fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
     .ok_or_else(|| CliError::Failed("this result has no such orbital".into()))
 }
 
-fn native(file: &Path, result: Option<usize>) -> Result<(Document, usize), CliError> {
+fn native(file: &Path, result: Option<usize>) -> Result<(Document, Option<usize>), CliError> {
     let bytes = io::read_input(Some(file), usize::MAX).map_err(CliError::Failed)?;
     let doc = Document::from_native_file(&bytes)
         .map_err(|error| CliError::Failed(format!("cannot open {}: {error}", file.display())))?;
-    let index = match result {
-        Some(index) => index,
-        None => doc
-            .science
-            .results
-            .iter()
-            .position(|stored| stored.result.orbitals.is_some())
-            .ok_or_else(|| {
-                CliError::Failed("this file has no single-geometry results with orbitals".into())
-            })?,
-    };
-    Ok((doc, index))
+    Ok((doc, result))
 }
+
+/// A reaction path's orbitals are recomputed only by the app.
+const PATH_KEEPS_NO_ROWS: &str = "this file keeps no coefficients for that orbital of the reaction path; save it from ReShiki with the orbital placed, or with Keep full results";
 
 /// Recomputes every row of result `index` with the app's own recompute.
 #[cfg(feature = "xtb")]
 fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<(), CliError> {
-    let missing = || CliError::Failed(format!("calculation result {index} has no orbitals"));
-    let stored = doc.science.results.get(index).ok_or_else(missing)?;
+    let gone = || CliError::Failed(format!("this file has no calculation result {index}"));
+    let stored = doc.science.results.get(index).ok_or_else(gone)?;
     let levels = stored
         .result
         .orbitals
         .as_ref()
-        .ok_or_else(missing)?
+        .ok_or_else(|| CliError::Failed(PATH_KEEPS_NO_ROWS.into()))?
         .alpha
         .energies_hartree
         .len() as u32;
@@ -118,6 +141,7 @@ fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<()
         .science
         .frame(&stored.result.frame)
         .ok_or_else(|| CliError::Failed("the result's geometry is missing".into()))?;
+    reshiki_xtb_jobs::orbitals::method(&stored.result).map_err(CliError::Failed)?;
     let _ = writeln!(
         err,
         "reshiki: this file keeps no coefficients for that orbital; recomputing them with xTB"
@@ -129,13 +153,21 @@ fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<()
         &reshiki_xtb_worker::client::Cancel::default(),
     )
     .map_err(CliError::Failed)?;
-    let stored = doc.science.results.get_mut(index).ok_or_else(missing)?;
+    let stored = doc.science.results.get_mut(index).ok_or_else(gone)?;
     std::sync::Arc::make_mut(&mut stored.result).orbitals = Some(orbitals);
     Ok(())
 }
 
 #[cfg(not(feature = "xtb"))]
-fn recompute(_: &mut Document, _: usize, _: &mut dyn Write) -> Result<(), CliError> {
+fn recompute(doc: &mut Document, index: usize, _: &mut dyn Write) -> Result<(), CliError> {
+    if doc
+        .science
+        .results
+        .get(index)
+        .is_some_and(|stored| stored.result.orbitals.is_none())
+    {
+        return Err(CliError::Failed(PATH_KEEPS_NO_ROWS.into()));
+    }
     Err(CliError::Failed(
         "this file keeps no coefficients for that orbital and xTB is not included in this build; save it with Keep full results".into(),
     ))
@@ -170,11 +202,9 @@ fn calculate(mut command: Calc) -> Result<Document, CliError> {
         .map_err(|error| CliError::Failed(error.to_string()))?;
     let mut doc = Document::default();
     doc.science.frames.push(Arc::new(frame));
-    doc.science.results.push(Stored {
-        attachment: 0,
-        keep_full: true,
-        result: Arc::new(result),
-    });
+    doc.science
+        .results
+        .push(Stored::new(0, true, Arc::new(result)));
     Ok(doc)
 }
 

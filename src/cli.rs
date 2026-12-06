@@ -4,7 +4,7 @@
 //! Drawing commands run on an in-process `HeadlessHost` through
 //! `ToolHost::call`, the operation layer `reshiki --mcp` serves, so both
 //! share the same import, analyze, render, compose and export semantics.
-//! `calc`, `ts` and `render-orbital` can call the isolated xTB worker.
+//! `calc`, `ts`, `path-orbitals` and `render-orbital` can call the isolated xTB worker.
 //! `calc` prints the raw worker result. `calculate` prints the tool's compact summary.
 //!
 //! # Output contract
@@ -43,6 +43,8 @@ mod host;
 mod io;
 mod mcp_usage;
 mod name;
+#[cfg(feature = "xtb")]
+mod path_orbitals;
 mod pieces;
 mod predict_nmr;
 mod read_output;
@@ -188,6 +190,18 @@ async fn run_command(
                     Ok(verified) => return Ok(if verified { SUCCESS } else { FAILURE }),
                     Err(error) => Err(error),
                 }
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
+        Command::PathOrbitals(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                path_orbitals::run(command, out, err).await
             }
             #[cfg(not(feature = "xtb"))]
             {

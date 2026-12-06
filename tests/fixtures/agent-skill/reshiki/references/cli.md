@@ -164,8 +164,8 @@ Options:
   --orbital NAME       HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.
   --spin SPIN          For an open shell, select alpha (default) or beta.
   --iso X              Surface isovalue from 0.005 to 0.2 (default 0.05).
-  --result N           Zero-based result index in a .rsk (default first result with orbitals).
-  --rotation W,X,Y,Z   View quaternion, normalized before drawing (default identity).
+  --result N           Zero-based result index in a .rsk (default first result with orbital coefficients).
+  --rotation W,X,Y,Z   Nonzero view quaternion, normalized before drawing (default identity).
   --theme THEME        Use light (default) or dark drawing colors.
   --background #rrggbb Paint a background color (default transparent).
   --size PX            PNG edge length, 1 to 4096 pixels (default 1200).

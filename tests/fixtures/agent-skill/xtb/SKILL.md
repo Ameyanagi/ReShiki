@@ -66,6 +66,7 @@ export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
 calc            Print an xTB calculation as one JSON line
 ts              Search for or refine a transition state with xTB
+path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
 pieces          Check or render equipment piece files
 info            Print versions, limits and formats as one JSON line
 tools           Print the agent tool catalog as one JSON line
