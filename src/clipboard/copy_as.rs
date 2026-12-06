@@ -52,7 +52,7 @@ impl CopyFormat {
             Self::Svg if !super::available() => "SVG text",
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
-            Self::Glb => "PowerPoint 3D model (GLB)",
+            Self::Glb => reshiki_io::model_export::GLB_LABEL,
             Self::Stl => "STL",
             Self::Mol => "MOL",
             Self::Smiles => "SMILES",

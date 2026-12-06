@@ -389,10 +389,7 @@ impl App {
         self.assistant.menu = None;
         // A question about the save format is about the tab it was asked on:
         // a file opened from Finder meanwhile cancels it, and its close.
-        if matches!(
-            self.prompt,
-            Some(super::prompt::Prompt::KeepFormat(_) | super::prompt::Prompt::SaveAs)
-        ) {
+        if matches!(self.prompt, Some(super::prompt::Prompt::KeepFormat(_))) {
             self.prompt = None;
             self.pending = None;
         }

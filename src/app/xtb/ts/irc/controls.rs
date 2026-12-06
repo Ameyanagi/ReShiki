@@ -71,8 +71,10 @@ pub(crate) fn view(
         accessible_command(
             format!("{prefix}-place"),
             "Place the path animation on the drawing",
-            "Place animation",
+            "Place path animation",
         )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
         .on_press_maybe(state.enabled.then_some(message))
     });
     let mut transport = row![play];

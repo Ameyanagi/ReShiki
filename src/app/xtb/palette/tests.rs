@@ -519,6 +519,86 @@ async fn docking_keeps_labeled_commands_together_above_the_tabs() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in renderer bounds for the collapsed results dock"]
+async fn collapsed_bottom_dock_fits_tabs_and_icon_controls_in_one_line() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct DockBounds(Option<Rectangle>);
+
+    impl Operation for DockBounds {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::from("xtb-results-bottom")) {
+                self.0 = Some(bounds);
+            }
+        }
+    }
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = water(CalcTask::OptFreq);
+    event(&mut app, Event::Done(Ok(Arc::new(optfreq(&START, &MOVED)))));
+    app.xtb.dock.inspector = false;
+    app.tab.xtb.palette.collapsed = true;
+
+    for size in [Size::new(1024., 700.), Size::new(1280., 820.)] {
+        let mut ui = iced_runtime::UserInterface::build(
+            app.xtb_bottom_palette().unwrap(),
+            size,
+            Default::default(),
+            &mut renderer,
+        );
+        let mut bounds = DockBounds::default();
+        ui.operate(&renderer, &mut operation::black_box(&mut bounds));
+        let dock = bounds.0.expect("The collapsed bottom dock is laid out");
+        assert!(
+            dock.height <= 32.01,
+            "Collapsed dock height: {}",
+            dock.height
+        );
+
+        let mut controls = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut controls));
+        let node = |id| {
+            controls
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("Missing {id}"))
+        };
+        let tab_y = node("xtb-results-summary").bounds.center_y();
+        assert!((node("xtb-results-vibrations").bounds.center_y() - tab_y).abs() < 0.01);
+        for id in [
+            "xtb-results-dock",
+            "xtb-results-collapse",
+            "xtb-results-close",
+        ] {
+            let command = node(id);
+            assert!(command.enabled && command.visible_bounds == Some(command.bounds));
+            assert!((command.bounds.center_y() - tab_y).abs() < 0.01);
+            assert!(
+                command.bounds.width <= 34.01,
+                "{id} should be an icon button"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in layout check. Use --features iced/tiny-skia without a GPU"]
 async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
     use iced::advanced::{
@@ -611,41 +691,47 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                         .find(|node| node.id == id)
                         .unwrap()
                 };
-                let keep = node("xtb-keep-full").bounds;
-                let found = (node("xtb-results-summary").bounds.y, keep);
+                let storage = node("xtb-keep-full");
+                let detail = storage
+                    .value
+                    .as_deref()
+                    .expect("storage details on the control");
+                assert!(detail.contains("Saved in file:") && detail.contains("Keep full adds +"));
+                let explanation = match view {
+                    View::Vibrations => Some("Normal modes are recomputed"),
+                    View::Steps => Some("the file keeps the first and last steps"),
+                    View::Orbitals => Some("Orbitals are recomputed"),
+                    View::Conformers => Some("Up to 32 ranked conformers stay in the file"),
+                    _ => None,
+                };
+                if let Some(explanation) = explanation {
+                    assert!(detail.contains(explanation), "{size:?}, {view:?}: {detail}");
+                }
+                let details = node("xtb-storage-details");
+                for control in [storage, details] {
+                    let bounds = control.bounds;
+                    let visible = control.visible_bounds.expect("storage control is visible");
+                    assert!(
+                        (visible.width - bounds.width).abs() < 0.01
+                            && (visible.height - bounds.height).abs() < 0.01,
+                        "{size:?}, {view:?}, {} is clipped: {visible:?} of {bounds:?}",
+                        control.id,
+                    );
+                }
+                let keep = storage.bounds;
+                let found = (node("xtb-results-summary").bounds.y, keep, details.bounds);
                 if let Some(before) = before {
                     assert_eq!(found, before, "{size:?}, {view:?}");
                 }
                 before = Some(found);
-                let note_prefix = match view {
-                    View::Vibrations => Some("Normal modes are recomputed"),
-                    View::Steps => Some("The file keeps the first and last steps"),
-                    View::Orbitals => Some("Orbitals are recomputed"),
-                    View::Conformers => Some("Kept conformers are saved"),
-                    _ => None,
-                };
-                if let Some(prefix) = note_prefix {
-                    let mut texts = TextBounds::default();
-                    ui.operate(&renderer, &mut texts);
-                    let (_, note) = texts
-                        .0
-                        .iter()
-                        .find(|(text, _)| text.starts_with(prefix))
-                        .expect("the footer explains how the result is saved");
-                    assert!(
-                        note.width > 0.
-                            && note.height > 0.
-                            && note.x >= 16.
-                            && note.x + note.width <= size.width - 16. + 0.01
-                            && note.y + note.height <= keep.y,
-                        "{size:?}, {view:?} footer note is clipped: {note:?}, keep: {keep:?}"
-                    );
-                    if size == narrow && view == View::Vibrations {
-                        assert!(
-                            note.height > 20.,
-                            "the full Vibrations note should wrap at {size:?}: {note:?}"
-                        );
-                    }
+                let mut texts = TextBounds::default();
+                ui.operate(&renderer, &mut texts);
+                for note in [
+                    "Normal modes are recomputed",
+                    "Saved in file:",
+                    "The file keeps the first",
+                ] {
+                    assert!(texts.0.iter().all(|(text, _)| !text.starts_with(note)));
                 }
                 if view == View::Summary {
                     let actions = [
@@ -680,7 +766,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     if size == narrow {
                         assert!(place.y >= copy.y + copy.height, "charges should wrap");
                     } else {
-                        assert_eq!(place.y, copy.y);
+                        assert!((place.center_y() - copy.center_y()).abs() < 0.01);
                     }
                 }
             }
@@ -1129,10 +1215,42 @@ fn keep_full_results_grows_the_saved_size_and_undoes() {
     palette(&mut app, Action::KeepFull(true));
     let shown = app.xtb_shown().expect("result");
     assert!(shown.stored.keep_full);
-    let (kept, _) = app.xtb_sizes(&shown);
+    let (kept, kept_extra) = app.xtb_sizes(&shown);
     assert!(kept > light, "{kept} > {light}");
+    let mut full_data = app.tab.doc.science.saved().results.remove(0);
+    full_data.keep_full = false;
+    assert_eq!(
+        full,
+        serde_json::to_vec_pretty(&full_data).unwrap().len() - light
+    );
+    assert_eq!(kept_extra, full);
     let _ = app.update(Message::Undo);
     assert!(app.xtb_shown().is_some_and(|shown| !shown.stored.keep_full));
+}
+
+#[test]
+fn keep_full_adds_no_data_to_an_import_already_saved_in_full() {
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, path(&[&START, &MIDDLE, &MOVED]));
+    let result = &mut app.tab.doc.science.results[0].result;
+    Arc::make_mut(result).settings = reshiki::qcdata::Settings::Imported { keywords: vec![] };
+    assert!(
+        result.heavy_bytes() > 0,
+        "the import has data a light result omits"
+    );
+    let result = Arc::clone(result);
+    app.xtb_show_result(&result);
+
+    let shown = app.xtb_shown().expect("imported result");
+    assert!(!shown.stored.keep_full);
+    let saved = app.tab.doc.science.saved();
+    assert!(Arc::ptr_eq(&saved.results[0].result, &result));
+    assert_eq!(app.xtb_sizes(&shown).1, 0);
+
+    palette(&mut app, Action::KeepFull(true));
+    let shown = app.xtb_shown().expect("kept imported result");
+    assert!(shown.stored.keep_full);
+    assert_eq!(app.xtb_sizes(&shown).1, 0);
 }
 
 /// A 482-atom chain whose kept optimization path (1000 steps) makes the

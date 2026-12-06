@@ -417,6 +417,14 @@ pub enum Message {
     ApplyElement,
     InsertTemplate(usize),
     SaveAs,
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPicked(
+        document_tab::TabId,
+        u64,
+        Result<Option<std::path::PathBuf>, String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPath(std::path::PathBuf),
     /// Save as in this format, by its extension.
     SaveFormat(&'static str),
     /// Save a ChemDraw or MOL file in its own format, now and from now on.
@@ -1492,6 +1500,11 @@ impl App {
     /// Handle them before tab routing, modal gates and the routing tail; their
     /// tasks must not acquire a document tag.
     fn update_untagged(&mut self, message: Message) -> ControlFlow<Task<Message>, Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::SaveAsPicked(tab, epoch, result) = message {
+            let task = self.save_as_picked(tab, epoch, result);
+            return ControlFlow::Break(tagged(task, self.tab.id));
+        }
         if let Message::FileFeedback(
             action @ (files::feedback::Action::Expired(_) | files::feedback::Action::Hover(_)),
         ) = message
@@ -2080,7 +2093,7 @@ fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
             message
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Message::Orca(..) => message,
+        Message::Orca(..) | Message::SaveAsPicked(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }
@@ -2110,6 +2123,7 @@ fn export_file(
 fn export_format_label(format: &str) -> String {
     match format {
         "svg-office" => inspector::FigureFormat::SvgOffice.to_string(),
+        "glb" => reshiki::model_export::GLB_LABEL.into(),
         _ => format.to_uppercase(),
     }
 }

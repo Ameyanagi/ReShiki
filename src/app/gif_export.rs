@@ -148,7 +148,7 @@ impl Format {
             Self::Gif => "GIF",
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Mp4 => "MP4",
-            Self::Glb => "GLB (3D)",
+            Self::Glb => reshiki::model_export::GLB_LABEL,
         }
     }
 

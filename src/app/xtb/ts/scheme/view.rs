@@ -588,6 +588,8 @@ impl App {
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
         .on_press(send(Action::Place(source)))
         .into()
     }
@@ -854,6 +856,8 @@ impl App {
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
+                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                    .style(crate::appearance::outline)
                     .on_press(send(Action::PlaceDiscovered(source))),
                 );
             }

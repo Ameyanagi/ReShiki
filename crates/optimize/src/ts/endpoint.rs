@@ -34,6 +34,36 @@ const TRANSVERSE_SEED: f64 = 0.1; // Relative transverse displacement, bohr.
 /// their covalent-radius sum (0.82 Å for H–H). Reject invalid atomic numbers, a coordinate count
 /// other than 3N, and nonfinite coordinates. Empty and single-atom graphs are valid.
 pub fn bonds(numbers: &[u8], positions: &[f64]) -> Result<Vec<(usize, usize)>, TsError> {
+    validate_input(numbers, positions)?;
+    Ok(bonds_prevalidated(numbers, positions))
+}
+
+/// [`bonds`], refusing as soon as an atom passes `max_neighbours` bonded
+/// neighbours (atoms piled on one another), so the graph never grows past
+/// `max_neighbours` per atom.
+pub fn bonds_at_most(
+    numbers: &[u8],
+    positions: &[f64],
+    max_neighbours: usize,
+) -> Result<Vec<(usize, usize)>, TsError> {
+    validate_input(numbers, positions)?;
+    let mut neighbours = vec![0usize; numbers.len()];
+    let mut result = Vec::new();
+    for (a, b) in bonded_pairs(numbers, positions) {
+        for atom in [a, b] {
+            neighbours[atom] += 1;
+            if neighbours[atom] > max_neighbours {
+                return Err(TsError::Invalid(format!(
+                    "atom {atom} has more than {max_neighbours} bonded neighbours"
+                )));
+            }
+        }
+        result.push((a, b));
+    }
+    Ok(result)
+}
+
+fn validate_input(numbers: &[u8], positions: &[f64]) -> Result<(), TsError> {
     if numbers.iter().any(|z| !(1..=118).contains(z)) {
         return Err(TsError::Invalid("atomic numbers must be in 1..=118".into()));
     }
@@ -44,25 +74,30 @@ pub fn bonds(numbers: &[u8], positions: &[f64]) -> Result<Vec<(usize, usize)>, T
             "expected three finite coordinates per atom".into(),
         ));
     }
-    Ok(bonds_prevalidated(numbers, positions))
+    Ok(())
 }
 
 /// Internal graph construction after validating atomic numbers and coordinates.
 pub(super) fn bonds_prevalidated(numbers: &[u8], positions: &[f64]) -> Vec<(usize, usize)> {
-    let mut result = Vec::new();
-    for a in 0..numbers.len() {
-        for b in a + 1..numbers.len() {
+    bonded_pairs(numbers, positions).collect()
+}
+
+/// Bonded pairs in index order, by the rule [`bonds`] documents.
+fn bonded_pairs<'a>(
+    numbers: &'a [u8],
+    positions: &'a [f64],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let n = numbers.len();
+    (0..n)
+        .flat_map(move |a| (a + 1..n).map(move |b| (a, b)))
+        .filter(move |&(a, b)| {
             let cutoff = if numbers[a] == 1 && numbers[b] == 1 {
                 H_H_CUTOFF
             } else {
                 TS_BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b]))
             };
-            if distance(positions, a, b) <= cutoff {
-                result.push((a, b));
-            }
-        }
-    }
-    result
+            distance(positions, a, b) <= cutoff
+        })
 }
 
 /// Reject colliding nuclei before a potential sees a molecular-search input.
