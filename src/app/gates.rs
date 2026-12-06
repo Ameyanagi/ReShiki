@@ -12,6 +12,10 @@ pub(super) type Gate = ControlFlow<Task<Message>, Message>;
 
 impl App {
     pub(super) fn gate(&mut self, message: Message) -> Gate {
+        if matches!(message, Message::Canvas(Edit::RevealSelection(_))) && self.modal_dialog_open()
+        {
+            return Break(Task::none());
+        }
         // A stale Properties action cannot commit the current inline text draft.
         if let Message::IrFigure(
             super::ir_figure::Action::Apply(target) | super::ir_figure::Action::Edit(target, _),

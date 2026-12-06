@@ -1794,35 +1794,39 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
-            && self.inspector_open
-            && self.inspector_tab == InspectorTab::Properties;
+    fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let github = self.github.dialog_open();
-        #[cfg(target_arch = "wasm32")]
-        let github = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        let gif_open = self.gif_export.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let gif_open = false;
-        let dialog = self.prompt.is_some()
-            || github
+        if self.gif_export.is_some() {
+            return true;
+        }
+        self.prompt.is_some()
+            || self.github_dialog()
             || self.recovery_manager.open()
             || self.updates.open
             || self.assistant.viewed_image.is_some()
             || self.help_open
+            || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
-            || gif_open
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || self.frames_import.is_some()
             || self.tab.atom_text.is_some()
-            || self.palette.is_some();
+            || self.palette.is_some()
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
+            && self.inspector_open
+            && self.inspector_tab == InspectorTab::Properties;
+        let github = self.github_dialog();
+        #[cfg(not(target_arch = "wasm32"))]
+        let gif_open = self.gif_export.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let gif_open = false;
         // The command palette's Tab cycles its filter, unless a dialog is over it.
         // A visible 3D preview keeps Tab within its own controls.
-        let traverse = (!preview || dialog)
+        let traverse = (!preview || self.modal_dialog_open())
             && (!(self.commands.open || self.help_open)
                 || self.updates.open
                 || self.assistant.viewed_image.is_some());

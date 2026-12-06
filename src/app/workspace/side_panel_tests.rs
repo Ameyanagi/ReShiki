@@ -449,6 +449,40 @@ fn compact_inspector_reveals_a_selection_from_the_covered_edge() {
     assert_eq!(app.tab.camera.zoom, camera.zoom);
 }
 
+#[test]
+fn pending_compact_inspector_reveal_leaves_drawing_unchanged_behind_commands() {
+    use iced::keyboard::{Key, Modifiers};
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    let viewport = iced::Size::new(app.canvas_column_width(), 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    let camera = app.tab.camera;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let point = iced::Point::new(paper.width - 30., 170.);
+    let target = camera.pointer(point - iced::Rectangle::with_size(paper.size()).center());
+    let atom = app.tab.doc.add_atom("O", target);
+    let _ = app.update(Message::Canvas(Edit::SelectBeforeInspector {
+        ids: vec![atom],
+        bond: None,
+        point: target,
+    }));
+    assert_eq!(app.tab.selected, [atom]);
+    assert!(!app.inspector_open);
+    assert_eq!(app.tab.camera.center, camera.center);
+
+    let key = Key::Character("k".into());
+    let open = crate::app::shortcuts::key_message(&key, &key, Modifiers::COMMAND).unwrap();
+    let _ = app.update(open);
+    assert!(app.commands.open);
+    let _ = app.update(Message::Canvas(Edit::RevealSelection(target)));
+
+    assert!(app.commands.open);
+    assert!(!app.inspector_open);
+    assert_eq!(app.tab.camera.center, camera.center);
+    assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
 fn assert_compact_object_reveal(
     add: impl Fn(&mut reshiki::document::Document, u64, reshiki::document::Point),
 ) {
