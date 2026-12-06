@@ -1086,7 +1086,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/bond_rails.rs`: Screen-space offsets and per-end setbacks shared by every rail consumer.
 - `crates/model/src/scene/cage_bonds.rs`: Projected closed-cage bonds use the visibility of their incident faces.
 - `crates/model/src/scene/cage_crossings.rs`: Cage strokes share ordinary crossings and layers with other molecules.
-- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink and incident bonds.
+- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink, marks and incident bonds.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.
