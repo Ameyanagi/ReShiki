@@ -44,13 +44,8 @@ fn the_cube_preflight_checks_the_names_of_the_resolved_spin() {
         .unwrap()
         .iter()
         .map(|cube| {
-            cube["file"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .to_owned()
+            let file = std::path::Path::new(cube["file"].as_str().unwrap());
+            file.file_name().unwrap().to_str().unwrap().to_owned()
         })
         .collect();
     assert_eq!(names, ["homo.cube"]);
