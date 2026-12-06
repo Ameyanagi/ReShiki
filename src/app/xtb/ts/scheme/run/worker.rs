@@ -515,6 +515,9 @@ fn calculate(
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
                             job::Event::Discovery(label) => progress.label = label,
+                            job::Event::ScfRetry(temperature) => {
+                                progress.label = format!("SCF retried at {temperature} K")
+                            }
                             job::Event::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")

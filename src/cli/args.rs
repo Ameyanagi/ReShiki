@@ -71,7 +71,7 @@ pub(crate) enum CalcTask {
 }
 
 /// `ts`: mapped XYZ endpoints, or one XYZ with directed bond changes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Ts {
     pub(crate) method: Method,
     pub(crate) refine: Option<Method>,
@@ -87,6 +87,7 @@ pub(crate) struct Ts {
     pub(crate) uhf: Option<u32>,
     /// One of the app's ALPB solvents; `None` is the gas phase.
     pub(crate) solvent: Option<&'static str>,
+    pub(crate) scf: Option<ScfSettings>,
     pub(crate) images: usize,
     pub(crate) workers: usize,
     pub(crate) remap_hydrogens: bool,
@@ -423,25 +424,6 @@ fn calc(options: &Options) -> Result<Command, String> {
             })
         }
     };
-    let temperature = |name, value: &OsStr| {
-        value
-            .to_str()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .ok_or_else(|| format!("{name} must be finite and at least 0 K"))
-    };
-    let iterations = |name, value: &OsStr| {
-        value
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-            .filter(|value| *value > 0)
-            .ok_or_else(|| format!("{name} must be a whole number from 1 to 4294967295"))
-    };
-    let electronic_temperature_k = options
-        .etemp
-        .as_deref()
-        .map(|value| temperature("--etemp", value))
-        .transpose()?;
     let thermo_temperature_k = options
         .thermo_temperature
         .as_deref()
@@ -464,42 +446,7 @@ fn calc(options: &Options) -> Result<Command, String> {
                 .ok_or("--accuracy must be finite and positive")
         })
         .transpose()?;
-    let max_iterations = options
-        .max_iter
-        .as_deref()
-        .map(|value| iterations("--max-iter", value))
-        .transpose()?;
-    let mut retries = Vec::with_capacity(options.scf_retry.len());
-    for retry in &options.scf_retry {
-        let text = retry.to_str().ok_or("--scf-retry must be K or K:N")?;
-        let (kelvin, count) = text
-            .split_once(':')
-            .map_or((text, None), |(kelvin, count)| (kelvin, Some(count)));
-        let kelvin = temperature("--scf-retry temperature", OsStr::new(kelvin))?;
-        if electronic_temperature_k.is_some_and(|initial| kelvin < initial) {
-            return Err("--scf-retry temperature must be at least the explicit --etemp".into());
-        }
-        retries.push(ScfRetry {
-            electronic_temperature_k: Some(kelvin),
-            max_iterations: count
-                .map(|value| iterations("--scf-retry iterations", OsStr::new(value)))
-                .transpose()?,
-        });
-    }
-    let scf = if electronic_temperature_k.is_some()
-        || accuracy.is_some()
-        || max_iterations.is_some()
-        || !retries.is_empty()
-    {
-        Some(ScfSettings {
-            accuracy,
-            electronic_temperature_k,
-            max_iterations,
-            retries,
-        })
-    } else {
-        None
-    };
+    let scf = scf_settings(options, accuracy)?;
     let threads = options
         .threads
         .as_deref()
@@ -526,6 +473,66 @@ fn calc(options: &Options) -> Result<Command, String> {
         thermo_temperature_k,
         threads,
     }))
+}
+
+fn scf_settings(options: &Options, accuracy: Option<f64>) -> Result<Option<ScfSettings>, String> {
+    let temperature = |name, value: &OsStr| {
+        value
+            .to_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or_else(|| format!("{name} must be finite and at least 0 K"))
+    };
+    let iterations = |name, value: &OsStr| {
+        value
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("{name} must be a whole number from 1 to 4294967295"))
+    };
+    let electronic_temperature_k = options
+        .etemp
+        .as_deref()
+        .map(|value| temperature("--etemp", value))
+        .transpose()?;
+    let max_iterations = options
+        .max_iter
+        .as_deref()
+        .map(|value| iterations("--max-iter", value))
+        .transpose()?;
+    let mut retries = Vec::with_capacity(options.scf_retry.len());
+    for retry in &options.scf_retry {
+        let text = retry.to_str().ok_or("--scf-retry must be K or K:N")?;
+        let (kelvin, count) = text
+            .split_once(':')
+            .map_or((text, None), |(kelvin, count)| (kelvin, Some(count)));
+        let kelvin = temperature("--scf-retry temperature", OsStr::new(kelvin))?;
+        if electronic_temperature_k.is_some_and(|initial| kelvin < initial) {
+            return Err("--scf-retry temperature must be at least the explicit --etemp".into());
+        }
+        retries.push(ScfRetry {
+            electronic_temperature_k: Some(kelvin),
+            max_iterations: count
+                .map(|value| iterations("--scf-retry iterations", OsStr::new(value)))
+                .transpose()?,
+        });
+    }
+    Ok(
+        if electronic_temperature_k.is_some()
+            || accuracy.is_some()
+            || max_iterations.is_some()
+            || !retries.is_empty()
+        {
+            Some(ScfSettings {
+                accuracy,
+                electronic_temperature_k,
+                max_iterations,
+                retries,
+            })
+        } else {
+            None
+        },
+    )
 }
 
 fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
@@ -666,6 +673,7 @@ fn ts(options: &Options) -> Result<Command, String> {
         charge_explicit: options.charge.is_some(),
         uhf: uhf(options.uhf.as_deref())?,
         solvent,
+        scf: scf_settings(options, None)?,
         images,
         workers,
         remap_hydrogens: options.remap_hydrogens,
