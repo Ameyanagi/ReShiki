@@ -67,6 +67,8 @@ enum Dialog {
 pub(super) struct AccessibilityContext {
     dialog: Option<Dialog>,
     pending: bool,
+    restored: bool,
+    newer: usize,
     offered: Vec<PathBuf>,
     selected: BTreeSet<PathBuf>,
 }
@@ -80,6 +82,7 @@ pub(super) struct State {
     discovery: Option<u64>,
     dismissed: bool,
     failure: Option<String>,
+    restored: Option<String>,
     /// Abandoned drafts made with a newer ReShiki, which cannot be offered.
     pub(super) newer: usize,
 }
@@ -113,15 +116,22 @@ pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
 }
 
 impl App {
-    /// Whether the status bar shows the recovery banner.
+    /// Whether there is a recovery offer or receipt for the canvas banner.
     pub(super) fn recovery_banner_shown(&self) -> bool {
-        !self.recovered.is_empty() || self.recovery_manager.newer > 0
+        !self.recovered.is_empty()
+            || self.recovery_manager.newer > 0
+            || self.recovery_manager.restored.is_some()
+    }
+
+    pub(super) fn clear_recovery_receipt(&mut self) {
+        self.recovery_manager.restored = None;
     }
 
     pub(super) fn dismiss_recovery(&mut self) {
         self.recovery_manager.discovery = None;
         self.recovery_manager.pending = None;
         self.recovery_manager.dismissed = true;
+        self.recovery_manager.restored = None;
         self.recovery_manager.close();
         self.recovered.clear();
         self.recovery_manager.newer = 0;
@@ -134,6 +144,8 @@ impl App {
         AccessibilityContext {
             dialog: self.recovery_manager.dialog,
             pending: self.recovery_manager.pending.is_some(),
+            restored: self.recovery_manager.restored.is_some(),
+            newer: self.recovery_manager.newer,
             offered: self
                 .recovered
                 .iter()
@@ -203,6 +215,7 @@ impl App {
         let serial = self.recovery_manager.serial;
         self.recovery_manager.pending = Some(serial);
         self.recovery_manager.failure = None;
+        self.recovery_manager.restored = None;
         self.status = "Loading recovery drafts…".into();
         self.error = false;
         Task::perform(load(drafts), move |loaded| {
@@ -279,6 +292,9 @@ impl App {
                         1 => "Recovered drawing · Save to keep a new copy".into(),
                         n => format!("Recovered {n} drawings · Save each to keep a copy"),
                     };
+                    if self.recovered.is_empty() {
+                        self.recovery_manager.restored = Some(self.status.clone());
+                    }
                     self.error = false;
                 } else {
                     self.status = "No abandoned recovery drafts to restore".into();
@@ -366,8 +382,11 @@ impl App {
             return Task::none();
         }
         #[cfg(target_arch = "wasm32")]
-        if matches!(action, Action::RestoreSelected | Action::RestoreAll)
+        if (matches!(action, Action::RestoreSelected)
             && self.recovery_manager.dialog == Some(Dialog::Picker)
+            || matches!(action, Action::RestoreAll)
+                && self.recovery_manager.dialog != Some(Dialog::Discard))
+            && !self.recovered.is_empty()
             && !reshiki::storage::browser::owners_verified()
         {
             self.recovery_manager.serial = self.recovery_manager.serial.wrapping_add(1);
@@ -424,9 +443,9 @@ impl App {
                     .restore_recovered_selection(|candidate| selected.contains(&candidate.path));
             }
             Action::RestoreAll => {
-                if self.recovery_manager.dialog == Some(Dialog::Picker) {
+                if self.recovery_manager.dialog != Some(Dialog::Discard) {
                     self.recovery_manager.close();
-                    return self.update(Message::Restore);
+                    return self.restore_recovered();
                 }
             }
             Action::ConfirmDiscard => {
