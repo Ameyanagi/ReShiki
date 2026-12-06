@@ -32,7 +32,7 @@ Commands:
   skill          Write an Agent Skill folder that teaches AI agents to use ReShiki
   help           Show this help, or a command's help: reshiki --cli help <command>
 
-Repeatable options are calc's --scf-retry and ts's --form and --break. -- ends the options.
+Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.
 
 Examples:
   reshiki --cli convert --smiles 'CCO' -o ethanol.mol
@@ -387,6 +387,7 @@ See docs/xtb-worker.md (Command line)
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
@@ -401,6 +402,8 @@ defines the map. --remap-hydrogens requires two files and keeps heavy atoms
 mapped by order.
 For --refine gxtb, supply --ts with endpoint inputs, or --from a verified
 GFN2-xTB output directory. All refinement checks and endpoints use g-xTB.
+After an SCF failure the worker retries at 1000 K and then at 3000 K,
+with at least 1000 iterations. --scf-retry replaces these settings.
 Unverified g-xTB candidates never report a barrier. Output files must be new.
 
 Options:
@@ -415,11 +418,14 @@ Options:
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
+  --etemp K                    Set the initial electronic temperature in kelvin.
+  --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
+  --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
   --keep-endpoints             Skip relaxation of the search endpoints.
-  --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json.
+  --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
   --json FILE                  Write a JSON report.
 
 Exit 0 requires a converged saddle, one frequency below -50 cm-1 in both
@@ -883,7 +889,7 @@ Edit a session document as one Undo step. Returns the revision, recorded, insert
 | `edit` | `string` | true | false | enum: `["insert","delete","set","undo","redo"]` | insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps. |
 | `idempotency_key` | `null or string` | true | true | maxLength: `128` | At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key. |
 | `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits. |
-| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation. |
+| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations. |
 | `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The document to copy for insert. Null for other edits. |
 
 Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused. set inserts nothing and reports blank annotations it deleted and objects removed during reconciliation. undo and redo report empty inserted and deleted lists. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. Warnings report unknown nuclides, retained crystal-site charge, stored E/Z that disagrees with the drawing, and label refresh notices.

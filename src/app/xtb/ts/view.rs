@@ -546,10 +546,10 @@ pub(in crate::app::xtb) fn path_endpoint_energy(
     result: &CalcResult,
     presentation: &Presentation,
 ) -> Option<f64> {
-    (presentation.reliable()
-        || super::saved_search(result).is_none_or(|search| search.refined_from.is_none()))
-    .then(|| reaction_energy_kcal(result))
-    .flatten()
+    presentation
+        .reliable()
+        .then(|| reaction_energy_kcal(result))
+        .flatten()
 }
 
 pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
@@ -1384,6 +1384,14 @@ struct PathChart {
     /// IRC reaches may differ from the optimized, intended R and P structures.
     endpoint_labels: [&'static str; 2],
     relaxed_deltas: Option<[f64; 2]>,
+}
+
+pub(super) fn failed_band(
+    band: &[reshiki_optimize::ts::Minimum],
+    unit: EnergyUnit,
+) -> Element<'static, Message> {
+    let energies: Vec<_> = band.iter().map(|image| image.energy).collect();
+    PathChart::live(&energies, unit).widget_height(125.)
 }
 
 impl PathChart {

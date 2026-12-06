@@ -645,7 +645,29 @@ fn engine_error(error: axtb_driver::Error) -> ResponseError {
         "not_applicable" => ErrorKind::Unsupported,
         _ => ErrorKind::Input,
     };
-    ResponseError::new(kind, error.to_string())
+    let mut message = error.to_string();
+    if let axtb_driver::Error::ScfNotConverged { attempts, .. } = error {
+        let retries: Vec<_> = attempts
+            .iter()
+            .filter_map(|attempt| {
+                let rung = attempt.retry.filter(|&rung| rung > 0)?;
+                let temperature = attempt.etemp?;
+                let iterations = attempt.max_iter?;
+                let part = attempt
+                    .part
+                    .map_or(String::new(), |part| format!(" ({part})"));
+                Some(format!(
+                    "retry {rung}{part}: {temperature} K, {iterations} max iterations"
+                ))
+            })
+            .collect();
+        if !retries.is_empty() {
+            message.push_str("; SCF retries exhausted (");
+            message.push_str(&retries.join("; "));
+            message.push(')');
+        }
+    }
+    ResponseError::new(kind, message)
 }
 
 #[cfg(test)]

@@ -482,6 +482,15 @@ impl Graphic {
             (self.axis_x.x * delta.y - self.axis_x.y * delta.x) / determinant,
         )
     }
+    /// Whether a point is inside the graphic's frame, including a rotated frame.
+    pub fn frame_contains(&self, point: Point) -> bool {
+        let determinant = self.frame_determinant();
+        if determinant.abs() <= f32::EPSILON {
+            return false;
+        }
+        let local = self.world_to_local(point, determinant);
+        (0. ..=1.).contains(&local.x) && (0. ..=1.).contains(&local.y)
+    }
     /// Identity drawing frame, for paths stored in world units.
     pub(crate) fn reset_frame(&mut self) {
         self.origin = Point::default();

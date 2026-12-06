@@ -89,10 +89,11 @@ fn header_command(
     (icon, label, hint): (Icon, &'static str, &'static str),
     action: Action,
     expanded: Option<bool>,
+    compact: bool,
 ) -> Element<'static, Message> {
     let content = row![
         canvas(Glyph(icon, true)).width(24).height(24),
-        text(label).size(12),
+        (!compact).then(|| text(label).size(12)),
     ]
     .spacing(2)
     .align_y(Alignment::Center);
@@ -171,10 +172,11 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
+        let collapsed = self.tab.xtb.palette.collapsed;
         let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
-        let height = if self.tab.xtb.palette.collapsed {
+        let height = if collapsed {
             Length::Shrink
         } else {
             Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
@@ -184,15 +186,17 @@ impl App {
             })
         };
         Some(
-            container(card(container(content).padding(10).height(
-                if self.tab.xtb.palette.collapsed {
-                    Length::Shrink
-                } else {
-                    Length::Fill
-                },
-            )))
+            container(card(
+                container(content)
+                    .padding(if collapsed { 0 } else { 10 })
+                    .height(if collapsed {
+                        Length::Shrink
+                    } else {
+                        Length::Fill
+                    }),
+            ))
             .id("xtb-results-bottom")
-            .padding([4, 6])
+            .padding([if collapsed { 2 } else { 4 }, 6])
             .width(Length::Fill)
             .height(height)
             .style(panel)
@@ -523,6 +527,7 @@ impl App {
         view: View,
         inspector: bool,
     ) -> Element<'_, Message> {
+        let compact = !inspector && self.tab.xtb.palette.collapsed;
         let has_tabs = !views.is_empty();
         let tabs = row(views.into_iter().map(|choice| {
             let active = choice == view;
@@ -555,19 +560,20 @@ impl App {
             },
             Action::Dock,
             None,
+            compact,
         );
         let mut actions = row([dock]).spacing(4);
         if !inspector {
-            let collapsed = self.tab.xtb.palette.collapsed;
             actions = actions.push(header_command(
                 "xtb-results-collapse",
-                if collapsed {
+                if compact {
                     (Icon::ChevronUp, "Expand", "Expand the xTB results")
                 } else {
                     (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
                 },
                 Action::Collapse,
-                Some(!collapsed),
+                Some(!compact),
+                compact,
             ));
         }
         actions = actions.push(header_command(
@@ -575,7 +581,17 @@ impl App {
             (Icon::Close, "Close", "Close the xTB results"),
             Action::Close,
             None,
+            compact,
         ));
+        if compact {
+            let title = container(text(title).size(13).wrapping(text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true);
+            return row![title, has_tabs.then_some(tabs), actions]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into();
+        }
         // The narrow inspector gives a long title, such as two IUPAC names, its own
         // full-width line below the commands, where it can wrap without overlap.
         let title = text(title)
@@ -797,15 +813,9 @@ impl App {
         if let Some(finished) = results::finished_local(&shown.stored.result) {
             label.push_str(&format!(" · {}", finished.format("%-d %b %Y %H:%M")));
         }
-        let arrow = if expanded { '▾' } else { '▸' };
         let mut previous = column![
-            accessible_command(
-                "xtb-results-previous",
-                label.clone(),
-                format!("{label} {arrow}")
-            )
-            .expanded(expanded)
-            .on_press(send(Action::Previous))
+            crate::app::workspace::disclosure("xtb-results-previous", label, expanded)
+                .on_press(send(Action::Previous))
         ]
         .spacing(6);
         if expanded {

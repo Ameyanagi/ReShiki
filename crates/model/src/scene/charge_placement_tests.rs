@@ -248,6 +248,111 @@ fn charge_ink(doc: &Document, id: u64, text: &str) -> Vec<(Point, Point)> {
     label_ink_boxes(&runs)
 }
 
+#[test]
+fn halide_charge_stays_near_its_label_and_clear_of_its_lone_pairs() {
+    for element in ["Cl", "Br"] {
+        for font_size_pt in [10., 12.] {
+            let mut doc = Document::default();
+            doc.drawing_style.font_size_pt = font_size_pt;
+            let scale = font_size_pt / 10.;
+            let id = doc.add_atom(element, Point::default());
+            let atom = doc.atom_mut(id).unwrap();
+            atom.charge = -1;
+            atom.no_implicit = true;
+            atom.label_h = 0;
+            atom.marks = [
+                (21., 0., 90.),
+                (0., 16.8, 0.),
+                (-21., 0., 90.),
+                (0., -16.8, 0.),
+            ]
+            .map(|(x, y, angle)| AtomMark {
+                id: None,
+                kind: MarkKind::LonePair,
+                offset: Point::new(x * scale, y * scale),
+                angle,
+                size_pt: None,
+            })
+            .to_vec();
+
+            let (label_lo, label_hi) = charge_ink(&doc, id, element)[0];
+            let charge = charge_ink(&doc, id, "−")[0];
+            let distance_from_label = |(lo, hi): (Point, Point)| {
+                let dx = (label_lo.x - hi.x).max(lo.x - label_hi.x).max(0.);
+                let dy = (label_lo.y - hi.y).max(lo.y - label_hi.y).max(0.);
+                dx.hypot(dy)
+            };
+            let parts = crate::scientific::document_mark_parts(doc.atom(id).unwrap(), &doc);
+            assert_eq!(parts.len(), 8);
+            let farthest_dot = parts
+                .iter()
+                .flat_map(|part| {
+                    part.commands
+                        .iter()
+                        .flat_map(crate::graphics::PathCommand::iter_points)
+                })
+                .map(|point| distance_from_label((point, point)))
+                .fold(0., f32::max);
+            assert!(charge.0.x > label_hi.x, "{element}− at {font_size_pt} pt");
+            assert!(
+                distance_from_label(charge) < farthest_dot,
+                "{element}− at {font_size_pt} pt is farther from its label than its dots"
+            );
+            let (lo, hi) = charge;
+            let minimum_gap = doc.drawing_style.font_size() * 0.20;
+            for (index, part) in parts.into_iter().enumerate() {
+                let mut points = part
+                    .commands
+                    .iter()
+                    .flat_map(crate::graphics::PathCommand::iter_points);
+                let first = points.next().expect("a lone-pair dot has path points");
+                let (a, b) = points.fold((first, first), |(a, b), p| {
+                    (
+                        Point::new(a.x.min(p.x), a.y.min(p.y)),
+                        Point::new(b.x.max(p.x), b.y.max(p.y)),
+                    )
+                });
+                let stroke = part.style.width() * 0.5;
+                let gap = (a.x - hi.x).max(lo.x - b.x).max(a.y - hi.y).max(lo.y - b.y) - stroke;
+                assert!(
+                    gap + 0.001 >= minimum_gap,
+                    "{element}− at {font_size_pt} pt clears dot {index} by {gap}, expected {minimum_gap}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn crowded_lone_pairs_can_use_a_slot_with_standard_clearance() {
+    let mut doc = Document::default();
+    let id = doc.add_atom("Cl", Point::default());
+    let atom = doc.atom_mut(id).unwrap();
+    atom.charge = -1;
+    atom.no_implicit = true;
+    atom.label_h = 0;
+    let usual = charge_run(&doc, id, "−");
+    doc.atom_mut(id).unwrap().marks = [
+        (-34., -61., 0., None),
+        (13., -1., 0., None),
+        (19., -45., 135., Some(40.)),
+    ]
+    .map(|(x, y, angle, size_pt)| AtomMark {
+        id: None,
+        kind: MarkKind::LonePair,
+        offset: Point::new(x, y),
+        angle,
+        size_pt,
+    })
+    .to_vec();
+
+    let placed = charge_run(&doc, id, "−");
+    assert!(
+        placed.x < usual.x,
+        "The charge should use the clear left slot beside the label: {placed:?}"
+    );
+}
+
 fn assert_charge_clears_labels(doc: &Document, id: u64, text: &str) {
     let gap = doc.drawing_style.font_size() * 0.12;
     for (lo, hi) in charge_ink(doc, id, text) {

@@ -538,8 +538,8 @@ impl NmrUi {
         let commands = footer.children().last().unwrap();
         assert_eq!(
             commands.children().len(),
-            5,
-            "Details, space, Copy, Export, corner"
+            4,
+            "Details or spacer, Copy, Export, corner"
         );
         commands.children().last().unwrap().bounds()
     }
@@ -733,6 +733,31 @@ async fn rendered_nmr_controls_publish_values_and_live_native_actions() {
         let report = Arc::new(engine::predict(&request, Nucleus::H1).unwrap());
         let _ = app.nmr_action(Action::Finished(key, Ok(report)));
         let compact = ui.snapshot(&app);
+        let plot = compact
+            .nodes
+            .iter()
+            .find(|node| node.id == "nmr.plot")
+            .unwrap();
+        let labels = compact
+            .nodes
+            .iter()
+            .find(|node| node.id == "nmr.labels")
+            .unwrap();
+        fully_visible(plot);
+        assert_eq!(plot.bounds.center_y(), labels.bounds.center_y());
+        assert_eq!(plot.checked, Some(true));
+        let _ = app.nmr_action(Action::TogglePlot);
+        let hidden = ui.snapshot(&app);
+        assert_eq!(
+            hidden
+                .nodes
+                .iter()
+                .find(|node| node.id == "nmr.plot")
+                .unwrap()
+                .checked,
+            Some(false)
+        );
+        let _ = app.nmr_action(Action::TogglePlot);
         assert!(
             !compact
                 .nodes
@@ -2527,7 +2552,7 @@ async fn mock_aligned_panel_measures_rows_and_recovers_small_viewport_scrolling(
     }
     assert!(!snapshot.nodes.iter().any(|n| matches!(
         n.id.as_str(),
-        "nmr.size.less" | "nmr.size.more" | "nmr.position.reset" | "nmr.plot"
+        "nmr.size.less" | "nmr.size.more" | "nmr.position.reset"
     )));
     for mode in [LabelMode::Atom, LabelMode::Shift, LabelMode::Both] {
         app.tab.nmr.labels.visible = true;

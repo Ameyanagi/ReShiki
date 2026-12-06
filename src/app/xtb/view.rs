@@ -387,7 +387,12 @@ impl App {
             body =
                 body.push(self.xtb_conformer_fields(idle, numbers.as_deref(), target.as_deref()));
         }
-        body = body.push(self.xtb_advanced(idle, electronic));
+        if self.xtb_running() {
+            body = body.push(self.xtb_advanced_toggle());
+        }
+        if self.xtb.settings.advanced {
+            body = body.push(self.xtb_advanced_fields(idle, electronic));
+        }
         self.inspector_section(Section::Xtb, "xTB calculation", subtitle, true, body)
     }
 
@@ -462,8 +467,8 @@ impl App {
                 self.xtb_method_fixed(&card, settings)
                     .then(|| format!("Set by the {} minimizer", settings.method.label())),
                 !self.tab.busy,
-                self.xtb.settings.advanced,
             ),
+            self.xtb_advanced_toggle(),
         ]
         .spacing(6);
         if count > limit {
@@ -494,21 +499,13 @@ impl App {
         (drawn, typed)
     }
 
-    fn xtb_advanced(&self, idle: bool, electronic: bool) -> Element<'_, Message> {
+    fn xtb_advanced_toggle(&self) -> reshiki::accessibility::Button<'_, Message> {
+        crate::app::workspace::disclosure("xtb-level-more", "Advanced", self.xtb.settings.advanced)
+            .on_press(Message::Xtb(Action::Advanced))
+    }
+
+    fn xtb_advanced_fields(&self, idle: bool, electronic: bool) -> Element<'_, Message> {
         let settings = &self.xtb.settings;
-        let toggle = accessible_command(
-            "xtb-advanced",
-            "Advanced settings",
-            if settings.advanced {
-                "Advanced ▾"
-            } else {
-                "Advanced ▸"
-            },
-        )
-        .on_press(Message::Xtb(Action::Advanced));
-        if !settings.advanced {
-            return toggle.into();
-        }
         let set = |action: Action| idle.then_some(Message::Xtb(action));
         let convergence = row([(false, "Normal"), (true, "Tight")].map(|(tight, name)| {
             segment(
@@ -588,7 +585,7 @@ impl App {
             ),
         ]
         .spacing(8);
-        let mut advanced = column![toggle, scf].spacing(6);
+        let mut advanced = column![scf].spacing(6);
         if !electronic {
             advanced = advanced.push(line("No SCF settings with GFN-FF.", Tone::Muted));
         } else if let Err(reason) = settings.scf() {

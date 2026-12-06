@@ -465,14 +465,17 @@ fn local_scf_failure_leaves_one_gap_and_allows_the_other_gap_to_finish() {
         Some([left, right]),
     );
     let mut backend = Mock {
-        search_error: Some(TsError::Scf("local geometry".into())),
+        search_error: Some(TsError::Image {
+            index: 2,
+            source: Box::new(TsError::Scf("local geometry".into())),
+        }),
         ..Mock::default()
     };
     let report = discover(&NUMBERS, (initial, 0), &Options::default(), &mut backend).unwrap();
     assert_eq!(report.error, None);
     assert_eq!(report.edges.len(), 2);
     assert_eq!(report.gaps.len(), 1);
-    assert!(report.gaps[0].reason.contains("SCF"));
+    assert!(report.gaps[0].reason.contains("NEB image 2: SCF"));
     assert_eq!(backend.searches.len(), 2);
 }
 

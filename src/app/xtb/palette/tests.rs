@@ -519,6 +519,86 @@ async fn docking_keeps_labeled_commands_together_above_the_tabs() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in renderer bounds for the collapsed results dock"]
+async fn collapsed_bottom_dock_fits_tabs_and_icon_controls_in_one_line() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct DockBounds(Option<Rectangle>);
+
+    impl Operation for DockBounds {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::from("xtb-results-bottom")) {
+                self.0 = Some(bounds);
+            }
+        }
+    }
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = water(CalcTask::OptFreq);
+    event(&mut app, Event::Done(Ok(Arc::new(optfreq(&START, &MOVED)))));
+    app.xtb.dock.inspector = false;
+    app.tab.xtb.palette.collapsed = true;
+
+    for size in [Size::new(1024., 700.), Size::new(1280., 820.)] {
+        let mut ui = iced_runtime::UserInterface::build(
+            app.xtb_bottom_palette().unwrap(),
+            size,
+            Default::default(),
+            &mut renderer,
+        );
+        let mut bounds = DockBounds::default();
+        ui.operate(&renderer, &mut operation::black_box(&mut bounds));
+        let dock = bounds.0.expect("The collapsed bottom dock is laid out");
+        assert!(
+            dock.height <= 32.01,
+            "Collapsed dock height: {}",
+            dock.height
+        );
+
+        let mut controls = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut controls));
+        let node = |id| {
+            controls
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("Missing {id}"))
+        };
+        let tab_y = node("xtb-results-summary").bounds.center_y();
+        assert!((node("xtb-results-vibrations").bounds.center_y() - tab_y).abs() < 0.01);
+        for id in [
+            "xtb-results-dock",
+            "xtb-results-collapse",
+            "xtb-results-close",
+        ] {
+            let command = node(id);
+            assert!(command.enabled && command.visible_bounds == Some(command.bounds));
+            assert!((command.bounds.center_y() - tab_y).abs() < 0.01);
+            assert!(
+                command.bounds.width <= 34.01,
+                "{id} should be an icon button"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in layout check. Use --features iced/tiny-skia without a GPU"]
 async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
     use iced::advanced::{

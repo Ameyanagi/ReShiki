@@ -34,14 +34,35 @@ pub(super) fn run(
     err: &mut dyn Write,
 ) -> Result<bool, CliError> {
     output::check_destinations(&command).map_err(CliError::Failed)?;
+    let mut partial = output::PartialRun::default();
+    let result = run_search(&mut command, &mut partial, out, err);
+    if let Some(warning) = partial.scf.summary().temperature_warning() {
+        let _ = writeln!(err, "reshiki: {warning}");
+    }
+    if let Err(CliError::Failed(reason)) = &result
+        && !partial.exporting
+        && let Err(error) = partial.write_failure(&command, reason)
+    {
+        let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
+    }
+    result
+}
+
+#[cfg(feature = "xtb")]
+fn run_search(
+    command: &mut Ts,
+    partial: &mut output::PartialRun,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<bool, CliError> {
     let (source_report, reactant, product, ts_guess) =
-        match source::load(&mut command).map_err(CliError::Failed)? {
+        match source::load(command).map_err(CliError::Failed)? {
             Some(source::Loaded {
                 report,
                 geometries: [reactant, product, ts],
             }) => (report, Some(reactant), Some(product), Some(ts)),
             None => {
-                let (reactant, product) = geometry::load(&command).map_err(CliError::Failed)?;
+                let (reactant, product) = geometry::load(command).map_err(CliError::Failed)?;
                 let ts = command
                     .ts
                     .as_deref()
@@ -51,6 +72,7 @@ pub(super) fn run(
                 (None, reactant, product, ts)
             }
         };
+    let command = &*command;
     if command.from.is_some() && source_report.is_none() {
         let _ = writeln!(
             err,
@@ -61,6 +83,11 @@ pub(super) fn run(
         .as_ref()
         .or(product.as_ref())
         .ok_or_else(|| CliError::Failed("no XYZ endpoint".into()))?;
+    partial.numbers.clone_from(&start.numbers);
+    partial.save_endpoints(
+        [reactant.as_ref().map(bohr), product.as_ref().map(bohr)],
+        [false; 2],
+    );
     if let Some(guess) = &ts_guess {
         geometry::check_sequence(&start.numbers, &guess.numbers).map_err(CliError::Failed)?;
     }
@@ -87,13 +114,14 @@ pub(super) fn run(
         method: command.target_method(),
         conventions: Conventions::Axtb,
         solvent: command.solvent(),
-        scf: Default::default(),
+        scf: reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
         gfnff: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
     let started = Instant::now();
     let result = (|| {
+        partial.enter("worker");
         let (first, engine, uhf) =
             Worker::start(executable.clone(), open.clone(), limits, Cancel::default())
                 .map_err(failed)?;
@@ -108,6 +136,9 @@ pub(super) fn run(
                     .map_err(failed)?;
             workers.push(worker);
         }
+        for worker in &mut workers {
+            worker.trace_scf(&partial.scf);
+        }
         let first = workers
             .first_mut()
             .ok_or_else(|| CliError::Failed("no xTB worker".into()))?;
@@ -115,19 +146,24 @@ pub(super) fn run(
             reactant,
             mut product,
             reactive_start,
+            relaxed,
         } = match (&reactant, &product) {
             (Some(r), Some(p)) => Endpoints {
                 reactant: bohr(r),
                 product: bohr(p),
                 reactive_start: None,
+                relaxed: [false; 2],
             },
             (_, from_product) => {
-                build_endpoint(first, start, &command, from_product.is_some(), err)?
+                partial.enter("endpoint_build");
+                build_endpoint(first, start, command, from_product.is_some(), err)?
             }
         };
+        partial.save_endpoints([Some(reactant.clone()), Some(product.clone())], relaxed);
         let moving_hydrogens = if command.remap_hydrogens {
             let moved = geometry::remap(&open.numbers, &reactant, &mut product)
                 .map_err(CliError::Failed)?;
+            partial.save_endpoints([Some(reactant.clone()), Some(product.clone())], relaxed);
             review_hydrogens(&moved, &open.numbers, err);
             moved
         } else {
@@ -148,6 +184,11 @@ pub(super) fn run(
             options: &options,
         };
         let mut progress = Progress::default();
+        let save_partial = command.out_dir.is_some() || command.json.is_some();
+        let mut observe = |event: Event<'_>| {
+            partial.observe(event, save_partial);
+            progress.show(event, err)
+        };
         // Check the same-method worker spectrum before IRC, so a failed
         // independent check cannot launch a connectivity claim.
         let verify = |worker: &mut Worker, positions: &[f64], engine_count| {
@@ -172,21 +213,22 @@ pub(super) fn run(
                     .ok_or_else(|| CliError::Failed("no xTB worker".into()))?,
                 &search,
                 &bohr(guess),
-                |event| progress.show(event, err),
+                &mut observe,
                 verify,
             )
         } else {
             ts::search_with_verification(
                 &mut workers,
                 &search,
-                |event| progress.show(event, err),
+                &mut observe,
                 || ControlFlow::Continue(()),
                 verify,
             )
         };
-        let (report, worker_check) = result.map_err(failed)?;
+        let (report, worker_check) = result.map_err(|error| partial.search_error(error))?;
+        let path_temperatures_k = partial.path_temperatures(report.path.len());
         Ok::<_, CliError>(output::Summary {
-            command: &command,
+            command,
             numbers: &open.numbers,
             masses: &masses,
             report,
@@ -200,6 +242,9 @@ pub(super) fn run(
             moving_hydrogens,
             reactive_start,
             source_report: source_report.as_ref(),
+            scf: partial.scf.summary(),
+            endpoints_relaxed: partial.endpoints_relaxed(),
+            path_temperatures_k,
         })
     })();
     let mut summary = match result {
@@ -216,6 +261,7 @@ pub(super) fn run(
         }
     };
     summary.seconds = started.elapsed().as_secs_f64();
+    partial.exporting = true;
     finish(&summary, out, err)
 }
 
@@ -231,6 +277,11 @@ fn finish(
         let _ = writeln!(err, "Saddle refinement: {diagnostic}");
     }
     if let Some(reason) = summary.failure_reason() {
+        if let Some(warning) = summary.scf.verification_warning()
+            && warning != reason
+        {
+            let _ = writeln!(err, "reshiki: {warning}");
+        }
         out.flush().map_err(CliError::Stdout)?;
         let _ = writeln!(err, "reshiki: {reason}");
         return Ok(false);
@@ -258,6 +309,7 @@ struct Endpoints {
     reactant: Vec<f64>,
     product: Vec<f64>,
     reactive_start: Option<ts::ReactiveStart>,
+    relaxed: [bool; 2],
 }
 
 #[cfg(feature = "xtb")]
@@ -316,10 +368,15 @@ fn build_endpoint(
     } else {
         (start_xyz, built.positions)
     };
+    let start_relaxed = reactive_start.is_some();
     Ok(Endpoints {
         reactant,
         product,
         reactive_start,
+        relaxed: [
+            from_product || start_relaxed,
+            !from_product || start_relaxed,
+        ],
     })
 }
 
@@ -455,7 +512,10 @@ impl Progress {
                     let _ = writeln!(err, "Saddle status: {status}");
                 }
             }
-            Event::Endpoint { .. } | Event::Irc { .. } => {}
+            Event::Endpoint { .. }
+            | Event::PreparedEndpoint { .. }
+            | Event::Band { .. }
+            | Event::Irc { .. } => {}
         }
         ControlFlow::Continue(())
     }

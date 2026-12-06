@@ -515,6 +515,7 @@ fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
         ],
         // One sign per triangle: upper lobes positive, lower negative.
         positive: vec![true, true, true, true, false, false, false, false],
+        orbital: vec![],
         esp: None,
         truncated: false,
     };

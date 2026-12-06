@@ -1,7 +1,10 @@
 //! A desktop transition-state search using thread-affine, isolated xTB workers.
 
 use super::view::THERMO_IMAGINARY_CM1;
-use super::{Extras, Retry, Stage};
+use super::{
+    Extras, FailedSearch, Retry, SCF_ENDPOINT_WARNING, SCF_RETRY_WARNING, SCF_VERIFICATION_WARNING,
+    Stage,
+};
 use crate::app::xtb::{
     level::Level,
     results::{Evaluation, RunInfo},
@@ -12,7 +15,7 @@ use reshiki::{
     qcdata::{self, CalcResult, Frame},
     reactions::ts_plan::{Side, TsPlan},
     science::Launch,
-    xtb_pool::Worker,
+    xtb_pool::{ScfSummary, ScfTrace, Worker},
 };
 use reshiki_optimize::{
     ANGSTROM_PER_BOHR,
@@ -42,6 +45,8 @@ pub(crate) enum Event {
     Stage(Stage),
     IrcSkipped,
     Discovery(String),
+    ScfRetry(f64),
+    FailedSearch(FailedSearch),
     Neb {
         iteration: usize,
         energies: Vec<f64>,
@@ -73,6 +78,7 @@ pub(super) enum SearchPath {
         points: Vec<ts::Minimum>,
         converged: bool,
         candidate: ts::SaddleCandidate,
+        endpoints_used_retry: bool,
     },
     /// Only source-method coordinates cross into a target-method refinement.
     /// All three geometries use bohr and the original launch's atom order.
@@ -189,6 +195,13 @@ fn run(
     };
     let mut trace = SearchTrace {
         retry,
+        saved_endpoints_used_retry: matches!(
+            &path,
+            SearchPath::Saved {
+                endpoints_used_retry: true,
+                ..
+            }
+        ),
         ..Default::default()
     };
     let refining = matches!(retry, Some(Retry::RefineHighest | Retry::Gxtb(_)));
@@ -227,6 +240,8 @@ fn run(
         engine.get_or_insert(hello);
         workers.push(worker);
     }
+    let scf = trace_scf(&mut workers, tx);
+    scf.enter("endpoint_build");
     let first = workers
         .first_mut()
         .ok_or_else(|| Failure::Other("No xTB worker".into()))?;
@@ -255,8 +270,28 @@ fn run(
         options: &options,
     };
     let mut last_band = None;
+    let mut band_snapshot = match &path {
+        SearchPath::Saved { points, .. } => points.clone(),
+        _ => Vec::new(),
+    };
     let trace = std::cell::RefCell::new(trace);
     let observe = |event: ts::Event<'_>| {
+        if let ts::Event::Stage(stage) = event {
+            scf.enter(stage.key());
+        }
+        if let ts::Event::Band {
+            positions,
+            energies,
+            ..
+        } = event
+        {
+            band_snapshot = positions
+                .iter()
+                .cloned()
+                .zip(energies.iter().copied())
+                .map(|(positions, energy)| ts::Minimum { positions, energy })
+                .collect();
+        }
         trace.borrow_mut().observe(event);
         if let Some(event) = progress(event, &mut last_band, Instant::now)
             && send(tx, cancel, event).is_err()
@@ -271,6 +306,7 @@ fn run(
         cancel,
         tx,
         trace: &trace,
+        scf: &scf,
     };
     let verify = |worker: &mut Worker, positions: &[f64], imaginary: usize| {
         check.verify(worker, positions, imaginary)
@@ -280,6 +316,7 @@ fn run(
             points,
             converged,
             candidate,
+            ..
         } => ts::refine_from_candidate(
             first, &search, &points, converged, &candidate, observe, verify,
         ),
@@ -294,7 +331,19 @@ fn run(
             verify,
         ),
     }
-    .map_err(failed)?;
+    .map_err(|error| {
+        if error != ts::TsError::Cancelled {
+            let _ = send(
+                tx,
+                cancel,
+                Event::FailedSearch(FailedSearch {
+                    band: band_snapshot,
+                    scf_warning: scf.summary().temperature_warning(),
+                }),
+            );
+        }
+        failed(error)
+    })?;
     check_cancel(cancel)?;
     if report.irc.is_none() && report.irc_error.is_none() {
         send(tx, cancel, Event::IrcSkipped)?;
@@ -302,6 +351,7 @@ fn run(
     let mut trace = trace.into_inner();
     let endpoint_thermo = if request.free_energy && thermo == ThermoScope::Endpoints {
         trace.enter("Endpoint thermochemistry");
+        scf.enter("thermochemistry");
         send(tx, cancel, Event::Stage(Stage::Thermochemistry))?;
         let worker = workers
             .first_mut()
@@ -331,6 +381,7 @@ fn run(
         None
     };
     trace.finish();
+    trace.scf = scf.summary();
     let evaluations = workers
         .iter()
         .flat_map(|worker| worker.evaluations.iter())
@@ -366,11 +417,25 @@ fn finish_search(
     cancel: &Cancel,
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Result<Report, Failure> {
-    if thermo == ThermoScope::SaddleOnly || follows_single_irc(&launch.frame, &mut done.report) {
+    if done.trace.verification_warning().is_none()
+        && (thermo == ThermoScope::SaddleOnly
+            || follows_single_irc(&launch.frame, &mut done.report))
+    {
         discovery::complete_scheme(launch, request, done, thermo, workers, cancel, tx)
     } else {
         complete(launch, done)
     }
+}
+
+fn trace_scf(workers: &mut [Worker], tx: &mpsc::UnboundedSender<Event>) -> ScfTrace {
+    let tx = tx.clone();
+    let trace = ScfTrace::with_progress(move |temperature| {
+        let _ = tx.unbounded_send(Event::ScfRetry(temperature));
+    });
+    for worker in workers {
+        worker.trace_scf(&trace);
+    }
+    trace
 }
 
 fn follows_single_irc(frame: &Frame, report: &mut TsReport) -> bool {
@@ -443,6 +508,7 @@ struct WorkerCheck<'a> {
     cancel: &'a Cancel,
     tx: &'a mpsc::UnboundedSender<Event>,
     trace: &'a std::cell::RefCell<SearchTrace>,
+    scf: &'a ScfTrace,
 }
 
 impl WorkerCheck<'_> {
@@ -455,6 +521,7 @@ impl WorkerCheck<'_> {
         send(self.tx, self.cancel, Event::Stage(Stage::Saddle))
             .map_err(|_| ts::TsError::Cancelled)?;
         self.trace.borrow_mut().enter("Worker check");
+        self.scf.enter("frequencies");
         let check = worker
             .checked_hessian(positions, self.masses)
             .map_err(ts::TsError::from)
@@ -558,7 +625,7 @@ pub(super) fn worker_open(frame: &Frame, level: Level, limits: Limits) -> Open {
         method: reshiki_xtb_jobs::run::worker_method(level.method),
         conventions: Conventions::Axtb,
         solvent: alpb(level),
-        scf: Default::default(),
+        scf: reshiki_xtb_jobs::scf::ts_settings(Default::default()),
         gfnff: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
@@ -884,9 +951,18 @@ struct SearchTrace {
     saddle_steps: Option<usize>,
     current: Option<(&'static str, Instant)>,
     times: Vec<(String, f64)>,
+    scf: ScfSummary,
+    saved_endpoints_used_retry: bool,
 }
 
 impl SearchTrace {
+    fn verification_warning(&self) -> Option<String> {
+        if self.saved_endpoints_used_retry {
+            return Some(SCF_ENDPOINT_WARNING.into());
+        }
+        self.scf.verification_warning()
+    }
+
     fn enter(&mut self, stage: &'static str) {
         if self.current.is_some_and(|(current, _)| current == stage) {
             return;
@@ -1024,7 +1100,8 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         reactant: reactant.hash(),
         product: product.hash(),
     });
-    result.status = match reason {
+    let scf_verification_warning = trace.verification_warning();
+    result.status = match scf_verification_warning.clone().or(reason) {
         Some(reason) => qcdata::Status::NotConverged { reason },
         None => qcdata::Status::Converged,
     };
@@ -1056,6 +1133,12 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         .validate(&transition)
         .map_err(|error| Failure::Other(error.to_string()))?;
     let mut diagnostic_rows = diagnostics(&report, &worker_frequencies, &result, &trace);
+    if let Some(warning) = trace.scf.temperature_warning() {
+        diagnostic_rows.push((SCF_RETRY_WARNING.into(), warning));
+    }
+    if let Some(warning) = scf_verification_warning {
+        diagnostic_rows.push((SCF_VERIFICATION_WARNING.into(), warning));
+    }
     let endpoint_corrections = endpoint_thermo.and_then(|analysis| {
         diagnostic_rows.extend(analysis.diagnostics);
         analysis
@@ -1446,7 +1529,11 @@ fn progress(
         }
         ts::Event::Saddle { step, .. } => Event::Saddle { step },
         ts::Event::Irc { forward, step, .. } => Event::Irc { forward, step },
-        ts::Event::Endpoint { .. } | ts::Event::SaddleTrial { .. } | ts::Event::SaddleStatus(_) => {
+        ts::Event::Endpoint { .. }
+        | ts::Event::PreparedEndpoint { .. }
+        | ts::Event::Band { .. }
+        | ts::Event::SaddleTrial { .. }
+        | ts::Event::SaddleStatus(_) => {
             return None;
         }
     })
@@ -1497,6 +1584,9 @@ fn send(tx: &mpsc::UnboundedSender<Event>, cancel: &Cancel, event: Event) -> Res
 fn failed(error: impl Into<ts::TsError>) -> Failure {
     match error.into() {
         ts::TsError::Scf(message) => Failure::Scf(message),
+        ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(
+            "NEB image {index} did not converge after SCF retries. Check the endpoint geometries"
+        )),
         ts::TsError::Cancelled => Failure::Other("Calculation canceled".into()),
         error => Failure::Other(error.to_string()),
     }

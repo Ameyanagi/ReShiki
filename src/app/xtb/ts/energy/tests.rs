@@ -784,12 +784,16 @@ mod execution {
         let result = Arc::make_mut(&mut stored.result);
         result.task = qcdata::Task::TransitionState;
         result.trajectory = None;
+        if let Some([reactant, product]) = endpoint_energies {
+            result.energy_hartree = Some(reactant.max(product) + 0.05);
+        }
         result.endpoints = Some(qcdata::Endpoints {
             reactant: result.frame,
             product: app.tab.doc.science.results[1].result.frame,
         });
         result.run.as_mut().unwrap().transition_state =
             Some(Box::new(qcdata::TransitionStateRun {
+                independent_endpoints: None,
                 method: qcdata::XtbMethod::Gfn2Xtb,
                 refined_from: None,
                 irc: None,
@@ -800,8 +804,8 @@ mod execution {
                 endpoint_thermo: None,
                 reached_positions_angstrom: vec![],
                 saddle_converged: true,
-                imaginary: 0,
-                imaginary_cm1: None,
+                imaginary: 1,
+                imaginary_cm1: Some(-387.),
                 climbing_image: 0,
                 forming_bonds: vec![],
                 breaking_bonds: vec![],
@@ -872,6 +876,7 @@ mod execution {
         app.xtb.dock.inspector = true;
         let previous = app.xtb_reaction_energy_for_dock(arrow, water).unwrap().2;
         let path = store_path(&mut app, arrow, Some([-5., -5.1]));
+        assert!(ts::view::presentation(&path, None).reliable());
         let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
         assert_eq!(app.xtb_level(), gas);
         let energy = ts::view::reaction_energy_kcal(&path).unwrap();
@@ -880,6 +885,7 @@ mod execution {
 
         let ui = ts::card::tests::ViewHarness::new().await.at_width(330.);
         for (action, view) in [
+            (Action::Show, View::Path),
             (Action::Path(path.clone()), View::Path),
             (Action::Show, View::Reaction),
         ] {
@@ -1094,8 +1100,14 @@ mod execution {
         let (mut app, arrow, species, gas, water) = energies_at_two_levels();
         app.xtb.dock.inspector = true;
         assert_eq!(app.xtb_level(), water);
-        let _ =
-            app.xtb_reaction_energy_begin_at_level(arrow, species, CalcTask::Optimize, None, gas);
+        let _ = app.xtb_reaction_energy_begin_at_level(
+            arrow,
+            species,
+            CalcTask::Optimize,
+            None,
+            gas,
+            None,
+        );
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
 
         let inspect = |app: &App, ui: &crate::app::xtb::ts::card::tests::ViewHarness| {
