@@ -3581,6 +3581,17 @@ async fn symbol_picker_returns_typing_to_the_caption() {
     )));
     ui.run_task(&mut app, task).await;
     assert!(ui.input(&app, "inline-caption").1);
+    let symbols = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.id == "text-style-symbols")
+        .expect("caption formatting includes the symbol picker");
+    let visible = symbols
+        .visible_bounds
+        .expect("the symbol picker is visible");
+    assert!(visible.width + 0.01 >= symbols.bounds.width);
+    assert!(visible.height + 0.01 >= symbols.bounds.height);
     click_running_tasks(&mut ui, &mut app, "text-style-symbols").await;
     assert!(matches!(app.style_menu, Some(Menu::Symbols { .. })));
     assert!(

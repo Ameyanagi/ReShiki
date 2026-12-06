@@ -304,7 +304,6 @@ impl App {
                     Script::Superscript
                 })
             ),
-            self.symbol_button(),
             divider(),
         ]
         .spacing(4)
@@ -1569,12 +1568,16 @@ impl App {
                     context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
+                let typography = scrollable(self.style_bar())
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    ))
+                    .width(Length::Fill);
                 row![
                     container(self.context_row(size.width - style_width)).width(Length::Fill),
-                    scrollable(self.style_bar())
-                        .direction(scrollable::Direction::Horizontal(
-                            scrollable::Scrollbar::new().width(3).scroller_width(3),
-                        ))
+                    row![typography, self.symbol_button()]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
                         .width(style_width),
                 ]
                 .align_y(Alignment::Center)
