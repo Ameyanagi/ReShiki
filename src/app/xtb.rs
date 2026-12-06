@@ -1058,20 +1058,24 @@ impl App {
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(request) = request
             && run.generated.is_none()
-            && !(launch.as_ref().is_ok_and(|launch| {
+            && !launch.as_ref().is_ok_and(|launch| {
                 launch.atoms.iter().flatten().count() == run.atoms.len()
                     && run.atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
-            }) && self
-                .tab
-                .doc
-                .models
-                .iter()
-                .any(|model| model.contains(atom) && request.encounter_fits(model)))
+                    && self.tab.doc.models.iter().any(|model| {
+                        model.contains(atom) && request.encounter_fits(model, &launch.frame)
+                    })
+            })
         {
             return self.xtb_ts_encounter();
         }
         match launch {
-            Ok(launch) => self.xtb_start(launch),
+            Ok(launch) => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if encounter {
+                    self.xtb_ts_take_placed_hydrogens(atom, &launch.frame);
+                }
+                self.xtb_start(launch)
+            }
             // A reaction species in a 2→2 search's encounter complex gets
             // its own model.
             Err(
@@ -1574,7 +1578,9 @@ impl App {
         // A reactant of a 2→2 re-run leaves the encounter complex in the
         // drawing: its geometry stays with its result until the search's
         // own result replaces the complex.
-        let withheld = pending.energy_serial.is_some()
+        let withheld = pending
+            .energy_serial
+            .is_some_and(|serial| self.tab.xtb.energy_state.leads_to_search(serial))
             && pending
                 .generated
                 .as_ref()
@@ -1648,6 +1654,23 @@ impl App {
                     false
                 }
             };
+        // A complex optimized at another level holds that level's
+        // coordinates now.
+        if applied && let qcdata::Settings::Xtb(settings) = &pending.result.settings {
+            let level = level::Level::of(settings);
+            for complex in doc.models.iter_mut().filter_map(|model| {
+                let moved = pending
+                    .launch
+                    .atoms
+                    .iter()
+                    .flatten()
+                    .any(|&id| model.contains(id));
+                model.encounter.as_mut().filter(|_| moved)
+            }) {
+                complex.method = level.method;
+                complex.solvent = level.solvent.map(str::to_owned);
+            }
+        }
         if attached.freshness == Freshness::Current
             && !moved
             && (!optimized || applied)

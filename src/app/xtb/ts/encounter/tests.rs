@@ -32,6 +32,14 @@ fn plan(form: Vec<(u64, u64)>, break_: Vec<(u64, u64)>, hydrogen_moves: Vec<(u64
     }
 }
 
+/// `model` launched from a drawing that holds it, as a search would.
+fn launched(doc: &Document, model: &Model3d, atom: u64, charge: i32) -> Frame {
+    let mut doc = doc.clone();
+    doc.models.push(model.clone());
+    let launch = reshiki::science::launch_model(&doc, atom, charge, 1).unwrap();
+    (*launch.frame).clone()
+}
+
 fn gas() -> Level {
     Level {
         method: qcdata::XtbMethod::Gfn2Xtb,
@@ -92,7 +100,8 @@ fn chloride_meets_methyl_bromide_from_the_back() {
         (complex.method, complex.solvent.as_deref()),
         (qcdata::XtbMethod::Gfn2Xtb, None)
     );
-    assert!(fits(&model, &plan, gas(), false));
+    let frame = launched(&doc, &model, cl, -1);
+    assert!(fits(&model, &plan, gas(), false, &frame));
     assert!(!fits(
         &model,
         &plan,
@@ -100,9 +109,10 @@ fn chloride_meets_methyl_bromide_from_the_back() {
             solvent: Some("water"),
             ..gas()
         },
-        false
+        false,
+        &frame
     ));
-    assert!(!fits(&model, &plan, gas(), true));
+    assert!(!fits(&model, &plan, gas(), true, &frame));
     let positions = model.frame_positions();
     let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];
     assert!(angle(at(cl), at(c), at(br)) > 170.);
@@ -160,15 +170,25 @@ fn an_implicit_proton_transfer_places_the_base_beyond_the_hydrogen() {
         ),
         vec![Some(n), None, None, None],
     );
-    let model = model(
-        &doc,
-        &[water, ammonia],
-        &plan(vec![], vec![], vec![(o, n)]),
-        gas(),
-        false,
-    )
-    .unwrap();
+    let plan = plan(vec![], vec![], vec![(o, n)]);
+    let model = model(&doc, &[water, ammonia], &plan, gas(), false).unwrap();
     assert_eq!(model.encounter.as_ref().unwrap().hydrogen_moves.len(), 1);
+    // The placed hydrogen must still be the donor's: one of ammonia's,
+    // as in a hand-edited file, does not fit.
+    let frame = launched(&doc, &model, o, 0);
+    assert!(fits(&model, &plan, gas(), false, &frame));
+    let sources = model.frame_sources();
+    let nitrogen = sources.iter().position(|s| *s == Some(n)).unwrap();
+    let ammonia_h = (0..frame.numbers.len())
+        .find(|&h| {
+            let [x, y, z] = frame.positions_angstrom[h];
+            let [a, b, c] = frame.positions_angstrom[nitrogen];
+            frame.numbers[h] == 1 && (x - a).powi(2) + (y - b).powi(2) + (z - c).powi(2) < 1.44
+        })
+        .unwrap();
+    let mut edited = model.clone();
+    edited.encounter.as_mut().unwrap().hydrogen_moves[0][1] = ammonia_h;
+    assert!(!fits(&edited, &plan, gas(), false, &frame));
     let positions = model.frame_positions();
     let sources = model.frame_sources();
     let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];

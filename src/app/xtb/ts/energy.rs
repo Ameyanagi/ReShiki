@@ -616,6 +616,13 @@ fn profile_data<'a>(
 }
 
 impl State {
+    /// Whether run `serial` is a species of a batch a 2→2 search follows.
+    pub(in crate::app::xtb) fn leads_to_search(&self, serial: u64) -> bool {
+        self.batch
+            .as_ref()
+            .is_some_and(|batch| batch.active == Some(serial) && batch.then.is_some())
+    }
+
     pub(in crate::app::xtb) fn placement_arrow(&self, doc: &Document, serial: u64) -> Option<u64> {
         let batch = self.batch.as_ref().filter(|b| b.active == Some(serial))?;
         batch.is_current(doc).then_some(batch.arrow)

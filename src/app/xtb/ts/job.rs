@@ -216,7 +216,7 @@ fn run(
         ));
     }
     check_cancel(cancel)?;
-    let changes = changes(launch, plan)?;
+    let changes = changes(launch, plan, &request.placed_hydrogens)?;
     check_drawn_bonds(launch, drawn_bonds)?;
     let masses = engine_masses(&launch.frame)?;
     let limits = Limits::default();
@@ -685,7 +685,9 @@ impl Changes {
 
 /// Resolve drawing IDs once, before any worker runs. Equivalent donor-bound
 /// hydrogens keep the one with the shortest displacement toward the acceptor.
-fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
+/// `placed`: an encounter complex's moved hydrogens, (donor, hydrogen,
+/// acceptor) frame indices, each moved as placed while it is still free.
+fn changes(launch: &Launch, plan: &TsPlan, placed: &[[usize; 3]]) -> Result<Changes, Failure> {
     let frame = &launch.frame;
     frame
         .validate()
@@ -773,15 +775,24 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
             .positions_angstrom
             .get(acceptor)
             .ok_or_else(|| Failure::Other("Invalid hydrogen acceptor".into()))?;
-        let hydrogen = super::encounter::free_hydrogens(&frame.numbers, &bonds, &used, donor)
-            .filter_map(|h| {
-                frame.positions_angstrom.get(h).map(|xyz| {
-                    let distance: f64 = xyz.iter().zip(target).map(|(a, b)| (a - b).powi(2)).sum();
-                    (h, distance)
-                })
+        let free: Vec<_> =
+            super::encounter::free_hydrogens(&frame.numbers, &bonds, &used, donor).collect();
+        let hydrogen = placed
+            .iter()
+            .find(|&&[d, h, a]| d == donor && a == acceptor && free.contains(&h))
+            .map(|&[_, h, _]| h)
+            .or_else(|| {
+                free.iter()
+                    .filter_map(|&h| {
+                        frame.positions_angstrom.get(h).map(|xyz| {
+                            let distance: f64 =
+                                xyz.iter().zip(target).map(|(a, b)| (a - b).powi(2)).sum();
+                            (h, distance)
+                        })
+                    })
+                    .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.cmp(b)))
+                    .map(|(h, _)| h)
             })
-            .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.cmp(b)))
-            .map(|(h, _)| h)
             .ok_or_else(|| {
                 Failure::Other(format!(
                     "Reaction atom {} has no available bonded hydrogen in the 3D model",

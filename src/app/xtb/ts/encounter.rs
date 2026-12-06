@@ -31,8 +31,15 @@ pub(super) fn free_hydrogens<'a>(
         .map(|(h, _)| h)
 }
 
-/// Whether `model` is an encounter complex placed for this route and level.
-pub(super) fn fits(model: &Model3d, plan: &TsPlan, level: Level, free_energy: bool) -> bool {
+/// Whether `model`, launched as `frame`, is an encounter complex placed for
+/// this route and level, each placed hydrogen still bonded to its donor.
+pub(super) fn fits(
+    model: &Model3d,
+    plan: &TsPlan,
+    level: Level,
+    free_energy: bool,
+    frame: &qcdata::Frame,
+) -> bool {
     let Some(complex) = &model.encounter else {
         return false;
     };
@@ -61,6 +68,20 @@ pub(super) fn fits(model: &Model3d, plan: &TsPlan, level: Level, free_energy: bo
         && complex.method == level.method
         && complex.solvent.as_deref() == level.solvent
         && complex.free_energy == free_energy
+        && (complex.hydrogen_moves.is_empty() || {
+            let positions: Vec<f64> = frame
+                .positions_angstrom
+                .iter()
+                .flatten()
+                .map(|x| x / ANGSTROM_PER_BOHR)
+                .collect();
+            reshiki_optimize::ts::bonds(&frame.numbers, &positions).is_ok_and(|bonds| {
+                complex.hydrogen_moves.iter().all(|&[donor, h, _]| {
+                    frame.numbers.get(h) == Some(&1)
+                        && bonds.contains(&(donor.min(h), donor.max(h)))
+                })
+            })
+        })
 }
 
 fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {

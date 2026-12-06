@@ -126,6 +126,10 @@ pub(super) struct Request {
     drawings: scheme::run::Drawings,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
+    /// The encounter complex's moved hydrogens, (donor, hydrogen, acceptor)
+    /// frame indices, which the search moves as placed.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    placed_hydrogens: Vec<[usize; 3]>,
     retry: Option<Retry>,
 }
 
@@ -143,11 +147,15 @@ impl Request {
         self.plan.shape == (2, 2)
     }
 
-    /// Whether `model` is an encounter complex for this search's route and
-    /// level.
+    /// Whether `model`, launched as `frame`, is an encounter complex for
+    /// this search's route and level.
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn encounter_fits(&self, model: &reshiki::models3d::Model3d) -> bool {
-        encounter::fits(model, &self.plan, self.level(), self.free_energy)
+    pub(super) fn encounter_fits(
+        &self,
+        model: &reshiki::models3d::Model3d,
+        frame: &reshiki::qcdata::Frame,
+    ) -> bool {
+        encounter::fits(model, &self.plan, self.level(), self.free_energy, frame)
     }
 
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
@@ -1034,6 +1042,8 @@ impl App {
                 drawings: scheme::run::Drawings::new(&self.tab.doc),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 images,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                placed_hydrogens: Vec::new(),
                 retry,
             }),
         })
@@ -1224,6 +1234,33 @@ impl App {
             let before = std::mem::replace(&mut self.tab.doc, next);
             self.changed_continuing(before, true);
         }
+    }
+
+    /// Before a 2→2 search starts on `atom`'s model: the hydrogens its
+    /// encounter complex was placed for, which the search moves.
+    pub(super) fn xtb_ts_take_placed_hydrogens(
+        &mut self,
+        atom: u64,
+        frame: &reshiki::qcdata::Frame,
+    ) {
+        let tab = &mut self.tab;
+        let Some(run) = tab.xtb.run.as_mut() else {
+            return;
+        };
+        let Some(live) = run.ts.as_mut() else {
+            return;
+        };
+        let complex = run
+            .generated
+            .as_ref()
+            .map(super::super::models3d::CalculationModel::model)
+            .into_iter()
+            .chain(tab.doc.models.iter().filter(|model| model.contains(atom)))
+            .find(|model| live.request.encounter_fits(model, frame));
+        live.request.placed_hydrogens = complex
+            .and_then(|model| model.encounter.as_ref())
+            .map(|complex| complex.hydrogen_moves.clone())
+            .unwrap_or_default();
     }
 
     pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) -> Task<Message> {

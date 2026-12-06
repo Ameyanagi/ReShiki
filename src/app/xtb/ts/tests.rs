@@ -3384,6 +3384,73 @@ fn a_gas_run_after_water_builds_its_own_complex() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
+/// Reaction energy run alone, with no search to follow, applies each
+/// reactant's geometry: the complex gives way to the reactants' own models.
+#[test]
+fn a_reaction_energy_run_alone_applies_its_species_models() {
+    let (mut app, arrow, reactants @ [cl, c, _], _) = two_to_two_search();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    app.tab.xtb.ts_card.barrier = false;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    assert_eq!(complex_models(&app, reactants), 0, "{}", app.status);
+    let models = &app.tab.doc.models;
+    assert!(models.iter().any(|m| m.contains(cl) && !m.contains(c)));
+    assert!(models.iter().any(|m| m.contains(c) && !m.contains(cl)));
+}
+
+/// A whole-model optimization of the complex in water retags it, so a
+/// later gas-phase search does not reuse water coordinates.
+#[test]
+fn optimizing_the_complex_at_another_level_retags_it() {
+    let (mut app, arrow, [cl, ..], _) = two_to_two_search();
+    let level = |solvent| crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent,
+    };
+    app.xtb_set_level(level(Some("water")));
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    app.tab.selected = vec![cl];
+    send(&mut app, XtbAction::Run);
+    let positions = app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .and_then(|run| run.launch.as_ref())
+        .expect("the whole complex runs")
+        .frame
+        .positions_angstrom
+        .clone();
+    assert_eq!(positions.len(), 6);
+    app.xtb_test_finish_optimization(&positions, &positions);
+    if matches!(
+        app.tab.xtb.outcome,
+        Some(crate::app::xtb::Outcome::Review(_))
+    ) {
+        send(&mut app, XtbAction::ApplyAnyway);
+    }
+    let complex = app
+        .tab
+        .doc
+        .models
+        .iter()
+        .find_map(|m| m.encounter.as_ref())
+        .unwrap();
+    assert_eq!(complex.solvent.as_deref(), Some("water"), "{}", app.status);
+    app.xtb_set_level(level(None));
+    assert!(
+        search_builds_a_complex(&mut app, arrow),
+        "gas: a new complex"
+    );
+}
+
 /// Cancelling a re-run partway leaves the drawing's complex in place: the
 /// reactants' new geometries stay with their results.
 #[test]

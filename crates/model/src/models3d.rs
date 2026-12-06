@@ -183,6 +183,25 @@ pub struct EncounterComplex {
     pub free_energy: bool,
 }
 
+impl EncounterComplex {
+    /// Whether every index is one of `count` frame atoms, each pair is sorted
+    /// and listed once, and each move names three atoms and its own hydrogen.
+    fn indices_valid(&self, count: usize) -> bool {
+        let pairs = |pairs: &[[usize; 2]]| {
+            pairs.iter().all(|&[a, b]| a < b && b < count)
+                && pairs.windows(2).all(|w| w.first() < w.get(1))
+        };
+        let hydrogens: HashSet<_> = self.hydrogen_moves.iter().map(|&[_, h, _]| h).collect();
+        pairs(&self.form)
+            && pairs(&self.break_)
+            && hydrogens.len() == self.hydrogen_moves.len()
+            && self
+                .hydrogen_moves
+                .iter()
+                .all(|&[d, h, a]| d < count && h < count && a < count && d != h && h != a && d != a)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model3d {
     pub display: Display,
@@ -2168,6 +2187,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || m.hydrogens
                 .iter()
                 .any(|h| !ids.contains(&h.parent) || !finite(&h.xyz))
+            || m.encounter
+                .as_ref()
+                .is_some_and(|complex| !complex.indices_valid(count))
             || !m.rotation.iter().all(|v| v.is_finite())
             || (norm - 1.).abs() > 1e-3
             || !m.offset.is_finite()
