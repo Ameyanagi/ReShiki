@@ -5,6 +5,8 @@ pub mod conformers;
 mod failure;
 pub mod method;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod orbitals;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod run;
 pub mod scf;
 
