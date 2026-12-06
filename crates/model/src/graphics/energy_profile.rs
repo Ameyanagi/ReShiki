@@ -7,7 +7,7 @@ use crate::{
     document::{Annotation, Document, Point, text_angle},
     models3d::{self, Display, ForceField, Model3d, Placed},
     palette::{Color, Hue, Row},
-    scene::Primitive,
+    scene::{Primitive, table::Layout as CellLayout},
     scientific::Part,
     style::{self, DrawingStyle},
     typography::{TextFormat, TextStyle},
@@ -443,19 +443,59 @@ impl EnergyProfile {
 
     /// A screen-reader description for the placed profile's endpoint markers.
     pub fn irc_description(&self) -> Option<String> {
-        let mut markers = self
+        self.irc_description_where(|_| true, |_, _| true)
+    }
+
+    pub(crate) fn irc_description_in_cell(
+        &self,
+        graphic: &Graphic,
+        source: &Document,
+        cells: &CellLayout,
+    ) -> Option<String> {
+        let layout = Layout::with_frame(self, &source.drawing_style, Some(graphic), Some(source));
+        self.irc_description_where(
+            |index| {
+                layout.states.get(index).is_some_and(|&centre| {
+                    let [a, b] = layout.irc_bar(graphic, centre);
+                    cells.segment(graphic.id, a, b).is_some()
+                })
+            },
+            |step, side| {
+                // The reactant half connects from the minimum, the product
+                // half from the transition state. Curves are indexed by start.
+                let start = if side == 0 {
+                    Some(step.from)
+                } else {
+                    step.transition
+                };
+                start
+                    .and_then(|index| layout.curves.get(index))
+                    .and_then(|curve| curve.joins.get(side).copied().flatten())
+                    .is_some_and(|join| {
+                        cells.contains(graphic.id, layout.world(graphic, join.trace))
+                    })
+            },
+        )
+    }
+
+    fn irc_description_where(
+        &self,
+        bar_visible: impl Fn(usize) -> bool,
+        end_visible: impl Fn(&EnergyProfileStep, usize) -> bool,
+    ) -> Option<String> {
+        let bars = self
             .states_with_labels()
             .enumerate()
-            .filter(|(index, _)| self.optimized_minimum(*index))
-            .map(|(_, (state, role, _))| self.minimum_name(&role, state.energy_kcal))
-            .peekable();
-        markers.peek()?;
+            .filter(|(index, _)| self.optimized_minimum(*index) && bar_visible(*index))
+            .map(|(_, (state, role, _))| self.minimum_name(&role, state.energy_kcal));
+        let end_visible = &end_visible;
         let ends = self.steps.iter().enumerate().flat_map(|(index, step)| {
             self.separated_irc_ends(step)
                 .into_iter()
                 .zip(["reactant", "product"])
-                .filter_map(move |(end, side)| {
-                    let end = end?;
+                .enumerate()
+                .filter_map(move |(side_index, (end, side))| {
+                    let end = end.filter(|_| end_visible(step, side_index))?;
                     Some(if self.steps.len() > 1 {
                         let name = format!("Step {} {side} side IRC end", index + 1);
                         self.marker_name(&name, end.energy_kcal)
@@ -464,9 +504,11 @@ impl EnergyProfile {
                     })
                 })
         });
+        let mut markers = bars.chain(ends).peekable();
+        markers.peek()?;
         Some(format!(
             "Energy profile · {}",
-            markers.chain(ends).collect::<Vec<_>>().join(" · ")
+            markers.collect::<Vec<_>>().join(" · ")
         ))
     }
     pub(crate) fn heap_bytes(&self) -> usize {
@@ -705,9 +747,10 @@ impl CachedLayout {
         source: &Document,
         point: Point,
         tolerance: f32,
+        cells: &CellLayout,
     ) -> Option<String> {
         let layout = Self::prepared(entries, profile, g, &source.drawing_style, source);
-        layout.irc_hover(profile, g, point, tolerance)
+        layout.irc_hover(profile, g, point, tolerance, cells)
     }
 
     fn prepared<'a>(
@@ -1336,12 +1379,17 @@ impl Layout {
         self.top + (self.bottom - self.top) * ((self.high - energy) / (self.high - self.low)) as f32
     }
 
+    fn irc_bar(&self, graphic: &Graphic, centre: Point) -> [Point; 2] {
+        [-self.bar / 2., self.bar / 2.].map(|dx| self.world(graphic, centre.offset(dx, 0.)))
+    }
+
     fn irc_hover(
         &self,
         profile: &EnergyProfile,
         graphic: &Graphic,
         point: Point,
         tolerance: f32,
+        cells: &CellLayout,
     ) -> Option<String> {
         let bars = self
             .states
@@ -1349,24 +1397,24 @@ impl Layout {
             .zip(profile.states_with_labels())
             .enumerate()
             .filter(|(index, _)| profile.optimized_minimum(*index))
-            .map(|(_, (&bar, (state, role, _)))| {
-                let distance = super::segment_distance(
-                    point,
-                    self.world(graphic, bar.offset(-self.bar / 2., 0.)),
-                    self.world(graphic, bar.offset(self.bar / 2., 0.)),
-                );
-                (distance, state.energy_kcal, Some(role))
+            .filter_map(|(_, (&centre, (state, role, _)))| {
+                let [a, b] = self.irc_bar(graphic, centre);
+                let (a, b) = cells.segment(graphic.id, a, b)?;
+                Some((
+                    super::segment_distance(point, a, b),
+                    state.energy_kcal,
+                    Some(role),
+                ))
             });
         let ends = self
             .curves
             .iter()
             .flat_map(|curve| curve.joins.into_iter().flatten())
-            .map(|join| {
-                (
-                    point.distance(self.world(graphic, join.trace)),
-                    join.energy_kcal,
-                    None,
-                )
+            .filter_map(|join| {
+                let trace = self.world(graphic, join.trace);
+                cells
+                    .contains(graphic.id, trace)
+                    .then(|| (point.distance(trace), join.energy_kcal, None))
             });
         let (_, energy, role) = bars
             .chain(ends)

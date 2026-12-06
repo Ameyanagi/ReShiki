@@ -1078,15 +1078,7 @@ impl MoleculeCanvas<'_> {
     ) {
         use reshiki::accessibility::{Node, Role};
         let paper = self.guides.paper(bounds);
-        for graphic in &self.doc.graphics {
-            let Some(name) = graphic
-                .energy_profile
-                .as_deref()
-                .and_then(|p| p.irc_description())
-            else {
-                continue;
-            };
-            let (lo, hi) = graphic.shape_bounds();
+        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
             let lo = self.camera.screen(lo, paper);
             let hi = self.camera.screen(hi, paper);
             let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
@@ -1098,7 +1090,7 @@ impl MoleculeCanvas<'_> {
                 None,
                 bounds,
                 &mut Node {
-                    id: format!("energy-profile-{}", graphic.id),
+                    id: format!("energy-profile-{id}"),
                     name,
                     role: Role::Image,
                     enabled: true,

@@ -656,8 +656,9 @@ fn irc_ends_label_and_dot_only_the_visible_gap_to_a_minimum() {
         assert_eq!(name.matches("IRC end").count(), joins);
         let layout = Layout::with_frame(p, &style::DEFAULT, Some(&graphic), None);
         let bar = layout.world(&graphic, layout.states[2]);
+        let cells = CellLayout::new(&Document::default());
         assert_eq!(
-            layout.irc_hover(p, &graphic, bar, 1.).as_deref(),
+            layout.irc_hover(p, &graphic, bar, 1., &cells).as_deref(),
             Some("P · −46.1 kcal/mol (separately optimized)")
         );
         for join in layout
@@ -668,12 +669,76 @@ fn irc_ends_label_and_dot_only_the_visible_gap_to_a_minimum() {
             let end = layout.world(&graphic, join.trace);
             assert!(
                 layout
-                    .irc_hover(p, &graphic, end, 100.)
+                    .irc_hover(p, &graphic, end, 100., &cells)
                     .unwrap()
                     .starts_with("IRC end")
             );
         }
     }
+}
+
+#[test]
+fn table_clip_hides_irc_markers_from_hover_and_accessibility() {
+    use crate::graphics::table::{Cell, Table};
+    use crate::scene::{PlotLayouts, irc_profile_descriptions};
+
+    let mut p = profile(&[0., 16., -46.1]);
+    p.models = EnergyProfileModels::Off;
+    p.steps[0].irc = [(0.04, 1.), (0.5, 16.), (0.96, -40.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .to_vec();
+    let graphic = placed(p);
+    let p = graphic.energy_profile.as_deref().unwrap();
+    let layout = Layout::with_frame(p, &style::DEFAULT, Some(&graphic), None);
+    let reactant = layout.world(&graphic, layout.states[0]);
+    let product = layout.world(&graphic, layout.states[2]);
+    let [product_left, _] = layout.irc_bar(&graphic, layout.states[2]);
+    let product_end = layout.world(&graphic, layout.curves[1].joins[1].unwrap().trace);
+    let edge = reactant.lerp(product, 0.5).x;
+    let (_, hi) = graphic.shape_bounds();
+    let mut table = Graphic::dragged(
+        3,
+        GraphicKind::Table,
+        graphic.origin,
+        Point::new(edge, hi.y),
+        GraphicStyle::default(),
+        BracketSides::Both,
+        false,
+    );
+    table.table = Some(Box::new(Table {
+        cells: vec![Cell {
+            id: 1,
+            lo: Point::default(),
+            hi: Point::new(1., 1.),
+            members: vec![graphic.id],
+            borders: vec![],
+        }],
+    }));
+    let mut doc = Document {
+        graphics: vec![table, graphic],
+        ..Document::default()
+    };
+    let plots = PlotLayouts::default();
+    let (_, (_, visible_hi), description) = irc_profile_descriptions(&doc).next().unwrap();
+    assert_eq!(
+        (
+            plots.irc_profile_hover(&doc, product, 1.),
+            plots.irc_profile_hover(&doc, product_end, 1.),
+            description.contains("P ·"),
+            description.contains("IRC end · −40.0"),
+            visible_hi.x > edge + 0.001,
+        ),
+        (None, None, false, false, false),
+    );
+    assert!(description.contains("R ·"));
+    assert!(description.contains("IRC end · 1.0"));
+    assert!(plots.irc_profile_hover(&doc, reactant, 1.).is_some());
+
+    // Hover tolerance must not reach a hidden bar from just inside the cell.
+    doc.graphics[0].axis_x.x = product_left.x - doc.graphics[0].origin.x - 2.;
+    let inside = product_left.offset(-3., 0.);
+    assert!(CellLayout::new(&doc).contains(doc.graphics[1].id, inside));
+    assert_eq!(plots.irc_profile_hover(&doc, inside, 4.), None);
 }
 
 #[test]
