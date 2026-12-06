@@ -339,6 +339,41 @@ fn the_lowest_frame_opens_with_the_ensemble_kept() {
     );
 }
 
+/// A water dimer's frames are kept whole: the ensemble is the complex.
+#[test]
+fn a_complexs_frames_are_kept_as_an_ensemble() {
+    let frame = |energy: &str, x: f32| {
+        format!(
+            "6\n {energy}\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n\
+             O {x} 0 0\nH {} 0 0\nH {} 0.93 0\n",
+            x + 0.96,
+            x - 0.24
+        )
+    };
+    let dimer = [
+        frame("-10.14102", 2.9),
+        frame("-10.15230", 2.95),
+        frame("-10.13001", 3.),
+    ]
+    .concat();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    open(&mut app, "dimer.xyz", &dimer);
+    send(&mut app, Action::Choose(Choice::Lowest));
+    send(&mut app, Action::Keep(true));
+    send(&mut app, Action::Import);
+    assert!(
+        app.status
+            .contains("Frame 2 of 3 opened · 3 kept as an ensemble"),
+        "{}",
+        app.status
+    );
+    let result = &app.tab.doc.science.results[0].result;
+    let path = result.trajectory.as_ref().unwrap();
+    assert_eq!(path.numbers, [8, 1, 1, 8, 1, 1]);
+    assert_eq!(path.energies_hartree, [-10.1523, -10.14102, -10.13001]);
+}
+
 #[test]
 fn hydrogens_on_metals_bridges_and_isotopes_stay_explicit() {
     for (xyz, isotope, link_count, folded_count) in [

@@ -883,6 +883,15 @@ impl App {
                 return Task::none();
             }
         };
+        // A model's target holds all its molecules; a search moves one.
+        if config.task == CalcTask::Conformers
+            && reshiki::molecule_names::component(&self.tab.doc, first).len() != atoms.len()
+        {
+            self.xtb_fail(state::Failure::Other(
+                "Conformers needs a model of one molecule".into(),
+            ));
+            return Task::none();
+        }
         let search = match config.task {
             CalcTask::Conformers => match self.xtb.conformers.config(None) {
                 Ok(search) => Some(search),
@@ -990,9 +999,10 @@ impl App {
             };
         }
         // A run the user starts takes the whole model, which may hold a
-        // complex; a reaction's run is for its one species.
+        // complex; a reaction's species and a conformer search take one
+        // molecule.
         let launch = |doc: &Document| {
-            let launch = if run.reaction.is_none() {
+            let launch = if run.reaction.is_none() && run.search.is_none() {
                 science::launch_model
             } else {
                 science::launch

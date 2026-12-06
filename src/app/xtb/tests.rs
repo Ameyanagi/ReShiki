@@ -103,6 +103,29 @@ fn frequencies_on_an_opened_complex_run_on_its_whole_model() {
     assert_eq!(app.tab.doc.models[0].frame_positions(), opened);
 }
 
+/// An opened water dimer: Conformers on one of its atoms says the model
+/// holds two molecules instead of asking for one again and again.
+#[test]
+fn conformers_on_an_opened_complex_say_it_needs_one_molecule() {
+    let xyz = "6\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n\
+               O 2.9 0 0\nH 3.86 0 0\nH 2.66 0.93 0\n";
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(&mut app, Action::Run);
+    assert!(app.tab.xtb.run.is_none() && app.tab.model_job.is_none());
+    let Some(Outcome::Failed(failed)) = &app.tab.xtb.outcome else {
+        panic!("no failure: {}", app.status);
+    };
+    assert!(
+        matches!(&failed.failure, state::Failure::Other(text) if text == "Conformers needs a model of one molecule"),
+        "{:?}",
+        failed.failure
+    );
+}
+
 #[test]
 fn metal_cluster_calculation_targets_the_whole_drawing_and_stages_its_3d_start() {
     let mut app = metal_cluster_drawing();
