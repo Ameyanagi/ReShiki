@@ -1,11 +1,16 @@
 //! `path-orbitals`: the Path tab's "Orbitals along the path" for a `ts --out-dir`.
-use super::{args::PathOrbitals, host::CliError, io};
+use super::{args::PathOrbitals, host::CliError};
 use crate::path_orbitals::irc::Sidecar;
 use crate::path_orbitals::{
     localized,
     report::{self, View},
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 fn read(dir: &Path) -> Result<Sidecar, String> {
     let file = dir.join("irc-path.json");
@@ -27,22 +32,63 @@ pub(super) async fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CliError> {
-    for path in [&command.json, &command.svg].into_iter().flatten() {
-        if std::fs::symlink_metadata(path).is_ok() {
-            return Err(CliError::Failed(format!(
-                "{} already exists",
-                path.display()
-            )));
-        }
-    }
-    if let (Some(json), Some(svg)) = (&command.json, &command.svg)
-        && resolved(json) == resolved(svg)
+    let paths: Vec<PathBuf> = [&command.json, &command.svg]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if let Some(path) = paths
+        .iter()
+        .find(|path| std::fs::symlink_metadata(path).is_ok())
     {
         return Err(CliError::Failed(format!(
-            "--json and --svg both name {}",
-            svg.display()
+            "{} already exists",
+            path.display()
         )));
     }
+    // Both outputs are created before the worker starts, so the file system decides
+    // whether --json and --svg name one file: the second then finds the first.
+    let mut files = Vec::new();
+    for path in &paths {
+        match File::create_new(path) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                remove(paths.iter().take(files.len()));
+                return Err(CliError::Failed(
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && !files.is_empty() {
+                        format!("--json and --svg both name {}", path.display())
+                    } else {
+                        format!("cannot write {}: {error}", path.display())
+                    },
+                ));
+            }
+        }
+    }
+    let mut files = files.into_iter();
+    let (json, svg) = (
+        command.json.as_ref().and_then(|_| files.next()),
+        command.svg.as_ref().and_then(|_| files.next()),
+    );
+    let result = compute(command, (json, svg), out, err).await;
+    if result.is_err() {
+        remove(&paths);
+    }
+    result
+}
+
+/// Removes the outputs a failed run created.
+fn remove<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
+    for path in paths {
+        std::fs::remove_file(path).ok();
+    }
+}
+
+async fn compute(
+    command: PathOrbitals,
+    (json, svg): (Option<File>, Option<File>),
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
     let source = read(&command.from).map_err(CliError::Failed)?;
     if !source.verified {
         let _ = writeln!(
@@ -93,7 +139,7 @@ pub(super) async fn run(
             view.key()
         );
     }
-    if let Some(file) = &command.json {
+    if let Some((file, name)) = json.zip(command.json.as_ref()) {
         let mut text = report::json(
             &plot,
             &path,
@@ -103,13 +149,13 @@ pub(super) async fn run(
         )
         .to_string();
         text.push('\n');
-        write(file, text.as_bytes())?;
+        write(file, name, text.as_bytes())?;
     }
-    if let Some(file) = &command.svg {
+    if let Some((file, name)) = svg.zip(command.svg.as_ref()) {
         let svg = report::svg(&plot, report::shown(view, light))
             .await
             .map_err(CliError::Failed)?;
-        write(file, &svg)?;
+        write(file, name, &svg)?;
     }
     write_summary(
         &plot,
@@ -122,24 +168,11 @@ pub(super) async fn run(
     .map_err(CliError::Stdout)
 }
 
-/// A new output file. Both were checked before the computation, so one that exists now
-/// appeared meanwhile.
-fn write(file: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    io::write_output(file, bytes, false)
-        .map_err(|error| CliError::Failed(error.replace("; pass --force to replace", " already")))
-}
-
-/// A destination as the file system resolves it, so two spellings of one file match.
-fn resolved(path: &Path) -> std::path::PathBuf {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Case-folded: on a case-insensitive volume `result` and `RESULT` are one file.
-    match (parent.canonicalize(), path.file_name()) {
-        (Ok(parent), Some(name)) => parent.join(name.to_string_lossy().to_lowercase()),
-        _ => path.to_path_buf(),
-    }
+/// Fills an output created before the computation.
+fn write(mut file: File, path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| CliError::Failed(format!("cannot write {}: {error}", path.display())))
 }
 
 /// What the Path tab lists: the view and verdict, the top-ranked tracks, the circled

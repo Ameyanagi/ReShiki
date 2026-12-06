@@ -1043,7 +1043,9 @@ app. Every step uses the solvent: endpoint relaxation, the path, the saddle, bot
 frequency checks and the IRC. The table names the solvent after the method,
 for example `Transition state · g-xTB · water · …`, and `settings.solvent` in the
 JSON report records it (`null` in the gas phase). `irc-path.json` stores it too,
-so `path-orbitals` computes the path's orbitals in the same solvent. Refinement `--from` a solvated
+so `path-orbitals` computes the path's orbitals in the same solvent. After
+`--refine gxtb`, the solvent enters only through the GFN2-xTB correction to the
+path's energies and gradients, so the g-xTB orbitals along it are gas-phase. Refinement `--from` a solvated
 GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
 source report is an error. `--gbsa` is refused because the app's searches have
 no GBSA option.
@@ -1159,7 +1161,9 @@ shows. The command requires the `xtb` feature and the directory's
 [`irc-path.json`](#irc-path-json); an older directory without it needs a new `ts` run.
 
 It runs at the path's own level: the method, solvent, charge and unpaired electrons
-of the `ts` run. There is no `--method` or `--alpb`, because the app never shows a
+of the `ts` run. An `irc-path.json` from an earlier version has no
+`solvent` key, so its orbitals are gas-phase even when `report.json` names a
+solvent; rerun `ts` to fix it. There is no `--method` or `--alpb`, because the app never shows a
 path's orbitals at another level. Rerun `ts` for another level, for example
 `ts --refine gxtb --from DIR`.
 

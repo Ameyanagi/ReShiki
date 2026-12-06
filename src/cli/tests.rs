@@ -4794,9 +4794,13 @@ fn path_orbitals_parses_its_outputs_and_views() {
 async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().to_str().unwrap();
-    let json = dir.path().join("out");
-    // The same file through `.`, and through a case-insensitive volume.
-    for svg in [dir.path().join(".").join("out"), dir.path().join("OUT")] {
+    let json = dir.path().join("café");
+    // The same file through `.`; through case or Unicode normalization only where
+    // the file system folds them, as APFS does and ext4 does not.
+    for svg in ["./café", "CAFÉ", "cafe\u{301}"].map(|name| dir.path().join(name)) {
+        std::fs::write(&json, "").unwrap();
+        let alias = svg.exists();
+        std::fs::remove_file(&json).unwrap();
         let (code, out, err) = call(&[
             "path-orbitals",
             "--from",
@@ -4809,15 +4813,17 @@ async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
         .await;
         assert_eq!(code, FAILURE);
         assert!(out.is_empty());
-        // Refused before reading the (missing) source, so before the worker.
-        assert_eq!(
-            err,
+        // An alias is refused before reading the (missing) source, so before the worker.
+        let error = if alias {
+            format!("--json and --svg both name {}", svg.display())
+        } else {
             format!(
-                "reshiki: error: --json and --svg both name {}\n",
-                svg.display()
+                "{from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version"
             )
-        );
-        assert!(!json.exists());
+        };
+        assert_eq!(err, format!("reshiki: error: {error}\n"), "{svg:?}");
+        // A failed run removes the outputs it created.
+        assert!(!json.exists() && !svg.exists(), "{svg:?}");
     }
 }
 
