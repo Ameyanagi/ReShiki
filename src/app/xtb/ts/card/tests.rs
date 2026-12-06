@@ -105,6 +105,74 @@ impl ViewHarness {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn previous_reaction_diagram_dims_each_energy_level() {
+    use iced::advanced::{Renderer as _, renderer};
+
+    let mut renderer = ViewHarness::new().await.renderer;
+    let physical = Size::new(200_u32, 100_u32);
+    let size = Size::new(physical.width as f32, physical.height as f32);
+    let viewport = Rectangle::with_size(size);
+    for theme in [Theme::Light, Theme::Dark] {
+        for previous in [false, true] {
+            let mut view: Element<'_, Message> = canvas(EnergyDiagram {
+                unit: EnergyUnit::KcalPerMol,
+                barrier: Some(26.),
+                product: Some(-12.),
+                previous,
+            })
+            .width(size.width)
+            .height(size.height)
+            .into();
+            let mut tree = Tree::new(view.as_widget());
+            let node =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let colors = theme.palette();
+            renderer.reset(viewport);
+            view.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &renderer::Style::default(),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let pixels = Headless::screenshot(&mut renderer, physical, 1., colors.background);
+            let image =
+                image::RgbaImage::from_raw(physical.width, physical.height, pixels).unwrap();
+            for (x, y, active) in [
+                (30, 68, colors.text),
+                (100, 19, colors.primary),
+                (170, 91, colors.text),
+            ] {
+                let ink = if previous {
+                    crate::appearance::muted(&theme)
+                } else {
+                    active
+                };
+                let expected = ink.into_rgba8();
+                let found = (y - 2..=y + 2).any(|row| {
+                    (x - 4..=x + 4).any(|column| {
+                        image
+                            .get_pixel(column, row)
+                            .0
+                            .iter()
+                            .zip(expected)
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 3)
+                    })
+                });
+                assert!(
+                    found,
+                    "{theme:?}, previous={previous}: expected {expected:?} near ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
 pub(in crate::app::xtb::ts) fn molecule(
     doc: &mut Document,
     atoms: &[(&str, u32)],

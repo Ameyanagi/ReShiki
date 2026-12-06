@@ -39,6 +39,18 @@ fn every_inspector_tab_has_the_same_width() {
     }
 }
 
+#[test]
+fn narrow_inspector_resize_preserves_the_minimum_preference() {
+    let (mut app, _) = App::new();
+    app.inspector_open = true;
+    app.window_size.width = 480.;
+    app.resize_inspector(150.);
+    assert_eq!(app.inspector_width(), 216.);
+
+    app.window_size.width = crate::MIN_DESKTOP_SIZE.width;
+    assert_eq!(app.inspector_width(), 260.);
+}
+
 /// The atom buttons the window shows without scrolling at the default size.
 #[tokio::test]
 #[ignore = "Opt-in real renderer layout check"]

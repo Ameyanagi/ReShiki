@@ -442,9 +442,13 @@ impl App {
         if shown.arrow != Some(arrow) || !ts::is_ts(result) {
             return None;
         }
-        let presentation = ts::view::presentation(result, self.xtb_ts_refinement_session(result));
-        let energy = ts::view::path_endpoint_energy(result, &presentation)?;
+        let energy = self.xtb_path_endpoint_energy(result)?;
         Some((shown, energy))
+    }
+
+    fn xtb_path_endpoint_energy(&self, result: &Arc<CalcResult>) -> Option<f64> {
+        let presentation = ts::view::presentation(result, self.xtb_ts_refinement_session(result));
+        ts::view::path_endpoint_energy(result, &presentation)
     }
 
     /// The identity of the result an open dock shows, for noticing that it changed:
@@ -592,11 +596,10 @@ impl App {
                 .and_then(|stored| self.xtb_result(stored))
                 .and_then(|shown| shown.arrow)
         {
-            let level = previous_energy
+            let preferred = previous_energy
                 .filter(|&(previous, _)| previous == arrow)
-                .and_then(|(_, level)| level)
-                .filter(|&level| self.xtb_reaction_energy_for_dock(arrow, level).is_some())
-                .or_else(|| self.xtb_available_reaction_energy_level(arrow));
+                .and_then(|(_, level)| level);
+            let level = self.xtb_available_reaction_energy_level(arrow, preferred, None);
             self.tab.xtb.palette.reaction_energy = (level.is_some()
                 || self.xtb_palette_path_energy(arrow).is_some())
             .then_some((arrow, level));
@@ -718,12 +721,18 @@ impl App {
         {
             return None;
         }
-        if let Some((_, Some(level))) = known
-            && self.xtb_reaction_energy_for_dock(arrow, level).is_some()
-        {
-            return Some(level);
-        }
-        self.xtb_available_reaction_energy_level(arrow)
+        // A search can finish without taking over the dock. Use the card's
+        // path before restoring standalone totals from the closed dock.
+        let newer_ts = match self.xtb_ts_card_display_result(arrow) {
+            ts::card::ArrowResult::Found(result)
+                if self.xtb_path_endpoint_energy(result).is_some() =>
+            {
+                Some(result)
+            }
+            _ => None,
+        };
+        let preferred = known.and_then(|(_, level)| level);
+        self.xtb_available_reaction_energy_level(arrow, preferred, newer_ts)
     }
 
     /// Whether Show results would show something new: the card's molecule
