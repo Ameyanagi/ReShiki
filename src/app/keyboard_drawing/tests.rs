@@ -1024,7 +1024,13 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             if let Some(marked) = app.tab.keyboard_drawing.marked() {
                 assert!(indicator.name.contains(&format!("Marked atom {marked}")));
             }
-            for (index, control) in snapshot.nodes.iter().enumerate() {
+            // Text formatting scrolls within its own part of the context bar.
+            let keyboard_row: Vec<_> = snapshot
+                .nodes
+                .iter()
+                .filter(|node| node.id.starts_with("keyboard-") || node.id.starts_with("context-"))
+                .collect();
+            for (index, control) in keyboard_row.iter().enumerate() {
                 assert_visible(control, self.size);
                 assert!(
                     control.bounds.y >= 0. && control.bounds.y + control.bounds.height <= 46.01,
@@ -1036,7 +1042,7 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                     "{} wraps onto another line: {control:?}",
                     control.id
                 );
-                for other in snapshot.nodes.iter().skip(index + 1) {
+                for other in keyboard_row.iter().skip(index + 1) {
                     assert!(
                         control.bounds.intersection(&other.bounds).is_none(),
                         "{} overlaps {}",
@@ -1219,8 +1225,6 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
         (app, a, b, c)
     }
 
-    let mut saw_folded_mark = false;
-    let mut saw_folded_connect = false;
     for width in [400., 636., 884.] {
         let mut ui = BarUi::new(width).await;
         for state in [
@@ -1230,6 +1234,7 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             "marked same",
             "marked bond",
             "marked different",
+            "marked metal",
             "long label",
         ] {
             let (mut app, a, b, c) = triangle();
@@ -1253,6 +1258,14 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 "marked same" => app.tab.keyboard_drawing.mark(a),
                 "marked different" => {
                     app.tab.selected = vec![c];
+                    app.tab
+                        .keyboard_drawing
+                        .set_target(Target::Atom(c), &app.tab.doc);
+                    app.tab.keyboard_drawing.mark(a);
+                }
+                "marked metal" => {
+                    app.tab.doc.atom_mut(a).unwrap().element = "N".into();
+                    app.tab.doc.atom_mut(c).unwrap().element = "Co".into();
                     app.tab
                         .keyboard_drawing
                         .set_target(Target::Atom(c), &app.tab.doc);
@@ -1288,6 +1301,20 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             let target = app.tab.keyboard_drawing.target();
             let marked = app.tab.keyboard_drawing.marked();
             let row = ui.row(&app);
+            if state == "marked metal" && width >= 636. {
+                let coordinate = row
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == "keyboard-coordinate");
+                assert!(
+                    coordinate.is_some_and(|node| node.enabled),
+                    "{width}: Coordinate"
+                );
+                assert!(matches!(
+                    ui.activate(&app, "keyboard-coordinate"),
+                    Some(Message::KeyboardDrawing(Action::Coordinate))
+                ));
+            }
             if state == "long label" {
                 assert!(
                     row.nodes
@@ -1302,12 +1329,12 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 );
             }
             let commands = app.context_commands();
-            // Mark needs a target atom; Connect a mark, and a different target atom to run.
+            // Mark and Connect share the same spot. Connect needs a different atom to run.
             for (id, shown, enabled) in [
                 (
                     "keyboard-mark",
-                    matches!(target, Target::Atom(_)),
-                    matches!(target, Target::Atom(_)),
+                    marked.is_none() && matches!(target, Target::Atom(_)),
+                    marked.is_none() && matches!(target, Target::Atom(_)),
                 ),
                 (
                     "keyboard-connect",
@@ -1325,10 +1352,8 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
                 };
                 assert_eq!(command.enabled, enabled, "{state}: {id}");
                 let (folded, _) = ui.control(&mut app, id, enabled, Some(command.menu));
-                if id == "keyboard-mark" {
-                    saw_folded_mark |= folded;
-                } else {
-                    saw_folded_connect |= folded;
+                if width >= 636. && state != "marked metal" {
+                    assert!(!folded, "{width}/{state}: {id} must be visible");
                 }
             }
             let _ = ui.control(&mut app, "keyboard-done", true, None);
@@ -1387,14 +1412,6 @@ async fn keyboard_bar_publishes_native_actions_and_fits_compact_canvas() {
             assert_eq!(app.tab.doc.bonds.len(), 3);
         }
     }
-    assert!(
-        saw_folded_mark,
-        "Exercise Mark through the actual responsive More popup"
-    );
-    assert!(
-        saw_folded_connect,
-        "Exercise Connect through the actual responsive More popup"
-    );
 }
 
 #[test]
@@ -1419,7 +1436,18 @@ fn marked_coordination_is_explicit_and_preserves_ordinary_connect_checks() {
     let _ = app.keyboard_drawing_action(Action::Connect);
     assert!(app.error);
     assert_eq!(app.tab.doc, original);
-    let _ = app.keyboard_context_key("}");
+    let commands = app.context_commands();
+    let command = commands
+        .first()
+        .filter(|command| {
+            matches!(
+                command.message,
+                Message::KeyboardDrawing(Action::Coordinate)
+            )
+        })
+        .expect("Coordinate must be the next command for a marked donor and metal target");
+    assert!(command.enabled);
+    let _ = app.update(command.message.clone());
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.atoms, original.atoms);
     assert!(

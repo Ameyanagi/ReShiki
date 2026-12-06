@@ -1,5 +1,5 @@
 use super::*;
-use crate::document::CALCULATIONS;
+use crate::document::{CALCULATIONS, MO_ENERGY_AXES};
 use crate::models3d::surface::{OrbitalRef, Snapshot};
 use reshiki_qcdata::Spin;
 
@@ -26,6 +26,16 @@ fn benzene() -> MoDiagram {
     )
 }
 
+const DIELS_ALDER_ENERGIES: [f64; 6] = [-10.28, -9.07, -9.01, 0.53, 1.22, 4.54];
+
+fn diels_alder() -> MoDiagram {
+    MoDiagram::new(
+        1,
+        "diels-alder".into(),
+        vec![column(Spin::Alpha, "", &DIELS_ALDER_ENERGIES, 3)],
+    )
+}
+
 fn placed(mo: MoDiagram, style: &DrawingStyle) -> Graphic {
     let (w, h) = mo.natural_size(style);
     Graphic::mo_diagram(
@@ -42,7 +52,7 @@ fn placed(mo: MoDiagram, style: &DrawingStyle) -> Graphic {
 
 fn read_native(graphic: Graphic) -> Result<Document, String> {
     let doc = Document {
-        version: CALCULATIONS,
+        version: MO_ENERGY_AXES,
         graphics: vec![graphic],
         ..Document::default()
     };
@@ -85,7 +95,7 @@ fn closed_shell_labels_and_orders_degenerate_bars() {
     assert!(
         c.groups
             .windows(2)
-            .all(|pair| pair[0].energy > pair[1].energy && pair[0].y < pair[1].y)
+            .all(|pair| pair[0].energy > pair[1].energy && pair[0].label_y < pair[1].label_y)
     );
     let em = layout.font.size();
     let bars: Vec<_> = c.bars(&c.groups[2], em).collect();
@@ -95,8 +105,8 @@ fn closed_shell_labels_and_orders_degenerate_bars() {
     let mut g = placed(mo.clone(), &style::DEFAULT);
     g.style.width_pt = 12.;
     let (parts, labels) = g.mo_parts(&style::DEFAULT);
-    for (_, left, right) in bars {
-        let y = c.groups[2].y;
+    for (index, left, right) in bars {
+        let y = c.groups[2].bar_y(index);
         let commands = [
             PathCommand::Move(layout.world(&g, Point::new(left, y))),
             PathCommand::Line(layout.world(&g, Point::new(right, y))),
@@ -112,9 +122,161 @@ fn closed_shell_labels_and_orders_degenerate_bars() {
     assert_eq!(&texts[..5], &["eV", "−14", "−10", "−6", "−2"]);
     // Occupations fall back to the occupied-level count. Every filled bar has two arrows.
     assert_eq!(
-        parts.iter().filter(|part| part.commands.len() == 3).count(),
+        parts
+            .iter()
+            .filter(|part| matches!(
+                part.commands.as_slice(),
+                [PathCommand::Move(left), PathCommand::Line(tip), PathCommand::Line(right)]
+                    if left.y == right.y && left.y != tip.y && left.x < tip.x && tip.x < right.x
+            ))
+            .count(),
         6
     );
+}
+
+#[test]
+fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
+    let graphic = placed(diels_alder(), &style::DEFAULT);
+    let (parts, labels) = graphic.mo_parts(&style::DEFAULT);
+    let mut ticks = labels.iter().filter_map(|label| {
+        let value: f64 = label.text.replace('−', "-").parse().ok()?;
+        Some((value, label.centre().y))
+    });
+    let (low, low_y) = ticks.next().unwrap();
+    let (high, high_y) = ticks.next_back().unwrap();
+    let bars: Vec<_> = parts
+        .iter()
+        .filter(|part| part.style.flat_caps)
+        .map(|part| match part.commands.as_slice() {
+            [PathCommand::Move(left), PathCommand::Line(right)] if left.y == right.y => {
+                (*left, *right)
+            }
+            _ => panic!("expected a horizontal orbital bar"),
+        })
+        .collect();
+    assert_eq!(bars.len(), DIELS_ALDER_ENERGIES.len());
+    let ev_per_pixel = (high - low) / f64::from(low_y - high_y);
+    for ((bar, _), energy) in bars.iter().zip(DIELS_ALDER_ENERGIES.into_iter().rev()) {
+        let drawn_energy = low + f64::from(low_y - bar.y) * ev_per_pixel;
+        assert!(
+            (drawn_energy - energy).abs() <= ev_per_pixel,
+            "{energy} eV was drawn at {drawn_energy} eV"
+        );
+    }
+    assert!(
+        bars[3].1.x <= bars[4].0.x || bars[4].1.x <= bars[3].0.x,
+        "the two close occupied bars need separate horizontal slots"
+    );
+}
+
+#[test]
+fn crowded_diels_alder_levels_have_separate_label_leaders() {
+    let mo = diels_alder();
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    assert!(layout.label_leaders.len() >= 3);
+    assert_separate_label_leaders(&layout);
+}
+
+#[test]
+fn near_degenerate_benzene_levels_have_separate_label_leaders() {
+    let mut mo = benzene();
+    mo.columns[0].energies_ev[2] += 0.002;
+    mo.columns[0].energies_ev[4] += 0.003;
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    assert_eq!(layout.columns[0].groups.len(), 4);
+    assert!(layout.label_leaders.len() >= 2);
+    assert_separate_label_leaders(&layout);
+}
+
+fn assert_separate_label_leaders(layout: &Layout) {
+    use crate::atom_labels::segment_hits_rect;
+
+    for (i, first) in layout.label_leaders.iter().enumerate() {
+        for second in layout.label_leaders.iter().skip(i + 1) {
+            for a in first.windows(2) {
+                for b in second.windows(2) {
+                    let lo = Point::new(b[0].x.min(b[1].x), b[0].y.min(b[1].y));
+                    let hi = Point::new(b[0].x.max(b[1].x), b[0].y.max(b[1].y));
+                    assert!(
+                        !segment_hits_rect(a[0], a[1], lo, hi),
+                        "leaders cross between {a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_a_legacy_mo_diagram_preserves_its_label_size_and_affine_scale() {
+    crate::atom_labels::test_support::with_fonts(|| {
+        // Measured on the base build (0079e695b) with the bundled Liberation Sans.
+        const LEGACY_WIDTH: f32 = 696.4579;
+        const LEGACY_HEIGHT: f32 = 325.20837;
+        let doc_style = &DrawingStyle {
+            font_family: "Liberation Sans".into(),
+            ..style::DEFAULT.clone()
+        };
+        let mo = diels_alder();
+        let layout = Layout::new(&mo, doc_style);
+        assert!(layout.width > LEGACY_WIDTH);
+        let mut graphic = placed(mo, doc_style);
+        let label_scale = 0.65;
+        graphic.axis_x = Point::new(
+            0.6 * LEGACY_WIDTH * label_scale,
+            0.8 * LEGACY_WIDTH * label_scale,
+        );
+        graphic.axis_y = Point::new(-0.8 * LEGACY_HEIGHT, 0.6 * LEGACY_HEIGHT);
+        let legacy = Document {
+            version: CALCULATIONS,
+            drawing_style: doc_style.clone(),
+            graphics: vec![graphic.clone()],
+            ..Document::default()
+        };
+        let opened = Document::from_native_file(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let reopened = &opened.graphics[0];
+        assert_eq!(opened.file_version(), MO_ENERGY_AXES);
+        assert_eq!(reopened.origin, graphic.origin);
+        assert_eq!(reopened.axis_y, graphic.axis_y);
+        assert!((reopened.axis_x.x - 0.6 * layout.width * label_scale).abs() < 0.001);
+        assert!((reopened.axis_x.y - 0.8 * layout.width * label_scale).abs() < 0.001);
+        let (_, labels) = reopened.mo_parts(doc_style);
+        let homo = labels
+            .iter()
+            .find(|label| label.text.starts_with("HOMO "))
+            .unwrap();
+        assert!((homo.format.style.size_pt - doc_style.font_size_pt * label_scale).abs() < 0.001);
+        let resaved = Document::from_native_file(&opened.file_json().unwrap()).unwrap();
+        assert_eq!(resaved.graphics[0].axis_x, reopened.axis_x);
+    });
+}
+
+#[test]
+fn open_shell_bars_follow_the_axis_in_both_spin_columns() {
+    let mo = MoDiagram::new(
+        1,
+        "open-shell".into(),
+        vec![
+            column(Spin::Alpha, "α", &[-12., -9.07, -9.01, 0.53, 1.22, 4.54], 3),
+            column(Spin::Beta, "β", &[-12.03, -9.065, -9., 0.79, 1.23, 4.58], 2),
+        ],
+    );
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let mut ticks = layout.labels.iter().filter_map(|label| {
+        let value: f64 = label.text.replace('−', "-").parse().ok()?;
+        Some((value, label.left.y))
+    });
+    let (low, low_y) = ticks.next().unwrap();
+    let (high, high_y) = ticks.next_back().unwrap();
+    let ev_per_pixel = (high - low) / f64::from(low_y - high_y);
+    for (column, source) in layout.columns.iter().zip(&mo.columns) {
+        for group in &column.groups {
+            for index in group.levels.clone() {
+                let rendered = low + f64::from(low_y - group.bar_y(index)) * ev_per_pixel;
+                assert!((rendered - source.energies_ev[index]).abs() <= ev_per_pixel);
+            }
+        }
+    }
 }
 
 #[test]
@@ -133,11 +295,15 @@ fn range_includes_whole_groups_and_separates_close_levels() {
     let groups = &layout.columns[0].groups;
     assert_eq!(groups.len(), 18);
     let em = layout.font.size();
-    assert!(groups.iter().all(|g| g.y > em && g.y < layout.height - em));
+    assert!(
+        groups
+            .iter()
+            .all(|g| { g.bar_ys.iter().all(|y| *y > em && *y < layout.height - em) })
+    );
     assert!(
         groups
             .windows(2)
-            .all(|pair| pair[1].y - pair[0].y >= 1.45 * em - 0.001)
+            .all(|pair| pair[1].label_y - pair[0].label_y >= 1.45 * em - 0.001)
     );
     mo.columns[0].occupied = None;
     let layout = Layout::new(&mo, &style::DEFAULT);
@@ -201,13 +367,17 @@ fn open_shell_rows_keep_the_gap_and_both_columns_in_energy_order() {
     let layout = Layout::new(&mo, &style::DEFAULT);
     let mut groups: Vec<_> = layout.columns.iter().flat_map(|c| &c.groups).collect();
     groups.sort_by(|a, b| b.energy.total_cmp(&a.energy));
-    assert!(groups.windows(2).all(|pair| pair[0].y < pair[1].y));
+    assert!(
+        groups
+            .windows(2)
+            .all(|pair| pair[0].label_y < pair[1].label_y)
+    );
     let spacing = 1.45 * layout.font.size();
     for c in &layout.columns {
         assert!(
             c.groups
                 .windows(2)
-                .all(|pair| pair[1].y - pair[0].y >= spacing - 0.001)
+                .all(|pair| pair[1].label_y - pair[0].label_y >= spacing - 0.001)
         );
     }
     let homo = group_y(&layout.columns, (0, 2)).unwrap();
@@ -235,17 +405,26 @@ fn nearby_spin_groups_share_a_row_without_merging_alpha_groups() {
         ],
     );
     let layout = Layout::new(&mo, &style::DEFAULT);
-    let beta_row = group_y(&layout.columns, (1, 1)).unwrap();
-    assert_eq!(group_y(&layout.columns, (0, 2)), Some(beta_row));
+    let beta_group = layout.columns[1]
+        .groups
+        .iter()
+        .find(|group| group.levels.contains(&1))
+        .unwrap();
     let alpha = &layout.columns[0];
-    let group = alpha.groups.iter().find(|g| g.y == beta_row).unwrap();
+    let group = alpha
+        .groups
+        .iter()
+        .find(|g| g.row == beta_group.row)
+        .unwrap();
+    assert!(group.bar_y(2) < beta_group.bar_y(1));
     assert_eq!(group.levels, 2..=2);
     let bars: Vec<_> = alpha.bars(group, layout.font.size()).collect();
     assert!(matches!(bars.as_slice(), [(2, _, _)]));
     let homo = group_y(&layout.columns, (0, 1)).unwrap();
-    assert!(beta_row < homo);
+    let beta = beta_group.bar_y(1);
+    assert!(beta < homo);
     assert!(layout.lines.iter().any(|line| {
-        matches!(line.as_slice(), [_, start, end, _] if start.y == homo && end.y == beta_row)
+        matches!(line.as_slice(), [_, start, end, _] if start.y == homo && end.y == beta)
     }));
 }
 
@@ -266,8 +445,13 @@ fn beta_without_occupations_keeps_the_alpha_frontier_rows_apart() {
     let homo = group_y(&layout.columns, (0, 0)).unwrap();
     let lumo = group_y(&layout.columns, (0, 1)).unwrap();
     let beta = group_y(&layout.columns, (1, 0)).unwrap();
-    assert!(lumo < homo);
-    assert!(beta == lumo || beta == homo);
+    assert!(lumo < beta && beta < homo);
+    assert!(
+        layout.columns[0]
+            .groups
+            .iter()
+            .any(|g| g.row == layout.columns[1].groups[0].row)
+    );
     // Separate spins without β occupations have no gap, as in the Summary.
     assert!(
         !layout
@@ -316,8 +500,8 @@ fn level_at_identifies_a_rotated_bar_and_label() {
     let layout = Layout::new(mo, &style);
     let c = &layout.columns[0];
     let group = &c.groups[2];
-    let (_, left, right) = c.bars(group, layout.font.size()).next().unwrap();
-    let point = layout.world(&g, Point::new((left + right) / 2., group.y));
+    let (index, left, right) = c.bars(group, layout.font.size()).next().unwrap();
+    let point = layout.world(&g, Point::new((left + right) / 2., group.bar_y(index)));
     assert_eq!(mo.level_at_with_style(&g, point, &style), Some((0, 1)));
     let label = layout
         .labels
@@ -395,12 +579,12 @@ fn shared_rows_hit_and_relink_by_column() {
     let layout = Layout::new(&mo, &style::DEFAULT);
     for c in &layout.columns {
         let group = c.groups.iter().find(|g| g.levels.contains(&1)).unwrap();
-        let (_, left, right) = c.bars(group, layout.font.size()).next().unwrap();
-        let point = layout.world(&g, Point::new((left + right) / 2., group.y));
+        let (index, left, right) = c.bars(group, layout.font.size()).next().unwrap();
+        let point = layout.world(&g, Point::new((left + right) / 2., group.bar_y(index)));
         assert_eq!(mo.level_at(&g, point), Some((c.index, 1)));
         let slot = &layout.pictures[usize::from(c.index)];
         assert!(slot.connector.x > c.left && slot.centre.x > slot.connector.x);
-        assert_eq!(slot.centre.y, group.y);
+        assert_eq!(slot.centre.y, group.bar_y(index));
     }
     assert!(layout.pictures[0].centre.x < layout.columns[1].left);
     mo.relink(
@@ -518,13 +702,14 @@ fn both_spin_connectors_clear_other_columns_and_shared_row_labels() {
                 let (from, to) = (segment[0], segment[1]);
                 for other in layout.columns.iter().filter(|c| c.index != column) {
                     for group in &other.groups {
-                        for (_, left, right) in other.bars(group, em) {
+                        for (index, left, right) in other.bars(group, em) {
+                            let y = group.bar_y(index);
                             assert!(
                                 !segment_hits_rect(
                                     local(from),
                                     local(to),
-                                    Point::new(left, group.y),
-                                    Point::new(right, group.y)
+                                    Point::new(left, y),
+                                    Point::new(right, y)
                                 ),
                                 "spin {column} connector crosses spin {} bar with transformed={transformed}",
                                 other.index
@@ -569,7 +754,7 @@ fn native_version_and_validation_cover_mo_diagram_data() {
         graphics: vec![g.clone()],
         ..Document::default()
     };
-    assert_eq!(doc.file_version(), CALCULATIONS);
+    assert_eq!(doc.file_version(), MO_ENERGY_AXES);
     assert!(doc.validate().is_ok());
     let variants: [fn(&mut MoDiagram); 10] = [
         |mo| mo.columns.clear(),
@@ -866,7 +1051,14 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                         PathCommand::Move(a),
                         PathCommand::Line(tip),
                         PathCommand::Line(b),
-                    ] => Some((local(*a), local(*tip), local(*b))),
+                    ] => {
+                        let (a, tip, b) = (local(*a), local(*tip), local(*b));
+                        ((a.y - b.y).abs() < 1e-3
+                            && (a.y - tip.y).abs() > 1e-3
+                            && a.x < tip.x
+                            && tip.x < b.x)
+                            .then_some((a, tip, b))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -882,7 +1074,7 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                 for group in &c.groups {
                     for (index, left, right) in c.bars(group, layout.font.size()) {
                         let context = format!("{context}, column={}, level={index}", c.index);
-                        let y = group.y;
+                        let y = group.bar_y(index);
                         assert_eq!(
                             bars.iter()
                                 .filter(|(a, b)| {

@@ -19,6 +19,62 @@ fn abandoned(directory: &Path, name: &str, saved_at: u64) -> Candidate {
 }
 
 #[test]
+fn recovering_a_version_49_mo_diagram_keeps_its_saved_label_size() {
+    let bytes = include_bytes!("../../../../tests/fixtures/canvas-performance/placed-figures.rsk");
+    let mut document: Document = serde_json::from_slice(bytes).unwrap();
+    document.version = crate::document::CALC_LEVEL;
+    let legacy = document
+        .graphics
+        .iter()
+        .find(|graphic| graphic.mo.is_some())
+        .unwrap();
+    let opened = Document::from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let reopened = opened
+        .graphics
+        .iter()
+        .find(|graphic| graphic.id == legacy.id)
+        .unwrap();
+    assert_ne!(
+        reopened.axis_x, legacy.axis_x,
+        "the fixture needs the frame upgrade"
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Recovery::in_directory(directory.path()).unwrap();
+    let snapshot = Snapshot {
+        document: document.clone(),
+        source: None,
+        saved_at: 1,
+    };
+    let draft = directory.path().join("4294967294-old-mo.json");
+    std::fs::write(draft, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let recovered = store
+        .discover()
+        .drafts
+        .remove(0)
+        .load()
+        .unwrap()
+        .snapshot
+        .document;
+    let restored = recovered
+        .graphics
+        .iter()
+        .find(|graphic| graphic.id == legacy.id)
+        .unwrap();
+    let label_sizes = |graphic: &crate::graphics::Graphic| {
+        graphic
+            .mo_parts(&document.drawing_style)
+            .1
+            .into_iter()
+            .map(|label| label.format.style.size_pt)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(label_sizes(restored), label_sizes(reopened));
+    assert_eq!(restored.axis_x, reopened.axis_x);
+    assert_eq!(recovered.version, crate::document::MO_ENERGY_AXES);
+}
+
+#[test]
 fn discarding_valid_abandoned_drafts_moves_them_out_of_recovery() {
     let directory = tempfile::Builder::new()
         .prefix("reshiki-recovery-discard-test-")

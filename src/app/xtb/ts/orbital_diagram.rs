@@ -1730,11 +1730,7 @@ impl App {
         if self.error {
             return;
         }
-        self.set_selection(members);
-        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
-        {
-            self.reveal_if_clipped(lo, hi);
-        }
+        self.select_placed_figure(members);
         self.tool = crate::canvas::Tool::Select;
         self.xtb_set_palette_status(
             crate::app::xtb::palette::StatusKind::Palette,

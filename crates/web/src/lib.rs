@@ -263,14 +263,26 @@ fn problem(problem: orbital_scene::Problem) -> Error {
     }
 }
 
-/// Open a native drawing's calculation `result` (by default the first with
-/// orbital coefficients) as a scene.
+/// Open calculation `result` (by default the first with orbital
+/// coefficients) of a native drawing (`rsk`) or a Molden file (`molden`) as
+/// a scene.
 #[wasm_bindgen(js_name = openScene)]
-pub fn open_scene(data: Vec<u8>, result: Option<u32>) -> Result<Scene, Error> {
-    let doc = Document::from_native_file(&data).map_err(failed)?;
-    orbital_scene::Scene::open(&doc, result.map(|r| r as usize))
-        .map(Scene)
-        .map_err(problem)
+pub fn open_scene(data: Vec<u8>, format: &str, result: Option<u32>) -> Result<Scene, Error> {
+    let result = result.map(|r| r as usize);
+    match format {
+        "rsk" => {
+            let doc = Document::from_native_file(&data).map_err(failed)?;
+            orbital_scene::Scene::open(&doc, result)
+        }
+        "molden" => orbital_scene::Scene::open_molden(&data, result),
+        _ => {
+            return Err(invalid(format!(
+                "openScene reads rsk or molden, not {format}"
+            )));
+        }
+    }
+    .map(Scene)
+    .map_err(problem)
 }
 
 #[wasm_bindgen]

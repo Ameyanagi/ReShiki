@@ -21,7 +21,9 @@ pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::{FigureTarget, ModelScene, PlotLayouts, drag_component};
+pub use model_preview::{
+    FigureTarget, ModelScene, PlotLayouts, drag_component, irc_profile_descriptions,
+};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;

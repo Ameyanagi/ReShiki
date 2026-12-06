@@ -927,6 +927,8 @@ mod execution {
         use crate::app::xtb::{palette::Action, results::View, run::Event, state::Failure};
 
         let (mut app, _, species) = energies_at(&[Level::gas(qcdata::XtbMethod::Gfn2Xtb)]);
+        let compact_size = iced::Size::new(1024., 700.);
+        let _ = app.update(Message::WindowSize(compact_size));
         app.xtb.dock.inspector = true;
         app.set_selection(species[0].atoms.clone());
         app.xtb.settings.task = CalcTask::Energy;
@@ -938,6 +940,38 @@ mod execution {
             Event::Done(Err(Failure::Scf("not converged".into()))),
         );
 
+        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
+            .await
+            .at_width(330.);
+        let contents = ui.inspect(app.xtb_inspector_palette().unwrap());
+        for control in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
+            assert!(
+                contents
+                    .semantics
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == control && node.enabled),
+                "{control}: {:?}",
+                contents.texts
+            );
+        }
+        let mut ui = crate::app::drawing_polish_qa::Ui::new(compact_size, false).await;
+        let snapshot = ui.semantics(&app);
+        for id in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
+            let button = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("Missing retry control {id} in compact Predict"));
+            assert!(button.enabled, "{id}");
+            let visible = button.visible_bounds.expect("retry is in the viewport");
+            assert!(
+                (visible.width - button.bounds.width).abs() < 0.01
+                    && (visible.height - button.bounds.height).abs() < 0.01,
+                "{id}"
+            );
+        }
+
         if let Some(directory) = std::env::var_os("RESHIKI_SCF_REVIEW_QA") {
             use crate::app::drawing_polish_qa::Ui;
             use crate::appearance::Mode;
@@ -946,10 +980,10 @@ mod execution {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
             reshiki::atom_labels::refresh::refresh_hydrogens(&Default::default(), &mut app.tab.doc);
-            for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+            for size in [compact_size, iced::Size::new(1280., 820.)] {
                 let _ = app.update(Message::WindowSize(size));
                 app.set_viewport(iced::Size::new(
-                    size.width - 104. - app.inspector_width(),
+                    app.canvas_column_width(),
                     size.height - 180.,
                 ));
                 let _ = app.update(Message::Fit);
@@ -971,34 +1005,6 @@ mod execution {
             }
         }
 
-        let ui = crate::app::xtb::ts::card::tests::ViewHarness::new()
-            .await
-            .at_width(330.);
-        let contents = ui.inspect(app.xtb_inspector_palette().unwrap());
-        for control in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
-            assert!(
-                contents
-                    .semantics
-                    .nodes
-                    .iter()
-                    .any(|node| node.id == control && node.enabled),
-                "{control}: {:?}",
-                contents.texts
-            );
-        }
-        let size = iced::Size::new(1024., 700.);
-        let _ = app.update(Message::WindowSize(size));
-        let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
-        let snapshot = ui.semantics(&app);
-        for id in ["xtb-retry-500", "xtb-retry-gfn-ff"] {
-            let button = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
-            let visible = button.visible_bounds.expect("retry is in the viewport");
-            assert!(
-                (visible.width - button.bounds.width).abs() < 0.01
-                    && (visible.height - button.bounds.height).abs() < 0.01,
-                "{id}"
-            );
-        }
         let _ = app.update(Message::Xtb(xtb::Action::Palette(Action::View(
             View::Reaction,
         ))));
@@ -1393,6 +1399,51 @@ mod execution {
         let _ = app.update(Message::Redo);
         assert_eq!(app.tab.doc.science.results.len(), 1);
         assert_eq!(app.tab.doc.models, laid_out);
+    }
+
+    #[test]
+    fn a_species_in_a_model_of_two_waters_runs_alone() {
+        use reshiki::models3d::{Display, ForceField, Hydrogen, Model3d, Placed};
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("O", Point::default());
+        let b = app.tab.doc.add_atom("O", Point::new(100., 50.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        // An opened water dimer: one model holds both species' waters.
+        let at = |xyz: [f64; 3], dx: f64| [(xyz[0] + dx) as f32, xyz[1] as f32, xyz[2] as f32];
+        let waters = [(a, 0.), (b, 3.)];
+        let placed = waters.map(|(id, dx)| Placed {
+            id,
+            xyz: at(START[0], dx),
+        });
+        let hydrogens = waters.iter().flat_map(|&(parent, dx)| {
+            START[1..].iter().map(move |&xyz| Hydrogen {
+                parent,
+                xyz: at(xyz, dx),
+            })
+        });
+        let mut model = Model3d::new(
+            &app.tab.doc,
+            placed.to_vec(),
+            hydrogens.collect(),
+            ForceField::default(),
+        );
+        model.display = Display::Both;
+        app.tab.doc.models.push(model);
+        reshiki::models3d::require_version(&mut app.tab.doc);
+
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        let launched = app.tab.xtb.run.as_ref().and_then(|run| run.launch.as_ref());
+        assert!(
+            launched.is_none_or(|launch| launch.frame.numbers.len() == 3),
+            "the run is for one water, never the dimer"
+        );
+        assert!(app.tab.doc.science.results.is_empty());
+        assert!(
+            app.status.contains("holds more than this molecule"),
+            "{}",
+            app.status
+        );
     }
 
     #[test]

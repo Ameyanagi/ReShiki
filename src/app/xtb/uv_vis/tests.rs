@@ -224,16 +224,21 @@ async fn place_spectrum_has_a_border_without_a_filled_background() {
             app.appearance.mode = mode;
             app.tab.doc.canvas_theme = canvas;
             reshiki::atom_labels::refresh::refresh_hydrogens(&Default::default(), &mut app.tab.doc);
-            app.xtb.dock.inspector = true;
-            app.inspector_open = true;
-            app.inspector_tab = crate::app::InspectorTab::Predict;
-            app.xtb.page = crate::app::xtb::Page::Xtb;
+            app.xtb.dock.inspector = false;
             let _ = app.update(Message::WindowSize(size));
-            app.tab.xtb.palette.collapsed = false;
             let mut ui = Ui::new(size, false).await;
+            // Dock after resizing, which closes an open inspector at compact widths.
+            ui.activate(&mut app, "xtb-results-dock");
+            assert!(app.xtb.dock.inspector && app.inspector_open);
+            assert_eq!(app.inspector_tab, crate::app::InspectorTab::Predict);
             let scroll_to_control = |ui: &mut Ui, id| {
                 let snapshot = ui.semantics(&app);
-                let node = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+                let node = snapshot
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .unwrap_or_else(|| panic!("Missing {id} at {size:?} in {theme} mode"));
+                assert!(node.enabled, "{id} at {size:?} in {theme} mode");
                 ui.operate(
                     &app,
                     &mut scroll_to::<()>(
@@ -244,13 +249,21 @@ async fn place_spectrum_has_a_border_without_a_filled_background() {
                         },
                     ),
                 );
-                ui.semantics(&app)
+                let visible = ui
+                    .semantics(&app)
                     .nodes
                     .iter()
                     .find(|node| node.id == id)
                     .unwrap()
                     .visible_bounds
-                    .expect("the scrolled control should be visible")
+                    .expect("the scrolled control should be visible");
+                assert!(
+                    (visible.width - node.bounds.width).abs() < 0.01
+                        && (visible.height - node.bounds.height).abs() < 0.01,
+                    "{id} is clipped at {size:?} in {theme} mode: {visible:?} of {:?}",
+                    node.bounds,
+                );
+                visible
             };
             let bounds = scroll_to_control(&mut ui, "xtb-uv-place");
             let path = directory.join(format!("place-spectrum-{theme}-{}.png", size.width));

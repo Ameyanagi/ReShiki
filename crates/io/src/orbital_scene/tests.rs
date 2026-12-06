@@ -257,13 +257,29 @@ fn a_crowded_or_huge_frame_is_refused_before_bonding() {
     // Sixteen atoms on one spot: 15 neighbours each, 120 bonds in all.
     frame.numbers = vec![6; 16];
     frame.positions_angstrom = vec![[0.; 3]; 16];
-    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    assert!(matches!(bonds(&frame, true), Err(Problem::Failed(_))));
+    // An opened geometry bonds by covalent radii: a carbon 1.5 Å from 13
+    // others has 13 neighbours.
+    frame.numbers = vec![6; 14];
+    frame.positions_angstrom = (0..14)
+        .map(|i| {
+            let (z, turn) = (1. - 2. * i as f64 / 13., i as f64 * 2.4);
+            let r = (1. - z * z).sqrt();
+            [1.5 * r * turn.cos(), 1.5 * r * turn.sin(), 1.5 * z]
+        })
+        .collect();
+    frame.positions_angstrom[13] = [0.; 3];
+    assert!(matches!(bonds(&frame, false), Err(Problem::Failed(_))));
     frame.numbers = vec![1; MAX_ATOMS + 1];
     frame.positions_angstrom = (0..=MAX_ATOMS).map(|i| [i as f64 * 3., 0., 0.]).collect();
-    assert!(matches!(bonds(&frame), Err(Problem::Failed(_))));
+    for path in [true, false] {
+        assert!(matches!(bonds(&frame, path), Err(Problem::Failed(_))));
+    }
     frame.numbers.pop();
     frame.positions_angstrom.pop();
-    assert_eq!(bonds(&frame).map(|b| b.len()).ok(), Some(0));
+    for path in [true, false] {
+        assert_eq!(bonds(&frame, path).map(|b| b.len()).ok(), Some(0));
+    }
 }
 
 fn scene_frame(doc: &Document) -> Frame {
@@ -275,12 +291,16 @@ fn scene_frame(doc: &Document) -> Frame {
 /// model naming the stored result and level, its meshes built from the stored
 /// row and registered under the figure's key, then the document's export.
 /// The scene's HOMO, drawn on that same model, must match it exactly.
-#[test]
-fn the_scenes_homo_is_the_desktops_placed_homo() {
-    let mut doc = fixture("butadiene.rsk");
+/// `result`'s HOMO placed on `doc`'s first model the desktop's way (a
+/// figure naming the stored result and level, meshed from the stored row),
+/// exported; and the same document drawn with `scene`'s HOMO mesh.
+fn desktop_and_scene_homo(
+    mut doc: Document,
+    result: &CalcResult,
+    scene: &mut Scene,
+) -> [String; 2] {
     doc.models.truncate(1);
-    let stored = doc.science.results[0].clone();
-    let orbitals = stored.result.orbitals.as_ref().unwrap();
+    let orbitals = result.orbitals.as_ref().unwrap();
     let homo = orbitals
         .alpha
         .occupations
@@ -289,7 +309,7 @@ fn the_scenes_homo_is_the_desktops_placed_homo() {
         .unwrap();
     doc.models[0].surface = Some(Figure {
         orbital: OrbitalRef {
-            result: reshiki_model::science::result_key(&stored.result),
+            result: reshiki_model::science::result_key(result),
             spin: Spin::Alpha,
             index: homo as u32,
         },
@@ -302,20 +322,28 @@ fn the_scenes_homo_is_the_desktops_placed_homo() {
     let basis = orbitals.basis.as_ref().unwrap();
     let n: usize = basis.shells.iter().map(Shell::n_functions).sum();
     let at = orbitals.alpha.rows.binary_search(&(homo as u32)).unwrap();
-    let row = &orbitals.alpha.coefficients[at * n..(at + 1) * n];
+    let row: Vec<f64> = orbitals.alpha.coefficients[at * n..(at + 1) * n].to_vec();
     let points = model.frame_positions();
     let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
-    let field = orbital::OrbitalField::new(basis, row, &centres).unwrap();
+    let field = orbital::OrbitalField::new(basis, &row, &centres).unwrap();
     let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
     draw::register(draw::key(&doc, model).unwrap(), Arc::new(meshes));
     let desktop = scene::svg(&doc);
 
-    let mut scene = Scene::open(&doc, None).unwrap();
     scene.show(&[shown(name("HOMO"))]).unwrap();
-    let mut placed = doc.clone();
+    let mut placed = doc;
     placed.models[0].surface.as_mut().unwrap().orbital.result = draw::EXPORT_ORBITAL.into();
     let headless = draw::with_export_meshes(scene.merged.clone().unwrap(), || scene::svg(&placed));
     assert!(desktop.contains("fill-rule"));
+    [desktop, headless]
+}
+
+#[test]
+fn the_scenes_homo_is_the_desktops_placed_homo() {
+    let doc = fixture("butadiene.rsk");
+    let mut scene = Scene::open(&doc, None).unwrap();
+    let result = doc.science.results[0].result.clone();
+    let [desktop, headless] = desktop_and_scene_homo(doc, &result, &mut scene);
     assert_eq!(headless, desktop);
     if let Ok(out) = std::env::var("RESHIKI_SCENE_PARITY") {
         let out = std::path::PathBuf::from(out);
@@ -323,6 +351,181 @@ fn the_scenes_homo_is_the_desktops_placed_homo() {
         std::fs::write(out.join("placed-homo-desktop.svg"), &desktop).unwrap();
         std::fs::write(out.join("placed-homo-scene.svg"), &headless).unwrap();
     }
+}
+
+/// A Molden fixture's bytes: ReShiki's own beside the scene fixtures, or a
+/// producer's under the repository's `tests/fixtures/qc`.
+fn molden(path: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+const GFN2_BUTADIENE: &str = "tests/fixtures/orbital-scene/butadiene-gfn2.molden";
+const ORCA_WATER: &str = "../../tests/fixtures/qc/orca/orca611_water_tzvp.molden";
+const PYSCF_CH2O: &str = "../../tests/fixtures/qc/pyscf/ch2o_ccpvtz_pure.molden";
+
+#[test]
+fn a_molden_homo_is_the_desktops_placed_homo_of_that_file() {
+    for path in [GFN2_BUTADIENE, ORCA_WATER, PYSCF_CH2O] {
+        let bytes = molden(path);
+        let mut scene = Scene::open_molden(&bytes, None).unwrap();
+        assert!(
+            scene
+                .info()
+                .warnings
+                .iter()
+                .all(|w| !w.contains("left out")),
+            "{path}"
+        );
+        // The desktop opens the file by drawing its geometry and attaching
+        // the reader's result to that model.
+        let job = qcread::read_molden(path, &bytes).unwrap().jobs.remove(0);
+        let frame = job.result_step().unwrap().frame.clone();
+        let result = job.result.unwrap();
+        let mut doc = scene.doc.clone();
+        reshiki_model::science::import(&mut doc, 0, frame, vec![], result.clone()).unwrap();
+        let [desktop, headless] = desktop_and_scene_homo(doc, &result, &mut scene);
+        assert_eq!(headless, desktop, "{path}");
+    }
+}
+
+/// A document's bonds as pairs of atom indices.
+fn bond_pairs(doc: &Document) -> std::collections::BTreeSet<(usize, usize)> {
+    let at = |id| doc.atoms.iter().position(|a| a.id == id).unwrap();
+    doc.bonds
+        .iter()
+        .map(|b| (at(b.a).min(at(b.b)), at(b.a).max(at(b.b))))
+        .collect()
+}
+
+/// The bonds the desktop draws for `frame` when it opens a calculation: the
+/// geometry written as XYZ and read by the structure importer.
+fn desktop_bonds(frame: &Frame) -> std::collections::BTreeSet<(usize, usize)> {
+    let mut xyz = format!("{}\n\n", frame.numbers.len());
+    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
+        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
+    }
+    let (doc, _) = crate::crystal::read("xyz", &xyz).unwrap();
+    assert_eq!(doc.atoms.len(), frame.numbers.len());
+    bond_pairs(&doc)
+}
+
+#[test]
+fn a_molden_scene_bonds_its_atoms_as_the_desktop_opens_them() {
+    for path in [GFN2_BUTADIENE, ORCA_WATER, PYSCF_CH2O] {
+        let bytes = molden(path);
+        let scene = Scene::open_molden(&bytes, None).unwrap();
+        let job = qcread::read_molden(path, &bytes).unwrap().jobs.remove(0);
+        let frame = job.result_step().unwrap().frame.clone();
+        let bonds = bond_pairs(&scene.doc);
+        assert!(!bonds.is_empty(), "{path}");
+        assert_eq!(bonds, desktop_bonds(&frame), "{path}");
+    }
+    // H2 at 0.90 Å is bonded on the desktop, though the reaction viewer's
+    // tighter rule would leave it apart.
+    let mut frame = scene_frame(&fixture("butadiene.rsk"));
+    frame.numbers = vec![1, 1];
+    frame.positions_angstrom = vec![[0.; 3], [0.9, 0., 0.]];
+    let scene: std::collections::BTreeSet<_> = bonds(&frame, false)
+        .unwrap()
+        .into_iter()
+        .map(|[a, b]| (a, b))
+        .collect();
+    assert_eq!(scene, desktop_bonds(&frame));
+    assert_eq!(scene.len(), 1);
+}
+
+#[test]
+fn a_molden_file_with_only_beta_levels_lists_and_draws_them_as_beta() {
+    // Alpha records without energies are dropped; beta's survive alone.
+    let text = String::from_utf8(molden(
+        "../../tests/fixtures/qc/cclib/molden5.7_dvb_un_sp.molden",
+    ))
+    .unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| {
+            !(line.trim_start().starts_with("Ene=")
+                && lines.get(i + 1).is_some_and(|next| next.contains("Alpha")))
+        })
+        .map(|(_, line)| *line)
+        .collect();
+    let mut scene = Scene::open_molden(kept.join("\n").as_bytes(), None).unwrap();
+    let info = scene.info();
+    assert!(!info.orbitals.is_empty());
+    assert!(
+        info.orbitals
+            .iter()
+            .all(|o| o.spin == Some(Spin::Beta) && o.available),
+        "{:?}",
+        info.orbitals.first()
+    );
+    let beta = Shown {
+        spin: Some(Spin::Beta),
+        ..shown(name("HOMO"))
+    };
+    scene.show(&[beta]).unwrap();
+    scene.show(&[shown(name("LUMO"))]).unwrap();
+    assert!(matches!(
+        scene.show(&[Shown {
+            spin: Some(Spin::Alpha),
+            ..shown(name("HOMO"))
+        }]),
+        Err(Problem::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_molden_file_lists_its_levels_and_draws_them() {
+    let mut scene = Scene::open_molden(&molden(GFN2_BUTADIENE), None).unwrap();
+    let info = scene.info();
+    assert_eq!((info.result, info.kind, info.atoms), (0, "single", 10));
+    let homo = info.orbitals.iter().find(|o| o.label == "HOMO").unwrap();
+    assert!(homo.available && homo.energy_ev.is_some());
+    scene.show(&[shown(name("LUMO"))]).unwrap();
+    assert!(
+        scene
+            .render(&View::default())
+            .unwrap()
+            .contains("fill-rule")
+    );
+}
+
+#[test]
+fn a_molden_file_whose_shapes_are_left_out_opens_with_its_levels_and_says_why() {
+    // Without orca_2mkl's title the reader keeps ORCA's energies only.
+    let text = String::from_utf8(molden(ORCA_WATER)).unwrap();
+    let text = text.replace("Molden file created by orca_2mkl", "Molden file from ORCA");
+    let mut scene = Scene::open_molden(text.as_bytes(), None).unwrap();
+    let info = scene.info();
+    let why = info
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("Orbital shapes left out"))
+        .unwrap()
+        .clone();
+    assert!(
+        info.orbitals
+            .iter()
+            .any(|o| o.label == "HOMO" && !o.available)
+    );
+    match scene.show(&[shown(name("HOMO"))]) {
+        Err(Problem::Failed(message)) => assert_eq!(message, why),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_file_that_is_not_molden_fails_and_a_missing_result_is_invalid() {
+    assert!(matches!(
+        Scene::open_molden(b"CCO", None),
+        Err(Problem::Failed(_))
+    ));
+    assert!(matches!(
+        Scene::open_molden(&molden(GFN2_BUTADIENE), Some(1)),
+        Err(Problem::Invalid(_))
+    ));
 }
 
 /// Rotations the parity evidence compares at, `[w, x, y, z]`.
@@ -345,11 +548,22 @@ pub const PARITY_ROTATIONS: [[f32; 4]; 6] = [
 fn parity_references() {
     let out = std::path::PathBuf::from(std::env::var("RESHIKI_SCENE_PARITY").unwrap());
     std::fs::create_dir_all(&out).unwrap();
-    for (fixture, orbital, tag) in [
-        ("butadiene.rsk", name("HOMO"), "butadiene-homo"),
-        ("diels-alder-ts.rsk", Pick::Localized { ibo: 0 }, "ts-ibo0"),
+    let molden_scene = |path| Scene::open_molden(&molden(path), None).unwrap();
+    for (scene, orbital, tag) in [
+        (open("butadiene.rsk"), name("HOMO"), "butadiene-homo"),
+        (
+            open("diels-alder-ts.rsk"),
+            Pick::Localized { ibo: 0 },
+            "ts-ibo0",
+        ),
+        (
+            molden_scene(GFN2_BUTADIENE),
+            name("HOMO"),
+            "molden-xtb-homo",
+        ),
+        (molden_scene(ORCA_WATER), name("HOMO"), "molden-orca-homo"),
+        (molden_scene(PYSCF_CH2O), name("HOMO"), "molden-pyscf-homo"),
     ] {
-        let scene = open(fixture);
         let level = scene.level(&orbital, None).unwrap();
         let (basis, row) = scene.row(level).unwrap();
         let mut doc = scene.doc.clone();

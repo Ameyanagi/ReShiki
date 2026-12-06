@@ -8,6 +8,7 @@
 //! docs/references/xtb.md.
 
 pub mod discovery;
+mod encounter;
 mod endpoint;
 mod idpp;
 mod irc;
@@ -21,6 +22,7 @@ mod saddle;
 #[cfg(test)]
 mod tests;
 
+pub use encounter::encounter_complex;
 pub use endpoint::{bonds, bonds_at_most, build_endpoint};
 pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
