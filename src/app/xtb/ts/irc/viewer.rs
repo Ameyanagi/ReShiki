@@ -195,6 +195,11 @@ impl State {
     /// Leaving the tab: its boxes keep their cameras, not their frames, so
     /// only the shown tab's two boxes hold kept images.
     pub(in crate::app::xtb) fn leave(&mut self) {
+        let kept = self.frames.iter().map(|frames| &frames.kept);
+        for kept in kept.chain(self.vibration.iter().map(|vibration| &vibration.kept)) {
+            let owner = kept.lock().unwrap_or_else(|e| e.into_inner()).owner.0;
+            crate::canvas::forget_model_images(owner);
+        }
         self.frames = None;
         self.vibration = None;
     }
@@ -493,6 +498,8 @@ pub(crate) struct Arrows {
 /// last drawn in.
 #[derive(Default)]
 pub(crate) struct Kept {
+    /// This box, as the owner of its pixels in the shared image cache.
+    owner: Owner,
     scratch: reshiki::graphics::path_animation::Scratch,
     drawn: Option<Drawn>,
     /// The drawing's themes and style the images were drawn in.
@@ -502,6 +509,16 @@ pub(crate) struct Kept {
     images: Vec<Option<(crate::canvas::ModelImage, usize, u64)>>,
     bytes: usize,
     clock: u64,
+}
+
+/// A box's own id, new for every box.
+struct Owner(u64);
+
+impl Default for Owner {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// Bytes of frame images one box keeps: a long path scrubbed end to end
@@ -731,7 +748,8 @@ impl Viewer {
             self.ink_in(&mut kept.scratch, width, height, dragged),
             reshiki::document::Point::new(0., 0.),
             reshiki::document::Point::new(width, height),
-        );
+        )
+        .owned(kept.owner.0);
         if keep {
             kept.images.resize(self.geometries.len(), None);
             if let Some(slot) = kept.images.get_mut(self.frame) {

@@ -514,10 +514,10 @@ fn the_tile_cache_keeps_to_its_budget() {
     let bytes = (TILE * TILE * 4) as usize;
     let count = (BUDGET / bytes + 20) as u64;
     for key in 0..count {
-        let tile = cache.get(key, [TILE as u32; 2], || Some(vec![0; bytes]));
+        let tile = cache.get(key, 0, [TILE as u32; 2], || Some(vec![0; bytes]));
         assert!(tile.is_some() && cache.bytes <= BUDGET);
         // The first tile stays in use, so it outlives the ones after it.
-        let _ = cache.get(0, [TILE as u32; 2], || None);
+        let _ = cache.get(0, 0, [TILE as u32; 2], || None);
     }
     assert!(cache.tiles.contains_key(&0) && cache.tiles.contains_key(&(count - 1)));
     assert!(!cache.tiles.contains_key(&1));

@@ -34,7 +34,9 @@ mod input;
 pub mod layered;
 mod markers;
 mod models3d;
-pub(crate) use models3d::ModelImage;
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) use models3d::model_images_of;
+pub(crate) use models3d::{ModelImage, forget_model_images};
 mod movement;
 pub(crate) mod nmr;
 pub(crate) mod optimization;

@@ -30,7 +30,9 @@ const MARGIN: f32 = 1.;
 /// Rendered tiles by content key: the image, its bytes and when last drawn.
 #[derive(Default)]
 struct Cache {
-    tiles: HashMap<u64, (Handle, usize, u64)>,
+    /// Each image's handle, bytes, when it last showed and its owner: the
+    /// box that drew it, else 0.
+    tiles: HashMap<u64, (Handle, usize, u64, u64)>,
     bytes: usize,
     clock: u64,
 }
@@ -39,6 +41,7 @@ impl Cache {
     fn get(
         &mut self,
         key: u64,
+        owner: u64,
         size: [u32; 2],
         render: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Handle> {
@@ -50,13 +53,14 @@ impl Cache {
         let pixels = render()?;
         let bytes = pixels.len();
         let handle = Handle::from_rgba(size[0], size[1], pixels);
-        self.tiles.insert(key, (handle.clone(), bytes, self.clock));
+        self.tiles
+            .insert(key, (handle.clone(), bytes, self.clock, owner));
         self.bytes += bytes;
         while self.bytes > BUDGET {
             let Some(oldest) = self.tiles.iter().min_by_key(|(_, t)| t.2).map(|(k, _)| *k) else {
                 break;
             };
-            if let Some((_, bytes, _)) = self.tiles.remove(&oldest) {
+            if let Some((_, bytes, ..)) = self.tiles.remove(&oldest) {
                 self.bytes -= bytes;
             }
         }
@@ -88,6 +92,30 @@ pub(crate) struct ModelImage {
     key: u64,
     /// Device pixels per logical pixel.
     oversample: f32,
+    /// The box that drew it, whose cached pixels go with it; 0 for none.
+    owner: u64,
+}
+
+/// Drop the cached pixels of every image `owner` drew: a box whose tab is
+/// left keeps nothing in the shared cache.
+pub(crate) fn forget_model_images(owner: u64) {
+    MODEL_IMAGES.with_borrow_mut(|cache| {
+        let mut freed = 0;
+        cache.tiles.retain(|_, (_, bytes, _, of)| {
+            let keep = *of != owner;
+            if !keep {
+                freed += *bytes;
+            }
+            keep
+        });
+        cache.bytes -= freed;
+    });
+}
+
+/// How many cached images `owner` drew.
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) fn model_images_of(owner: u64) -> usize {
+    MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().filter(|t| t.3 == owner).count())
 }
 
 impl ModelImage {
@@ -107,7 +135,26 @@ impl ModelImage {
             hi,
             key: hasher.finish(),
             oversample: OVERSAMPLE,
+            owner: 0,
         }
+    }
+
+    /// Drawn by the box `owner`, which drops its cached pixels on leaving.
+    pub(crate) fn owned(mut self, owner: u64) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn owner(&self) -> u64 {
+        self.owner
+    }
+
+    /// Rasterize into the shared cache at one point per drawing unit, as a
+    /// draw does; whether it made pixels.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn rasterize(&self, theme: reshiki::canvas_theme::CanvasTheme) -> bool {
+        self.cached(1., theme).is_some()
     }
 
     /// Whether `other` is this very image, not one drawn again.
@@ -149,26 +196,7 @@ impl ModelImage {
         scale: f32,
         theme: reshiki::canvas_theme::CanvasTheme,
     ) {
-        let raster_scale = scale * self.oversample;
-        let width = ((self.hi.x - self.lo.x) * raster_scale).ceil();
-        let height = ((self.hi.y - self.lo.y) * raster_scale).ceil();
-        if !raster_scale.is_finite()
-            || raster_scale <= 0.
-            || !(1. ..=4096.).contains(&width)
-            || !(1. ..=4096.).contains(&height)
-        {
-            return;
-        }
-        let size = [width as u32, height as u32];
-        let mut hasher = DefaultHasher::new();
-        self.key.hash(&mut hasher);
-        raster_scale.to_bits().hash(&mut hasher);
-        size.hash(&mut hasher);
-        theme.is_dark().hash(&mut hasher);
-        let render = || pixels_on(&self.run, self.lo, raster_scale, size[0], size[1], theme);
-        let Some(handle) =
-            MODEL_IMAGES.with_borrow_mut(|cache| cache.get(hasher.finish(), size, render))
-        else {
+        let Some((handle, width, height)) = self.cached(scale, theme) else {
             return;
         };
         frame.draw_image(
@@ -178,6 +206,35 @@ impl ModelImage {
             ),
             canvas::Image::new(handle),
         );
+    }
+
+    /// The image's pixels at `scale`, from the shared cache or rasterized
+    /// into it, with their width and height.
+    fn cached(
+        &self,
+        scale: f32,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) -> Option<(Handle, f32, f32)> {
+        let raster_scale = scale * self.oversample;
+        let width = ((self.hi.x - self.lo.x) * raster_scale).ceil();
+        let height = ((self.hi.y - self.lo.y) * raster_scale).ceil();
+        if !raster_scale.is_finite()
+            || raster_scale <= 0.
+            || !(1. ..=4096.).contains(&width)
+            || !(1. ..=4096.).contains(&height)
+        {
+            return None;
+        }
+        let size = [width as u32, height as u32];
+        let mut hasher = DefaultHasher::new();
+        self.key.hash(&mut hasher);
+        raster_scale.to_bits().hash(&mut hasher);
+        size.hash(&mut hasher);
+        theme.is_dark().hash(&mut hasher);
+        let render = || pixels_on(&self.run, self.lo, raster_scale, size[0], size[1], theme);
+        MODEL_IMAGES
+            .with_borrow_mut(|cache| cache.get(hasher.finish(), self.owner, size, render))
+            .map(|handle| (handle, width, height))
     }
 }
 
@@ -201,6 +258,8 @@ fn held(primitive: &Primitive) -> usize {
             | Primitive::Rotated { primitives, .. }
             | Primitive::Halo { primitives, .. } => all(primitives),
             Primitive::Opacity { primitive, .. } => held(primitive),
+            // Only its handle: the boxes that count their images (IRC and
+            // vibration) draw a model alone, which holds no pictures.
             Primitive::Picture(_) => size_of::<reshiki::graphics::Graphic>(),
             Primitive::Path { commands, .. } | Primitive::Glow { commands, .. } => vec(commands),
             Primitive::Gradient {
@@ -746,7 +805,8 @@ fn draw_tiles(
                 theme,
             )
         };
-        let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, size, render)) else {
+        let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, 0, size, render))
+        else {
             continue;
         };
         frame.draw_tile(

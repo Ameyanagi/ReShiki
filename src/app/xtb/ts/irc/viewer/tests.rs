@@ -980,14 +980,31 @@ fn a_box_image_counts_at_least_the_heap_its_copy_takes() {
 }
 
 /// A tab in the background keeps its boxes' cameras, not their frames:
-/// only the shown tab's boxes hold kept images. Back, its box opens as left.
+/// only the shown tab's boxes hold kept images or cached pixels. Back, its
+/// box opens as left.
 #[test]
 fn a_background_tab_keeps_its_box_camera_not_its_frames() {
     let (mut app, _) = super::super::super::tests::irc_profile::finished();
     ts(&mut app, TsAction::IrcView(Action::Turn(40., 10.)));
     let view = app.xtb_irc_view().unwrap();
+    // Scrubbed and drawn: its frames' pixels sit in the shared image cache.
+    let mut viewer = app.xtb_irc_viewer().unwrap();
+    let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    let mut owner = 0;
+    for frame in 0..viewer.geometries.len() {
+        viewer.frame = frame;
+        let image = viewer.image(240., 200., false, theme);
+        assert!(image.rasterize(theme), "frame {frame} rasterized");
+        owner = image.owner();
+    }
+    assert!(crate::canvas::model_images_of(owner) > 0, "pixels cached");
     let (origin, index) = (app.tab.id, app.tabs.active);
     app.add_tab();
+    assert_eq!(
+        crate::canvas::model_images_of(owner),
+        0,
+        "the left tab's pixels leave the cache"
+    );
     let left = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
     let state = &left.xtb.palette.irc_viewer;
     assert!(
