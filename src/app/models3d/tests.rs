@@ -2874,4 +2874,16 @@ fn a_partial_bond_on_an_opened_xyz_keeps_its_model() {
         "at the file's coordinates"
     );
     assert_eq!(app.tab.doc.models[0].display, Display::Both);
+    // The 3D view draws the partial bond as two dashed halves, not a stick.
+    let dashed = |doc: &reshiki::document::Document| {
+        reshiki::models3d::primitives(doc)
+            .iter()
+            .filter(|p| matches!(p, reshiki::scene::Primitive::Wire { dash, .. } if *dash > 0.))
+            .count()
+    };
+    assert_eq!(
+        dashed(&app.tab.doc),
+        2,
+        "the partial C···Cl bond is dashed in 3D"
+    );
 }

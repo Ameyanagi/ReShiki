@@ -2233,7 +2233,8 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             if model.is_file_derived() {
                 return (whole(doc, &model)
                     && (old.is_none()
-                        || crystal_substitution(before, doc, &model.ids(), model.file_geometry)))
+                        || crystal_substitution(before, doc, &model.ids(), model.file_geometry)
+                            && (!model.file_geometry || double_bonds_match(before, doc, &model))))
                 .then_some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
@@ -2378,6 +2379,64 @@ fn crystal_substitution(
         (atoms, bonds)
     };
     normalized(before) == normalized(doc)
+}
+
+/// Whether each double bond an edit made between a file model's atoms has
+/// the same cis or trans shape in its geometry as in the 2D drawing, so the
+/// two never disagree on E/Z. A double bond with no other neighbour on an
+/// end has no such shape.
+fn double_bonds_match(before: &Document, doc: &Document, model: &Model3d) -> bool {
+    let xyz: HashMap<u64, [f32; 3]> = model.atoms.iter().map(|a| (a.id, a.xyz)).collect();
+    let pair = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b));
+    let doubles: HashSet<_> = before
+        .bonds
+        .iter()
+        .filter(|bond| bond.order == 2)
+        .map(pair)
+        .collect();
+    let neighbour = |end: u64, partner: u64| {
+        doc.bonds.iter().find_map(|bond| {
+            let other = if bond.a == end {
+                bond.b
+            } else if bond.b == end {
+                bond.a
+            } else {
+                return None;
+            };
+            (other != partner && xyz.contains_key(&other)).then_some(other)
+        })
+    };
+    let flat = |id: u64| doc.atom(id).map(|atom| atom.position);
+    doc.bonds
+        .iter()
+        .filter(|bond| bond.order == 2 && !doubles.contains(&pair(bond)))
+        .all(|bond| {
+            let (a, b) = (bond.a, bond.b);
+            let (Some(na), Some(nb)) = (neighbour(a, b), neighbour(b, a)) else {
+                return true;
+            };
+            let (Some(pa), Some(pb), Some(qa), Some(qb)) = (flat(a), flat(b), flat(na), flat(nb))
+            else {
+                return true;
+            };
+            let side = |q: Point| (pb.x - pa.x) * (q.y - pa.y) - (pb.y - pa.y) * (q.x - pa.x);
+            let drawn = side(qa) * side(qb);
+            let (Some(&xa), Some(&xb), Some(&ya), Some(&yb)) =
+                (xyz.get(&a), xyz.get(&b), xyz.get(&na), xyz.get(&nb))
+            else {
+                return true;
+            };
+            // Each neighbour's offset across the bond axis: cis when they
+            // point the same way.
+            let axis = sub(xb, xa);
+            let across = |from: [f32; 3], to: [f32; 3]| {
+                let d = sub(to, from);
+                let t = dot(d, axis) / dot(axis, axis).max(f32::EPSILON);
+                zip3(d, axis, |d, e| d - t * e)
+            };
+            let shaped = dot(across(xa, ya), across(xb, yb));
+            drawn.abs() < f32::EPSILON || (drawn > 0.) == (shaped > 0.)
+        })
 }
 
 /// The chemistry of these atoms and their bonds, without presentation. Bond
@@ -3218,7 +3277,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
 }
 
 /// Each bond between two drawn points as a pair of indices into the model's
-/// points; none in space-filling.
+/// points, but the ones drawn dashed; none in space-filling.
 fn sticks(doc: &Document, model: &Model3d, shown: &[bool]) -> Option<Vec<(usize, usize)>> {
     if model.style == Style::SpaceFilling {
         return Some(vec![]);
@@ -3229,9 +3288,11 @@ fn sticks(doc: &Document, model: &Model3d, shown: &[bool]) -> Option<Vec<(usize,
         .enumerate()
         .map(|(i, a)| (a.id, i))
         .collect();
+    let loose = model.loose_bonds(doc);
     let mut bonds: Vec<(usize, usize)> = model
         .geometry_bonds(doc)
         .into_iter()
+        .filter(|bond| !loose.contains(bond))
         .map(|[a, b]| (a, b))
         .collect();
     for (i, h) in model.hydrogens.iter().enumerate() {
@@ -3980,7 +4041,18 @@ fn paint_model(
     } else {
         bonds.iter().flat_map(|&(a, b)| [a, b]).collect()
     };
-    let crossing = crossing_halves(&view, model);
+    let mut crossing = crossing_halves(&view, model);
+    // A bond the geometry does not hold draws dashed, each half from its
+    // atom to the middle.
+    if style != Style::SpaceFilling {
+        for [a, b] in model.loose_bonds(doc) {
+            if view.shown.get(a) == Some(&true) && view.shown.get(b) == Some(&true) {
+                let (pa, pb) = (*rotated.get(a)?, *rotated.get(b)?);
+                let middle = zip3(pa, pb, |a, b| (a + b) / 2.);
+                crossing.extend([(a, middle), (b, middle)]);
+            }
+        }
+    }
     for &(i, end) in &crossing {
         let ps = *rotated.get(i)?;
         let z = (ps[2] + end[2]) / 2. - 0.05;

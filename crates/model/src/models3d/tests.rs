@@ -3899,6 +3899,80 @@ fn file_geometry_keeps_its_model_through_bond_edits_between_its_atoms() {
     }
 }
 
+/// A bond drawn between an opened file's atoms draws dashed in 3D when it is
+/// a partial bond or longer than a covalent bond, and as a stick otherwise.
+#[test]
+fn a_drawn_bond_the_file_geometry_does_not_hold_draws_dashed() {
+    let (mut before, [c, _, cl]) = saddle_file();
+    before.models[0].display = Display::ThreeD;
+    let dashed_halves = |doc: &Document| primitives(doc).iter().filter_map(dashed).count();
+    assert_eq!(dashed_halves(&before), 0, "C–Br at 2.40 Å is a stick");
+    // The C···Cl distance, 2.39 Å, is past C and Cl's covalent reach.
+    for (order, display) in [(7, "dashed"), (5, "dashed"), (0, "dotted"), (1, "plain")] {
+        let mut doc = before.clone();
+        doc.add_bond(c, cl, order, display);
+        commit(&mut doc, before.clone());
+        assert_eq!(doc.models, before.models);
+        for style in [Style::BallStick, Style::Stick, Style::Wireframe] {
+            doc.models[0].style = style;
+            assert_eq!(
+                dashed_halves(&doc),
+                2,
+                "{display} order {order} in {style:?}"
+            );
+        }
+    }
+    // At a covalent C–Cl distance a plain bond is a stick.
+    let mut near = before.clone();
+    near.models[0].atoms[2].xyz = [0., 0., -2.28];
+    let mut doc = near.clone();
+    doc.add_bond(c, cl, 1, "plain");
+    commit(&mut doc, near.clone());
+    assert_eq!(dashed_halves(&doc), 0);
+}
+
+/// A cis four-carbon file whose 2D drawing puts the end carbons on
+/// opposite sides (`trans_drawn`) or the same side of the central bond.
+fn butene_file(trans_drawn: bool) -> (Document, [u64; 2]) {
+    let mut doc = Document::default();
+    let end = if trans_drawn { 26. } else { -26. };
+    let at = [
+        ("C", [-0.7, 1.2, 0.], Point::new(15., -26.)),
+        ("C", [0., 0., 0.], Point::new(30., 0.)),
+        ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+        ("C", [2.04, 1.2, 0.], Point::new(75., end)),
+    ];
+    let ids: Vec<u64> = at.iter().map(|(e, _, p)| doc.add_atom(e, *p)).collect();
+    for pair in ids.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let atoms = ids
+        .iter()
+        .zip(at)
+        .map(|(&id, (_, xyz, _))| Placed { id, xyz })
+        .collect();
+    let model =
+        Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
+    doc.models.push(model);
+    require_version(&mut doc);
+    (doc, [ids[1], ids[2]])
+}
+
+/// Making the central bond double keeps the file's model only when the
+/// drawing shows the same cis shape as its geometry.
+#[test]
+fn a_new_double_bond_keeps_a_file_model_only_with_its_drawn_e_z() {
+    for (trans_drawn, kept) in [(false, true), (true, false)] {
+        let (before, central) = butene_file(trans_drawn);
+        let mut doc = before.clone();
+        let [b, c] = central;
+        let bond = doc.bonds.iter_mut().find(|x| (x.a, x.b) == (b, c)).unwrap();
+        bond.order = 2;
+        commit(&mut doc, before.clone());
+        assert_eq!(!doc.models.is_empty(), kept, "trans drawn: {trans_drawn}");
+    }
+}
+
 #[test]
 fn crystal_presentation_edits_keep_the_cell_without_relaxing_stereo_sources() {
     for (order, display) in [(1, "plain"), (2, "dashed"), (2, "bold")] {

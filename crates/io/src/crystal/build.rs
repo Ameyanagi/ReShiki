@@ -7,8 +7,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Bonded when closer than the two covalent radii plus this, in ångström.
-const TOLERANCE: f64 = 0.45;
+use reshiki_model::editing::BOND_TOLERANCE as TOLERANCE;
 /// Closer atoms are the same site, or overlapping alternatives.
 const SAME_SITE: f64 = 0.25;
 /// Fractional coordinates within this of 1 wrap to 0, so atoms on a cell

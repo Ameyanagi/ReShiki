@@ -147,6 +147,40 @@ impl Model3d {
             .collect()
     }
 
+    /// The file geometry's bonds it draws as dashed, not as sticks: a
+    /// dashed or dotted 2D bond (a partial bond), or one longer than its two
+    /// atoms' covalent radii allow. A drawn model's and a crystal's bonds are
+    /// all sticks.
+    pub(super) fn loose_bonds(&self, doc: &Document) -> HashSet<[usize; 2]> {
+        if self.generated.is_some() || self.cell.is_some() {
+            return HashSet::new();
+        }
+        let index: HashMap<_, _> = self
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id, i))
+            .collect();
+        let reach = |id: u64| {
+            doc.atom(id)
+                .map_or(0., |a| crate::editing::covalent_radius(&a.element))
+        };
+        doc.bonds
+            .iter()
+            .flat_map(|bond| {
+                let dashed = matches!(bond.base_display(), "dashed" | "dotted");
+                crate::attachments::bond_pairs(doc, bond).map(move |pair| (dashed, pair))
+            })
+            .filter_map(|(dashed, (a, b))| {
+                let (i, j) = (*index.get(&a)?, *index.get(&b)?);
+                let (pa, pb) = (self.atoms.get(i)?.xyz, self.atoms.get(j)?.xyz);
+                let distance = f64::from(super::length(super::sub(pb, pa)));
+                let long = distance > reach(a) + reach(b) + crate::editing::BOND_TOLERANCE;
+                (dashed || long).then_some([i, j])
+            })
+            .collect()
+    }
+
     pub(super) fn freeze_generated(&mut self, doc: &Document) {
         if self.is_file_derived() {
             return;

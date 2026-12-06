@@ -348,11 +348,17 @@ mod tests {
         legacy.rotation = [1., 0., 0., 0.];
         legacy.linked_atoms.clear();
         legacy.show_hydrogens = Hydrogens::None;
+        // An opened file's bond draws as a stick only at a covalent length.
+        legacy.atoms[0].xyz = [2.3, 3., 4.];
+        legacy.atoms[1].xyz = [3.7, 3., 4.];
         doc.color_theme = ColorTheme::Publication;
         let geometry = geometry(&doc, &legacy).unwrap();
         assert_eq!(geometry.balls.len(), 2);
         assert_eq!(geometry.bonds.len(), 1);
-        assert_eq!(geometry.balls[0].center, [-1., 0., 0.]);
+        let expected = [-0.7, 0., 0.];
+        for (value, expected) in geometry.balls[0].center.iter().zip(expected) {
+            assert!((value - expected).abs() < 1e-5);
+        }
         assert_eq!(geometry.balls[1].color, element_color(&doc, "O"));
     }
 
