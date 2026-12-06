@@ -71,6 +71,7 @@ pub mod naming;
 #[cfg(not(any(windows, target_arch = "wasm32")))]
 pub(crate) mod native_process;
 pub mod office_addin;
+pub mod path_orbitals;
 pub mod printing;
 pub mod updates;
 #[cfg(not(target_arch = "wasm32"))]

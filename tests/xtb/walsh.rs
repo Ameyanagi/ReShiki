@@ -35,6 +35,55 @@ fn calculate(path: &IrcPath, changes: &[[usize; 2]]) -> WalshDiagram {
     .unwrap()
 }
 
+/// `ts --out-dir`'s irc-path.json keeps the path at full precision: reloaded, it gives
+/// `path-orbitals` the live path's orbitals, which the compact f32 copy alone would not.
+#[test]
+fn irc_path_sidecar_recomputes_the_live_orbitals() {
+    use reshiki::path_orbitals::irc::Sidecar;
+    let water = [
+        [0., 0., 0.1173],
+        [0., 0.7572, -0.4692],
+        [0., -0.7572, -0.4692],
+    ];
+    let mut trajectory: Trajectory = serde_json::from_value(serde_json::json!({
+        "numbers": [8, 1, 1], "masses_amu": [15.999, 1.008, 1.008],
+        "charge": 0, "multiplicity": 1, "energies_hartree": [-5.07, -5.06, -5.07]
+    }))
+    .unwrap();
+    for i in 0..3 {
+        let mut frame = water;
+        frame[1][1] += f64::from(i) * 0.012_345_678_9;
+        trajectory.positions_angstrom.extend(frame.as_flattened());
+    }
+    let live = path(trajectory, 1);
+    let settings: XtbSettings =
+        serde_json::from_value(serde_json::json!({"method": "gfn2_xtb", "threads": 1})).unwrap();
+    let text = serde_json::to_vec(&Sidecar::new(
+        true,
+        settings,
+        (vec![], vec![]),
+        live.clone(),
+    ))
+    .unwrap();
+    let reloaded = Sidecar::read(&text).unwrap().path;
+    assert_eq!(reloaded, live);
+    let compact: IrcPath = serde_json::from_slice(&serde_json::to_vec(&live).unwrap()).unwrap();
+    assert_ne!(
+        compact.trajectory.positions_angstrom,
+        live.trajectory.positions_angstrom
+    );
+    let levels = |d: &WalshDiagram| -> Vec<Vec<f64>> {
+        d.frames
+            .iter()
+            .map(|f| f.channels[0].energies_hartree.clone())
+            .collect()
+    };
+    assert_eq!(
+        levels(&calculate(&reloaded, &[])),
+        levels(&calculate(&live, &[]))
+    );
+}
+
 #[test]
 #[ignore = "real GFN2 worker, compact full/light size and timing measurement"]
 fn tridecane_path_orbital_storage() {

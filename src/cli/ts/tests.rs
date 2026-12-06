@@ -453,7 +453,63 @@ fn automatic_output_report_can_also_be_the_json_destination() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(files.len(), 7);
+    assert_eq!(files.len(), 8);
+}
+
+/// The IRC as the app's Path tab keeps it, with the level and bond changes
+/// `path-orbitals` reads: from the endpoints' bonds without --form or --break.
+#[test]
+fn out_dir_keeps_the_app_irc_path_for_path_orbitals() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = command(directory.path());
+    assert!(finish_report(&summary(&command)).0);
+    let dir = command.out_dir.clone().unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("irc-path.json")).unwrap()).unwrap();
+    let frame = reshiki_io::qcdata::Frame {
+        numbers: vec![6, 1],
+        positions_angstrom: Vec::new(),
+        isotopes: Vec::new(),
+        masses_amu: vec![12.011, 1.008],
+        charge: 0,
+        multiplicity: 2,
+        drawing_atoms: Vec::new(),
+    };
+    // The app's has_neb_band: a search whose band runs from reactant to product.
+    let path = crate::path_orbitals::irc::ordered_irc(&report(), &frame, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored["schema_version"], 1);
+    assert_eq!(stored["verified"], true);
+    assert_eq!(stored["path"], serde_json::json!(path));
+    // The compact copy rounds to f32; the sidecar restores the path exactly.
+    let text = std::fs::read(dir.join("irc-path.json")).unwrap();
+    assert_eq!(
+        crate::path_orbitals::irc::Sidecar::read(&text)
+            .unwrap()
+            .path,
+        path
+    );
+    assert_eq!(
+        stored["settings"],
+        serde_json::json!({"method": "gfn2_xtb", "threads": 1})
+    );
+    // The C–H bond (2 bohr) is gone in the product (4 bohr).
+    assert_eq!(stored["form"], serde_json::json!([]));
+    assert_eq!(stored["break"], serde_json::json!([[1, 2]]));
+
+    // Explicit bond changes are kept as given.
+    let directory = tempfile::tempdir().unwrap();
+    command = self::command(directory.path());
+    command.product = None;
+    command.form = vec![(1, 2)];
+    assert!(finish_report(&summary(&command)).0);
+    let stored: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(command.out_dir.unwrap().join("irc-path.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["form"], serde_json::json!([[1, 2]]));
+    assert_eq!(stored["break"], serde_json::json!([]));
 }
 
 #[test]
@@ -720,9 +776,32 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
         retained.starts_with("Retained GFN2-xTB · water · forward"),
         "{retained}"
     );
+    // path-orbitals computes the path's orbitals in the solvent the app stores.
+    let sidecar = |dir: &std::path::Path| {
+        crate::path_orbitals::irc::Sidecar::read(&std::fs::read(dir.join("irc-path.json")).unwrap())
+            .unwrap()
+            .settings
+            .solvent
+    };
+    assert_eq!(
+        sidecar(original.out_dir.as_ref().unwrap()),
+        Some(reshiki_xtb_jobs::method::alpb(
+            crate::qcdata::XtbMethod::Gfn2Xtb,
+            "water"
+        ))
+    );
     let mut refine = from_command(directory.path());
     super::source::load(&mut refine).unwrap();
     assert_eq!(refine.solvent, Some("water"));
+    refine.json = Some(directory.path().join("refined.json"));
+    finish_report(&summary(&refine));
+    assert_eq!(
+        sidecar(refine.out_dir.as_ref().unwrap()),
+        Some(reshiki_xtb_jobs::method::alpb(
+            crate::qcdata::XtbMethod::GXtb,
+            "water"
+        ))
+    );
     // The g-xTB refinement adds the GFN2-xTB solvation energy, as the app does.
     assert_eq!(
         refine.solvent().unwrap().correction,
@@ -836,6 +915,8 @@ fn legacy_directory_without_a_report_is_only_a_geometry_seed() {
     assert_eq!(refine.uhf, Some(2));
     assert!(refine.ts.is_none());
     let mut refined = summary(&refine);
+    // The worker's spin for the explicit charge and --uhf.
+    refined.uhf = 2;
     refined.report.saddle_converged = false;
     refined.write_files().unwrap();
     let json: serde_json::Value = serde_json::from_slice(
