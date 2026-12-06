@@ -11,7 +11,8 @@ use objc2_foundation::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    ffi::OsStr,
     path::{Path, PathBuf},
 };
 use tokio::sync::oneshot;
@@ -27,6 +28,25 @@ struct Picker {
     panel: Retained<NSSavePanel>,
     description: Retained<NSTextField>,
     formats: [Format; 4],
+    extension: Cell<&'static str>,
+    filename_change: RefCell<Option<FilenameChange>>,
+}
+
+struct FilenameChange {
+    appkit_name: String,
+    name: String,
+}
+
+impl FilenameChange {
+    fn corrected_path(&self, path: &Path) -> Option<PathBuf> {
+        (self.appkit_name != self.name && path.file_name()? == OsStr::new(&self.appkit_name))
+            .then(|| path.with_file_name(&self.name))
+    }
+}
+
+pub struct SavePath {
+    pub confirmed: PathBuf,
+    pub corrected: Option<PathBuf>,
 }
 
 /// AppKit selects only the stem of a prefilled name with an allowed suffix.
@@ -39,6 +59,26 @@ fn filename_suggestion(mut name: &str, matches_extension: impl Fn(&str) -> bool)
         name = stem;
     }
     name
+}
+
+fn switched_filename(
+    name: &str,
+    previous: &str,
+    selected: &str,
+    earlier: Option<&FilenameChange>,
+) -> Option<FilenameChange> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if stem.is_empty() || !extension.eq_ignore_ascii_case(previous) {
+        return None;
+    }
+    let input = earlier
+        .filter(|change| change.appkit_name == name)
+        .map_or(name, |change| change.name.as_str());
+    let clean = filename_suggestion(input, |ext| ext.eq_ignore_ascii_case(previous));
+    Some(FilenameChange {
+        appkit_name: format!("{stem}.{selected}"),
+        name: format!("{clean}.{selected}"),
+    })
 }
 
 /// Finder can force the extension visible, leaving it behind when AppKit
@@ -83,15 +123,18 @@ impl Picker {
         let Some(format) = self.formats.get(index) else {
             return;
         };
-        let entered = self.panel.nameFieldStringValue().to_string();
-        let stem = filename_suggestion(&entered, |ext| {
-            self.formats
-                .iter()
-                .any(|format| ext.eq_ignore_ascii_case(format.extension))
-        });
+        let previous = self.extension.replace(format.extension);
+        if previous == format.extension {
+            return;
+        }
         set_extensions(&self.panel, [format.extension]);
-        self.panel
-            .setNameFieldStringValue(&NSString::from_str(stem));
+        let name = self.panel.nameFieldStringValue().to_string();
+        let mut change = self.filename_change.borrow_mut();
+        *change = switched_filename(&name, previous, format.extension, change.as_ref());
+        if let Some(change) = change.as_ref() {
+            self.panel
+                .setNameFieldStringValue(&NSString::from_str(&change.name));
+        }
         self.description
             .setStringValue(&NSString::from_str(format.description));
     }
@@ -126,17 +169,31 @@ fn show(
     window: &NSWindow,
     panel: Retained<NSSavePanel>,
     action: Option<Retained<FormatAction>>,
-    send: oneshot::Sender<Option<PathBuf>>,
+    send: oneshot::Sender<Option<SavePath>>,
 ) {
     let result_panel = panel.clone();
     let send = Cell::new(Some(send));
     let finish = RcBlock::new(move |response: NSModalResponse| {
-        // Retain the accessory's target until the sheet closes.
-        let _ = &action;
         result_panel.orderOut(None);
         let path = (response == NSModalResponseOK)
             .then(|| result_panel.URL().and_then(|url| url.to_file_path()))
-            .flatten();
+            .flatten()
+            .map(|confirmed| {
+                // AppKit may return the filename it derived from the old stem
+                // even after accepting the setter. Preserve later user edits.
+                let corrected = action.as_ref().and_then(|action| {
+                    action
+                        .ivars()
+                        .filename_change
+                        .borrow()
+                        .as_ref()?
+                        .corrected_path(&confirmed)
+                });
+                SavePath {
+                    confirmed,
+                    corrected,
+                }
+            });
         if let Some(send) = send.take() {
             let _ = send.send(path);
         }
@@ -149,7 +206,7 @@ pub fn choose(
     name: &str,
     directory: Option<&Path>,
     formats: [Format; 4],
-) -> Result<oneshot::Receiver<Option<PathBuf>>, String> {
+) -> Result<oneshot::Receiver<Option<SavePath>>, String> {
     let main = MainThreadMarker::new().ok_or("The Save panel needs the main thread")?;
     let handle = window.window_handle().map_err(|e| e.to_string())?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -160,7 +217,14 @@ pub fn choose(
     let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
     let window = view.window().ok_or("The Save panel needs an open window")?;
     let panel = save_panel(main, "Save drawing", directory);
-    panel.setNameFieldStringValue(&NSString::from_str(name));
+    let [initial, ..] = formats;
+    set_extensions(&panel, [initial.extension]);
+    let stem = filename_suggestion(name, |ext| {
+        formats
+            .iter()
+            .any(|format| ext.eq_ignore_ascii_case(format.extension))
+    });
+    panel.setNameFieldStringValue(&NSString::from_str(stem));
 
     let frame = |x, y, width, height| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
     let accessory = NSView::initWithFrame(NSView::alloc(main), frame(0., 0., 360., 58.));
@@ -173,14 +237,15 @@ pub fn choose(
     );
     let titles = formats.map(|format| NSString::from_str(format.name));
     popup.addItemsWithTitles(&NSArray::from_retained_slice(&titles));
-    let description = NSTextField::labelWithString(&NSString::from_str(""), main);
+    let description = NSTextField::labelWithString(&NSString::from_str(initial.description), main);
     description.setFrame(frame(0., 4., 360., 20.));
     let picker = Picker {
         panel: panel.clone(),
         description: description.clone(),
         formats,
+        extension: Cell::new(initial.extension),
+        filename_change: RefCell::new(None),
     };
-    picker.select(0);
     let action: Retained<FormatAction> =
         unsafe { objc2::msg_send![super(FormatAction::alloc(main).set_ivars(picker)), init] };
     // SAFETY: The action implements this selector and stays alive in the
@@ -221,12 +286,12 @@ pub async fn save_fixed(
         panel.setNameFieldStringValue(&NSString::from_str(name));
         show(&window, panel, None, send);
     });
-    receive.await.ok().flatten()
+    receive.await.ok().flatten().map(|path| path.confirmed)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{filename_suggestion, without_repeated_extension};
+    use super::{filename_suggestion, switched_filename, without_repeated_extension};
     use std::path::Path;
 
     #[test]
@@ -261,5 +326,43 @@ mod tests {
                 expected.map(Path::new)
             );
         }
+    }
+
+    #[test]
+    fn changing_format_replaces_only_the_previous_format_suffix() -> Result<(), &'static str> {
+        for (name, expected) in [
+            ("foo.rsk", Some("foo.cdxml")),
+            ("foo.RsK", Some("foo.cdxml")),
+            ("foo.rsk.rsk", Some("foo.cdxml")),
+            ("foo.notes.rsk", Some("foo.notes.cdxml")),
+            ("foo.notes", None),
+            ("v1.2 draft", None),
+            ("foo.cdxml", None),
+            (".rsk", None),
+        ] {
+            let changed = switched_filename(name, "rsk", "cdxml", None);
+            assert_eq!(
+                changed.as_ref().map(|change| change.name.as_str()),
+                expected
+            );
+        }
+
+        let first = switched_filename("foo.RSK.rsk", "rsk", "cdxml", None)
+            .ok_or("Expected a filename change from ReShiki to CDXML")?;
+        assert_eq!(
+            first
+                .corrected_path(Path::new("folder/foo.RSK.cdxml"))
+                .as_deref(),
+            Some(Path::new("folder/foo.cdxml"))
+        );
+        assert_eq!(first.corrected_path(Path::new("other.notes.cdxml")), None);
+
+        let second = switched_filename("foo.RSK.cdxml", "cdxml", "mol", Some(&first))
+            .ok_or("Expected a filename change from CDXML to MOL")?;
+        assert_eq!(
+            second.corrected_path(Path::new("foo.RSK.mol")).as_deref(),
+            Some(Path::new("foo.mol"))
+        );
+        Ok(())
     }
 }

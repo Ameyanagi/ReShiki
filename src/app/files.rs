@@ -373,7 +373,7 @@ fn pick_save_as(
                     .map_err(|_| "The Save panel closed".to_owned())
             })
         })
-        .map(|result| result.map(|path| path.map(|path| (path, None))))
+        .map(|result| result.map(|path| path.map(|path| (path.confirmed, None, path.corrected))))
     });
 
     #[cfg(not(target_os = "macos"))]
@@ -428,12 +428,17 @@ fn pick_save_as(
         })
     };
 
+    #[cfg(not(target_os = "macos"))]
+    let picked = picked.map(|result| {
+        result.map(|choice| choice.map(|(path, format)| (path, format, None::<PathBuf>)))
+    });
+
     picked.then(|result| {
         Task::future(async move {
-            let Some((path, format)) = result? else {
+            let Some((path, format, corrected)) = result? else {
                 return Ok(None);
             };
-            let completed = save_as_target(&path, format)?;
+            let completed = save_as_target(corrected.as_deref().unwrap_or(&path), format)?;
             #[cfg(target_os = "macos")]
             let completed = reshiki_macos::save_panel::correct_visible_extension(completed);
             Ok(confirm_completed_path(&path, completed).await)
