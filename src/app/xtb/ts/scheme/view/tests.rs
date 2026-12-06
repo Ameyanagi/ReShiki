@@ -144,7 +144,15 @@ fn multistep_profile_uses_step_coordinates_labels_and_selected_units() {
 fn saved_irc_samples_keep_their_real_shape_and_untraced_steps_keep_dashed_guides() {
     use reshiki::graphics::EnergyProfileSample;
     let mut profile = profile();
-    profile.steps[0].irc = [(0., 0.), (0.3, 15.), (1., 4.)]
+    let trace = [
+        (0., 0.),
+        (0.04, 0.2),
+        (0.3, 15.),
+        (0.5, 12.),
+        (0.96, 4.2),
+        (1., 4.),
+    ];
+    profile.steps[0].irc = trace
         .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
         .into();
     let chart = SchemeChart::new(
@@ -161,9 +169,10 @@ fn saved_irc_samples_keep_their_real_shape_and_untraced_steps_keep_dashed_guides
             .iter()
             .map(|sample| (sample.x, sample.energy))
             .collect::<Vec<_>>(),
-        [(0., 0.), (0.3, 15.), (1., 4.)]
+        trace
     );
     assert_eq!(chart.profile.energy_bounds(), (-2., 15.));
+    assert!(chart.irc_joins.is_empty());
     assert_eq!(chart.untraced_steps.len(), 1);
     assert_eq!(
         chart.untraced_steps[0]
@@ -178,10 +187,36 @@ fn saved_irc_samples_keep_their_real_shape_and_untraced_steps_keep_dashed_guides
     let both = SchemeChart::new(profile, &reshiki::document::Document::default(), false);
     assert!(both.untraced_steps.is_empty());
     assert!(
-        both.profile.samples[3].x.is_nan(),
+        both.profile.samples[trace.len()].x.is_nan(),
         "separate IRC traces must not create an invented connector"
     );
-    assert_eq!(both.profile.samples[5].x, 1.7);
+    assert_eq!(both.profile.samples[trace.len() + 2].x, 1.7);
+}
+
+#[test]
+fn scheme_chart_separates_only_visible_irc_end_gaps_from_the_trace() {
+    use reshiki::graphics::EnergyProfileSample;
+
+    let mut profile = profile();
+    profile.steps[0].irc = [(0., 0.), (0.04, 0.5), (0.5, 12.), (0.96, 10.), (1., 4.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .into();
+    let chart = SchemeChart::new(profile, &reshiki::document::Document::default(), false);
+    assert_eq!(
+        chart
+            .profile
+            .samples
+            .iter()
+            .map(|sample| (sample.x, sample.energy))
+            .collect::<Vec<_>>(),
+        [(0., 0.), (0.04, 0.5), (0.5, 12.), (0.96, 10.)]
+    );
+    assert_eq!(chart.profile.markers[1].sample.energy, 4.);
+    let [[end, minimum]] = chart.irc_joins.as_slice() else {
+        panic!("only the product side has a visible gap");
+    };
+    assert_eq!((end.x, end.energy), (0.96, 10.));
+    assert_eq!((minimum.x, minimum.energy), (1., 4.));
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]

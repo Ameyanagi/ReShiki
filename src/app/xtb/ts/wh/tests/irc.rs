@@ -236,6 +236,25 @@ fn a_forbidden_path_circles_its_filled_empty_crossing() {
     let plot = chart(&app, &result).plot;
     let crossings = plot.symmetry_crossings();
     assert!(!crossings.is_empty());
+    // The CLI lists the same rings, with where and whether they are resolved.
+    {
+        use reshiki::path_orbitals::report::{self, View};
+        let search = super::super::super::saved_search(&result).unwrap();
+        let path = search.irc.as_ref().unwrap();
+        let bonds = (&search.forming_bonds[..], &search.breaking_bonds[..]);
+        let value = report::json(&plot, path, bonds, (View::Symmetry, false, None), false);
+        let rings = value["symmetry"]["crossings"].as_array().unwrap();
+        assert_eq!(rings.len(), crossings.len());
+        for (json, ring) in rings.iter().zip(&crossings) {
+            assert_eq!(json["coordinate"], ring.x);
+            assert_eq!(json["energy_ev"], ring.energy);
+            assert_eq!(json["resolved"], ring.resolved);
+            assert_eq!(json["samples"][1], ring.step);
+        }
+        // --light changes only the WH view.
+        let lit = report::json(&plot, path, bonds, (View::Symmetry, true, None), false);
+        assert_eq!(lit, value);
+    }
     // The scan's verdict crossing is among them, at its forming distance's frame.
     let (_, scan) = scanned(ScanExample::Cycloaddition);
     let exact = Plot::of(&scan).unwrap();
@@ -1724,6 +1743,215 @@ fn the_export_command_writes_the_wh_view() {
         svg.contains("Symmetry-forbidden (thermal)"),
         "the verdict is in the file"
     );
+}
+
+/// `reshiki --cli path-orbitals` reports and exports what the Path tab shows: on the
+/// real GFN2-xTB Diels–Alder path, its plot, labels, verdict, JSON and SVG file are
+/// the app's.
+#[test]
+fn the_cli_reports_and_exports_what_the_path_tab_shows() {
+    use iced::futures::StreamExt;
+    use reshiki::path_orbitals::report::{self, View};
+    let (mut app, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    correlation(&mut app);
+    let gui = chart(&app, &result).plot;
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let forming = &search.forming_bonds;
+    let (cli, off) = report::plot(path, forming, View::Wh).unwrap();
+    assert_eq!(off, None);
+    assert_eq!(cli.mirrors, gui.mirrors);
+    assert_eq!(cli.path_labels, gui.path_labels);
+    let c = cli.correlation(false).unwrap();
+    assert_eq!(Some(&c), gui.correlation(false).as_ref());
+    assert_eq!(
+        cli.correlation_text(&c, false),
+        "Symmetry-allowed · every filled level correlates with a filled level"
+    );
+    // Headless S/A colouring: every correlated level has a label of S and A letters.
+    for level in &c.levels {
+        let label = level.label.as_deref().unwrap();
+        assert!(label.chars().all(|l| matches!(l, 'S' | 'A')), "{label}");
+    }
+    let json = |plot| {
+        report::json(
+            plot,
+            path,
+            (forming, &search.breaking_bonds),
+            (View::Wh, false, None),
+            true,
+        )
+    };
+    assert_eq!(json(&cli), json(&gui));
+    let value = json(&cli);
+    assert_eq!(value["symmetry"]["status"], "labelled");
+    assert_eq!(
+        value["symmetry"]["correlation"]["verdict"]["kind"],
+        "allowed"
+    );
+
+    // The app's Export, with the default appearance, against the CLI's figure. The
+    // export takes the open document's drawing style; the example keeps its saved
+    // legacy style, so the comparison is on a document in the default style.
+    app.tab.doc.drawing_style = reshiki::document::Document::default().drawing_style;
+    let task = app.update(Message::Xtb(XtbAction::Ts(TsAction::OrbitalDiagram(
+        DiagramAction::Export("svg"),
+    ))));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut exported = None;
+    while let Some(action) = runtime.block_on(stream.next()) {
+        if let iced_runtime::Action::Output(Message::Tab(_, message)) = action
+            && let Message::ExportReady(export) = *message
+        {
+            exported = Some(export.bytes);
+        }
+    }
+    // The CLI's own SVG: a new document, so the default style, and no result link.
+    let svg = runtime
+        .block_on(report::svg(&cli, report::shown(View::Wh, false)))
+        .unwrap();
+    let exported = exported.expect("the export finishes");
+    assert!(exported == svg, "the CLI's SVG is the app's export");
+}
+
+/// An open-shell localized orbital names its own spin once, in the CLI as in the tab.
+#[test]
+fn open_shell_localized_labels_name_their_spin_once() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, d| {
+        let symbols: Vec<_> = p
+            .trajectory
+            .numbers
+            .iter()
+            .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+            .collect();
+        let geometry = |i| p.orbital_frame(i).map(|frame| frame.positions_angstrom);
+        d.localize(geometry, &symbols, || false).unwrap();
+    });
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let mut diagram = (*path.orbitals.get().unwrap()).clone();
+    for frame in &mut diagram.frames {
+        frame.channels.push(frame.channels[0].clone());
+    }
+    diagram.ibos[0].spin = Some(reshiki::qcdata::Spin::Beta);
+    path.orbitals.publish(std::sync::Arc::new(diagram));
+    let (plot, _) = report::plot(path, &search.forming_bonds, View::Energy).unwrap();
+    assert!(plot.unrestricted());
+    let json = report::json(
+        &plot,
+        path,
+        (&search.forming_bonds, &search.breaking_bonds),
+        (View::Energy, false, None),
+        false,
+    );
+    let label = json["ibos"]["tracks"][0]["label"].as_str().unwrap();
+    assert!(label.contains("(β)") && !label.contains('α'), "{label}");
+}
+
+/// A path off the mirror reports why it has no labels; the energy view never asks.
+#[test]
+fn the_cli_reports_why_a_path_has_no_symmetry_labels() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, _| twist(p));
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let bonds = (&search.forming_bonds[..], &search.breaking_bonds[..]);
+    let status = |view| {
+        let (plot, off) = report::plot(path, bonds.0, view).unwrap();
+        let value = report::json(&plot, path, bonds, (view, false, off.as_deref()), false);
+        (value["symmetry"]["status"].clone(), off)
+    };
+    let (wh, off) = status(View::Wh);
+    assert_eq!(wh, "unavailable");
+    assert!(off.is_some());
+    assert_eq!(
+        status(View::Energy),
+        (serde_json::json!("not_requested"), None)
+    );
+    // --diagram wh falls back to the energy view, as the default does, so
+    // --light draws and reports the ground state it shows.
+    for requested in [None, Some(View::Wh)] {
+        let (plot, off, view) = report::resolve(path, bonds.0, requested).unwrap();
+        assert_eq!((view, off.is_some()), (View::Energy, true));
+        assert!(!report::shown(view, true).light);
+        let value = report::json(&plot, path, bonds, (view, true, off.as_deref()), false);
+        assert_eq!(
+            (&value["view"], &value["light"]),
+            (&"energy".into(), &false.into())
+        );
+        assert_eq!(value["symmetry"]["reason"], serde_json::json!(off));
+    }
+    let (_, off, view) = report::resolve(path, bonds.0, Some(View::Symmetry)).unwrap();
+    assert_eq!((view, off.is_some()), (View::Symmetry, true));
+}
+
+/// The localized orbitals headlessly, as the Path tab lists them: along the Diels–Alder
+/// IRC two π bonds become the two new σ bonds and the third moves to the middle.
+#[test]
+fn the_cli_reports_the_diels_alder_localized_orbitals() {
+    use reshiki::path_orbitals::report::{self, View};
+    let (_, result) = path_of(ScanExample::DielsAlder, |p, d| {
+        let symbols: Vec<_> = p
+            .trajectory
+            .numbers
+            .iter()
+            .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].symbol)
+            .collect();
+        let geometry = |i| p.orbital_frame(i).map(|frame| frame.positions_angstrom);
+        d.localize(geometry, &symbols, || false).unwrap();
+    });
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let forming = &search.forming_bonds;
+    let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
+    let json = report::json(
+        &plot,
+        path,
+        (forming, &search.breaking_bonds),
+        (View::Energy, false, None),
+        true,
+    );
+    let ibos = &json["ibos"];
+    assert_eq!(ibos["status"], "complete");
+    let tracks = ibos["tracks"].as_array().unwrap();
+    let kinds = |t: &serde_json::Value| {
+        let changes = t["changes"].as_array().unwrap();
+        [&changes[0], changes.last().unwrap()].map(|c| c["kind"].as_str().unwrap().to_owned())
+    };
+    let top: Vec<_> = tracks.iter().take(3).collect();
+    let mut found: Vec<_> = top.iter().map(|t| kinds(t)).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [["pi", "pi"], ["pi", "sigma"], ["pi", "sigma"]].map(|k| k.map(str::to_owned)),
+        "{:#}",
+        serde_json::Value::from(top.into_iter().cloned().collect::<Vec<_>>())
+    );
+    let samples = plot.samples();
+    for t in tracks.iter().take(3) {
+        // Each moves about one electron pair: the change table ends near its maximum.
+        let change = t["population_change"].as_array().unwrap();
+        assert_eq!(change.len(), samples);
+        assert_eq!(change[0], 0.);
+        assert!(
+            change.last().unwrap().as_f64().unwrap() > 0.5,
+            "{}",
+            t["label"]
+        );
+        assert_eq!(t["populations"].as_array().unwrap().len(), samples);
+        assert!(t["arrow"].is_object(), "{}", t["label"]);
+        let rows = t["coefficients"].as_array().unwrap();
+        assert_eq!(rows.len(), samples);
+        assert!(
+            rows.iter()
+                .all(|row| row.as_array().is_some_and(|r| !r.is_empty()))
+        );
+    }
+    assert!(ibos["listed"].as_u64().unwrap() >= 3);
 }
 
 #[test]

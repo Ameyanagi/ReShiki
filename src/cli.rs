@@ -42,6 +42,8 @@ mod host;
 mod io;
 mod mcp_usage;
 mod name;
+#[cfg(feature = "xtb")]
+mod path_orbitals;
 mod pieces;
 mod predict_nmr;
 mod read_output;
@@ -186,6 +188,18 @@ async fn run_command(
                     Ok(verified) => return Ok(if verified { SUCCESS } else { FAILURE }),
                     Err(error) => Err(error),
                 }
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
+        Command::PathOrbitals(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                path_orbitals::run(command, out, err).await
             }
             #[cfg(not(feature = "xtb"))]
             {

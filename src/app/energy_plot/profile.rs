@@ -109,7 +109,7 @@ fn finite(sample: Sample) -> bool {
     sample.x.is_finite() && sample.energy.is_finite()
 }
 
-fn relaxation_stroke(color: Color) -> Stroke<'static> {
+pub(crate) fn relaxation_stroke(color: Color) -> Stroke<'static> {
     Stroke {
         line_dash: canvas::LineDash {
             segments: &[1., 3.],

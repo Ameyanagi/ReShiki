@@ -100,6 +100,44 @@ describe("orbital scenes", () => {
   );
 
   test(
+    "a Molden file opens as the desktop reads it and draws its orbitals",
+    async () => {
+      const scene = await openScene(fixture("butadiene-gfn2.molden"), "molden");
+      expect([scene.result, scene.kind, scene.atoms]).toEqual([0, "single", 10]);
+      expect(scene.orbitals.find((o) => o.label === "HOMO")?.available).toBeTrue();
+      await scene.showOrbital("HOMO");
+      expect(await scene.render({ rotation: [0.9, 0.3, -0.2, 0.1] })).toContain("fill-rule");
+      await scene.close();
+      for (const format of ["xyz", null, 1]) {
+        await expect(
+          openScene(fixture("butadiene-gfn2.molden"), format as never),
+        ).rejects.toMatchObject({ code: "invalid_arguments" });
+      }
+      await expect(openScene("CCO", "molden")).rejects.toMatchObject({ code: "failed" });
+    },
+    MESHES,
+  );
+
+  test(
+    "a Molden file whose shapes the reader leaves out opens with its levels and says why",
+    async () => {
+      const orca = readFileSync(
+        new URL("../../../tests/fixtures/qc/orca/orca611_water_tzvp.molden", import.meta.url),
+        "utf8",
+      ).replace("Molden file created by orca_2mkl", "Molden file from ORCA");
+      const scene = await openScene(orca, "molden");
+      const why = scene.warnings.find((w) => w.startsWith("Orbital shapes left out"));
+      expect(why).toBeDefined();
+      expect(scene.orbitals.find((o) => o.label === "HOMO")?.available).toBeFalse();
+      await expect(scene.showOrbital("HOMO")).rejects.toMatchObject({
+        code: "failed",
+        message: why,
+      });
+    },
+    MESHES,
+  );
+
+  test(
     "renderSvg draws for a dark page",
     async () => {
       const light = await renderSvg("CCO", "smiles");

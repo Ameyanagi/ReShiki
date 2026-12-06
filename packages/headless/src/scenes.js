@@ -12,8 +12,8 @@ export function createScenes(wasm) {
     return found;
   };
   return {
-    openScene(id, data, result) {
-      const opened = wasm.openScene(data, result);
+    openScene(id, data, format, result) {
+      const opened = wasm.openScene(data, format, result);
       scenes.set(id, opened);
       return JSON.parse(opened.info());
     },

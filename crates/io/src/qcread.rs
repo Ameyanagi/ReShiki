@@ -419,14 +419,7 @@ fn read_with_order(
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let format = detect(file_name, text)
         .ok_or_else(|| Error::Unsupported(format!("{file_name} is not a format ReShiki reads")))?;
-    let origin = Origin {
-        format,
-        file_name: file_name.rsplit(['/', '\\']).next().unwrap_or(file_name),
-        sha256: Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    };
+    let origin = Origin::of(format, file_name, bytes);
     let file = match format {
         Format::Xyz => xyz::read(text)?,
         Format::Sdf => sdf::read(text)?,
@@ -451,11 +444,38 @@ fn check_file_size(bytes: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Read a Molden file whatever its name, without linking the other readers:
+/// the headless package's scenes take Molden only.
+pub fn read_molden(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
+    check_file_size(bytes.len())?;
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let origin = Origin::of(Format::Molden, file_name, bytes);
+    finish(molden::read(
+        text,
+        &origin,
+        &mut excited::OrbitalOrder::default(),
+    )?)
+}
+
 /// Where a result came from, for its provenance.
 pub(crate) struct Origin<'a> {
     pub format: Format,
     pub file_name: &'a str,
     pub sha256: String,
+}
+
+impl<'a> Origin<'a> {
+    fn of(format: Format, file_name: &'a str, bytes: &[u8]) -> Self {
+        Self {
+            format,
+            file_name: file_name.rsplit(['/', '\\']).next().unwrap_or(file_name),
+            sha256: Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        }
+    }
 }
 
 impl Origin<'_> {

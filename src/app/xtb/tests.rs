@@ -975,6 +975,21 @@ fn canceling_the_calculate_card_while_waiting_also_drops_its_model_job() {
     }
 }
 
+#[test]
+fn escape_clears_the_keyboard_mark_before_canceling_a_calculation() {
+    let (mut app, oxygen) = water(CalcTask::Optimize);
+    app.sync_keyboard_drawing();
+    assert!(app.keyboard_drawing_active());
+    app.tab.keyboard_drawing.mark(oxygen);
+
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.keyboard_drawing.marked().is_none());
+    assert!(app.xtb_running());
+
+    let _ = app.update(Message::Escape);
+    assert!(!app.xtb_running());
+}
+
 #[cfg(feature = "xtb")]
 #[test]
 fn dropping_a_refinement_for_a_changed_drawing_stops_the_waiting_run() {

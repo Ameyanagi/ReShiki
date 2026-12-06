@@ -402,6 +402,8 @@ pub const PATH_ANIMATIONS: u32 = 47;
 pub const FORMING_DISTANCE_SCAN: u32 = 48;
 /// The drawing's calculation level: method and solvent the next run uses.
 pub const CALC_LEVEL: u32 = 49;
+/// Placed MO diagram frames sized for the linear energy layout.
+pub const MO_ENERGY_AXES: u32 = 50;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -469,7 +471,8 @@ pub const CALC_LEVEL: u32 = 49;
 /// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures; reaction-path animations. |
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
 /// | 49 | The drawing's calculation level (method and solvent). |
-pub const VERSION: u32 = CALC_LEVEL;
+/// | 50 | Placed MO diagram frames sized for the linear energy layout. |
+pub const VERSION: u32 = MO_ENERGY_AXES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -710,22 +713,24 @@ impl Document {
         doc.validate()?;
         Ok(doc)
     }
-    /// Bring a drawing read from an earlier document version to the current
-    /// color form. Before version 17 custom colors were light-canvas bytes that
-    /// the dark canvas showed lightness-flipped; they are now exact on both
-    /// canvases, so a dark drawing stores what it showed. Ink and palette colors
-    /// already follow the canvas.
+    /// Upgrade presentation fields in older native files and recovery drafts.
     pub fn migrate(&mut self) {
-        if self.version >= EXACT_COLORS || self.canvas_theme.is_light() {
-            return;
+        // Before version 17, dark canvases flipped the lightness of custom
+        // colors. Store the displayed colors so they remain exact on either
+        // canvas. Ink and palette colors already follow the canvas.
+        if self.version < EXACT_COLORS && !self.canvas_theme.is_light() {
+            let canvas = self.canvas_theme;
+            crate::palette::for_each_color_mut(self, |color| {
+                if let crate::palette::Color::Custom(rgb) = *color {
+                    *color = crate::palette::Color::Custom(canvas.color(rgb));
+                }
+            });
+            self.version = EXACT_COLORS;
         }
-        let canvas = self.canvas_theme;
-        crate::palette::for_each_color_mut(self, |color| {
-            if let crate::palette::Color::Custom(rgb) = *color {
-                *color = crate::palette::Color::Custom(canvas.color(rgb));
-            }
-        });
-        self.version = EXACT_COLORS;
+        if self.version < MO_ENERGY_AXES && self.graphics.iter().any(|g| g.mo.is_some()) {
+            crate::graphics::MoDiagram::refit_legacy_frames(self);
+            self.require_version(MO_ENERGY_AXES);
+        }
     }
     /// Open a native drawing file as the editor does: [`Self::from_json`],
     /// the version raised to at least 15, and computed labels cleared.
@@ -1016,10 +1021,16 @@ impl Document {
         } else {
             0
         };
+        let mo_floor = if self.graphics.iter().any(|g| g.mo.is_some()) {
+            MO_ENERGY_AXES
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
+            .max(mo_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.
