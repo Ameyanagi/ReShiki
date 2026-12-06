@@ -430,6 +430,7 @@ fn big_orbital(center: [f32; 3], half: f32) -> Figure {
         normals,
         triangles,
         positive: vec![true, false, true, false, true, false],
+        orbital: vec![],
         esp: None,
         truncated: false,
     };
@@ -572,4 +573,66 @@ fn only_the_stored_orbital_grows_the_scale() {
     for (k, surface) in playing.iter().enumerate() {
         assert!((carbon(&a, k, Some(surface)) - still).abs() < 1e-4);
     }
+}
+
+/// A kept scratch draws every frame, turned or not and in another style,
+/// exactly as a fresh one does. While the atoms and bonds stay the same it
+/// only moves the atoms of the drawing it made; a frame with other bonds
+/// makes a new one.
+#[test]
+fn a_kept_scratch_draws_as_a_fresh_one_and_keeps_its_topology() {
+    // The first two share their bonds; the third has lost the C–C bond.
+    let frames = [geometry(1.54), geometry(1.7), geometry(2.2)];
+    let base = animation(&frames);
+    let doc = Document::default();
+    let mut kept = Scratch::default();
+    let made = |kept: &Scratch| kept.made.as_ref().map(|made| made.doc.atoms.as_ptr());
+    let mut first = None;
+    for (k, frame) in frames.iter().enumerate() {
+        for style in [Style::BallStick, Style::SpaceFilling] {
+            for turn in [0., 40.] {
+                let a = PathAnimation {
+                    style,
+                    ..base.clone()
+                };
+                let g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
+                let rotation = models3d::turn(a.rotation, turn, 10., false);
+                let fresh = frame_primitives(&g, &a, frame, rotation, None, false, &doc);
+                let (ink, _) =
+                    frame_view(&mut kept, &g, &a, frame, rotation, None, false, &doc).unwrap();
+                assert_eq!(
+                    format!("{ink:?}"),
+                    format!("{fresh:?}"),
+                    "frame {k}, {style:?}, turned {turn}"
+                );
+                let now = made(&kept);
+                match k {
+                    0 | 1 => {
+                        assert_eq!(*first.get_or_insert(now), now, "frame {k} moves the atoms")
+                    }
+                    _ => assert_ne!(first, Some(now), "other bonds make a new drawing"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frame_shows_the_nearest_usable_sample_and_samples_build_outward() {
+    let frames: Vec<_> = [-2., -0.5, 0., 0.5, 2.]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| serde_json::json!({"path_index": i, "coordinate": x, "channels": []}))
+        .collect();
+    let diagram: WalshDiagram =
+        serde_json::from_value(serde_json::json!({ "frames": frames })).unwrap();
+    assert_eq!(nearest_sample(&diagram, 0.2, |_| true), Some(2));
+    // Equally near: the first wins.
+    assert_eq!(nearest_sample(&diagram, 0.25, |_| true), Some(2));
+    assert_eq!(nearest_sample(&diagram, 0.2, |k| k != 2), Some(3));
+    assert_eq!(nearest_sample(&diagram, 0.2, |_| false), None);
+    // The shown sample, both ends and the saddle, then outward.
+    assert_eq!(build_order(5, 2, 1), [1, 0, 2, 4, 3]);
+    assert_eq!(build_order(1, 0, 0), [0]);
+    assert!(build_order(0, 0, 0).is_empty());
 }

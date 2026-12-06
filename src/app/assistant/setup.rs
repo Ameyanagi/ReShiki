@@ -2,7 +2,7 @@
 use super::{Action, card};
 use crate::app::workspace::{accessible_command, muted_text};
 use crate::app::{App, Message};
-use iced::widget::{Column, Row, column, container, rich_text, row, span, text};
+use iced::widget::{Row, column, container, row, text};
 use iced::{Element, Length, Task};
 use reshiki::{assistant::codex, document::Document, pictures::Picture};
 
@@ -12,6 +12,7 @@ pub(super) enum Connection {
     Unchecked,
     Checking,
     SignInRequired,
+    SignInCommandCopied,
     Failed(codex::ConnectionError),
     Ready,
     Cancelled,
@@ -39,6 +40,11 @@ impl Connection {
             Self::Unchecked => (UNCHECKED_TITLE, UNCHECKED_DETAIL.into(), Help::Setup),
             Self::Checking => (CHECKING_TITLE, CHECKING_DETAIL.into(), Help::Setup),
             Self::SignInRequired => (SIGN_IN_TITLE, SIGN_IN_DETAIL.into(), Help::SignIn),
+            Self::SignInCommandCopied => (
+                SIGN_IN_TITLE,
+                "Command copied. Run it in a terminal, then test the connection.".into(),
+                Help::SignIn,
+            ),
             Self::Failed(codex::ConnectionError::MissingInstallation) => {
                 (INSTALL_TITLE, INSTALL_DETAIL.into(), Help::Install)
             }
@@ -95,49 +101,26 @@ impl Help {
 }
 
 const UNCHECKED_TITLE: &str = "Set up Assistant";
-const UNCHECKED_DETAIL: &str = concat!(
-    "Check whether Codex is installed and signed in. Assistant is optional; drawing, ",
-    "imports and exports work without it.",
-);
+const UNCHECKED_DETAIL: &str = "Check whether Codex is installed and signed in.";
 const CHECKING_TITLE: &str = "Checking Codex…";
-const CHECKING_DETAIL: &str = concat!(
-    "ReShiki is checking the local Codex executable, saved sign-in and model catalog. You ",
-    "can cancel and keep drawing.",
-);
-/// The status after a check that found Codex installed but signed out.
+const CHECKING_DETAIL: &str = "You can keep drawing while the connection is checked.";
 pub(super) const SIGN_IN_STATUS: &str = "Run `codex login` to sign in, then reconnect.";
 const SIGN_IN_TITLE: &str = "Sign in to Codex";
-const SIGN_IN_DETAIL: &str = concat!(
-    "Codex is installed. In a terminal, run `codex login` and complete the browser ",
-    "sign-in. Check with `codex login status`, then test the connection.",
-);
+const SIGN_IN_DETAIL: &str = "Copy the command and run it in a terminal.";
 const INSTALL_TITLE: &str = "Install Codex";
-const INSTALL_DETAIL: &str = concat!(
-    "ReShiki could not find Codex. Follow the official installation instructions for your ",
-    "operating system, restart ReShiki, then test the connection. On Windows, install the ",
-    "native codex.exe rather than only a WSL copy.",
-);
+const INSTALL_DETAIL: &str = if cfg!(target_os = "windows") {
+    "Install the native Windows app outside WSL, then test the connection."
+} else {
+    "Install the Codex command-line app, then test the connection."
+};
 const FAILED_TITLE: &str = "Connection needs attention";
-const READY_TITLE: &str = "Ready to try an image";
-const READY_DETAIL: &str = concat!(
-    "Codex is installed and signed in, and its model catalog is available. Sending a ",
-    "request checks access to the selected model; this connection check does not use an ",
-    "inference turn.",
-);
+const READY_TITLE: &str = "Connected to Codex";
+const READY_DETAIL: &str = "You can send requests from this drawing.";
 const CANCELLED_TITLE: &str = "Connection check canceled";
-const CANCELLED_DETAIL: &str = "You can keep drawing. Test the connection again when ready.";
-const CREDENTIALS: &str = concat!(
-    "Use your existing Codex sign-in. Credentials are managed by Codex; ReShiki does not ",
-    "ask for passwords or API keys here.",
-);
+const CANCELLED_DETAIL: &str = "Test the connection again when ready.";
 const EXAMPLE_PROMPT: &str = concat!(
     "Reconstruct the attached image as an editable molecule. Preserve the visible atoms ",
     "and bonds; report any uncertainty. Do not add a title.",
-);
-const TRANSFER: &str = concat!(
-    "Send shares your request, recent conversation, relevant drawing data and attached ",
-    "image with the model through Codex. Review also sends rendered draft images and the ",
-    "source. Account access and usage limits apply; API-key usage has separate billing.",
 );
 const EXAMPLE_TITLE: &str = "Image exercise · ethanol";
 const EXAMPLE_INSTRUCTIONS: &str = concat!(
@@ -157,7 +140,7 @@ const IMAGE_TRANSFER: &str = concat!(
 );
 const DRAWING_TRANSFER: &str = concat!(
     "Send shares the request, conversation and drawing context through Codex. Review ",
-    "shares rendered drafts. Account usage limits apply.",
+    "shares rendered drafts. Account access and usage limits apply; API-key usage has separate billing.",
 );
 
 /// A setup command; `primary` marks the card's next step.
@@ -173,22 +156,6 @@ fn setup_action<'a>(
     } else {
         button
     }
-}
-
-/// `detail` with each `command` in backticks set in a monospace font.
-fn detail_text(detail: &str) -> Element<'static, Message> {
-    let spans = detail.split('`').enumerate().map(|(index, part)| {
-        let part: iced::widget::text::Span<'static> = span(part.to_owned());
-        if index % 2 == 1 {
-            part.font(iced::Font::MONOSPACE)
-        } else {
-            part
-        }
-    });
-    rich_text(spans.collect::<Vec<_>>())
-        .size(12)
-        .width(Length::Fill)
-        .into()
 }
 
 fn reference() -> Result<Document, String> {
@@ -223,6 +190,7 @@ impl App {
         }
         match Picture::import(include_bytes!("../../../assets/assistant/ethanol.png")) {
             Ok(image) => {
+                self.assistant.menu = None;
                 self.assistant.source_image = Some(image);
                 self.assistant.input =
                     iced::widget::text_editor::Content::with_text(EXAMPLE_PROMPT);
@@ -244,11 +212,13 @@ impl App {
     pub(super) fn assistant_setup_card(&self) -> Element<'_, Message> {
         let copy = self.assistant.connection.copy();
         let actions = self.setup_actions(&copy);
-        let content = column![text(copy.title).size(16), detail_text(&copy.detail)]
-            .spacing(9)
-            .width(Length::Fill)
-            .push(actions);
-        let content = self.setup_footer(content);
+        let content = column![
+            text(copy.title).size(16),
+            text(copy.detail).size(12).style(muted_text)
+        ]
+        .spacing(9)
+        .width(Length::Fill)
+        .push(actions);
         container(content)
             .padding(12)
             .width(Length::Fill)
@@ -257,70 +227,52 @@ impl App {
     }
 
     fn setup_actions(&self, copy: &SetupCopy) -> Row<'_, Message> {
-        let state = &self.assistant;
-        // Instructions are the next step while Codex is missing or signed
-        // out; otherwise it is the connection test, or the example once ready.
-        let instructions = !matches!(copy.help, Help::Setup);
+        let (id, label, action) = match self.assistant.connection {
+            Connection::Checking => ("assistant.setup.cancel", "Cancel check", Action::Stop),
+            Connection::SignInRequired => (
+                "assistant.setup.sign-in",
+                "Copy sign-in command",
+                Action::CopySignInCommand,
+            ),
+            Connection::SignInCommandCopied => {
+                ("assistant.setup.test", "Reconnect", Action::Connect)
+            }
+            _ => ("assistant.setup.test", "Test connection", Action::Connect),
+        };
         let mut actions = row![setup_action(
-            "assistant.setup.help",
-            match copy.help {
-                Help::Install => "Install instructions",
-                Help::SignIn => "Sign-in instructions",
-                Help::Setup => "Setup guide",
-            },
-            Action::SetupHelp(copy.help),
-            instructions,
+            id,
+            label,
+            action,
+            self.assistant.connection != Connection::Checking
         )]
-        .spacing(6);
-        if state.connection == Connection::Checking {
-            actions = actions.push(setup_action(
-                "assistant.setup.cancel",
-                "Cancel check",
-                Action::Stop,
-                false,
-            ));
-        } else {
-            let title = copy.title;
-            let detail = &copy.detail;
-            let value = format!("{title}. {detail}. {TRANSFER}");
-            let next = !instructions && state.connection != Connection::Ready;
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if self.assistant.connection == Connection::SignInRequired {
             actions = actions.push(
                 setup_action(
-                    "assistant.setup.test",
+                    "assistant.setup.reconnect",
                     "Test connection",
                     Action::Connect,
-                    next,
+                    false,
                 )
-                .value(value)
-                .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Connect))),
+                .style(iced::widget::button::text),
+            );
+        }
+        if self.assistant.connection
+            == Connection::Failed(codex::ConnectionError::MissingInstallation)
+        {
+            actions = actions.push(
+                setup_action(
+                    "assistant.setup.help",
+                    "Install instructions",
+                    Action::SetupHelp(copy.help),
+                    false,
+                )
+                .style(iced::widget::button::text)
+                .padding(0),
             );
         }
         actions
-    }
-
-    /// The credential note and, once connected, the example. The composer
-    /// note below the input says what Send shares.
-    fn setup_footer<'a>(&self, mut content: Column<'a, Message>) -> Column<'a, Message> {
-        let state = &self.assistant;
-        content = content.push(text(CREDENTIALS).size(11).style(muted_text));
-        if state.connection == Connection::Ready && !state.guided_example {
-            content = content.push(
-                setup_action(
-                    "assistant.setup.example",
-                    "Try example image · ethanol",
-                    Action::ImageExample,
-                    true,
-                )
-                .value(
-                    "Attach original ethanol image locally; Send and Apply require your actions.",
-                )
-                .on_press_maybe(
-                    (!state.busy && !state.reading_image && state.draft.is_none())
-                        .then_some(Message::Assistant(Action::ImageExample)),
-                ),
-            );
-        }
-        content
     }
 
     pub(super) fn assistant_example_card(&self) -> Element<'_, Message> {
@@ -353,13 +305,18 @@ impl App {
             .into()
     }
 
-    pub(super) fn assistant_transfer_note(&self) -> Element<'_, Message> {
+    pub(super) fn assistant_transfer_note(&self, summary: &'static str) -> Element<'_, Message> {
         let note = if self.assistant.source_image.is_some() {
             IMAGE_TRANSFER
         } else {
             DRAWING_TRANSFER
         };
-        text(note).size(10).style(muted_text).into()
+        crate::app::workspace::hover_hint(
+            text(summary).size(11).style(muted_text),
+            note,
+            iced::widget::tooltip::Position::Top,
+        )
+        .into()
     }
 }
 

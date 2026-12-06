@@ -1,4 +1,15 @@
 import { createFigureWorker } from "./figure-worker.js";
+import { createScenes, sceneOperations } from "./scenes.js";
+
+const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
+// The rule the renderer checks, so a bad prefix fails here, before it is sent.
+const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
+const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame"];
+const FRAMES = ["R", "TS", "P"];
+// The calling thread's backend: no worker could start.
+const DIRECT = 0;
+// Orbital samples a path builds in the background past the frame drawn last's.
+const AHEAD = 30;
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -9,16 +20,37 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   const fonts = [];
   let loading;
   let renderer;
+  let local;
+  let scenes = 0;
+  // A fresh ID prefix per picture, so copies inlined in one page never share
+  // definitions; 64 random bits keep it apart from other copies of the package
+  // (other frames or workers) without any coordination. Drawn on first use, so
+  // loading the package needs no `crypto`.
+  let session;
+  let pictures = 0;
+  const idPrefix = (prefix) => {
+    if (prefix == null) {
+      session ??= Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+        byte.toString(36).padStart(2, "0"),
+      ).join("");
+      return `r${session}${(++pictures).toString(36)}`;
+    }
+    if (typeof prefix === "string" && PREFIX.test(prefix)) return prefix;
+    throw invalid("idPrefix must be a letter followed by up to 63 letters, digits, - or _");
+  };
   const bytes = (data) => (typeof data === "string" ? encoder.encode(data) : data);
-  const figure = (operation, args) => {
+  const figure = (operation, args, options) => {
     renderer ??= createFigureWorker({
       module: () => wasm.workerModule(),
-      direct: (name, values) => wasm[name](...values),
+      direct: (name, values) =>
+        sceneOperations.includes(name)
+          ? (local ??= createScenes(wasm))[name](...values)
+          : wasm[name](...values),
       fonts,
       createWorker,
       ...workerOptions,
     });
-    return renderer.run(operation, args);
+    return renderer.run(operation, args, options);
   };
   const api = {
     init(module) {
@@ -45,7 +77,130 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
     },
     async renderSvg(data, format, options = {}) {
       await api.init();
-      return figure("renderSvg", [bytes(data), format, options.svgText]);
+      return figure("renderSvg", [
+        bytes(data),
+        format,
+        options.svgText,
+        options.theme,
+        idPrefix(options.idPrefix),
+      ]);
+    },
+    async openScene(data, format = "rsk", options = {}) {
+      if (format !== "rsk" && format !== "molden") {
+        throw invalid(`openScene reads "rsk" or "molden", not ${String(format)}`);
+      }
+      await api.init();
+      const id = ++scenes;
+      // The scene lives where it opened: that worker, or this thread.
+      const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
+        report: true,
+      });
+      // Set as soon as close() is called, even if that close must be retried.
+      let closed = false;
+      let closing;
+      let building = false;
+      // A call made while a build ran asks for another look once it settles:
+      // the frame drawn last may have moved past the window that build saw.
+      let again = false;
+      // Counts selections the scene took, so a build begun before one stays
+      // quiet; `showing` settles once the latest orbital change has.
+      let selection = 0;
+      let showing = Promise.resolve();
+      const builds = new AbortController();
+      const scene = new EventTarget();
+      // A path builds its other samples one per background job, nearest the
+      // frame drawn last first, and says when that frame has a nearer one.
+      // Without a worker they would block this thread, so only the frame
+      // drawn last gets its own sample.
+      const build = () => {
+        if (info.kind !== "path" || closed) return;
+        if (building) {
+          again = true;
+          return;
+        }
+        building = true;
+        again = false;
+        let shown;
+        figure("buildScene", [id, pin === DIRECT ? 0 : AHEAD], {
+          pin,
+          background: true,
+          signal: builds.signal,
+          start: () => (shown = selection),
+        }).then(
+          // An orbital change asked for while this build ran decides
+          // whether its news is still news.
+          ({ remaining, nearer }) =>
+            showing.then(() => {
+              building = false;
+              if (closed) return;
+              // A build that began before a new selection speaks for the old
+              // one: build again for the new.
+              if (shown !== selection) return build();
+              if (nearer) scene.dispatchEvent(new Event("built"));
+              if (remaining > 0 || again) build();
+            }),
+          () => {
+            building = false;
+            if (again) build();
+          },
+        );
+      };
+      const call = (operation, ...args) =>
+        closed
+          ? Promise.reject(invalid("This scene is closed"))
+          : figure(operation, [id, ...args], { pin }).then((value) => {
+              build();
+              return value;
+            });
+      const spec = (shown) =>
+        typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
+      const show = (list) => {
+        const request = call("showOrbitals", JSON.stringify(list)).then(() => {
+          selection += 1;
+        });
+        showing = request.catch(() => {});
+        return request;
+      };
+      return Object.assign(scene, {
+        ...info,
+        showOrbital: (shown) => show(shown == null ? [] : [spec(shown)]),
+        showOrbitals: (list) => show(list.map(spec)),
+        render: async (view = {}) => {
+          const unknown = Object.keys(view).filter((key) => !VIEW.includes(key));
+          if (unknown.length)
+            throw invalid(`Unknown view option ${unknown.join(", ")}; use ${VIEW.join(", ")}`);
+          // JSON would send NaN or Infinity as null: the default frame.
+          const { frame } = view;
+          if (
+            frame !== undefined &&
+            !(Number.isInteger(frame) && frame >= 0) &&
+            !FRAMES.includes(frame)
+          )
+            throw invalid('frame must be a frame index, "R", "TS" or "P"');
+          return call(
+            "renderScene",
+            JSON.stringify({
+              rotation: view.rotation,
+              theme: view.theme,
+              background: view.background,
+              quality: view.quality,
+              idPrefix: idPrefix(view.idPrefix),
+              frame: view.frame,
+            }),
+          );
+        },
+        // One close at a time; a close the queue turned away can be retried.
+        // A scene whose worker stopped is already gone.
+        close: () => {
+          closed = true;
+          builds.abort();
+          return (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+            if (error.lost) return;
+            closing = undefined;
+            throw error;
+          }));
+        },
+      });
     },
     async renderPng(data, format, options = {}) {
       await api.init();

@@ -675,6 +675,15 @@ impl App {
                     free_barrier: choices.barrier && choices.free_energy,
                 };
             }
+            if self
+                .tab
+                .xtb
+                .scheme
+                .as_ref()
+                .is_some_and(|state| state.plan.endpoint_warning)
+            {
+                return Some(task);
+            }
             return Some(Task::batch([task, self.xtb_prepare_scheme(None)]));
         }
         Some(task)
@@ -705,6 +714,16 @@ impl App {
         });
         let current = selected.is_some() && self.xtb_scheme_current();
         let cycle = cycle.or_else(|| selected.and_then(|state| state.plan.cycle));
+        let warning_arrows = if let Some(arrow) = requested.as_ref() {
+            std::slice::from_ref(arrow)
+        } else if let Some(state) = selected
+            && (current || state.plan.arrows.len() == 1 || self.selected_energy_profile().is_some())
+        {
+            &state.plan.arrows
+        } else {
+            &self.tab.selected
+        };
+        let endpoint_warning = Plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
         let plan = match (selected, requested, cycle) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
@@ -721,32 +740,15 @@ impl App {
         };
         let mut plan = match plan {
             Ok(plan) => plan,
-            Err(reason) => {
-                self.status = reason;
-                self.error = true;
-                if let Some(cycle) = cycle {
-                    self.tab.xtb.cycle_setup_error = Some(CycleSetupError {
-                        cycle,
-                        epoch: self.tab.file_epoch,
-                        revision: self.tab.revision,
-                        reason: self.status.clone(),
-                    });
-                    let width = self.inspector_width();
-                    let viewport = self.viewport;
-                    self.xtb.page = Page::Xtb;
-                    let _ = self.show_inspector_tab(InspectorTab::Predict);
-                    self.preserve_inspector_page_position(width, viewport);
-                    return iced::widget::operation::snap_to(
-                        "inspector-content",
-                        iced::widget::operation::RelativeOffset::START,
-                    );
-                }
-                return Task::none();
+            Err(reason) if endpoint_warning => {
+                return self.xtb_warn_before_endpoint_error("Review scheme", reason, cycle);
             }
+            Err(reason) => return self.xtb_scheme_setup_failed(cycle, reason),
         };
         if cycle.is_some() {
             self.tab.xtb.cycle_setup_error = None;
         }
+        plan.endpoint_warning = endpoint_warning;
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });
@@ -789,6 +791,33 @@ impl App {
         self.error = false;
         self.show_inspector_tab(InspectorTab::Predict)
             .unwrap_or_else(Task::none)
+    }
+
+    pub(super) fn xtb_scheme_setup_failed(
+        &mut self,
+        cycle: Option<u64>,
+        reason: String,
+    ) -> Task<Message> {
+        self.status = reason;
+        self.error = true;
+        let Some(cycle) = cycle else {
+            return Task::none();
+        };
+        self.tab.xtb.cycle_setup_error = Some(CycleSetupError {
+            cycle,
+            epoch: self.tab.file_epoch,
+            revision: self.tab.revision,
+            reason: self.status.clone(),
+        });
+        let width = self.inspector_docked_width();
+        let viewport = self.viewport;
+        self.xtb.page = Page::Xtb;
+        let _ = self.show_inspector_tab(InspectorTab::Predict);
+        self.preserve_inspector_page_position(width, viewport);
+        iced::widget::operation::snap_to(
+            "inspector-content",
+            iced::widget::operation::RelativeOffset::START,
+        )
     }
 
     pub(in crate::app::xtb) fn xtb_scheme_action(&mut self, action: Action) -> Task<Message> {

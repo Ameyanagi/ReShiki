@@ -15,7 +15,7 @@ fn vibrations(app: &mut App, action: Action) {
 }
 
 /// Water after Opt + freq, with the Vibrations tab open.
-fn opened() -> App {
+pub(in crate::app) fn opened() -> App {
     opened_with(|_| {})
 }
 
@@ -37,9 +37,16 @@ fn completed_with(edit: impl FnOnce(&mut Report)) -> App {
     app
 }
 
-/// The model positions the canvas shows now.
+/// The model positions of the phase the box shows now (the animation's own
+/// copy of the drawing; the canvas keeps the drawing itself), else the
+/// drawing's.
 fn shown(app: &App) -> Vec<[f32; 3]> {
-    model(app.display_document())
+    model(app.xtb_vibration_preview().unwrap_or(&app.tab.doc))
+}
+
+/// What the playing animation draws: its copy of the drawing, else the drawing.
+fn animated(app: &App) -> &reshiki::document::Document {
+    app.xtb_vibration_preview().unwrap_or(&app.tab.doc)
 }
 
 #[test]
@@ -373,7 +380,7 @@ fn selecting_another_result_clears_a_paused_vibration_and_switching_back_resyncs
     }
     vibrations(&mut app, Action::Play(false));
     assert_ne!(shown(&app), f32s(&MOVED));
-    assert!(!app.display_document().graphics.is_empty());
+    assert!(!animated(&app).graphics.is_empty());
 
     app.tab.selected = vec![b];
     assert!(app.xtb_vibration_preview().is_none());
@@ -388,7 +395,7 @@ fn selecting_another_result_clears_a_paused_vibration_and_switching_back_resyncs
     );
     assert!(app.tab.xtb.vibrations.animation.is_none());
     assert_eq!(shown(&app), f32s(&MOVED));
-    assert!(app.display_document().graphics.is_empty());
+    assert!(animated(&app).graphics.is_empty());
 
     select(&mut app, a);
     assert!(app.xtb_vibration_preview().is_some());
@@ -453,11 +460,7 @@ fn arrows_show_on_the_animation_and_add_to_the_drawing_as_one_undo_step() {
     models3d::set_display(&mut app.tab.doc, 0, Display::TwoD);
     vibrations(&mut app, Action::Play(true));
     vibrations(&mut app, Action::Arrows(true));
-    assert_eq!(
-        app.display_document().graphics.len(),
-        1,
-        "one atom moves in mode 1"
-    );
+    assert_eq!(animated(&app).graphics.len(), 1, "one atom moves in mode 1");
     assert!(app.tab.doc.graphics.is_empty());
     vibrations(&mut app, Action::PlaceArrows);
     let arrows = &app.tab.doc.graphics;
@@ -492,6 +495,7 @@ fn placing_the_spectrum_selects_one_group_and_undo_removes_it() {
         panic!("Expected one spectrum group. Status was {}", app.status);
     };
     assert!(!group.integral);
+    assert_eq!(app.selection_summary(), "IR spectrum");
     assert_eq!(app.tab.selected, group.members);
     let mut object_ids: Vec<_> = doc
         .graphics
@@ -621,6 +625,81 @@ fn placing_the_spectrum_fits_after_properties_opens() {
     assert!(!app.tab.fit_to_view);
 }
 
+#[tokio::test]
+async fn placing_the_spectrum_keeps_it_outside_compact_properties() {
+    let size = iced::Size::new(1024., 700.);
+    for (zoom, should_pan) in [(0.65, true), (1., false)] {
+        let mut app = opened();
+        app.inspector_open = false;
+        app.inspector_tab = InspectorTab::Predict;
+        app.xtb.dock.inspector = false;
+        app.guides.rulers = true;
+        let _ = app.update(Message::WindowSize(size));
+        let viewport = iced::Size::new(app.canvas_column_width(), 490.);
+        let _ = app.update(Message::Viewport(viewport));
+        let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+        let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        app.tab.camera.zoom = zoom;
+        app.tab.camera.center = Point::new(hi.x - 0.3 * paper.width / zoom, (lo.y + hi.y) / 2.);
+        app.tab.fit_to_view = false;
+        let camera = app.tab.camera;
+
+        vibrations(&mut app, Action::PlaceSpectrum);
+
+        assert!(!app.error, "{}", app.status);
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, InspectorTab::Properties);
+        assert_eq!(app.viewport, viewport);
+        assert!(
+            app.tab
+                .doc
+                .graphics
+                .iter()
+                .any(|graphic| graphic.ir.is_some())
+        );
+        let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        let visible = iced::Rectangle::with_size(iced::Size::new(
+            paper.width - app.inspector_overlay_width(),
+            paper.height,
+        ));
+        if should_pan && let Some(dir) = std::env::var_os("RESHIKI_COMPACT_PLACEMENT_QA") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            for (mode, theme) in [
+                (crate::appearance::Mode::Light, "light"),
+                (crate::appearance::Mode::Dark, "dark"),
+            ] {
+                app.appearance.mode = mode;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("placed-ir-spectrum-{theme}-1024.png"))),
+                );
+            }
+        }
+        for point in [lo, hi] {
+            let screen = app.tab.camera.screen(point, paper);
+            assert!(
+                visible.contains(screen),
+                "The placed spectrum must stay outside Properties: {screen:?} vs {visible:?}"
+            );
+        }
+        assert!(camera.screen(hi, paper).x > visible.width);
+        let fits = (hi.x - lo.x) * zoom <= visible.width && (hi.y - lo.y) * zoom <= visible.height;
+        assert_eq!(fits, should_pan, "spectrum fit at zoom {zoom}");
+        if should_pan {
+            assert_eq!(app.tab.camera.zoom, zoom);
+            let margin = 40.0_f32.min((visible.width - (hi.x - lo.x) * zoom) / 2.);
+            assert!((app.tab.camera.screen(hi, paper).x - (visible.width - margin)).abs() < 0.01);
+        } else {
+            assert!(
+                app.tab.camera.zoom < zoom,
+                "Zoom out to fit the whole spectrum"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_spectrum_clears_a_2d_component_extended_after_calculation() {
     let mut app = opened();
@@ -652,11 +731,11 @@ fn the_spectrum_clears_a_2d_component_extended_after_calculation() {
 }
 
 #[test]
-fn the_spectrum_clears_the_shown_3d_model_frame_throughout_animation() {
+fn the_spectrum_sits_beside_the_drawing_not_the_playing_mode() {
     let mut app = opened();
     app.tab.doc.models[0].size = 600.;
     vibrations(&mut app, Action::Amplitude(0.6));
-    let drawn = app.display_document();
+    let drawn = &app.tab.doc;
     assert_ne!(drawn.models[0].display, Display::TwoD);
     let (_, initial_hi) = models3d::frame(drawn, &drawn.models[0]).unwrap();
     let animation = app.xtb_current_animation().unwrap();
@@ -668,11 +747,17 @@ fn the_spectrum_clears_the_shown_3d_model_frame_throughout_animation() {
     let bond = app.tab.doc.drawing_style.bond_length_world;
     assert!(farthest_x > initial_hi.x + bond);
 
+    // The mode moves only in the dock's box: the canvas keeps the drawn
+    // model, so the spectrum needs no room for the mode's widest phase.
     vibrations(&mut app, Action::PlaceSpectrum);
     assert!(!app.error, "{}", app.status);
     let (lo, _) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
-    let expected_x = farthest_x + bond;
-    assert!((expected_x..expected_x + app.tab.doc.drawing_style.world(6.)).contains(&lo.x));
+    let expected_x = initial_hi.x + bond;
+    assert!(
+        (expected_x..expected_x + app.tab.doc.drawing_style.world(6.)).contains(&lo.x),
+        "{} against {expected_x}",
+        lo.x
+    );
 }
 
 fn acetic_acid() -> IrFigure {
@@ -1757,4 +1842,721 @@ fn without_the_engine_a_light_result_does_not_recompute() {
     let (app, light) = light_result(1590.13);
     assert!(!app.tab.xtb.vibrations.recomputing(&light));
     assert!(app.xtb_modes(&light).is_none());
+}
+
+/// A playing mode moves in the dock's own 3D box, with its arrows there;
+/// the canvas keeps showing the drawing itself, unchanged.
+#[test]
+fn a_mode_plays_in_the_dock_box_and_never_changes_the_drawing() {
+    use reshiki::scene::Primitive;
+    let mut app = opened();
+    let drawing = app.tab.doc.clone();
+    vibrations(&mut app, Action::Play(true));
+    // The box as the dock builds it: the oxygen moves between phases.
+    let oxygen = |app: &App| {
+        app.xtb_vibration_box_viewer()
+            .unwrap()
+            .geometry()
+            .unwrap()
+            .frame
+            .positions_angstrom[0]
+    };
+    let mut seen = vec![oxygen(&app)];
+    for _ in 0..8 {
+        vibrations(&mut app, Action::Tick);
+        assert!(
+            std::ptr::eq(app.display_document(), &app.tab.doc),
+            "the canvas shows the drawing itself"
+        );
+        assert_eq!(app.tab.doc, drawing, "no model takes the vibration");
+        seen.push(oxygen(&app));
+    }
+    assert!(
+        seen.windows(2).any(|w| w[0] != w[1]),
+        "the atoms move through the period: {seen:?}"
+    );
+    // Show arrows changes what the box draws.
+    let lines = |app: &App| {
+        app.xtb_vibration_box_viewer()
+            .unwrap()
+            .ink(200., 150., false)
+            .iter()
+            .filter(|p| !matches!(p, Primitive::Sphere { .. } | Primitive::Card { .. }))
+            .count()
+    };
+    vibrations(&mut app, Action::Arrows(false));
+    let without = lines(&app);
+    vibrations(&mut app, Action::Arrows(true));
+    assert!(lines(&app) > without, "arrows on the mode");
+}
+
+/// Even a small amplitude shows its arrows in the box's own pixels.
+#[test]
+fn a_small_amplitude_still_shows_its_arrows() {
+    use reshiki::scene::Primitive;
+    let mut app = opened();
+    vibrations(&mut app, Action::Amplitude(0.1));
+    let lines = |app: &App| {
+        app.xtb_vibration_box_viewer()
+            .unwrap()
+            .ink(200., 150., false)
+            .iter()
+            .filter(|p| !matches!(p, Primitive::Sphere { .. } | Primitive::Card { .. }))
+            .count()
+    };
+    vibrations(&mut app, Action::Arrows(false));
+    let without = lines(&app);
+    vibrations(&mut app, Action::Arrows(true));
+    assert!(lines(&app) > without, "arrows at 0.1 Å");
+}
+
+/// An untouched box keeps the view it opened with when the drawing's model
+/// turns afterwards (an undo, say) and the mode is made again.
+#[test]
+fn a_rebuilt_box_keeps_the_view_it_opened_with() {
+    let mut app = opened();
+    let view = |app: &App| app.xtb_vibration_box_viewer().unwrap().view;
+    let opened = view(&app);
+    let turned = reshiki::models3d::turn(opened.rotation, 60., 20., false);
+    app.tab.doc.models[0].rotation = turned;
+    vibrations(&mut app, Action::Amplitude(0.6));
+    assert_eq!(view(&app), opened, "the untouched box stays put");
+    send(
+        &mut app,
+        XtbAction::Ts(crate::app::xtb::ts::Action::IrcView(
+            crate::app::xtb::ts::irc::viewer::Action::Reset,
+        )),
+    );
+    assert_eq!(view(&app), opened, "Reset returns to it");
+}
+
+/// Two stored runs with the same inputs keep their own box views.
+#[test]
+fn identical_runs_keep_their_own_box_views() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    let zoom = |app: &App| app.xtb_vibration_box_viewer().unwrap().view.zoom;
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(2.))));
+    assert_eq!(zoom(&app), 2.);
+    // The same run again: a new row with the same result key.
+    let first = app.tab.doc.science.results[0].result.clone();
+    let second = Arc::new((*first).clone());
+    let attachment = app.tab.doc.science.results[0].attachment;
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(
+            attachment,
+            false,
+            second.clone(),
+        ));
+    let show = |app: &mut App, result: &Arc<CalcResult>| {
+        app.tab.xtb.palette.show(result);
+        send(
+            app,
+            XtbAction::Palette(palette::Action::View(View::Vibrations)),
+        );
+    };
+    show(&mut app, &second);
+    assert_eq!(app.xtb_shown_entry().map(|(index, _)| index), Some(1));
+    assert_eq!(zoom(&app), 1., "the second run opens at its own view");
+    show(&mut app, &first);
+    assert_eq!(app.xtb_shown_entry().map(|(index, _)| index), Some(0));
+    assert_eq!(zoom(&app), 2., "the first run keeps its zoom");
+}
+
+/// A run undone and run again is a new row: its box opens afresh, not at
+/// the undone run's zoom.
+#[test]
+fn a_run_undone_and_run_again_opens_its_own_box() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    let zoom = |app: &App| app.xtb_vibration_box_viewer().unwrap().view.zoom;
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(2.))));
+    assert_eq!(zoom(&app), 2.);
+    let key = reshiki::science::result_key(&app.tab.doc.science.results[0].result);
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.science.results.is_empty());
+    send(&mut app, XtbAction::Run);
+    assert!(app.xtb_running(), "{}", app.status);
+    event(
+        &mut app,
+        run::Event::Done(Ok(Arc::new(optfreq(&START, &MOVED)))),
+    );
+    send(
+        &mut app,
+        XtbAction::Palette(palette::Action::View(View::Vibrations)),
+    );
+    assert_eq!(
+        reshiki::science::result_key(&app.tab.doc.science.results[0].result),
+        key,
+        "the identical calculation"
+    );
+    assert_eq!(zoom(&app), 1., "the new run's box opens afresh");
+}
+
+/// Each row's box opens as it first did: turning the drawing's model while
+/// another row shows moves neither an untouched box nor where Reset goes.
+#[test]
+fn a_box_reopens_and_resets_to_its_own_opening_view() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    let view = |app: &App| app.xtb_vibration_box_viewer().unwrap().view;
+    let a = app.tab.doc.science.results[0].result.clone();
+    let b = Arc::new((*a).clone());
+    let attachment = app.tab.doc.science.results[0].attachment;
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(attachment, false, b.clone()));
+    let show = |app: &mut App, result: &Arc<CalcResult>| {
+        app.tab.xtb.palette.show(result);
+        send(
+            app,
+            XtbAction::Palette(palette::Action::View(View::Vibrations)),
+        );
+    };
+    let opening = view(&app);
+    let turned = reshiki::models3d::turn(opening.rotation, 60., 20., false);
+    app.tab.doc.models[0].rotation = turned;
+    show(&mut app, &b);
+    assert_eq!(view(&app).rotation, turned, "B opens as the model is now");
+    show(&mut app, &a);
+    assert_eq!(view(&app), opening, "untouched A reopens as it opened");
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Turn(30., 0.))));
+    show(&mut app, &b);
+    show(&mut app, &a);
+    assert_ne!(view(&app), opening);
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Reset)));
+    assert_eq!(view(&app), opening, "Reset returns to A's opening");
+}
+
+/// A mode scrolled out of view holds its phase: no ticks until it shows.
+#[test]
+fn a_box_out_of_view_holds_its_phase() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    vibrations(&mut app, Action::Play(true));
+    assert!(app.xtb_vibrations_ticking());
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
+    assert!(!app.xtb_vibrations_ticking());
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(true))));
+    assert!(app.xtb_vibrations_ticking());
+}
+
+/// The box turns and zooms in the Vibrations tab; its view is the result's.
+#[test]
+fn the_vibration_box_turns_and_resets() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    let view = |app: &App| {
+        app.xtb_vibration_viewer(0, "Mode 1".into(), None, false)
+            .unwrap()
+            .view
+    };
+    let initial = view(&app);
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Turn(40., 10.))));
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(1.5))));
+    let turned = view(&app);
+    assert_ne!(turned.rotation, initial.rotation);
+    assert_eq!(turned.zoom, 1.5);
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Reset)));
+    assert_eq!(view(&app), initial);
+}
+
+/// Turning the box while a mode plays with its arrows, on a drawing with 30
+/// more molecules and their 3D models: each tick's work on the UI thread
+/// (the message and the dock's sync), and one move's draw (ink and raster)
+/// while dragged and at rest. The canvas does no work per tick: it keeps
+/// showing the unchanged drawing. Run with --release.
+#[tokio::test]
+#[ignore = "Opt-in timing; run with --release"]
+async fn manual_vibration_box_drag_while_playing() {
+    use crate::app::xtb::ts::{
+        Action as Ts,
+        irc::viewer::{Action as Box, Pointer},
+    };
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas::Program;
+    let mut app = opened();
+    let shown = app.tab.selected.clone();
+    let original = app.tab.doc.clone();
+    for k in 1..=30 {
+        let before = app.tab.doc.clone();
+        reshiki::editing::append(&mut app.tab.doc, &original, Point::new(200. * k as f32, 0.));
+        app.changed(before);
+    }
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(shown)));
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::Play(true));
+    let mut ticks = vec![];
+    for _ in 0..80 {
+        let started = std::time::Instant::now();
+        vibrations(&mut app, Action::Tick);
+        ticks.push(started.elapsed().as_secs_f64() * 1_000.);
+    }
+    let mut ticks = ticks.split_off(10);
+    ticks.sort_by(f64::total_cmp);
+    println!(
+        "VIB_TICK,atoms={},ticks={},median_ms={:.3},p95_ms={:.3}",
+        app.tab.doc.atoms.len(),
+        ticks.len(),
+        ticks[ticks.len() / 2],
+        ticks[ticks.len() * 95 / 100]
+    );
+    assert!(app.xtb_vibration_box_viewer().is_some());
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let bounds = iced::Rectangle::with_size(iced::Size::new(200., 150.));
+    for dragged in [true, false] {
+        let mut pointer = Pointer::default();
+        pointer.last = dragged.then_some(iced::Point::ORIGIN);
+        let mut times = vec![];
+        for _ in 0..80 {
+            send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Turn(6., 2.))));
+            vibrations(&mut app, Action::Tick);
+            let viewer = app.xtb_vibration_box_viewer().unwrap();
+            let started = std::time::Instant::now();
+            let layers = viewer.draw(
+                &pointer,
+                &renderer,
+                &iced::Theme::Light,
+                bounds,
+                iced::mouse::Cursor::Unavailable,
+            );
+            times.push(started.elapsed().as_secs_f64() * 1_000.);
+            assert!(!layers.is_empty());
+        }
+        let mut times = times.split_off(10);
+        times.sort_by(f64::total_cmp);
+        println!(
+            "VIB_BOX_DRAG,dragged={dragged},moves={},median_ms={:.2},p95_ms={:.2}",
+            times.len(),
+            times[times.len() / 2],
+            times[times.len() * 95 / 100]
+        );
+    }
+}
+
+/// Space-filling atoms keep one size through the period, and the arrows'
+/// tips stay inside the box on every phase.
+#[test]
+fn the_vibration_box_keeps_one_scale_and_its_arrows_inside() {
+    use reshiki::scene::Primitive;
+    let mut app = opened();
+    vibrations(&mut app, Action::Amplitude(0.6));
+    let amplitude = app.tab.xtb.vibrations.amplitude;
+    let (width, height) = (200., 150.);
+    let mut radii = vec![];
+    for phase in 0..FRAMES {
+        let mut viewer = app
+            .xtb_vibration_viewer(phase, "Mode 1".into(), Some(amplitude), false)
+            .unwrap();
+        let ink = viewer.ink(width, height, false);
+        let drawn: Vec<_> = ink
+            .iter()
+            .filter(|p| !matches!(p, Primitive::Card { .. }))
+            .cloned()
+            .collect();
+        let (lo, hi) = reshiki::scene::bounds(&drawn);
+        assert!(
+            lo.x >= -0.5 && lo.y >= -0.5 && hi.x <= width + 0.5 && hi.y <= height + 0.5,
+            "phase {phase}: {lo:?}–{hi:?} leaves the box"
+        );
+        viewer.view.style = reshiki::models3d::Style::SpaceFilling;
+        let oxygen = viewer
+            .ink(width, height, false)
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Sphere { radius, .. } => Some(*radius),
+                _ => None,
+            })
+            .fold(0., f32::max);
+        radii.push(oxygen);
+    }
+    let (small, large) = radii
+        .iter()
+        .fold((f32::MAX, 0_f32), |(a, b), &r| (a.min(r), b.max(r)));
+    assert!(large / small < 1.01, "one scale: {radii:?}");
+}
+
+/// Two copies of a molecule share their result, not their box's view.
+#[test]
+fn each_copy_of_a_molecule_keeps_its_own_box_view() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    let copied = duplicate_molecule(&mut app);
+    let original = app.tab.selected.clone();
+    let view = |app: &App| {
+        app.xtb_vibration_viewer(0, "Mode 1".into(), None, false)
+            .unwrap()
+            .view
+    };
+    let initial = view(&app);
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(2.))));
+    assert_eq!(view(&app).zoom, 2.);
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(copied)));
+    assert_eq!(view(&app).zoom, 1., "the copy opens at its own view");
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Reset)));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(original)));
+    assert_eq!(
+        view(&app).zoom,
+        2.,
+        "resetting the copy keeps the original's"
+    );
+    assert_eq!(view(&app).rotation, initial.rotation);
+}
+
+/// PNGs of the Vibrations box as the dock draws it (2×): mode 1 of the
+/// water example at three phases with its arrows, and at rest without.
+#[tokio::test]
+#[ignore = "Opt-in renders; set RESHIKI_VIB_BOX_EVIDENCE"]
+async fn manual_vibration_box_frames() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+    use iced::widget::canvas::Program;
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_VIB_BOX_EVIDENCE").expect("RESHIKI_VIB_BOX_EVIDENCE"),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut app = opened();
+    vibrations(&mut app, Action::Amplitude(0.6));
+    vibrations(&mut app, Action::Arrows(true));
+    let bounds = iced::Rectangle::with_size(iced::Size::new(200., 150.));
+    let mut save = |app: &App, name: &str| {
+        let viewer = app.xtb_vibration_box_viewer().unwrap();
+        let layers = viewer.draw(
+            &Default::default(),
+            &renderer,
+            &iced::Theme::Light,
+            bounds,
+            iced::mouse::Cursor::Unavailable,
+        );
+        renderer.reset(bounds);
+        for layer in layers {
+            renderer.with_layer(bounds, |renderer| renderer.draw_geometry(layer));
+        }
+        let physical = iced::Size::new(400, 300);
+        let pixels = Headless::screenshot(&mut renderer, physical, 2., iced::Color::WHITE);
+        image::RgbaImage::from_raw(physical.width, physical.height, pixels)
+            .unwrap()
+            .save(directory.join(name))
+            .unwrap();
+    };
+    vibrations(&mut app, Action::Play(true));
+    // Phase 0 is the equilibrium; 6 and 18 of 24 are the turning points.
+    for (ticks, name) in [
+        (0, "1-equilibrium.png"),
+        (6, "2-turning-point.png"),
+        (18, "3-other-turning-point.png"),
+    ] {
+        while app.xtb_vibration_phase() < ticks {
+            vibrations(&mut app, Action::Tick);
+        }
+        save(&app, name);
+    }
+    vibrations(&mut app, Action::Arrows(false));
+    save(&app, "4-no-arrows.png");
+}
+
+/// Arrows added to the drawing keep full, valid heads, even at the smallest
+/// bond length a drawing style allows.
+#[test]
+fn arrows_added_at_the_smallest_bond_length_keep_valid_heads() {
+    let mut app = opened();
+    app.tab.doc.drawing_style.set_bond_length(5.);
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::PlaceArrows);
+    assert!(!app.error, "{}", app.status);
+    let placed = &app.tab.doc.graphics;
+    assert!(!placed.is_empty(), "{}", app.status);
+    for arrow in placed {
+        let heads = arrow.heads.unwrap();
+        assert_eq!((heads.head_length_pt, heads.head_width_pt), (5., 2.));
+    }
+}
+
+/// A tick queued before the box scrolled away keeps its phase; once the
+/// box shows again, the mode plays on.
+#[test]
+fn a_tick_for_a_hidden_box_keeps_its_phase() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    vibrations(&mut app, Action::Play(true));
+    for _ in 0..3 {
+        vibrations(&mut app, Action::Tick);
+    }
+    let phase = app.xtb_vibration_phase();
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
+    for _ in 0..4 {
+        vibrations(&mut app, Action::Tick);
+    }
+    assert_eq!(app.xtb_vibration_phase(), phase, "hidden, it holds");
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(true))));
+    for _ in 0..4 {
+        vibrations(&mut app, Action::Tick);
+    }
+    assert_ne!(app.xtb_vibration_phase(), phase, "shown, it plays on");
+}
+
+/// The whole window while a mode plays and the pointer drags across the
+/// drawing: each frame applies a playback tick, sends the drag to every
+/// widget and draws the window. One frame must fit 16 ms. Run with
+/// --release.
+#[tokio::test]
+#[ignore = "Opt-in frame budget; run with --release"]
+async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
+    use iced::advanced::renderer::Headless;
+    use iced::{Event, Point, Size, mouse};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    let size = Size::new(1440., 900.);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut app = opened();
+    app.window_size = size;
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::Play(true));
+    let mut cache = Cache::new();
+    let mut frame = |app: &mut App, events: &[Event], at: Point| {
+        let cursor = mouse::Cursor::Available(at);
+        let mut ui =
+            UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
+        let mut messages = vec![];
+        ui.update(
+            events,
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.draw(
+            &mut renderer,
+            &iced::Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            cursor,
+        );
+        cache = ui.into_cache();
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    let start = Point::new(520., 180.);
+    frame(
+        &mut app,
+        &[
+            Event::Mouse(mouse::Event::CursorMoved { position: start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+        start,
+    );
+    let mut times = vec![];
+    for i in 0..70 {
+        let at = Point::new(start.x + 3. * i as f32, start.y + 2. * i as f32);
+        let started = std::time::Instant::now();
+        vibrations(&mut app, Action::Tick);
+        frame(
+            &mut app,
+            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+            at,
+        );
+        times.push(started.elapsed().as_secs_f64() * 1_000.);
+    }
+    let mut times = times.split_off(10);
+    times.sort_by(f64::total_cmp);
+    let (median, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
+    println!(
+        "VIB_FRAME,frames={},median_ms={median:.2},p95_ms={p95:.2}",
+        times.len()
+    );
+    assert!(app.xtb_vibration_box_viewer().is_some(), "the box plays");
+    assert!(median < 16., "a frame takes {median:.2} ms");
+}
+
+/// Around the 1280 px window width, and wider, both playback sliders keep a
+/// usable track whichever way the dock lays out its box and controls.
+#[tokio::test]
+#[ignore = "Opt-in renderer layout check"]
+async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
+    use iced::advanced::{renderer::Headless, widget::Id, widget::Operation};
+    use iced::{Rectangle, Size};
+    #[derive(Default)]
+    struct Tracks(Vec<(String, Rectangle)>);
+    impl Operation for Tracks {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            for track in ["xtb-vibration-amplitude-track", "xtb-vibration-speed-track"] {
+                if id == Some(&Id::new(track)) {
+                    self.0.push((track.into(), bounds));
+                }
+            }
+        }
+    }
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for width in [1279., 1280., 1440.] {
+        let size = Size::new(width, 820.);
+        let mut app = opened();
+        app.window_size = size;
+        app.xtb.dock.inspector = false;
+        let mut ui =
+            iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+        let mut tracks = Tracks::default();
+        ui.operate(&renderer, &mut tracks);
+        assert_eq!(tracks.0.len(), 2, "both tracks at {width} px");
+        for (track, bounds) in tracks.0 {
+            assert!(
+                bounds.width >= 120.,
+                "{track} is {} px at {width} px",
+                bounds.width
+            );
+        }
+    }
+}
+
+/// What a mode playing in the box costs per frame (tick, the box's viewer
+/// and its draw): heap allocations and time over the first loop, a second
+/// loop at the same view, and a loop that turns the box every frame. Run
+/// alone (the allocation counters are process-wide) with --release.
+#[tokio::test]
+#[ignore = "Opt-in timing; run alone with --release"]
+async fn manual_vibration_box_loop_allocations() {
+    use crate::allocation_metrics as heap;
+    use crate::app::xtb::ts::{
+        Action as Ts,
+        irc::viewer::{Action as Box, Pointer},
+    };
+    use iced::advanced::renderer::Headless;
+    use iced::widget::canvas::Program;
+    let mut app = opened();
+    vibrations(&mut app, Action::Arrows(true));
+    vibrations(&mut app, Action::Play(true));
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let bounds = iced::Rectangle::with_size(iced::Size::new(240., 180.));
+    let pointer = Pointer::default();
+    let ticks = (1. / (app.tab.xtb.vibrations.speed * TICK.as_secs_f32())).ceil() as usize;
+    let run = |app: &mut App, label: &str, turn: bool| {
+        let mut times = Vec::with_capacity(ticks);
+        // Allocations in the tick (with any turn), the viewer and its draw.
+        let mut parts = [0; 3];
+        heap::reset();
+        for _ in 0..ticks {
+            let started = std::time::Instant::now();
+            let before = heap::snapshot().allocation_count;
+            if turn {
+                send(app, XtbAction::Ts(Ts::IrcView(Box::Turn(6., 2.))));
+            }
+            vibrations(app, Action::Tick);
+            let ticked = heap::snapshot().allocation_count;
+            let viewer = app.xtb_vibration_box_viewer().unwrap();
+            let built = heap::snapshot().allocation_count;
+            let layers = viewer.draw(
+                &pointer,
+                &renderer,
+                &iced::Theme::Light,
+                bounds,
+                iced::mouse::Cursor::Unavailable,
+            );
+            times.push(started.elapsed().as_secs_f64() * 1_000.);
+            let drawn = heap::snapshot().allocation_count;
+            parts[0] += ticked - before;
+            parts[1] += built - ticked;
+            parts[2] += drawn - built;
+            assert!(!layers.is_empty());
+        }
+        let heap = heap::snapshot();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "VIB_LOOP,{label},frames={ticks},allocs_per_frame={},tick={},viewer={},draw={},bytes_per_frame={},median_ms={:.3},p95_ms={:.3}",
+            heap.allocation_count / ticks,
+            parts[0] / ticks,
+            parts[1] / ticks,
+            parts[2] / ticks,
+            heap.allocated_bytes / ticks,
+            times[ticks / 2],
+            times[ticks * 95 / 100]
+        );
+        heap.allocation_count / ticks
+    };
+    run(&mut app, "first", false);
+    let second = run(&mut app, "second", false);
+    let turning = run(&mut app, "turning", true);
+    println!("VIB_LOOP_SUMMARY,second={second},turning={turning}");
+}
+
+/// Whole-window captures of the Vibrations tab in the bottom dock while
+/// water's mode 1 plays with its arrows, paused at one phase: light and
+/// dark, with the box beside the chart (1440 px) and under it (1040 px).
+/// Set RESHIKI_DOCK_CAPTURE_DIR, and RESHIKI_UI_QA_SCALE=2 for 2× pixels.
+#[tokio::test]
+#[ignore = "Opt-in captures; set RESHIKI_DOCK_CAPTURE_DIR"]
+async fn manual_vibration_dock_captures() {
+    use iced::Size;
+    use iced::advanced::renderer::Headless;
+    let Some(output) = std::env::var_os("RESHIKI_DOCK_CAPTURE_DIR").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    for (name, mode) in [
+        ("light", crate::appearance::Mode::Light),
+        ("dark", crate::appearance::Mode::Dark),
+    ] {
+        for size in [Size::new(1440., 900.), Size::new(1040., 860.)] {
+            let mut app = opened();
+            app.appearance.mode = mode;
+            app.window_size = size;
+            app.xtb.dock.inspector = false;
+            app.tab.xtb.palette.collapsed = false;
+            vibrations(&mut app, Action::Arrows(true));
+            vibrations(&mut app, Action::Play(true));
+            for _ in 0..6 {
+                vibrations(&mut app, Action::Tick);
+            }
+            vibrations(&mut app, Action::Play(false));
+            crate::app::workspace::layout_snapshots::snapshot(
+                &mut app,
+                &mut renderer,
+                size,
+                &output.join(format!("{name}-{}.png", size.width)),
+            );
+        }
+    }
 }

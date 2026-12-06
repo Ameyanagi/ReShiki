@@ -94,13 +94,19 @@ impl App {
         use theme_files::Choice as ThemeChoice;
         let current = self.status_journal();
         let (themes, theme) = self.theme_choices();
-        let journal = if current == Choice::Journal(Preset::Jacs) {
-            "JACS".into()
-        } else {
-            current.to_string()
+        let style = &self.tab.doc.drawing_style;
+        let journal = match current {
+            Choice::Journal(_) => current.to_string(),
+            _ => Preset::ALL
+                .into_iter()
+                .find(|preset| preset.to_string() == style.name)
+                .map_or_else(
+                    || style.name.clone(),
+                    |preset| format!("{} (edited)", Choice::Journal(preset)),
+                ),
         };
         let label = compact(&format!("{journal} · {theme}"));
-        let name = format!("Journal preset and color theme: {current} · {theme}");
+        let name = format!("Drawing style and color theme. {journal} · {theme}");
         let anchor = super::popover::choice_anchor(
             "status-style",
             name.clone(),
@@ -119,21 +125,20 @@ impl App {
                 .collect();
             // These are the original independent selectors. Their leaf messages
             // still pass through the editor's ordinary modal and draft gates.
+            let presets: Vec<_> = Preset::ALL.into_iter().map(Choice::Journal).collect();
             let journal = reshiki::accessibility::select(
                 "journal-preset",
                 "Journal preset",
-                Preset::ALL.to_vec(),
-                current.to_string(),
-                |preset| Message::QuickDrawingStyle(Choice::Journal(preset)),
+                presets.clone(),
+                journal.clone(),
+                Message::QuickDrawingStyle,
                 crate::appearance::close_on_escape(
                     crate::appearance::pick_list(
-                        Preset::ALL
-                            .into_iter()
-                            .map(Choice::Journal)
-                            .collect::<Vec<_>>(),
-                        Some(current),
+                        presets,
+                        (current != Choice::Custom).then_some(current),
                         Message::QuickDrawingStyle,
                     )
+                    .placeholder(journal.clone())
                     .width(Length::Fill)
                     .text_size(12)
                     .padding([6, 8]),

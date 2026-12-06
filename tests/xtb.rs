@@ -28,6 +28,10 @@ mod metal_clusters;
 #[path = "xtb/walsh.rs"]
 mod walsh;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/render_orbital.rs"]
+mod render_orbital;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }
@@ -98,6 +102,95 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
         gradient,
         ..Compute::default()
     }
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn neb_retries_the_image_whose_first_scf_fails() {
+    use reshiki::xtb_pool::{ScfTrace, Worker};
+    use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};
+    use std::ops::ControlFlow;
+
+    let mut open = molecule("water");
+    open.units = Units::Bohr;
+    open.positions = [[0., 0., 0.], [1.8, 0., 0.], [-0.45, 1.75, 0.]].to_vec();
+    let reactant = open.positions.as_flattened().to_vec();
+    let mut product = reactant.clone();
+    product[3] += 0.2;
+    let search = Search {
+        numbers: &open.numbers,
+        masses_amu: &[16., 1., 1.],
+        reactant: &reactant,
+        product: &product,
+        options: &TsOptions {
+            images: 5,
+            optimize_endpoints: false,
+            ..TsOptions::default()
+        },
+    };
+    let run = |retry| {
+        let trace = ScfTrace::default();
+        let mut workers = (0..3)
+            .map(|index| {
+                let mut open = open.clone();
+                // Worker 1 owns only image 2. One SCF iteration injects a
+                // deterministic convergence failure only at that image.
+                if index == 1 {
+                    open.scf.max_iterations = Some(1);
+                }
+                if retry {
+                    open.scf = reshiki_xtb_jobs::scf::ts_settings(open.scf);
+                }
+                let mut worker =
+                    Worker::start(executable().into(), open, limits(), Cancel::default())
+                        .unwrap()
+                        .0;
+                worker.trace_scf(&trace);
+                worker
+            })
+            .collect::<Vec<_>>();
+        let mut first_band_evaluated = false;
+        let mut first_band_temperatures = Vec::new();
+        let result = ts::search(&mut workers, &search, |event| {
+            match event {
+                Event::Stage(stage) => trace.enter(stage.key()),
+                Event::Band {
+                    iteration: 0,
+                    electronic_temperatures_k,
+                    ..
+                } => {
+                    first_band_temperatures = electronic_temperatures_k.to_vec();
+                }
+                Event::Neb { iteration: 0, .. } => {
+                    first_band_evaluated = true;
+                    return ControlFlow::Break(());
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        (
+            result,
+            first_band_evaluated,
+            first_band_temperatures,
+            trace.summary(),
+        )
+    };
+
+    let (result, advanced, temperatures, trace) = run(false);
+    assert!(matches!(
+        result,
+        Err(TsError::Image { index: 2, source }) if matches!(*source, TsError::Scf(_))
+    ));
+    assert!(!advanced);
+    assert_eq!(temperatures[1], None);
+    assert!(trace.by_stage.is_empty());
+    let (result, advanced, temperatures, trace) = run(true);
+    assert!(matches!(result, Err(TsError::Cancelled)), "{result:?}");
+    assert!(advanced);
+    assert_eq!(&temperatures[1..4], &[Some(1000.), Some(300.), Some(300.)]);
+    assert_eq!(trace.by_stage.get("neb"), Some(&1));
+    assert!(trace.verification_warning().is_none());
 }
 
 #[cfg(feature = "xtb")]

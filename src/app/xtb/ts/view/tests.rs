@@ -541,6 +541,7 @@ mod presentation_tests {
             product: frame.hash(),
         });
         let search = TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

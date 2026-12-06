@@ -76,6 +76,12 @@ security-framework = "3.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 reshiki-linux = { path = "native/linux" }
+# Save As reads the portal's selected file type with its returned path.
+ashpd = { version = "0.11", default-features = false, features = [
+  "async-std",
+  "raw_handle",
+  "wayland",
+] }
 # The GitHub sign-in is kept in the Secret Service keyring.
 oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
 

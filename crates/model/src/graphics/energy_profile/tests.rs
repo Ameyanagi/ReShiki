@@ -429,7 +429,39 @@ fn labels_and_models_stay_clear_of_each_other_and_every_curve() {
 }
 
 #[test]
-fn short_equal_bars_and_smooth_connectors_span_evenly_spaced_levels() {
+fn endpoint_only_profile_draws_a_straight_dashed_connector() {
+    let graphic = placed(profile(&[0., -8.6]));
+    let (parts, _) = graphic.energy_profile_parts(&style::DEFAULT);
+    let dashed: Vec<_> = parts
+        .iter()
+        .filter(|part| part.style.pattern == LinePattern::Dashed)
+        .collect();
+    assert_eq!(dashed.len(), 1);
+    assert!(matches!(
+        dashed[0].commands.as_slice(),
+        [PathCommand::Move(from), PathCommand::Line(to)] if from.x < to.x && from.y < to.y
+    ));
+}
+
+#[test]
+fn endpoint_only_profile_preserves_a_custom_connector_pattern() {
+    let mut graphic = placed(profile(&[0., -8.6]));
+    for pattern in [LinePattern::Dotted, LinePattern::Wavy] {
+        graphic.style.pattern = pattern;
+        let (parts, _) = graphic.energy_profile_parts(&style::DEFAULT);
+        let connector = parts
+            .iter()
+            .find(|part| {
+                matches!(part.commands.as_slice(),
+                    [PathCommand::Move(from), PathCommand::Line(to)] if from.x < to.x && from.y < to.y)
+            })
+            .expect("straight connector between unequal endpoints");
+        assert_eq!(connector.style.pattern, pattern);
+    }
+}
+
+#[test]
+fn short_equal_bars_and_connectors_span_evenly_spaced_levels() {
     for energies in [&[0., -6.][..], &[0., 18., -6.], &[0., 18., -6., 12., -17.]] {
         let p = profile(energies);
         let g = placed(p.clone());
@@ -455,11 +487,18 @@ fn short_equal_bars_and_smooth_connectors_span_evenly_spaced_levels() {
             assert!((pair[1].x - pair[0].x - slot).abs() < 1e-3);
             let a = pair[0].offset(layout.bar / 2., 0.);
             let b = pair[1].offset(-layout.bar / 2., 0.);
-            let [PathCommand::Move(start), PathCommand::Cubic(c1, c2, end)] = gap.as_slice() else {
-                panic!("connector should be cubic");
-            };
-            assert_eq!((*start, *end), (a, b));
-            assert_eq!((c1.y, c2.y), (a.y, b.y));
+            match gap.path.as_slice() {
+                [PathCommand::Move(start), PathCommand::Line(end)] if energies.len() == 2 => {
+                    assert!(gap.endpoint_only);
+                    assert_eq!((*start, *end), (a, b));
+                }
+                [PathCommand::Move(start), PathCommand::Cubic(c1, c2, end)] => {
+                    assert!(!gap.endpoint_only);
+                    assert_eq!((*start, *end), (a, b));
+                    assert_eq!((c1.y, c2.y), (a.y, b.y));
+                }
+                _ => panic!("unexpected connector"),
+            }
         }
     }
 }
@@ -575,6 +614,199 @@ fn owned_geometries_render_as_vector_models_with_thematic_bond_changes() {
 }
 
 #[test]
+fn irc_ends_label_and_dot_only_the_visible_gap_to_a_minimum() {
+    for (reactant_gap, product_gap, joins) in [(0.2, 6., 1), (-1., 4., 2), (0.2, 0.3, 0)] {
+        let mut p = profile(&[0., 16., -46.1]);
+        p.models = EnergyProfileModels::Off;
+        p.steps[0].irc = [
+            (0., 0.),
+            (0.04, reactant_gap),
+            (0.15, 8.),
+            (0.5, 16.),
+            (0.75, -22.),
+            (0.96, -46.1 + product_gap),
+            (1., -46.1),
+        ]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .to_vec();
+        let graphic = placed(p);
+        let (parts, labels) = graphic.energy_profile_parts(&style::DEFAULT);
+        let dots: Vec<_> = parts
+            .iter()
+            .filter(|part| part.style.pattern == LinePattern::Dotted)
+            .collect();
+        assert_eq!(dots.len(), joins);
+        assert!(dots.iter().all(|part| matches!(
+            part.commands.as_slice(),
+            [PathCommand::Move(_), PathCommand::Line(_)]
+        )));
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| label.text == "IRC end")
+                .count(),
+            joins
+        );
+        assert!(labels.iter().any(|label| label.text == "P −46.1"));
+        assert_frame_contains(&graphic, &parts, &labels, &[]);
+        let p = graphic.energy_profile.as_deref().unwrap();
+        let name = p.irc_description().unwrap();
+        assert!(name.contains("R · 0.0 kcal/mol (separately optimized)"));
+        assert!(name.contains("P · −46.1 kcal/mol (separately optimized)"));
+        assert_eq!(name.matches("IRC end").count(), joins);
+        let layout = Layout::with_frame(p, &style::DEFAULT, Some(&graphic), None);
+        let bar = layout.world(&graphic, layout.states[2]);
+        let cells = CellLayout::new(&Document::default());
+        assert_eq!(
+            layout.irc_hover(p, &graphic, bar, 1., &cells).as_deref(),
+            Some("P · −46.1 kcal/mol (separately optimized)")
+        );
+        for join in layout
+            .curves
+            .iter()
+            .flat_map(|curve| curve.joins.into_iter().flatten())
+        {
+            let end = layout.world(&graphic, join.trace);
+            assert!(
+                layout
+                    .irc_hover(p, &graphic, end, 100., &cells)
+                    .unwrap()
+                    .starts_with("IRC end")
+            );
+        }
+    }
+}
+
+#[test]
+fn table_clip_hides_irc_markers_from_hover_and_accessibility() {
+    use crate::graphics::table::{Cell, Table};
+    use crate::scene::{PlotLayouts, irc_profile_descriptions};
+
+    let mut p = profile(&[0., 16., -46.1]);
+    p.models = EnergyProfileModels::Off;
+    p.steps[0].irc = [(0.04, 1.), (0.5, 16.), (0.96, -40.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .to_vec();
+    let graphic = placed(p);
+    let p = graphic.energy_profile.as_deref().unwrap();
+    let layout = Layout::with_frame(p, &style::DEFAULT, Some(&graphic), None);
+    let reactant = layout.world(&graphic, layout.states[0]);
+    let product = layout.world(&graphic, layout.states[2]);
+    let [product_left, _] = layout.irc_bar(&graphic, layout.states[2]);
+    let product_end = layout.world(&graphic, layout.curves[1].joins[1].unwrap().trace);
+    let edge = reactant.lerp(product, 0.5).x;
+    let (_, hi) = graphic.shape_bounds();
+    let mut table = Graphic::dragged(
+        3,
+        GraphicKind::Table,
+        graphic.origin,
+        Point::new(edge, hi.y),
+        GraphicStyle::default(),
+        BracketSides::Both,
+        false,
+    );
+    table.table = Some(Box::new(Table {
+        cells: vec![Cell {
+            id: 1,
+            lo: Point::default(),
+            hi: Point::new(1., 1.),
+            members: vec![graphic.id],
+            borders: vec![],
+        }],
+    }));
+    let mut doc = Document {
+        graphics: vec![table, graphic],
+        ..Document::default()
+    };
+    let plots = PlotLayouts::default();
+    let (_, (_, visible_hi), description) = irc_profile_descriptions(&doc).next().unwrap();
+    assert_eq!(
+        (
+            plots.irc_profile_hover(&doc, product, 1.),
+            plots.irc_profile_hover(&doc, product_end, 1.),
+            description.contains("P ·"),
+            description.contains("IRC end · −40.0"),
+            visible_hi.x > edge + 0.001,
+        ),
+        (None, None, false, false, false),
+    );
+    assert!(description.contains("R ·"));
+    assert!(description.contains("IRC end · 1.0"));
+    assert!(plots.irc_profile_hover(&doc, reactant, 1.).is_some());
+
+    // Hover tolerance must not reach a hidden bar from just inside the cell.
+    doc.graphics[0].axis_x.x = product_left.x - doc.graphics[0].origin.x - 2.;
+    let inside = product_left.offset(-3., 0.);
+    assert!(CellLayout::new(&doc).contains(doc.graphics[1].id, inside));
+    assert_eq!(plots.irc_profile_hover(&doc, inside, 4.), None);
+}
+
+#[test]
+fn irc_end_labels_clear_bars_curves_and_value_labels_and_skip_crowded_ends() {
+    use crate::atom_labels::segment_hits_rect;
+
+    let mut p = profile(&[0., 13.8, -46.1]);
+    p.models = EnergyProfileModels::Off;
+    p.steps[0].irc = [(0.04, -0.2), (0.5, 13.8), (0.9, -30.), (0.96, -40.)]
+        .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+        .into();
+    let mut layout = Layout::new(&p, &style::DEFAULT);
+    let mut ends = layout.labels.iter().filter(|label| label.text == "IRC end");
+    let label = ends.next().expect("a clear label by the product IRC end");
+    assert!(ends.next().is_none());
+    let (lo, hi) = label.bounds(&layout.font);
+    let intersects = |a, b, width_pt| {
+        let half = style::DEFAULT.world(width_pt) / 2.;
+        segment_hits_rect(a, b, lo.offset(-half, -half), hi.offset(half, half))
+    };
+    assert!(layout.labels.iter().all(|other| {
+        std::ptr::eq(label, other) || !overlaps((lo, hi), other.bounds(&layout.font))
+    }));
+    assert!(layout.states.iter().all(|bar| !intersects(
+        bar.offset(-layout.bar / 2., 0.),
+        bar.offset(layout.bar / 2., 0.),
+        layout.bar_width_pt,
+    )));
+    assert!(
+        layout
+            .curves
+            .iter()
+            .flat_map(Connector::subpaths)
+            .all(|path| path
+                .windows(2)
+                .all(|points| { !intersects(points[0], points[1], layout.line_width_pt) }))
+    );
+
+    layout.labels.retain(|label| label.text != "IRC end");
+    layout.pictures.push(PictureSlot {
+        state: 2,
+        centre: layout.states[2],
+        half_size: Point::new(layout.width, layout.height * 2.),
+        ink_centre: Point::default(),
+        artwork: vec![],
+    });
+    layout.add_irc_end_labels();
+    assert!(layout.labels.iter().all(|label| label.text != "IRC end"));
+    assert!(layout.curves[1].joins[1].is_some());
+}
+
+#[test]
+fn multistep_irc_description_identifies_the_step_and_side_of_each_end() {
+    let mut p = profile(&[0., 18., -6., 12., -17.]);
+    for (step, energies) in p.steps.iter_mut().zip([[1., 18., -5.8], [-6.2, 12., -14.]]) {
+        step.irc = [0.04, 0.5, 0.96]
+            .into_iter()
+            .zip(energies)
+            .map(|(x, energy_kcal)| EnergyProfileSample { x, energy_kcal })
+            .collect();
+    }
+    let description = p.irc_description().unwrap();
+    assert!(description.contains("Step 1 reactant side IRC end · 1.0 kcal/mol"));
+    assert!(description.contains("Step 2 product side IRC end · −14.0 kcal/mol"));
+    assert_eq!(description.matches("IRC end").count(), 2);
+}
+
+#[test]
 fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
     let mut p = profile(&[0., 20., -8.]);
     p.steps[0].irc = vec![
@@ -584,7 +816,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
         EnergyProfileSample {
             x: 0.04,
-            energy_kcal: 2.,
+            energy_kcal: 0.25,
         },
         EnergyProfileSample {
             x: 0.1,
@@ -600,7 +832,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
         EnergyProfileSample {
             x: 0.96,
-            energy_kcal: -5.,
+            energy_kcal: -7.75,
         },
         EnergyProfileSample {
             x: 1.,
@@ -608,7 +840,7 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
         },
     ];
     let layout = Layout::new(&p, &style::DEFAULT);
-    for ((path, pair), (fraction, energy)) in layout
+    for ((connector, pair), (fraction, energy)) in layout
         .curves
         .iter()
         .zip(layout.states.windows(2))
@@ -620,10 +852,11 @@ fn irc_joins_are_continuous_and_tangent_at_exact_state_levels() {
             PathCommand::Line(sample),
             PathCommand::Line(leave),
             PathCommand::Cubic(leave_handle, end_handle, end),
-        ] = path.as_slice()
+        ] = connector.path.as_slice()
         else {
             panic!("each gap should contain one continuous branch");
         };
+        assert!(!connector.endpoint_only);
         assert_eq!(*start, pair[0].offset(layout.bar / 2., 0.));
         assert_eq!(*end, pair[1].offset(-layout.bar / 2., 0.));
         assert_eq!(start_handle.y, start.y);
@@ -893,10 +1126,12 @@ fn playback_marker_follows_drawn_irc_blends_and_every_level_after_affine_placeme
             .all(|label| label.text != "Reaction coordinate")
     );
     let bars = &parts[parts.len() - p.states.len()..];
+    let axes = Layout::with_frame(&p, &style::DEFAULT, Some(&g), Some(&source))
+        .lines
+        .len();
     let paths: Vec<_> = parts
         .iter()
-        .rev()
-        .take(p.states.len() + p.steps.len() * 2)
+        .skip(axes)
         .flat_map(|part| super::super::flattened(&part.commands))
         .collect();
     for (index, step) in p.steps.iter().enumerate() {
@@ -1010,7 +1245,7 @@ fn unresolved_gap_is_visible_as_two_separate_levels_and_round_trips() {
     assert!(p.validate(&graphic).is_ok());
     let layout = Layout::new(&p, &DrawingStyle::default());
     assert_eq!(layout.states.len(), 2);
-    assert!(layout.curves.iter().all(Vec::is_empty));
+    assert!(layout.curves.iter().all(|curve| curve.path.is_empty()));
     let roundtrip: EnergyProfile =
         serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert!(roundtrip.steps[0].unresolved);

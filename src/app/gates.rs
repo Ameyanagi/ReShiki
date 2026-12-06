@@ -12,6 +12,10 @@ pub(super) type Gate = ControlFlow<Task<Message>, Message>;
 
 impl App {
     pub(super) fn gate(&mut self, message: Message) -> Gate {
+        if matches!(message, Message::Canvas(Edit::RevealSelection(_))) && self.modal_dialog_open()
+        {
+            return Break(Task::none());
+        }
         // A stale Properties action cannot commit the current inline text draft.
         if let Message::IrFigure(
             super::ir_figure::Action::Apply(target) | super::ir_figure::Action::Edit(target, _),
@@ -507,6 +511,9 @@ impl App {
                 self.optimization_action(optimization::Action::Cancel)
             } else if self.inspector_tab == InspectorTab::Templates && self.cancel_add_name() {
                 Task::none()
+            } else if self.keyboard_drawing_active() && self.tab.keyboard_drawing.marked().is_some()
+            {
+                self.keyboard_drawing_action(super::keyboard_drawing::Action::ClearMark)
             } else if self.tab.engine_job.is_some() {
                 self.cancel_engine_job();
                 Task::none()

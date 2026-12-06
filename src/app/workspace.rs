@@ -12,6 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
+use std::borrow::Cow;
 mod inspector_divider;
 
 #[cfg(test)]
@@ -45,6 +46,11 @@ pub(super) fn atom_bond_counts(atoms: usize, bonds: usize) -> String {
 impl App {
     fn keyboard_context_summary(&self) -> Option<String> {
         use reshiki::keyboard_drawing::Target;
+        if let Some(id) = self.tab.keyboard_drawing.marked()
+            && let Some(atom) = self.tab.doc.atom(id)
+        {
+            return Some(format!("{} #{id} marked", atom.element));
+        }
         self.tab.keyboard_drawing.marker_point(&self.tab.doc)?;
         Some(match self.tab.keyboard_drawing.target() {
             Target::Blank(_) => "Empty position".into(),
@@ -103,14 +109,68 @@ impl App {
                 ));
             }
         };
-        if !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id)) {
+        let all_grouped =
+            !groups.is_empty() && self.tab.selected.iter().all(|id| covered.contains(id));
+        if all_grouped {
+            if let [group] = groups.as_slice() {
+                if self
+                    .selected_ir_figure()
+                    .is_some_and(|(_, ir_group, _)| ir_group.id == *group)
+                {
+                    return "IR spectrum".into();
+                }
+                if self.selected_uv_figure().is_some_and(|(_, _, members)| {
+                    members.len() == covered.len() && members.iter().all(|id| covered.contains(id))
+                }) {
+                    return "UV–vis spectrum".into();
+                }
+            }
             add(groups.len(), "group");
         } else {
             add(atoms.saturating_sub(points), "atom");
             add(points, "point");
-            add(objects, "object");
         }
         add(bonds, "bond");
+        if !all_grouped {
+            if atoms == 0
+                && objects == 1
+                && let [id] = self.tab.selected.as_slice()
+            {
+                if let Some(graphic) = self
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .find(|graphic| graphic.id == *id)
+                {
+                    let piece = graphic
+                        .piece
+                        .as_ref()
+                        .and_then(|piece| piece.linked.as_ref())
+                        .and_then(|definition| definition.names.get("en"));
+                    parts.push(piece.cloned().unwrap_or_else(|| {
+                        if graphic.ir.is_some() {
+                            "IR spectrum".into()
+                        } else if graphic.uv.is_some() {
+                            "UV–vis spectrum".into()
+                        } else {
+                            graphic.kind.to_string()
+                        }
+                    }));
+                } else if self.tab.doc.annotations.iter().any(|text| text.id == *id) {
+                    parts.push("Text".into());
+                } else if self.tab.doc.arrows.iter().any(|arrow| arrow.id == *id) {
+                    parts.push("Arrow".into());
+                } else {
+                    parts.push("1 other".into());
+                }
+            } else if objects > 0 {
+                parts.push(format!(
+                    "{objects} other{}",
+                    if objects == 1 { "" } else { "s" }
+                ));
+            }
+        }
         if parts.is_empty() {
             "No selection".into()
         } else {
@@ -128,6 +188,21 @@ impl App {
                 && g.members.iter().all(|id| selected.contains(id))
         })
     }
+
+    fn text_style_active(&self) -> bool {
+        self.tool == Tool::Text
+            || self.tab.inline_text.is_some()
+            || self.tab.atom_text.is_some()
+            || self.tab.caption_target.is_some()
+            || self.selected_labels().next().is_some()
+            || self
+                .tab
+                .doc
+                .annotations
+                .iter()
+                .any(|note| self.tab.selected.contains(&note.id))
+    }
+
     fn style_bar(&self) -> Element<'_, Message> {
         let style = self.current_text_style();
         let script = self.toolbar_script();
@@ -152,7 +227,6 @@ impl App {
             .into()
         };
         let mut tools = row![
-            text("STYLE").size(10).style(muted_text),
             reshiki::accessibility::select(
                 "text-style-font",
                 "Font",
@@ -230,18 +304,13 @@ impl App {
                     Script::Superscript
                 })
             ),
-            self.symbol_button(),
             divider(),
         ]
         .spacing(4)
         .align_y(Alignment::Center);
         tools = tools.push(self.alignment_menu());
         tools = tools.push(self.color_button());
-        container(tools)
-            .padding([7, 14])
-            .width(Length::Fill)
-            .style(panel)
-            .into()
+        tools.into()
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
@@ -261,7 +330,7 @@ impl App {
                 element
             }
         };
-        let mut content = column![background(self.command_bar()), background(self.style_bar())];
+        let mut content = column![background(self.command_bar())];
         let drawing: Element<'_, Edit> = self.drawing_canvas();
         // Keyed by tab, so that switching tabs ends a drag or other gesture.
         let drawing: Element<'_, Edit> = iced::widget::keyed_column([(self.tab.id, drawing)])
@@ -281,23 +350,37 @@ impl App {
         );
         let paper = iced::widget::Stack::with_children([paper])
             .extend(self.file_feedback_view().map(background));
+        let overlay = self.inspector_overlay_width() > 0.;
+        // Cover only the paper, leaving the context bar and bottom dock interactive.
+        let paper = iced::widget::Stack::with_children([paper.into()]).extend(overlay.then(|| {
+            let panel = iced::widget::mouse_area(background(self.inspector()))
+                .on_enter(Message::Canvas(Edit::Hover(None)));
+            container(super::nmr::blocking_surface(panel))
+                .align_right(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }));
         // Keep the paper in the same slot when the recovery banner changes.
         let recovery = column![].extend(self.recovery_notice().map(background));
-        let workspace = column![background(self.context_bar()), recovery, paper]
+        let mut workspace = column![background(self.context_bar()), recovery, paper]
             .height(Length::Fill)
             .width(Length::Fill);
+        if let Some(results) = self.xtb_bottom_palette() {
+            workspace = workspace.push(background(results));
+        }
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);
-        if self.inspector_open {
+        if self.inspector_open && !overlay {
             body = body.push(background(self.inspector()));
         }
         let mut body = iced::widget::stack![body];
-        if self.inspector_open && self.context_menu.is_none() && !self.label_click_through() {
+        if self.inspector_open
+            && !overlay
+            && self.context_menu.is_none()
+            && !self.label_click_through()
+        {
             body = body.push(inspector_divider::handle(self.inspector_width()));
         }
         content = content.push(body);
-        if let Some(results) = self.xtb_bottom_palette() {
-            content = content.push(background(results));
-        }
         content = content.push(background(self.status_bar()));
         content.height(Length::Fill).into()
     }
@@ -307,6 +390,14 @@ impl App {
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
+            selection_scope: (self.tabs.front_generation, self.tab.file_epoch),
+            selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
+                self.inspector_preferred_width
+                    .min(self.max_inspector_width())
+                    + INSPECTOR_REVEAL_MARGIN
+            } else {
+                0.
+            },
             nmr: self.nmr_canvas(),
             locant_highlight: self
                 .pulse_atoms()
@@ -409,6 +500,7 @@ impl App {
             }),
         })
         .shifted(crate::canvas::State::shifts)
+        .describe(MoleculeCanvas::describe_energy_profiles)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -697,7 +789,7 @@ impl App {
             divider(),
             icon_button(
                 Icon::Undo,
-                keyed("Undo", &Message::Undo),
+                keyed(&self.history_command_name(false), &Message::Undo),
                 self.text_history_available(false)
                     .unwrap_or_else(|| self.tab.history.can_undo())
                     .then_some(Message::Undo),
@@ -705,7 +797,7 @@ impl App {
             ),
             icon_button(
                 Icon::Redo,
-                keyed("Redo", &Message::Redo),
+                keyed(&self.history_command_name(true), &Message::Redo),
                 self.text_history_available(true)
                     .unwrap_or_else(|| self.tab.history.can_redo())
                     .then_some(Message::Redo),
@@ -915,6 +1007,11 @@ impl App {
 
     fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
         let family = super::palettes::family(tool);
+        let height = if self.window_size.height < 760. {
+            25.
+        } else {
+            TOOL_BUTTON_HEIGHT
+        };
         let icon = if tool == Tool::Ring {
             Icon::Ring(self.ring_size, self.aromatic_ring)
         } else if tool == Tool::Arrow {
@@ -931,11 +1028,11 @@ impl App {
             opens_on_click: family == Some(super::palettes::Family::Bonds),
         })
         .width(TOOL_BUTTON_WIDTH)
-        .height(TOOL_BUTTON_HEIGHT);
+        .height(height);
         let item = reshiki::accessibility::button(format!("tool-{tool:?}"), hint.to_owned(), item)
             .padding(0)
             .width(TOOL_BUTTON_WIDTH)
-            .height(TOOL_BUTTON_HEIGHT)
+            .height(height)
             .checked(self.tool == tool)
             .style(|_, _| iced::widget::button::Style::default())
             .on_press(if family == Some(super::palettes::Family::Bonds) {
@@ -1120,9 +1217,15 @@ impl App {
                             .collect(),
                     )
             }
-            _ if self.moving_bonded_selection() => lead + Self::constraints_width(),
+            _ if self.show_bonded_move_controls() => lead + Self::constraints_width(),
             _ => 0.,
         }
+    }
+
+    fn show_bonded_move_controls(&self) -> bool {
+        // Give the marked atom and Connect priority until the mark is cleared.
+        !(self.keyboard_drawing_active() && self.tab.keyboard_drawing.marked().is_some())
+            && self.moving_bonded_selection()
     }
 
     /// A partial selection drags bonded atoms along, following Length / Angles.
@@ -1148,7 +1251,12 @@ impl App {
     /// into ⋯ from the end. Selection commands come before global ones.
     pub(super) fn context_commands(&self) -> Vec<RowCommand> {
         let xtb = super::xtb::available();
-        let mut commands = Vec::new();
+        let keyboard = self.keyboard_drawing_active();
+        let mut commands = if keyboard {
+            self.keyboard_drawing_commands()
+        } else {
+            Vec::new()
+        };
         let constraints = self.tool.bond_preset().is_some()
             || matches!(self.tool, Tool::Chain(_))
             || self.moving_bonded_selection();
@@ -1162,10 +1270,6 @@ impl App {
         }
         if !matches!(self.tool, Tool::Select | Tool::Lasso) {
             return commands;
-        }
-        let keyboard = self.keyboard_drawing_active();
-        if keyboard {
-            commands.extend(self.keyboard_drawing_commands());
         }
         if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
             if self.can_define_equipment() {
@@ -1267,43 +1371,59 @@ impl App {
         commands
     }
 
-    /// Mark appears once an atom is the target; Connect and Coordinate once
-    /// an atom is marked, and they need a different target atom.
+    /// Show the next step of the two-atom action and a way to cancel it.
     fn keyboard_drawing_commands(&self) -> Vec<RowCommand> {
         use super::keyboard_drawing::Action;
         use reshiki::keyboard_drawing::Target;
-        let atom = match self.tab.keyboard_drawing.target() {
-            Target::Atom(id) => Some(id),
-            _ => None,
-        };
-        let marked = self.tab.keyboard_drawing.marked();
-        let mut commands = Vec::new();
-        if atom.is_some() {
-            commands.push(RowCommand {
-                label: "Mark",
-                menu: "Mark atom",
-                message: Message::KeyboardDrawing(Action::Mark),
-                enabled: true,
-            });
-        }
-        if marked.is_some() {
-            let enabled = atom.zip(marked).is_some_and(|(a, b)| a != b);
+        let target = self.tab.keyboard_drawing.target();
+        if let Some(marked) = self.tab.keyboard_drawing.marked() {
+            let mut commands = Vec::new();
+            if let Target::Atom(id) = target
+                && self
+                    .tab
+                    .doc
+                    .atom(marked)
+                    .is_some_and(reshiki::joining::coordination_donor)
+                && self
+                    .tab
+                    .doc
+                    .atom(id)
+                    .is_some_and(reshiki::joining::coordination_metal)
+            {
+                // This is the next drawing step for a donor and a metal.
+                commands.push(RowCommand {
+                    label: "Coordinate",
+                    menu: "Coordinate marked donor to metal",
+                    message: Message::KeyboardDrawing(Action::Coordinate),
+                    enabled: true,
+                });
+            }
             commands.extend([
                 RowCommand {
                     label: "Connect",
                     menu: "Connect to marked atom",
                     message: Message::KeyboardDrawing(Action::Connect),
-                    enabled,
+                    enabled: matches!(target, Target::Atom(id) if id != marked),
                 },
                 RowCommand {
-                    label: "Coordinate",
-                    menu: "Coordinate marked donor to metal",
-                    message: Message::KeyboardDrawing(Action::Coordinate),
-                    enabled,
+                    label: "Clear",
+                    menu: "Clear marked atom",
+                    message: Message::KeyboardDrawing(Action::ClearMark),
+                    enabled: true,
                 },
             ]);
+            return commands;
         }
-        commands
+        if matches!(target, Target::Atom(_)) {
+            vec![RowCommand {
+                label: "Mark",
+                menu: "Mark atom",
+                message: Message::KeyboardDrawing(Action::Mark),
+                enabled: true,
+            }]
+        } else {
+            vec![]
+        }
     }
 
     /// Arrowheads for a selected open path.
@@ -1387,10 +1507,7 @@ impl App {
 
     pub(super) fn context_bar(&self) -> Element<'_, Message> {
         if self.tube_bend_active() {
-            return context_frame(
-                row![text("Tube bend").size(12)].align_y(Alignment::Center),
-                46.,
-            );
+            return context_frame(row![text("Tube bend").size(12)].align_y(Alignment::Center));
         }
         if self.tab.optimization.is_some() {
             return context_frame(
@@ -1419,15 +1536,54 @@ impl App {
                 ]
                 .spacing(CONTEXT_GAP)
                 .align_y(Alignment::Center),
-                46.,
             );
         }
         if self.tab.joining.is_some() {
-            return context_frame(self.join_bar(), 46.);
+            return context_frame(self.join_bar());
+        }
+        if !self.text_style_active() {
+            let commands =
+                responsive(move |size| self.context_row(size.width)).height(Length::Shrink);
+            return if self.tab.selected.is_empty() {
+                context_frame(commands)
+            } else {
+                context_frame(
+                    row![commands, self.color_button()]
+                        .spacing(CONTEXT_GAP)
+                        .align_y(Alignment::Center),
+                )
+            };
         }
         context_frame(
-            responsive(move |size| self.context_row(size.width)).height(Length::Shrink),
-            46.,
+            responsive(move |size| {
+                let context_width = if self.tool.selects() && self.appearance.arrange_controls {
+                    // Keep Arrange accessible alongside the font and size controls.
+                    (size.width * 0.62).clamp(280., 640.)
+                } else {
+                    165.
+                };
+                let context_width = if self.keyboard_drawing_active() {
+                    context_width.max(370.)
+                } else {
+                    context_width
+                };
+                let style_width = (size.width - context_width).clamp(0., 590.);
+                let typography = scrollable(self.style_bar())
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    ))
+                    .width(Length::Fill);
+                row![
+                    container(self.context_row(size.width - style_width)).width(Length::Fill),
+                    row![typography, self.symbol_button()]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .width(style_width),
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            })
+            .height(Length::Shrink),
         )
     }
 
@@ -1436,7 +1592,7 @@ impl App {
     fn context_row(&self, width: f32) -> Element<'_, Message> {
         let keyboard = self.keyboard_drawing_active();
         let (name, short) = if keyboard {
-            ("Keyboard", "Keys")
+            (Cow::Borrowed("Keyboard"), Cow::Borrowed("Keys"))
         } else {
             tool_name(self.tool)
         };
@@ -1470,14 +1626,18 @@ impl App {
             width,
             &Fold {
                 name: (
-                    text_width(name, 12.) + if keyboard { 18. } else { 0. },
-                    text_width(short, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&name, 12.) + if keyboard { 18. } else { 0. },
+                    text_width(&short, 12.) + if keyboard { 18. } else { 0. },
                 ),
                 options,
                 summary: summary
                     .as_ref()
                     .map_or(0., |s| 2. * CONTEXT_GAP + DIVIDER + text_width(s, 11.)),
                 commands: &widths,
+                keep_first: keyboard
+                    && commands.first().is_some_and(|command| {
+                        matches!(&command.message, Message::KeyboardDrawing(_))
+                    }),
                 arrange,
             },
         );
@@ -1485,7 +1645,7 @@ impl App {
         // A shortened name or hidden summary stays in the name's tooltip.
         let mut about = vec![];
         if fit.short {
-            about.push(name.to_owned());
+            about.push(name.to_string());
         }
         if let Some(summary) = summary.filter(|_| !fit.summary) {
             about.push(summary);
@@ -1512,10 +1672,7 @@ impl App {
                 .on_press(Message::KeyboardDrawing(
                     super::keyboard_drawing::Action::Leave,
                 )),
-                format!(
-                    "Keyboard drawing · {active}{marked}\n{}\nClick to turn off · F8",
-                    reshiki::keyboard_drawing::State::hint()
-                ),
+                format!("Keyboard drawing · {active}{marked}\nTurn off · F8"),
                 tooltip::Position::Bottom,
             )
             .into()
@@ -1543,12 +1700,15 @@ impl App {
             if index == shown {
                 break;
             }
-            let mut label = row![text(c.label).size(12)]
-                .spacing(KEYCAP_GAP)
-                .align_y(Alignment::Center);
-            if let Some(key) = chip {
-                label = label.push(keycap(key, c.enabled));
+            let key = chip.map(|key| keycap(key, c.enabled));
+            let name = text(c.label).size(12);
+            let label = if matches!(c.message, Message::KeyboardDrawing(_)) {
+                row![key, name]
+            } else {
+                row![name, key]
             }
+            .spacing(KEYCAP_GAP)
+            .align_y(Alignment::Center);
             let message = if c.model_menu() {
                 Message::ContextMenu(super::context_menu::Action::Open(
                     super::context_menu::Page::Model3d,
@@ -2072,7 +2232,7 @@ impl App {
         // Keep bonded-movement controls in this fixed-height row: a
         // second row would move the canvas between the two clicks
         // used to select a molecule.
-        if self.moving_bonded_selection() {
+        if self.show_bonded_move_controls() {
             if !options.is_empty() {
                 options.push(divider());
             }
@@ -2091,6 +2251,42 @@ impl App {
         options
     }
 
+    pub(super) fn compact_inspector(&self) -> bool {
+        self.window_size.width < 1180.
+    }
+
+    pub(super) fn inspector_docked_width(&self) -> f32 {
+        if self.compact_inspector() {
+            0.
+        } else {
+            self.inspector_width()
+        }
+    }
+
+    pub(super) fn inspector_overlay_width(&self) -> f32 {
+        if self.compact_inspector() {
+            self.inspector_width()
+        } else {
+            0.
+        }
+    }
+
+    pub(super) fn uncovered_paper_width(&self, paper_width: f32) -> f32 {
+        (paper_width - self.inspector_overlay_width()).max(0.)
+    }
+
+    /// Keep the clicked point 16 px inside the paper when a panel covers it.
+    pub(super) fn pan_inspector_covered_anchor(&mut self, anchor: reshiki::document::Point) {
+        let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+        let right = (self.uncovered_paper_width(paper.width) - INSPECTOR_REVEAL_MARGIN).max(0.);
+        let x = self.tab.camera.screen(anchor, paper).x;
+        self.tab.camera.center.x += (x - right).max(0.) / self.tab.camera.zoom;
+    }
+
+    pub(super) fn canvas_column_width(&self) -> f32 {
+        self.window_size.width - PALETTE_WIDTH - self.inspector_docked_width()
+    }
+
     /// One width for every tab, so the tab strip never moves under the pointer.
     pub(super) fn inspector_width(&self) -> f32 {
         if self.inspector_open {
@@ -2102,6 +2298,12 @@ impl App {
     }
 
     fn max_inspector_width(&self) -> f32 {
+        if self.compact_inspector() {
+            // The inspector overlays the paper and leaves 60% of the window visible.
+            return (0.4 * self.window_size.width - PALETTE_WIDTH)
+                .floor()
+                .max(260.);
+        }
         let width = self.window_size.width;
         (width / 2.)
             .max(480.)
@@ -2110,9 +2312,9 @@ impl App {
 
     pub(super) fn resize_inspector(&mut self, width: f32) {
         if self.inspector_open && width.is_finite() {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             let max = self.max_inspector_width();
-            self.inspector_preferred_width = width.round().clamp(260_f32.min(max), max);
+            self.inspector_preferred_width = width.round().clamp(260., max.max(260.));
             self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
@@ -2120,7 +2322,7 @@ impl App {
     /// Records the viewport the canvas will get after the inspector changed
     /// from `old_width`, so `set_viewport` keeps the camera for that resize.
     pub(super) fn expect_inspector_width_change(&mut self, old_width: f32) {
-        let new_width = self.inspector_width();
+        let new_width = self.inspector_docked_width();
         if old_width != new_width {
             self.tab.inspector_ui.expect_viewport(iced::Size::new(
                 self.viewport.width + old_width - new_width,
@@ -2137,7 +2339,7 @@ impl App {
         old_width: f32,
         old_viewport: iced::Size,
     ) {
-        let change = old_width - self.inspector_width();
+        let change = old_width - self.inspector_docked_width();
         if change == 0. {
             return;
         }
@@ -3299,7 +3501,10 @@ impl App {
                         .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
                 );
         }
-        if self.xtb_running() {
+        if self.xtb_running()
+            && !self.xtb_live_path_controls_visible()
+            && !self.xtb_reaction_card_shows_live_search()
+        {
             status = status.push(hover_hint(
                 accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")
                     .on_press(Message::Xtb(super::xtb::Action::Cancel)),
@@ -3448,6 +3653,7 @@ fn template_tile<'a>(
 
 const PALETTE_WIDTH: f32 = 104.;
 pub(super) const INSPECTOR_WIDTH: f32 = 320.;
+const INSPECTOR_REVEAL_MARGIN: f32 = 16.;
 /// The inspector's tab strip: a segmented control. Equal segments cannot fit
 /// "Properties" at 12 px, so each grows with its label.
 const INSPECTOR_TABS: [(&str, InspectorTab); 4] = [
@@ -3492,6 +3698,7 @@ const PALETTE_ELEMENTS: [&[&str]; 4] = [
     &["F", "Cl", "Br"],
     &["*", super::palettes::R_GROUP],
 ];
+const CONTEXT_HEIGHT: f32 = 46.;
 const CONTEXT_PADDING: f32 = 14.;
 pub(super) const CONTEXT_GAP: f32 = 10.;
 const DIVIDER: f32 = 11.;
@@ -3501,14 +3708,11 @@ const UNIT_FIELD: f32 = 54.;
 
 /// The context bar's frame, the full row width, around the tool row or the
 /// bar of a modal state (3D preview, Move & attach, Coordinate in place).
-fn context_frame<'a>(
-    content: impl Into<Element<'a, Message>>,
-    height: f32,
-) -> Element<'a, Message> {
+fn context_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
         .padding([5., CONTEXT_PADDING])
-        .center_y(height)
+        .center_y(CONTEXT_HEIGHT)
         .clip(true)
         .style(panel)
         .into()
@@ -3550,7 +3754,7 @@ fn keycap_width(key: &str) -> f32 {
     text_width(key, 11.) + 12.
 }
 
-/// A key drawn as a small outlined cap, as in “Mark [”.
+/// A key drawn as a small outlined cap beside its command.
 fn keycap<'a>(key: String, enabled: bool) -> Element<'a, Message> {
     container(
         rich_text(super::shortcuts::spans(&key))
@@ -3583,6 +3787,7 @@ pub(super) fn keyboard_control_id(message: &Message) -> Option<&'static str> {
     match message {
         Message::KeyboardDrawing(Action::Mark) => Some("keyboard-mark"),
         Message::KeyboardDrawing(Action::Connect) => Some("keyboard-connect"),
+        Message::KeyboardDrawing(Action::ClearMark) => Some("keyboard-clear-mark"),
         Message::KeyboardDrawing(Action::Coordinate) => Some("keyboard-coordinate"),
         Message::Join(super::joining::Action::BeginCoordination) => Some("coordination.begin"),
         Message::KeyboardDrawing(Action::Leave) => Some("keyboard-done"),
@@ -3599,6 +3804,8 @@ struct Fold<'a> {
     /// The selection summary with its divider and gaps, or 0.
     summary: f32,
     commands: &'a [f32],
+    /// The next keyboard drawing step stays out of overflow when it fits.
+    keep_first: bool,
     /// The full and collapsed arrange group.
     arrange: Option<(f32, f32)>,
 }
@@ -3618,9 +3825,8 @@ struct Fit {
     fixed: f32,
 }
 
-/// A short row gives way in this order until it fits `width`: commands fold
-/// into ⋯ one by one from the end, the arrange group collapses, the selection summary
-/// hides, and the tool name shortens.
+/// Fold commands from the end, collapse Arrange, then shorten the summary
+/// and tool name. The next keyboard step folds only if those changes are insufficient.
 fn fit(width: f32, row: &Fold<'_>) -> Fit {
     let n = row.commands.len();
     let with = |folded, compact, summary: bool, short: bool| {
@@ -3653,11 +3859,13 @@ fn fit(width: f32, row: &Fold<'_>) -> Fit {
     let compact = row.arrange.is_some();
     let summary = row.summary > 0.;
     let short = row.name.1 < row.name.0;
-    (0..=n)
+    let limit = n.saturating_sub(usize::from(row.keep_first));
+    (0..=limit)
         .map(|folded| with(folded, false, true, false))
-        .chain(compact.then(|| with(n, true, true, false)))
-        .chain(summary.then(|| with(n, compact, false, false)))
-        .chain(short.then(|| with(n, compact, !summary, true)))
+        .chain(compact.then(|| with(limit, true, true, false)))
+        .chain(summary.then(|| with(limit, compact, false, false)))
+        .chain(short.then(|| with(limit, compact, !summary, true)))
+        .chain(row.keep_first.then(|| with(n, compact, false, short)))
         .find(|fit| total(fit) <= width)
         .unwrap_or_else(|| with(n, compact, !summary, short))
 }
@@ -3875,7 +4083,7 @@ pub(super) fn command(label: &str, message: Message) -> button::Button<'_, Messa
     button(text(label).size(12))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 /// A `command` with an accessibility id and name, for controls that
 /// assistive technology and tests activate by id. The caller sets its action.
@@ -3886,8 +4094,49 @@ pub(super) fn accessible_command<'a>(
 ) -> reshiki::accessibility::Button<'a, Message> {
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([7, 9])
+        .style(crate::appearance::secondary)
+}
+/// A fold's heading, with the state marker aligned to the panel's right edge.
+pub(super) fn disclosure_heading<'a>(
+    title: impl text::IntoFragment<'a>,
+    expanded: bool,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        text(title).size(13).width(Length::Fill),
+        text(if expanded { "−" } else { "+" })
+            .size(16)
+            .style(muted_text),
+    ]
+    .align_y(Alignment::Center)
+}
+
+pub(super) fn disclosure_control<'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    heading: impl Into<Element<'a, Message>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, heading)
+        .expanded(expanded)
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(control(false))
 }
+
+pub(super) fn disclosure<'a>(
+    id: impl Into<String>,
+    title: impl Into<std::borrow::Cow<'a, str>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    let title = title.into();
+    disclosure_control(
+        id,
+        title.to_string(),
+        disclosure_heading(title, expanded),
+        expanded,
+    )
+}
+
 /// A checkbox that publishes its id, name and checked state; `message` is
 /// the toggle, or `None` while it is unavailable.
 pub(super) fn accessible_checkbox<'a>(
@@ -3938,7 +4187,7 @@ pub(super) fn keyed_command<'a>(label: &str, message: Message) -> button::Button
     button(keyed_text(label, super::shortcuts::label(&message), ""))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 pub(super) fn icon_button(
     icon: Icon,
@@ -4244,13 +4493,15 @@ fn tip(theme: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (&'static str, &'static str) {
+fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
-        Tool::Select => return ("Select / move", "Select"),
-        Tool::Lasso => return ("Lasso select", "Lasso"),
-        Tool::Chain(reshiki::chains::ChainMode::Straight) => return ("Straight chain", "Chain"),
+        Tool::Select => return ("Select / move".into(), "Select".into()),
+        Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),
+        Tool::Chain(reshiki::chains::ChainMode::Straight) => {
+            return ("Straight chain".into(), "Chain".into());
+        }
         // "Max atoms" beside it still marks the snaking mode.
-        Tool::Chain(_) => return ("Snaking chain", "Chain"),
+        Tool::Chain(_) => return ("Snaking chain".into(), "Chain".into()),
         Tool::Tilt => "3D tilt",
         Tool::StretchBond { .. } => "Stretch bond",
         Tool::Atom => "Atom label",
@@ -4263,10 +4514,13 @@ fn tool_name(tool: Tool) -> (&'static str, &'static str) {
         Tool::Arrow => "Reaction arrow",
         Tool::Text => "Text label",
         Tool::Erase => "Eraser",
-        Tool::Graphic(_) => "Drawing object",
+        Tool::Graphic(kind) => {
+            let name = kind.to_string();
+            return (name.clone().into(), name.into());
+        }
         Tool::EditPoints => "Edit points",
     };
-    (name, name)
+    (name.into(), name.into())
 }
 
 #[cfg(test)]
@@ -4277,6 +4531,31 @@ mod inspector_motion_tests;
 mod selection_tests;
 #[cfg(test)]
 mod side_panel_tests;
+
+#[cfg(test)]
+#[test]
+fn wave_one_selection_names_the_graphic_kind() {
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.next_id();
+    app.tab
+        .doc
+        .graphics
+        .push(reshiki::graphics::Graphic::dragged(
+            id,
+            reshiki::graphics::GraphicKind::Rectangle,
+            reshiki::document::Point::default(),
+            reshiki::document::Point::new(40., 20.),
+            Default::default(),
+            Default::default(),
+            false,
+        ));
+    app.tab.selected = vec![id];
+    assert_eq!(app.selection_summary(), "Rectangle");
+    assert_eq!(
+        tool_name(Tool::Graphic(reshiki::graphics::GraphicKind::Table)).0,
+        "Table"
+    );
+}
 
 #[cfg(test)]
 #[test]
@@ -4360,7 +4639,15 @@ fn panel_styles_follow_surface_contrast_in_both_modes() {
         assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
         let secondary = crate::appearance::secondary(&theme, button::Status::Active);
         let primary = crate::appearance::primary(&theme, button::Status::Active);
-        for style in [selected, active_document, secondary, primary] {
+        let destructive = |status| crate::appearance::destructive(&theme, status);
+        for style in [
+            selected,
+            active_document,
+            secondary,
+            primary,
+            destructive(button::Status::Active),
+            destructive(button::Status::Hovered),
+        ] {
             let Some(iced::Background::Color(background)) = style.background else {
                 panic!("the button must have an opaque surface");
             };

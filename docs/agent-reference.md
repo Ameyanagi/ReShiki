@@ -13,25 +13,27 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli <command> [options]
 
 Commands:
-  convert       Convert a structure or drawing to another file format
-  render        Render a preview image of a structure or drawing
-  compose       Lay out an assistant Proposal (JSON) and write it as a file
-  analyze       Print molecular properties as one JSON line
-  predict-nmr   Print predicted NMR shifts as one JSON line
-  calculate     Print a compact xTB calculation summary as one JSON line
-  read-output   Print quantum chemistry job summaries and calculated values as one JSON line
-  export-input  Write a quantum-chemistry input from an XYZ structure
-  name          Print the systematic name of a structure
-  calc          Print an xTB calculation as one JSON line
-  ts            Search for or refine a transition state with xTB
-  pieces        Check or render equipment piece files
-  info          Print versions, limits and formats as one JSON line
-  tools         Print the agent tool catalog as one JSON line
-  schema        Print a JSON Schema: reshiki --cli schema proposal
-  skill         Write an Agent Skill folder that teaches AI agents to use ReShiki
-  help          Show this help, or a command's help: reshiki --cli help <command>
+  convert         Convert a structure or drawing to another file format
+  render          Render a preview image of a structure or drawing
+  render-orbital  Render a molecular orbital surface to SVG or PNG
+  compose         Lay out an assistant Proposal (JSON) and write it as a file
+  analyze         Print molecular properties as one JSON line
+  predict-nmr     Print predicted NMR shifts as one JSON line
+  calculate       Print a compact xTB calculation summary as one JSON line
+  read-output     Print quantum chemistry job summaries and calculated values as one JSON line
+  export-input    Write a quantum-chemistry input from an XYZ structure
+  name            Print the systematic name of a structure
+  calc            Print an xTB calculation as one JSON line
+  ts              Search for or refine a transition state with xTB
+  path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
+  pieces          Check or render equipment piece files
+  info            Print versions, limits and formats as one JSON line
+  tools           Print the agent tool catalog as one JSON line
+  schema          Print a JSON Schema: reshiki --cli schema proposal
+  skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
+  help            Show this help, or a command's help: reshiki --cli help <command>
 
-Repeatable options are calc's --scf-retry and ts's --form and --break. -- ends the options.
+Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.
 
 Examples:
   reshiki --cli convert --smiles 'CCO' -o ethanol.mol
@@ -44,7 +46,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty.
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -146,6 +149,40 @@ Options:
   --height N   The tallest a png may be, in pixels (default 1000).
                Each is 1 to 8192, and a png has at most 16000000 pixels.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
+```
+
+### reshiki --cli render-orbital
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+
+Draw one orbital from a single-geometry .rsk result or calculate the first
+frame of an XYZ file with xTB. The calculation options --method, --charge,
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no
+coefficient rows, xTB recomputes them. Stored rows render in any build.
+
+After writing the image, print one JSON line with file, orbital, spin,
+energy_ev, iso and recomputed.
+
+Options:
+  -o OUT               Write to a .svg or .png file (required).
+  --force              Replace the output file if it exists.
+  --orbital NAME       HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.
+  --spin SPIN          For an open shell, select alpha (default) or beta.
+  --iso X              Surface isovalue from 0.005 to 0.2 (default 0.05).
+  --result N           Zero-based result index in a .rsk (default first result with orbital coefficients).
+  --rotation W,X,Y,Z   Nonzero view quaternion, normalized before drawing (default identity).
+  --theme THEME        Use light (default) or dark drawing colors.
+  --background #rrggbb Paint a background color (default transparent).
+  --size PX            PNG edge length, 1 to 4096 pixels (default 1200).
+  --method METHOD      For XYZ input, use gfn2 (default) or gxtb.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Set unpaired electrons (default from valence count).
+  --alpb NAME          Use the ALPB solvent model.
 ```
 
 ### reshiki --cli compose
@@ -386,10 +423,14 @@ See docs/xtb-worker.md (Command line)
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
+phase or, with --alpb, in implicit solvent. The app's solvents are
+water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
+g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 120 atoms. With two files, atom order
@@ -397,6 +438,8 @@ defines the map. --remap-hydrogens requires two files and keeps heavy atoms
 mapped by order.
 For --refine gxtb, supply --ts with endpoint inputs, or --from a verified
 GFN2-xTB output directory. All refinement checks and endpoints use g-xTB.
+After an SCF failure the worker retries at 1000 K and then at 3000 K,
+with at least 1000 iterations. --scf-retry replaces these settings.
 Unverified g-xTB candidates never report a barrier. Output files must be new.
 
 Options:
@@ -410,11 +453,15 @@ Options:
   --break I-J                  Break a bond from reactant to product (1-based atom numbers, repeatable).
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
+  --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
+  --etemp K                    Set the initial electronic temperature in kelvin.
+  --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
+  --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
   --keep-endpoints             Skip relaxation of the search endpoints.
-  --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json.
+  --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
   --json FILE                  Write a JSON report.
 
 Exit 0 requires a converged saddle, one frequency below -50 cm-1 in both
@@ -425,7 +472,37 @@ Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
   reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
+  reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
+```
+
+### reshiki --cli path-orbitals
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+
+Compute the canonical and localized orbitals along the IRC of a ts --out-dir,
+as the app's Path tab does, at the path's own level: its method, solvent and
+charge. Rerun ts for another level. The bonds that form and break are the ts
+--form and --break pairs, or the endpoints' bond changes.
+Without --diagram, a path with mirror symmetry through its forming bonds shows
+the wh correlation diagram, and any other path the energy view.
+A summary goes to stdout and progress to stderr. Output files must be new.
+
+Options:
+  --from DIR                   Read irc-path.json from a ts --out-dir and use its method, solvent and charge.
+  --json FILE                  Write frames, tracks, crossings, labels, verdict and localized orbitals.
+  --svg FILE                   Write the figure the Path tab exports for the view, as Place in drawing adds it.
+  --diagram VIEW               Show energy, symmetry (S/A labels) or wh (the correlation diagram).
+  --light                      Promote one electron from HOMO to LUMO in the wh verdict and figure.
+  --coefficients               Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.
+
+Examples:
+  reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da
+  reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+  reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
 ```
 
 ### reshiki --cli pieces
@@ -848,7 +925,7 @@ Edit a session document as one Undo step. Returns the revision, recorded, insert
 | `edit` | `string` | true | false | enum: `["insert","delete","set","undo","redo"]` | insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps. |
 | `idempotency_key` | `null or string` | true | true | maxLength: `128` | At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key. |
 | `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits. |
-| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation. |
+| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations. |
 | `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The document to copy for insert. Null for other edits. |
 
 Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused. set inserts nothing and reports blank annotations it deleted and objects removed during reconciliation. undo and redo report empty inserted and deleted lists. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. Warnings report unknown nuclides, retained crystal-site charge, stored E/Z that disagrees with the drawing, and label refresh notices.
@@ -1116,7 +1193,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 49 |
+| `document` | 50 |
 
 ## Proposal
 

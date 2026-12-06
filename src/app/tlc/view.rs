@@ -1,6 +1,6 @@
 //! TLC lanes and spots, with plate settings one click away.
 use super::*;
-use crate::app::workspace::{control, muted_text, section};
+use crate::app::workspace::{muted_text, section};
 use iced::widget::{checkbox, column, row, text};
 use iced::{Alignment, Element, Length};
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl App {
         let action = |id: &'static str, label: &'static str, a: Action| {
             reshiki::accessibility::button(id, label, text(label).size(12))
                 .padding([5, 8])
-                .style(control(false))
+                .style(crate::appearance::secondary)
                 .on_press(Message::Tlc(a))
         };
         let lanes: Vec<_> = t
@@ -70,7 +70,7 @@ impl App {
                     text("Delete lane").size(12)
                 )
                 .padding([5, 8])
-                .style(control(false))
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     t.lanes
                         .get(k.lane)
@@ -117,7 +117,7 @@ impl App {
                             text("Delete spot").size(12)
                         )
                         .padding([5, 8])
-                        .style(control(false))
+                        .style(crate::appearance::secondary)
                         .on_press_maybe(k.spot.map(|_| Message::Tlc(Action::DeleteSpot(k))))
                     ]
                     .spacing(8),
@@ -182,18 +182,8 @@ impl App {
     fn tlc_plate_settings<'a>(&'a self, g: &'a Graphic, k: Target) -> Element<'a, Message> {
         let open = self.tab.tlc.plate_settings;
         let mut body = column![
-            reshiki::accessibility::button(
-                "tlc-plate-settings",
-                "Show or hide plate settings",
-                row![
-                    text(if open { "▾" } else { "▸" }).size(12),
-                    text("Plate settings").size(12)
-                ]
-                .spacing(6)
-            )
-            .padding([5, 0])
-            .style(control(false))
-            .on_press(Message::Tlc(Action::Details(k, !open)))
+            crate::app::workspace::disclosure("tlc-plate-settings", "Plate settings", open)
+                .on_press(Message::Tlc(Action::Details(k, !open)))
         ]
         .spacing(9);
         if open && let Some(t) = g.tlc.as_deref() {

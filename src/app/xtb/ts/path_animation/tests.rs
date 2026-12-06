@@ -100,7 +100,7 @@ fn playback_ticks_change_only_the_overlay() {
     let _ = app.update(send(Action::Seek(id, 0)));
     let view = app.path_animation_overlay().unwrap();
     assert_eq!((view.frame, view.playing), (0, false));
-    assert!(app.path_animation_readout(id).contains("frame 1 / 3"));
+    assert!(app.path_animation_readout(id).0.contains("frame 1 of 3"));
     // Deleting the object ends its session.
     app.tab.selected = vec![id];
     let _ = app.update(Message::Delete);
@@ -123,7 +123,7 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
     let start = app.path_animation_overlay().expect("plays").frame;
     let _ = app.update(send(Action::Tick));
     assert_ne!(app.path_animation_overlay().unwrap().frame, start);
-    assert!(app.path_animation_readout(id).contains("ΔE"));
+    assert!(app.path_animation_readout(id).1.unwrap().contains("ΔE"));
 }
 
 #[test]
@@ -640,5 +640,24 @@ fn a_path_and_a_profile_animation_never_play_at_once() {
     assert!(
         app.path_animation_overlay().is_none(),
         "the profile ends the path's playback"
+    );
+}
+
+#[tokio::test]
+async fn placed_path_play_exposes_the_frame_details_to_assistive_technology() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    let (mut app, _) = shown_app();
+    let id = place(&mut app);
+    let _ = app.update(Message::Inspector(InspectorTab::Properties));
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let nodes = ui.semantics(&app).nodes;
+    let play = nodes
+        .iter()
+        .find(|node| node.id == "path-animation-play")
+        .unwrap();
+    let (summary, detail) = app.path_animation_readout(id);
+    assert_eq!(
+        play.value.as_deref(),
+        Some(format!("{summary}. {}", detail.unwrap()).as_str())
     );
 }

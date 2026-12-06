@@ -19,6 +19,9 @@ pub(crate) use reshiki_process_heap::allocation_metrics;
 static ALLOCATOR: allocation_metrics::MeasuredAllocator<std::alloc::System> =
     allocation_metrics::MeasuredAllocator::new(std::alloc::System);
 
+/// Smallest desktop window supported by the application layout.
+pub const MIN_DESKTOP_SIZE: iced::Size = iced::Size::new(1024., 640.);
+
 pub use reshiki_model::{
     abbreviations, aromatic, arrow_anchors, arrow_labels, arrows, atom_labels, atom_text,
     attachments, bonds, canvas_theme, chains, color_contrast, common_groups, compare,
@@ -68,6 +71,7 @@ pub mod naming;
 #[cfg(not(any(windows, target_arch = "wasm32")))]
 pub(crate) mod native_process;
 pub mod office_addin;
+pub mod path_orbitals;
 pub mod printing;
 pub mod updates;
 #[cfg(not(target_arch = "wasm32"))]

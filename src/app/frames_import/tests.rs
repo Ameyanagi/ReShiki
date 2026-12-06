@@ -50,7 +50,7 @@ async fn import_calculation(app: &mut App) {
 
 #[tokio::test]
 async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
-    use crate::app::xtb::{View, headline, method_line, results_title};
+    use crate::app::xtb::{View, headline, method_line};
     use reshiki::models3d::Display;
 
     let (mut app, _) = App::new();
@@ -135,14 +135,10 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         headline(&stored.result, frame),
         "Frequencies · Gaussian 09 · RB3LYP/6-31G · from CH2O_CO2.log · neutral singlet"
     );
-    assert_eq!(
-        results_title(Some(&stored.result), None),
-        "Results · CH2O_CO2.log"
-    );
     assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
-            .starts_with("Job 1 of 3 opened · CH₂O · Frequencies · results in the palette"),
+            .starts_with("Job 1 of 3 opened · CH₂O · Frequencies · results at the right"),
         "{}",
         app.status
     );
@@ -156,7 +152,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
-            .starts_with("Job 3 of 3 opened · CO₂ · Frequencies · results in the palette"),
+            .starts_with("Job 3 of 3 opened · CO₂ · Frequencies · results at the right"),
         "{}",
         app.status
     );
@@ -341,6 +337,41 @@ fn the_lowest_frame_opens_with_the_ensemble_kept() {
         "{}",
         app.status
     );
+}
+
+/// A water dimer's frames are kept whole: the ensemble is the complex.
+#[test]
+fn a_complexs_frames_are_kept_as_an_ensemble() {
+    let frame = |energy: &str, x: f32| {
+        format!(
+            "6\n {energy}\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n\
+             O {x} 0 0\nH {} 0 0\nH {} 0.93 0\n",
+            x + 0.96,
+            x - 0.24
+        )
+    };
+    let dimer = [
+        frame("-10.14102", 2.9),
+        frame("-10.15230", 2.95),
+        frame("-10.13001", 3.),
+    ]
+    .concat();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    open(&mut app, "dimer.xyz", &dimer);
+    send(&mut app, Action::Choose(Choice::Lowest));
+    send(&mut app, Action::Keep(true));
+    send(&mut app, Action::Import);
+    assert!(
+        app.status
+            .contains("Frame 2 of 3 opened · 3 kept as an ensemble"),
+        "{}",
+        app.status
+    );
+    let result = &app.tab.doc.science.results[0].result;
+    let path = result.trajectory.as_ref().unwrap();
+    assert_eq!(path.numbers, [8, 1, 1, 8, 1, 1]);
+    assert_eq!(path.energies_hartree, [-10.1523, -10.14102, -10.13001]);
 }
 
 #[test]
@@ -802,12 +833,6 @@ fn a_sorted_file_is_an_ensemble_with_a_turnable_preview_and_the_lowest_overlaid(
     send(&mut app, Action::Import);
     use crate::app::xtb::{Action as XtbAction, palette::Action as PaletteAction};
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Show)));
-    let result = &app.tab.doc.science.results[0].result;
-    assert_eq!(
-        crate::app::xtb::results_title(Some(result), None),
-        "Results · crest_conformers.xyz"
-    );
-    assert_eq!(crate::app::xtb::results_title(None, None), "xTB results");
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Step(1))));
     assert!(app.status.contains("Conformer 2 of 3"), "{}", app.status);
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack)));

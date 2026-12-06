@@ -179,6 +179,11 @@ impl Preview {
         format!("{:.1} × {:.1} cm", cm(self.size.0), cm(self.size.1))
     }
 
+    pub(super) fn limited_dpi(&self, dpi: Dpi) -> Option<u32> {
+        let (_, _, written) = reshiki::export::png_file_size(self.size, dpi.get()).ok()?;
+        (written < dpi.get()).then_some(written)
+    }
+
     /// "<W> × <H> px" of the file exported at `dpi`, and the resolution it
     /// is written at when it is too large for `dpi`.
     pub(super) fn pixels(&self, dpi: Dpi) -> String {
@@ -718,13 +723,15 @@ impl App {
                         Section::Names => !self.naming_idle(),
                         _ => false,
                     };
-                    pane = pane.push(text_button(
-                        format!("settings-restore-{section:?}").to_lowercase(),
-                        format!("Restore {} defaults", section.label()),
-                        "Restore defaults",
-                        (!busy && !self.at_defaults(section))
-                            .then_some(Message::Settings(Action::Restore(section))),
-                    ));
+                    let restore = (!self.at_defaults(section)).then(|| {
+                        text_button(
+                            format!("settings-restore-{section:?}").to_lowercase(),
+                            format!("Restore {} defaults", section.label()),
+                            "Restore defaults",
+                            (!busy).then_some(Message::Settings(Action::Restore(section))),
+                        )
+                    });
+                    pane = pane.push(row![restore].height(26).align_y(Alignment::Center));
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
@@ -777,22 +784,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            row![
-                text("Saved as you change them. They apply to every drawing. Esc closes.")
-                    .size(12)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                reshiki::accessibility::button(
-                    "settings-done",
-                    "Done; close Settings",
-                    text("Done").size(13)
-                )
-                .padding([7, 18])
-                .on_press(close.clone())
-                .style(control(true)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            text("Saved automatically.").size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -964,7 +956,7 @@ impl App {
                     vec![
                         Item::check(
                             "settings-editable-drawing",
-                            "Put the editable drawing in pictures",
+                            "Include editable drawing",
                             "ReShiki can reopen the picture as this drawing. Anyone with it can too.",
                             a.export_editable_drawing,
                             Message::View(View::ExportEditableDrawing(!a.export_editable_drawing)),
@@ -990,14 +982,25 @@ impl App {
                         Message::View(View::NameTypography(!a.name_typography)),
                     ),
                     Item::choice(
-                        "Molecular weight",
-                        "Properties shows exact mass with 5 decimal places; captions with 4 unless set.",
-                        choices(
-                            "settings-weight",
-                            &[(false, "3 decimals".into()), (true, "2 decimals".into())],
-                            a.two_decimal_weight,
-                            |two| Message::View(View::TwoDecimalWeight(two)),
-                        ),
+                        "Molecular weight decimals",
+                        "In Properties and new captions. Exact mass uses 5 in Properties and defaults to 4 in captions.",
+                        row![
+                            choices(
+                                "settings-weight",
+                                &[(false, "3 decimals".into()), (true, "2 decimals".into())],
+                                a.two_decimal_weight,
+                                |two| Message::View(View::TwoDecimalWeight(two)),
+                            ),
+                            text(if a.two_decimal_weight {
+                                "MW 60.05"
+                            } else {
+                                "MW 60.052"
+                            })
+                            .size(12)
+                            .style(muted_text),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     ),
                     Item::check(
                         "settings-iupac-notes",
@@ -1324,12 +1327,10 @@ impl App {
                 ),
             ),
             Item::choice("Reasoning", "For the model in use.", effort),
-            Item::check(
-                "settings-auto-apply",
-                "Accept all edits",
-                "Apply valid changes to the canvas automatically. Every change can be undone.",
-                choices_now.auto_apply,
-                Message::Assistant(Action::AutoApply(!choices_now.auto_apply)),
+            Item::choice(
+                "Edit mode",
+                "Checked drafts apply. Drafts that change unselected objects wait.",
+                super::assistant::edit_mode("settings-auto-apply", choices_now.auto_apply, false),
             ),
         ]
     }
@@ -1523,24 +1524,15 @@ fn group<'a>(title: Option<&'static str>, items: Vec<Item<'a>>) -> Element<'a, M
         .into()
 }
 
-/// A button that is just its words, muted while it has no `message`.
 pub(super) fn text_button<'a>(
     id: impl Into<String>,
     name: impl Into<String>,
     label: &'a str,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    use iced::widget::button::{Status, Style};
     reshiki::accessibility::button(id, name, text(label).size(12))
-        .padding([4, 0])
-        .style(|theme: &iced::Theme, status| Style {
-            text_color: match status {
-                Status::Disabled => crate::appearance::panel_colors(theme).disabled,
-                Status::Hovered => theme.palette().text,
-                _ => theme.palette().primary,
-            },
-            ..Default::default()
-        })
+        .padding([4, 8])
+        .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
 }
@@ -1554,11 +1546,11 @@ fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message
 }
 
 /// A segmented choice between labeled values.
-fn choices<'a, T: Clone + PartialEq + 'a>(
+pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
     options: &[(T, String)],
     selected: T,
-    message: impl Fn(T) -> Message,
+    message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
     let mut strip = row![].spacing(2);
     for (value, label) in options {
@@ -1572,7 +1564,7 @@ fn choices<'a, T: Clone + PartialEq + 'a>(
             .checked(current)
             .padding([5, 11])
             .style(control(current))
-            .on_press(message(value.clone())),
+            .on_press_maybe(message(value.clone()).into()),
         );
     }
     segmented(strip)

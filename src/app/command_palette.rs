@@ -14,6 +14,7 @@ use iced::widget::{Space, column, container, rich_text, row, scrollable, stack, 
 use iced::{Alignment, Element, Font, Length, Task};
 use reshiki::{atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{HashMap, HashSet},
 };
@@ -1291,6 +1292,11 @@ impl App {
             .align_y(Alignment::Center),
             search,
             chips,
+            self.help_open.then(
+                || text("Single letters work when Keyboard drawing (F8) is off.")
+                    .size(12)
+                    .style(muted_text)
+            ),
             list,
             container(detail)
                 .id("command-palette-detail")
@@ -1345,6 +1351,17 @@ impl App {
         )
     }
 
+    fn command_result_title<'a>(&self, command: &'a Command) -> Cow<'a, str> {
+        if let Run::Send(messages) = &command.run {
+            match messages.as_slice() {
+                [Message::Undo] => return self.history_command_name(false),
+                [Message::Redo] => return self.history_command_name(true),
+                _ => {}
+            }
+        }
+        Cow::Borrowed(&command.name)
+    }
+
     pub(super) fn with_commands<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         if self.help_open {
             return self.with_keys(base);
@@ -1361,7 +1378,7 @@ impl App {
                 "Run a command; {} result{}; selected {}, {}{}",
                 state.results.len(),
                 if state.results.len() == 1 { "" } else { "s" },
-                command.name,
+                self.command_result_title(command),
                 command.category.label(),
                 self.need_unavailable(command.need, &target)
                     .map(|reason| format!(", unavailable: {reason}"))
@@ -1417,6 +1434,7 @@ impl App {
             list = list.push(result_row(
                 id,
                 command,
+                &self.command_result_title(command),
                 query,
                 position == state.selected,
                 self.need_unavailable(command.need, &target),
@@ -1439,7 +1457,7 @@ impl App {
             .map(|command| {
                 super::help::selected_detail(
                     entry,
-                    &command.name,
+                    &self.command_result_title(command),
                     &command.detail,
                     self.need_unavailable(command.need, &target),
                     None,
@@ -1473,13 +1491,14 @@ fn scroll_to_top() -> Task<Message> {
 fn result_row(
     id: String,
     command: &Command,
+    title: &str,
     query: &str,
     selected: bool,
     unavailable: Option<&str>,
     on_press: Message,
 ) -> Element<'static, Message> {
     let enabled = unavailable.is_none();
-    let name = rich_text(name_spans(&command.name, query))
+    let name = rich_text(name_spans(title, query))
         .size(13)
         .wrapping(Wrapping::None);
     let keys = command.hint();
@@ -1514,7 +1533,7 @@ fn result_row(
     .padding([0, 8])
     .height(ROW_HEIGHT)
     .align_y(Alignment::Center);
-    let mut label = command.name.clone();
+    let mut label = title.to_owned();
     if let Some(reason) = unavailable {
         label.push_str(&format!(
             ", {}, unavailable: {reason}",

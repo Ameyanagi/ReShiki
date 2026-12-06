@@ -272,6 +272,97 @@ const RENDER: CommandSpec = CommandSpec {
     body: render_help,
 };
 
+const RENDER_ORBITAL: CommandSpec = CommandSpec {
+    name: "render-orbital",
+    summary: "Render a molecular orbital surface to SVG or PNG",
+    usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]",
+    options: &[
+        OptionSpec {
+            flag: "-o",
+            value: Some("OUT"),
+            help: "Write to a .svg or .png file (required).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            equivalent: None,
+            ..FORCE
+        },
+        OptionSpec {
+            flag: "--orbital",
+            value: Some("NAME"),
+            help: "HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.",
+            default: Some(|| json!("HOMO")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--spin",
+            value: Some("SPIN"),
+            help: "For an open shell, select alpha (default) or beta.",
+            default: Some(|| json!("alpha")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--iso",
+            value: Some("X"),
+            help: "Surface isovalue from 0.005 to 0.2 (default 0.05).",
+            default: Some(|| json!(0.05)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--result",
+            value: Some("N"),
+            help: "Zero-based result index in a .rsk (default first result with orbital coefficients).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--rotation",
+            value: Some("W,X,Y,Z"),
+            help: "Nonzero view quaternion, normalized before drawing (default identity).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--theme",
+            value: Some("THEME"),
+            help: "Use light (default) or dark drawing colors.",
+            default: Some(|| json!("light")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--background",
+            value: Some("#rrggbb"),
+            help: "Paint a background color (default transparent).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--size",
+            value: Some("PX"),
+            help: "PNG edge length, 1 to 4096 pixels (default 1200).",
+            default: Some(|| json!(super::args::DEFAULT_ORBITAL_PNG_SIZE)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--method",
+            value: Some("METHOD"),
+            help: "For XYZ input, use gfn2 (default) or gxtb.",
+            default: Some(|| json!("gfn2")),
+            ..QC_OPTION
+        },
+        CHARGE_OPTION,
+        UHF_OPTION,
+        ALPB_OPTION,
+    ],
+    tools: &[],
+    operand: Some(Operand {
+        name: "FILE",
+        help: "Read a ReShiki .rsk with orbital results or the first frame of a .xyz structure.",
+        sets: None,
+    }),
+    body: render_orbital_help,
+};
+
 const COMPOSE: CommandSpec = CommandSpec {
     name: "compose",
     summary: "Lay out an assistant Proposal (JSON) and write it as a file",
@@ -328,6 +419,13 @@ const UHF_OPTION: OptionSpec = OptionSpec {
     flag: "--uhf",
     value: Some("N"),
     help: "Set unpaired electrons (default from valence count).",
+    ..QC_OPTION
+};
+
+const ALPB_OPTION: OptionSpec = OptionSpec {
+    flag: "--alpb",
+    value: Some("NAME"),
+    help: "Use the ALPB solvent model.",
     ..QC_OPTION
 };
 
@@ -656,14 +754,7 @@ const CALC: CommandSpec = CommandSpec {
             sets: None,
             equivalent: None,
         },
-        OptionSpec {
-            flag: "--alpb",
-            value: Some("NAME"),
-            help: "Use the ALPB solvent model.",
-            default: None,
-            sets: None,
-            equivalent: None,
-        },
+        ALPB_OPTION,
         OptionSpec {
             flag: "--gbsa",
             value: Some("NAME"),
@@ -758,8 +849,9 @@ const TS: CommandSpec = CommandSpec {
     summary: "Search for or refine a transition state with xTB",
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]",
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]",
     options: &[
         OptionSpec {
             default: Some(|| json!("gfn2")),
@@ -806,6 +898,26 @@ const TS: CommandSpec = CommandSpec {
         ),
         CHARGE_OPTION,
         UHF_OPTION,
+        ts_option(
+            "--alpb",
+            Some("NAME"),
+            "Run every step in this ALPB solvent, as the app's Level block does.",
+        ),
+        ts_option(
+            "--etemp",
+            Some("K"),
+            "Set the initial electronic temperature in kelvin.",
+        ),
+        ts_option(
+            "--max-iter",
+            Some("N"),
+            "Set the initial SCF iteration limit. Uses the method default when omitted.",
+        ),
+        ts_option(
+            "--scf-retry",
+            Some("K[:N]"),
+            "Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.",
+        ),
         OptionSpec {
             default: Some(|| json!(reshiki_optimize::ts::TsOptions::default().images)),
             ..ts_option(
@@ -832,13 +944,55 @@ const TS: CommandSpec = CommandSpec {
         ts_option(
             "--out-dir",
             Some("DIR"),
-            "Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json.",
+            "Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.",
         ),
         ts_option("--json", Some("FILE"), "Write a JSON report."),
     ],
     tools: &[],
     operand: None,
     body: ts_help,
+};
+
+const PATH_ORBITALS: CommandSpec = CommandSpec {
+    name: "path-orbitals",
+    summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
+    usage: "reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]",
+    options: &[
+        ts_option(
+            "--from",
+            Some("DIR"),
+            "Read irc-path.json from a ts --out-dir and use its method, solvent and charge.",
+        ),
+        ts_option(
+            "--json",
+            Some("FILE"),
+            "Write frames, tracks, crossings, labels, verdict and localized orbitals.",
+        ),
+        ts_option(
+            "--svg",
+            Some("FILE"),
+            "Write the figure the Path tab exports for the view, as Place in drawing adds it.",
+        ),
+        ts_option(
+            "--diagram",
+            Some("VIEW"),
+            "Show energy, symmetry (S/A labels) or wh (the correlation diagram).",
+        ),
+        ts_option(
+            "--light",
+            None,
+            "Promote one electron from HOMO to LUMO in the wh verdict and figure.",
+        ),
+        ts_option(
+            "--coefficients",
+            None,
+            "Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.",
+        ),
+    ],
+    tools: &[],
+    operand: None,
+    body: path_orbitals_help,
 };
 
 const PIECES: CommandSpec = CommandSpec {
@@ -981,6 +1135,7 @@ const HELP: CommandSpec = CommandSpec {
 pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     CONVERT,
     RENDER,
+    RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
     PREDICT_NMR,
@@ -990,6 +1145,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     NAME,
     CALC,
     TS,
+    PATH_ORBITALS,
     PIECES,
     INFO,
     TOOLS,
@@ -1004,6 +1160,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = DOCUMENTED_COMMANDS;
 pub(crate) const COMMANDS: &[CommandSpec] = &[
     CONVERT,
     RENDER,
+    RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
     PREDICT_NMR,
@@ -1019,15 +1176,15 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
 ];
 
 const OVERVIEW_USAGE: &str = "reshiki --cli <command> [options]";
-const XTB_OPTIONS_RULE: &str =
-    "Repeatable options are calc's --scf-retry and ts's --form and --break. -- ends the options.";
+const XTB_OPTIONS_RULE: &str = "Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.";
 #[cfg(feature = "xtb")]
 const OPTIONS_RULE: &str = XTB_OPTIONS_RULE;
 #[cfg(not(feature = "xtb"))]
 const OPTIONS_RULE: &str = "-- ends the options.";
 const STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty.";
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
@@ -1283,6 +1440,20 @@ Options:
     )
 }
 
+fn render_orbital_help() -> String {
+    format!(
+        "Usage: {}\n\n\
+Draw one orbital from a single-geometry .rsk result or calculate the first\n\
+frame of an XYZ file with xTB. The calculation options --method, --charge,\n\
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no\n\
+coefficient rows, xTB recomputes them. Stored rows render in any build.\n\n\
+After writing the image, print one JSON line with file, orbital, spin,\n\
+energy_ev, iso and recomputed.\n\n{}",
+        RENDER_ORBITAL.usage,
+        option_help(&RENDER_ORBITAL, 20),
+    )
+}
+
 fn compose_help() -> String {
     format!(
         "\
@@ -1335,7 +1506,10 @@ fn calc_help() -> String {
 fn ts_help() -> String {
     format!(
         "Usage: {}\n\n\
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.\n\
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
+phase or, with --alpb, in implicit solvent. The app's solvents are\n\
+{}.\n\
+g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.\n\
 Each structure must have 2 to {} atoms. With two files, atom order\n\
@@ -1343,6 +1517,8 @@ defines the map. --remap-hydrogens requires two files and keeps heavy atoms\n\
 mapped by order.\n\
 For --refine gxtb, supply --ts with endpoint inputs, or --from a verified\n\
 GFN2-xTB output directory. All refinement checks and endpoints use g-xTB.\n\
+After an SCF failure the worker retries at 1000 K and then at 3000 K,\n\
+with at least 1000 iterations. --scf-retry replaces these settings.\n\
 Unverified g-xTB candidates never report a barrier. Output files must be new.\n\n\
 {}\n\
 Exit 0 requires a converged saddle, one frequency below -50 cm-1 in both\n\
@@ -1352,10 +1528,32 @@ Examples:\n  \
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results\n  \
 reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json\n  \
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz\n  \
+reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1\n  \
 reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         TS.usage,
+        crate::science::SOLVENTS.join(", "),
         reshiki_optimize::ts::MAX_ATOMS,
         option_help(&TS, 28),
+    )
+}
+
+fn path_orbitals_help() -> String {
+    format!(
+        "Usage: {}\n\n\
+Compute the canonical and localized orbitals along the IRC of a ts --out-dir,\n\
+as the app's Path tab does, at the path's own level: its method, solvent and\n\
+charge. Rerun ts for another level. The bonds that form and break are the ts\n\
+--form and --break pairs, or the endpoints' bond changes.\n\
+Without --diagram, a path with mirror symmetry through its forming bonds shows\n\
+the wh correlation diagram, and any other path the energy view.\n\
+A summary goes to stdout and progress to stderr. Output files must be new.\n\n\
+{}\n\
+Examples:\n  \
+reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da\n  \
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg\n  \
+reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n",
+        PATH_ORBITALS.usage,
+        option_help(&PATH_ORBITALS, 28),
     )
 }
 

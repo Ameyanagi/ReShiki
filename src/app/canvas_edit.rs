@@ -2,7 +2,7 @@
 use crate::app::{App, context_menu};
 use crate::canvas::{Edit, Tool};
 use reshiki::document::{Arrow, Point};
-use reshiki::editing;
+use reshiki::{editing, graphics::GraphicKind};
 pub(super) mod click;
 #[cfg(test)]
 mod cycle_drop_preview_tests;
@@ -246,6 +246,7 @@ impl App {
             self.tab.selected_model_view = None;
         }
         let before = self.tab.doc.clone();
+        let mut operation = None;
         // A role a drop gave a part, said after the edit's own status.
         let mut joined = None;
         let mut snapped = None;
@@ -452,16 +453,41 @@ impl App {
             Edit::DelocalizedRing(anchor, direction, size) => {
                 return self.place_ring(anchor, direction, size, true, before);
             }
-            Edit::Select(ids) | Edit::SelectAt(ids, _) => {
-                self.select_from_canvas(ids);
+            Edit::Select(ids) => {
+                self.select_from_canvas(ids, None);
                 return;
             }
-            Edit::SelectBond(a, b, _) => {
-                self.select_from_canvas(vec![a, b]);
+            Edit::SelectAt(ids, point) => {
+                self.select_from_canvas(ids, Some(point));
+                return;
+            }
+            Edit::SelectBond(a, b, point) => {
+                self.select_from_canvas(vec![a, b], Some(point));
                 self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
                 return;
             }
+            Edit::SelectBeforeInspector { ids, bond, .. } => {
+                let inspector = (self.inspector_open, self.inspector_tab);
+                self.set_selection(ids);
+                (self.inspector_open, self.inspector_tab) = inspector;
+                self.tab.selected_bond = bond.map(|pair| (pair, self.tab.file_epoch));
+                return;
+            }
+            Edit::RevealSelection(point) => {
+                if self.compact_inspector() && !self.inspector_open {
+                    self.reveal_canvas_selection(Some(point));
+                }
+                return;
+            }
             Edit::Move(mut ids, dx, dy) => {
+                if let [id] = ids.as_slice()
+                    && before
+                        .graphics
+                        .iter()
+                        .any(|graphic| graphic.id == *id && graphic.kind == GraphicKind::Picture)
+                {
+                    operation = Some("Move picture");
+                }
                 if let Some(snapped) = editing::snap_ring(
                     &mut self.tab.doc,
                     &ids,
@@ -558,7 +584,13 @@ impl App {
             let candidate = std::mem::replace(&mut self.tab.doc, before);
             self.commit_prepared_cycle(candidate);
         } else {
+            let revision = self.tab.revision;
             self.changed(before);
+            if self.tab.revision != revision
+                && let Some(operation) = operation
+            {
+                self.tab.history.set_last_operation(operation);
+            }
         }
         if let Some(joined) = joined.filter(|_| !self.error) {
             self.status = joined;
@@ -582,13 +614,33 @@ impl App {
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
     }
-    pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>) {
-        let inspector_width = self.inspector_width();
+    pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
+        let reveal = self.compact_inspector() && !self.inspector_open;
+        let inspector_width = self.inspector_docked_width();
         self.set_selection(ids);
-        // Auto-revealing object properties must not move the clicked target.
-        let width_change = inspector_width - self.inspector_width();
+        if reveal {
+            self.reveal_canvas_selection(point);
+        }
+        // A docked Properties panel keeps the drawing anchored to the window.
+        let width_change = inspector_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;
+    }
+
+    fn reveal_canvas_selection(&mut self, point: Option<Point>) {
+        if self.tab.selected.is_empty() {
+            return;
+        }
+        if !self.inspector_open {
+            let _ = self.show_inspector_tab(crate::app::InspectorTab::Properties);
+        }
+        let anchor = point.or_else(|| {
+            reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+                .map(|(lo, hi)| Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.))
+        });
+        if let Some(anchor) = anchor {
+            self.pan_inspector_covered_anchor(anchor);
+        }
     }
     fn erase_segment(&mut self, from: Point, to: Point) {
         let before = self.tab.doc.clone();

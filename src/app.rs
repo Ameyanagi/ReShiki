@@ -417,6 +417,14 @@ pub enum Message {
     ApplyElement,
     InsertTemplate(usize),
     SaveAs,
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPicked(
+        document_tab::TabId,
+        u64,
+        Result<Option<std::path::PathBuf>, String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPath(std::path::PathBuf),
     /// Save as in this format, by its extension.
     SaveFormat(&'static str),
     /// Save a ChemDraw or MOL file in its own format, now and from now on.
@@ -1492,6 +1500,11 @@ impl App {
     /// Handle them before tab routing, modal gates and the routing tail; their
     /// tasks must not acquire a document tag.
     fn update_untagged(&mut self, message: Message) -> ControlFlow<Task<Message>, Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::SaveAsPicked(tab, epoch, result) = message {
+            let task = self.save_as_picked(tab, epoch, result);
+            return ControlFlow::Break(tagged(task, self.tab.id));
+        }
         if let Message::FileFeedback(
             action @ (files::feedback::Action::Expired(_) | files::feedback::Action::Hover(_)),
         ) = message
@@ -1500,8 +1513,12 @@ impl App {
         }
         let message = match message {
             Message::WindowSize(size) => {
+                let compact = self.compact_inspector();
                 self.xtb_palette_resized(size);
                 self.window_size = size;
+                if !compact && self.compact_inspector() {
+                    self.inspector_open = false;
+                }
                 return ControlFlow::Break(Task::none());
             }
             Message::Recovery(action) if recovery_manager::completion(&action) => {
@@ -1644,7 +1661,7 @@ impl App {
             self.tab.id,
             self.tab.file_epoch,
             self.inspector_open,
-            self.inspector_width(),
+            self.inspector_docked_width(),
             self.viewport,
         );
         let (message, release_point) = match message {
@@ -1659,13 +1676,12 @@ impl App {
                     .map(|(point, _)| point),
             ),
             Message::Canvas(
-                Edit::Click(point) | Edit::SelectAt(_, point) | Edit::SelectBond(_, _, point),
+                Edit::Click(point)
+                | Edit::SelectAt(_, point)
+                | Edit::SelectBond(_, _, point)
+                | Edit::SelectBeforeInspector { point, .. },
             ) => Some(Some(*point)),
             _ => None,
-        };
-        let message = match message {
-            Message::Canvas(Edit::SelectAt(ids, _)) => Message::Canvas(Edit::Select(ids)),
-            message => message,
         };
         // These open the inspector at the section they edit and scroll to it.
         let reveals_section = matches!(
@@ -1791,35 +1807,39 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
-            && self.inspector_open
-            && self.inspector_tab == InspectorTab::Properties;
+    fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let github = self.github.dialog_open();
-        #[cfg(target_arch = "wasm32")]
-        let github = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        let gif_open = self.gif_export.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let gif_open = false;
-        let dialog = self.prompt.is_some()
-            || github
+        if self.gif_export.is_some() {
+            return true;
+        }
+        self.prompt.is_some()
+            || self.github_dialog()
             || self.recovery_manager.open()
             || self.updates.open
             || self.assistant.viewed_image.is_some()
             || self.help_open
+            || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
-            || gif_open
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || self.frames_import.is_some()
             || self.tab.atom_text.is_some()
-            || self.palette.is_some();
+            || self.palette.is_some()
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
+            && self.inspector_open
+            && self.inspector_tab == InspectorTab::Properties;
+        let github = self.github_dialog();
+        #[cfg(not(target_arch = "wasm32"))]
+        let gif_open = self.gif_export.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let gif_open = false;
         // The command palette's Tab cycles its filter, unless a dialog is over it.
         // A visible 3D preview keeps Tab within its own controls.
-        let traverse = (!preview || dialog)
+        let traverse = (!preview || self.modal_dialog_open())
             && (!(self.commands.open || self.help_open)
                 || self.updates.open
                 || self.assistant.viewed_image.is_some());
@@ -2073,7 +2093,7 @@ fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
             message
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Message::Orca(..) => message,
+        Message::Orca(..) | Message::SaveAsPicked(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }
@@ -2103,6 +2123,7 @@ fn export_file(
 fn export_format_label(format: &str) -> String {
     match format {
         "svg-office" => inspector::FigureFormat::SvgOffice.to_string(),
+        "glb" => reshiki::model_export::GLB_LABEL.into(),
         _ => format.to_uppercase(),
     }
 }

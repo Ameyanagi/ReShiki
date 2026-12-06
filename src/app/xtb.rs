@@ -40,8 +40,10 @@ pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
+pub(super) const PLACE_BUTTON_PADDING: [u16; 2] = [4, 8];
+
 #[cfg(test)]
-pub(super) use results::{Evaluation, headline, method_line, title as results_title};
+pub(super) use results::{Evaluation, headline, method_line};
 pub(super) use results::{View, size as result_size};
 #[cfg(test)]
 pub(super) use state::Failure;
@@ -84,6 +86,7 @@ pub(crate) enum Action {
     RunAgain,
     /// A failed SCF run again with the default iteration limit.
     ResetRetry,
+    RetryScf(ScfRetry),
     /// Copy a failed run's details.
     CopyDetails,
     Cancel,
@@ -117,6 +120,14 @@ pub(crate) enum Entry {
     /// ⌘R: the last calculation again, on the selected molecule.
     Rerun,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScfRetry {
+    Iterations,
+    ForceField,
+}
+
+const SCF_RETRY_ITERATIONS: u32 = 500;
 
 /// ⌘R, as menus and tooltips show it.
 pub(super) fn rerun_keys() -> String {
@@ -176,6 +187,7 @@ pub(crate) struct State {
     path_labels: ts::orbital_diagram::symmetry::LabelCache,
     path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
+    ts_endpoint_warning: Option<ts::review::EndpointWarning>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
     pub(super) vibrations: vibrations::State,
@@ -297,6 +309,7 @@ pub(crate) struct Failed {
     /// The frame's atomic numbers, once the 3D model existed.
     pub numbers: Vec<u8>,
     pub seconds: f64,
+    ts_search: Option<ts::FailedSearch>,
     /// The document state when the run failed; Retry and Run again need
     /// it unchanged, so they calculate what failed.
     pub revision: (u64, u64),
@@ -322,6 +335,24 @@ impl Failed {
             matches!(self.failure.reason(), state::Failure::Scf(_))
                 && n < state::DEFAULT_SCF_ITERATIONS
         })
+    }
+
+    fn supports_scf_retry(&self, retry: ScfRetry) -> bool {
+        matches!(self.failure.reason(), state::Failure::Scf(_))
+            && self.request.as_ref().is_some_and(|request| {
+                let config = &request.config;
+                request.ts.is_none()
+                    && state::electronic(config.method)
+                    && match retry {
+                        ScfRetry::Iterations => {
+                            config
+                                .max_iterations
+                                .unwrap_or(state::DEFAULT_SCF_ITERATIONS)
+                                < SCF_RETRY_ITERATIONS
+                        }
+                        ScfRetry::ForceField => config.unpaired == 0,
+                    }
+            })
     }
 
     /// The error card's sentence and its second line.
@@ -473,7 +504,7 @@ impl App {
         match action {
             Action::Run => return self.xtb_run(),
             Action::Entry(entry) => return self.xtb_entry(entry),
-            Action::Retry | Action::RunAgain | Action::ResetRetry => {
+            Action::Retry | Action::RunAgain | Action::ResetRetry | Action::RetryScf(_) => {
                 let Some(Outcome::Failed(failed)) = &self.tab.xtb.outcome else {
                     return Task::none();
                 };
@@ -499,12 +530,30 @@ impl App {
                 if reset && failed.scf_iteration_limit().is_none() {
                     return Task::none();
                 }
+                if let Action::RetryScf(retry) = action
+                    && !failed.supports_scf_retry(retry)
+                {
+                    return Task::none();
+                }
                 if !self.xtb_can_start() {
                     return Task::none();
                 }
                 if reset {
                     self.xtb.settings.iterations.clear();
                     request.config.max_iterations = None;
+                }
+                match action {
+                    Action::RetryScf(ScfRetry::Iterations) => {
+                        request.config.max_iterations = Some(SCF_RETRY_ITERATIONS);
+                    }
+                    Action::RetryScf(ScfRetry::ForceField) => {
+                        request.config.method = qcdata::XtbMethod::GfnFf;
+                        request.config.solvent = None;
+                        request.config.accuracy = None;
+                        request.config.temperature_k = None;
+                        request.config.max_iterations = None;
+                    }
+                    _ => {}
                 }
                 return self.xtb_begin(request);
             }
@@ -580,7 +629,12 @@ impl App {
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
-                    Action::Advanced => settings.advanced = !settings.advanced,
+                    Action::Advanced => {
+                        settings.advanced = !settings.advanced;
+                        if settings.advanced {
+                            return iced::widget::operation::snap_to_end("inspector-content");
+                        }
+                    }
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,
@@ -703,7 +757,6 @@ impl App {
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return self
                 .xtb_step_preview()
-                .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
                 .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
@@ -818,7 +871,7 @@ impl App {
             return Task::none();
         };
         let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
-        let (charge, multiplicity) = science::drawn_state(&self.tab.doc, first);
+        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
         let drawn = (charge, multiplicity.saturating_sub(1));
         let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
@@ -838,6 +891,17 @@ impl App {
                 return Task::none();
             }
         };
+        // A model's target holds all its molecules; a search moves one. A
+        // stale model of one molecule is regenerated below instead.
+        if config.task == CalcTask::Conformers && {
+            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+            atoms.iter().any(|id| !molecule.contains(id))
+        } {
+            self.xtb_fail(state::Failure::Other(
+                "Conformers needs a model of one molecule".into(),
+            ));
+            return Task::none();
+        }
         let search = match config.task {
             CalcTask::Conformers => match self.xtb.conformers.config(None) {
                 Ok(search) => Some(search),
@@ -944,8 +1008,16 @@ impl App {
                 }
             };
         }
+        // A run the user starts takes the whole model, which may hold a
+        // complex; a reaction's species and a conformer search take one
+        // molecule.
         let launch = |doc: &Document| {
-            science::launch(
+            let launch = if run.reaction.is_none() && run.search.is_none() {
+                science::launch_model
+            } else {
+                science::launch
+            };
+            launch(
                 doc,
                 atom,
                 run.config.charge,
@@ -1300,6 +1372,7 @@ impl App {
             request: None,
             numbers,
             seconds: 0.,
+            ts_search: None,
             revision: (self.tab.file_epoch, self.tab.revision),
         };
         if let Some(attempt) = attempt {
@@ -1320,6 +1393,13 @@ impl App {
         {
             self.tab.xtb.palette.open = true;
             self.tab.xtb.palette.previous = false;
+            if self.tab.xtb.palette.view == View::Reaction {
+                self.tab.xtb.palette.view = if failed.ts().is_some() {
+                    View::Path
+                } else {
+                    View::Summary
+                };
+            }
             // The card's actions must show, so a collapsed dock opens.
             self.tab.xtb.palette.collapsed = false;
             self.xtb_reveal_results_dock();
@@ -1907,6 +1987,12 @@ pub(super) use run::{Report as RunReport, example_computed, example_engine};
 
 #[cfg(test)]
 impl App {
+    /// The job the run in flight sends its worker, once its input is ready.
+    pub(super) fn xtb_job(&self) -> Option<run::Job> {
+        let run = self.tab.xtb.run.as_ref()?;
+        Some(job(&run.config, &run.launch.as_ref()?.frame, vec![]))
+    }
+
     /// Answer the run in flight as its worker would.
     pub(super) fn xtb_answer(&mut self, event: run::Event) {
         let serial = self.tab.xtb.run.as_ref().expect("a run in flight").serial;

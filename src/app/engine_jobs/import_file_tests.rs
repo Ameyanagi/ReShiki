@@ -221,34 +221,79 @@ fn save_as_reshiki_turns_a_chemdraw_file_into_a_drawing() {
 }
 
 #[test]
-fn save_as_lists_the_formats_and_a_chosen_format_is_kept() {
+fn save_as_starts_in_the_native_panel() {
     let mut app = ready();
-    let before = app.tab.doc.clone();
-    app.tab.doc.add_atom("O", Point::default());
-    app.changed(before);
+    let task = app.update(Message::SaveAs);
+    assert!(app.prompt.is_none(), "Save as opens one native panel");
+    assert!(task.units() > 0);
+}
+
+#[test]
+fn save_as_keep_format_confirms_when_cdxml_fits() {
+    let mut drawing = Document::default();
+    drawing.add_atom("O", Point::default());
+    let message = crate::app::files::keep_format_text("cdxml", Default::default(), &drawing);
+    assert_eq!(message, "This drawing fits in CDXML.");
+}
+
+#[tokio::test]
+async fn save_as_writes_in_the_chosen_format() {
+    use iced::futures::StreamExt;
+    let directory = tempfile::tempdir().unwrap();
+    for extension in ["rsk", "cdxml", "cdx", "mol"] {
+        let mut app = ready();
+        let before = app.tab.doc.clone();
+        app.tab.doc.add_atom("O", Point::default());
+        app.changed(before);
+        let _ = app.update(Message::SaveAs);
+        assert!(app.prompt.is_none() && app.file_io.saving);
+        let path = directory.path().join(format!("water.{extension}"));
+        let task = app.update(Message::SaveAsPicked(
+            app.tab.id,
+            app.tab.file_epoch,
+            Ok(Some(path.clone())),
+        ));
+        assert!(app.prompt.is_none() && app.file_io.saving);
+        let mut stream = iced_runtime::task::into_stream(task).expect("the drawing save task");
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        assert_eq!(
+            app.tab.path.as_deref(),
+            Some(path.as_path()),
+            "{}",
+            app.status
+        );
+        assert!(!app.dirty(), "{extension}");
+        let bytes = std::fs::read(path).unwrap();
+        match extension {
+            "rsk" => assert_eq!(Document::from_json(&bytes).unwrap().atoms[0].element, "O"),
+            "cdxml" => assert!(String::from_utf8_lossy(&bytes).contains("<CDXML")),
+            "cdx" => assert!(bytes.starts_with(b"VjCD0100")),
+            "mol" => assert!(String::from_utf8_lossy(&bytes).contains("M  END")),
+            _ => unreachable!(),
+        }
+        // The chosen format is already confirmed for later saves.
+        assert!(app.update(Message::Save).units() > 0);
+        assert!(app.prompt.is_none());
+    }
+}
+
+#[test]
+fn cancelling_the_native_save_as_keeps_the_document_open() {
+    let mut app = ready();
+    let original = app.tab.id;
     let _ = app.update(Message::SaveAs);
-    assert!(matches!(app.prompt, Some(Prompt::SaveAs)) && !app.file_io.saving);
-    assert!(matches!(
-        Prompt::SaveAs.answer(Answer::Save),
-        Message::SaveFormat("rsk")
-    ));
-    assert!(matches!(
-        Prompt::SaveAs.answer(Answer::Cancel),
-        Message::Cancel
-    ));
-    assert!(app.update(Message::Prompt(Answer::Format("mol"))).units() > 0);
-    assert!(app.prompt.is_none() && app.file_io.saving);
-    let snapshot = Box::new(app.tab.doc.clone());
-    let _ = app.update(Message::Saved(
+    assert!(app.file_io.saving);
+    let _ = app.update(Message::SaveAsPicked(
+        original,
         app.tab.file_epoch,
-        snapshot,
-        Ok(Some("water.mol".into())),
+        Ok(None),
     ));
-    assert_eq!(app.tab.label(), "water · MOL");
-    assert!(!app.dirty());
-    // Saving as MOL was the answer: Save does not ask again.
-    assert!(app.update(Message::Save).units() > 0);
-    assert!(app.prompt.is_none());
+    assert_eq!(app.tab.id, original);
+    assert!(app.tab.path.is_none() && !app.file_io.saving && app.prompt.is_none());
 }
 
 #[test]

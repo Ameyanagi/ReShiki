@@ -135,7 +135,15 @@ pub fn is_caption(doc: &Document, id: u64) -> bool {
 
 /// A chemical connected component, independent of drawing groups and captions.
 pub fn component(doc: &Document, seed: u64) -> Vec<u64> {
-    if doc.atom(seed).is_none() {
+    components(doc, [seed])
+}
+
+/// The atoms of every chemical component holding one of `seeds`, in drawing
+/// order, from one walk of the bonds.
+pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let atoms: HashSet<u64> = doc.atoms.iter().map(|atom| atom.id).collect();
+    let mut found: HashSet<u64> = seeds.into_iter().filter(|id| atoms.contains(id)).collect();
+    if found.is_empty() {
         return vec![];
     }
     let mut adjacent = HashMap::<u64, Vec<u64>>::new();
@@ -150,8 +158,7 @@ pub fn component(doc: &Document, seed: u64) -> Vec<u64> {
         adjacent.entry(a).or_default().push(b);
         adjacent.entry(b).or_default().push(a);
     }
-    let mut found = HashSet::from([seed]);
-    let mut pending = vec![seed];
+    let mut pending: Vec<u64> = found.iter().copied().collect();
     while let Some(id) = pending.pop() {
         for id in adjacent.get(&id).into_iter().flatten() {
             if found.insert(*id) {

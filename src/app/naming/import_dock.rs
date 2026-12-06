@@ -3,7 +3,7 @@
 use super::super::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text};
 use super::*;
 use crate::app::engine_jobs::InsertPlacement;
-use iced::widget::{Space, column, stack, tooltip};
+use iced::widget::{column, stack, tooltip};
 
 const DETAILS: &str = "Names are parsed locally by default. Online lookup sends a name to PubChem only after you confirm. Ambiguous results and unsupported chemistry are rejected.";
 
@@ -263,29 +263,26 @@ impl App {
             ),
             self.name_locant_checkbox("import-name-number-by-locants", idle),
             row![
-                button(
+                crate::app::workspace::disclosure(
                     "import-name-preview",
-                    "Optional editable preview",
-                    text(if state.preview_open {
-                        "Hide preview"
-                    } else {
-                        "Preview"
-                    })
-                    .size(12)
+                    "Preview",
+                    state.preview_open
                 )
-                .expanded(state.preview_open)
-                .padding([6, 10])
-                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     (idle && has_name)
                         .then_some(Message::Naming(Action::PreviewOpen(!state.preview_open)))
                 ),
-                Space::new().width(Length::Fill),
                 // Right-aligned, as Insert is in Structure mode.
                 button(
                     "import-name-insert",
                     "Insert chemical name as structure",
                     text("Insert").size(12)
+                )
+                .value(
+                    state
+                        .preview
+                        .as_ref()
+                        .map_or_else(String::new, |preview| preview.record.provenance.label())
                 )
                 .padding([6, 12])
                 .style(crate::appearance::primary)
@@ -333,17 +330,8 @@ impl App {
             content = content.push(self.compact_name_preview(preview));
         }
         content = content.push(
-            accessible_command(
-                "import-name-details",
-                "Name import details",
-                if state.details_open {
-                    "▾ Details"
-                } else {
-                    "▸ Details"
-                },
-            )
-            .expanded(state.details_open)
-            .on_press(Message::Naming(Action::DetailsOpen(!state.details_open))),
+            crate::app::workspace::disclosure("import-name-details", "Details", state.details_open)
+                .on_press(Message::Naming(Action::DetailsOpen(!state.details_open))),
         );
         if state.details_open {
             content = content.push(self.name_import_details(idle && has_name));
@@ -377,11 +365,22 @@ impl App {
             if let Some(name) = preview.record.interpreted_name() {
                 content = content.push(text(format!("Read as {name}")).size(11).style(muted_text));
             }
-            content = content.push(
-                text(preview.record.provenance.label())
-                    .size(11)
-                    .style(muted_text),
-            );
+            content = content.push(hover_hint(
+                text(
+                    if matches!(
+                        preview.record.provenance,
+                        naming::Provenance::PubChem { .. }
+                    ) {
+                        "Name found on PubChem"
+                    } else {
+                        "Name parsed"
+                    },
+                )
+                .size(11)
+                .style(muted_text),
+                preview.record.provenance.label(),
+                iced::widget::tooltip::Position::Top,
+            ));
             for warning in preview.record.warnings.iter().chain(&preview.warnings) {
                 content = content.push(text(warning).size(11));
             }

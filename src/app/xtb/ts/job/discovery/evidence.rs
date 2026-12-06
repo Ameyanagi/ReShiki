@@ -1,8 +1,178 @@
-//! Opt-in numerical evidence using the production worker and discovery backend.
+//! Numerical checks using the production worker and discovery backend.
 
 use super::*;
 use reshiki_optimize::Potential;
 use std::{path::PathBuf, sync::mpsc as std_mpsc, thread};
+
+#[test]
+fn retried_intermediate_leaves_a_gap_instead_of_a_verified_step() {
+    let Some(executable) = std::env::var_os("RESHIKI_XTB_EXECUTABLE")
+        .or_else(|| std::env::var_os("RESHIKI_INCHI_HELPER"))
+        .map(PathBuf::from)
+    else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "set RESHIKI_XTB_EXECUTABLE or RESHIKI_INCHI_HELPER to an xTB-enabled ReShiki executable"
+        );
+        return;
+    };
+    let (launch, mut done) = super::super::tests::completion();
+    let frame = Frame {
+        numbers: vec![8, 1, 1],
+        positions_angstrom: vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+        ..(*launch.frame).clone()
+    };
+    let masses = engine_masses(&frame).unwrap();
+    let cancel = Cancel::default();
+    let limits = Limits::default();
+    let mut open = worker_open(
+        &frame,
+        super::super::Level {
+            method: done.method,
+            solvent: None,
+        },
+        limits,
+    );
+    let (mut cold, _, _) =
+        Worker::start(executable.clone(), open.clone(), limits, cancel.clone()).unwrap();
+    let minimum = optimize(
+        &mut cold,
+        &frame.numbers,
+        &bohr(&frame.positions_angstrom),
+        &Options {
+            level: Level::Tight,
+            ..Default::default()
+        },
+        |_| ControlFlow::Continue(()),
+    );
+    assert_eq!(minimum.status, Status::Converged);
+    let seed = ts::Minimum {
+        positions: minimum.positions,
+        energy: minimum.energy,
+    };
+    drop(cold);
+    open.scf.max_iterations = Some(1);
+    let (tx, _rx) = mpsc::unbounded();
+    let mut workers = [
+        Worker::start(executable.clone(), open.clone(), limits, cancel.clone())
+            .unwrap()
+            .0,
+    ];
+    let scf = trace_scf(&mut workers, &tx);
+    scf.enter("irc");
+    let mut backend = Native {
+        single_arrow: true,
+        references: Default::default(),
+        workers: &mut workers,
+        frame: &frame,
+        numbers: &frame.numbers,
+        masses: &masses,
+        method: done.method,
+        images: 5,
+        cancel: &cancel,
+        tx: &tx,
+        free: true,
+        minimum_thermo: Vec::new(),
+    };
+    let test_point = |distance, offset| ts::Minimum {
+        positions: vec![0., 0., 0., distance, 0., 0., -1., 5., 0.],
+        energy: seed.energy + offset,
+    };
+    done.report.reactant = test_point(4., 1.);
+    done.report.product = test_point(8., 1.);
+    done.report.ts = test_point(6., 3.);
+    done.report.climbing_image = 1;
+    done.report.path = vec![
+        done.report.reactant.clone(),
+        done.report.ts.clone(),
+        seed.clone(),
+        test_point(7., 2.),
+        done.report.product.clone(),
+    ];
+    let saddle_energy = done.report.ts.energy;
+    let [left, right] = done.report.irc.as_mut().unwrap();
+    left.end = done.report.reactant.clone();
+    left.reached = ts::Reached::Reactant;
+    right.end = seed.clone();
+    right.reached = ts::Reached::Other;
+    for branch in [left, right] {
+        branch.path = vec![branch.end.clone()];
+        branch.energies = vec![saddle_energy, branch.end.energy];
+    }
+    let analysis = Analysis {
+        checked: done.checked.map(Arc::new),
+        trace: SearchTrace::default(),
+        evaluations: Vec::new(),
+        seconds: 0.,
+    };
+    // The initial search is clean. Only the later minimum checks see the worker
+    // configured to need an SCF retry. Do not launch follow-up saddle searches.
+    let found = discovery::discover(
+        &frame.numbers,
+        (done.report, analysis),
+        &discovery::Options {
+            accept_endpoint_conformers: true,
+            max_searches: 1,
+            max_relaxations: 1,
+            ..Default::default()
+        },
+        &mut backend,
+    )
+    .unwrap();
+    assert!(
+        backend.workers[0]
+            .evaluations
+            .first()
+            .is_some_and(|e| e.retry_rung.is_some_and(|rung| rung > 0)),
+        "the first intermediate relaxation evaluation must retry"
+    );
+    assert!(
+        found.edges.is_empty(),
+        "a retried intermediate became a verified edge"
+    );
+    assert!(found.error.is_none(), "{:?}", found.error);
+    assert!(!found.gaps.is_empty());
+    assert!(
+        found.diagnostics.iter().any(|reason| {
+            reason
+                == "candidate relaxation: SCF failure: intermediate minimum used SCF retry settings"
+        }),
+        "{:?}",
+        found.diagnostics
+    );
+    assert!(backend.minimum_thermo.is_empty());
+    assert!(scf.summary().by_stage.is_empty());
+    let (display_launch, display_done) = super::super::tests::completion();
+    let mut displayed = complete(&display_launch, display_done).unwrap();
+    apply_discovery_verification(&mut displayed, &found);
+    assert!(matches!(
+        displayed.result.status,
+        qcdata::Status::NotConverged { .. }
+    ));
+    assert!(
+        super::super::super::view::presentation(&displayed.result, None)
+            .refined_kcal
+            .is_none()
+    );
+
+    // A fresh session forces the first Hessian request to retry as well.
+    backend.workers[0] = Worker::start(executable, open, limits, cancel.clone())
+        .unwrap()
+        .0;
+    assert_eq!(
+        discovery::Backend::canonicalize(&mut backend, &seed),
+        Err(ts::TsError::Scf(
+            "intermediate minimum used SCF retry settings".into()
+        ))
+    );
+    assert!(
+        backend.workers[0]
+            .evaluations
+            .first()
+            .is_some_and(|e| e.retry_rung.is_some_and(|rung| rung > 0))
+    );
+    assert!(backend.minimum_thermo.is_empty());
+}
 
 #[test]
 #[ignore = "requires RESHIKI_XTB_EXECUTABLE pointing to an xTB-enabled ReShiki worker; about 35 seconds"]

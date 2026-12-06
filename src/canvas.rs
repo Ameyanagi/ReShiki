@@ -34,7 +34,9 @@ mod input;
 pub mod layered;
 mod markers;
 mod models3d;
-pub(crate) use models3d::ModelImage;
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) use models3d::model_images_of;
+pub(crate) use models3d::{ModelImage, forget_model_images};
 mod movement;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
@@ -257,6 +259,14 @@ pub enum Edit {
     SelectAt(Vec<u64>, World),
     /// A direct bond pick keeps its identity distinct from two selected atoms.
     SelectBond(u64, u64, World),
+    /// Updates selection immediately while leaving the pointer's click sequence alone.
+    SelectBeforeInspector {
+        ids: Vec<u64>,
+        bond: Option<(u64, u64)>,
+        point: World,
+    },
+    /// The pending click remained a single click, so Properties can open.
+    RevealSelection(World),
     /// Select the shown model independently of its linked 2D drawing.
     SelectModelView(u64),
     /// Move the shown model in drawing units, leaving its atoms in place.
@@ -479,6 +489,7 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    selection_reveal: Option<SelectionReveal>,
     /// The raw hit and pointer position that started the current selection move.
     selection_press: Option<(hit::SelectionTarget, Point)>,
     shift_click: Option<ShiftClick>,
@@ -526,6 +537,7 @@ pub(crate) fn reset_menu_pointer(tree: &mut iced::advanced::widget::Tree) {
         state.tube_bend_capture = None;
         state.cursor = None;
         state.last_click = None;
+        state.selection_reveal = None;
         state.selection_press = None;
         state.shift_click = None;
         state.last_transform_click = None;
@@ -555,6 +567,13 @@ impl State {
 }
 
 const DOUBLE_CLICK_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(450);
+
+struct SelectionReveal {
+    at: iced::time::Instant,
+    ids: Vec<u64>,
+    point: World,
+    scope: (u64, u64),
+}
 
 struct ShiftClick {
     at: iced::time::Instant,
@@ -908,6 +927,10 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
+    /// Foreground generation and file epoch for a delayed selection reveal.
+    pub(crate) selection_scope: (u64, u64),
+    /// Width to keep clear when opening a compact inspector, including its reveal margin.
+    pub(crate) selection_inspector_inset: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
@@ -986,6 +1009,8 @@ impl<'a> MoleculeCanvas<'a> {
     ) -> Self {
         Self {
             pointer: None,
+            selection_scope: (0, 0),
+            selection_inspector_inset: 0.,
             nmr: None,
             locant_highlight: &[],
             problem_atom: None,
@@ -1073,6 +1098,82 @@ impl ModelGeneration<'_> {
 }
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgb8(c[0], c[1], c[2])
+}
+
+impl MoleculeCanvas<'_> {
+    pub(crate) fn describe_energy_profiles(
+        &self,
+        bounds: Rectangle,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        use reshiki::accessibility::{Node, Role};
+        let paper = self.guides.paper(bounds);
+        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
+            let lo = self.camera.screen(lo, paper);
+            let hi = self.camera.screen(hi, paper);
+            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
+            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+            let Some(bounds) = area.intersection(&paper) else {
+                continue;
+            };
+            operation.custom(
+                None,
+                bounds,
+                &mut Node {
+                    id: format!("energy-profile-{id}"),
+                    name,
+                    role: Role::Image,
+                    enabled: true,
+                    focused: false,
+                    checked: None,
+                    expanded: None,
+                    value: None,
+                    bounds,
+                    visible_bounds: Some(bounds),
+                },
+            );
+        }
+    }
+
+    fn draw_irc_tip(
+        &self,
+        frame: &mut layered::Frame<'_>,
+        state: &State,
+        theme: &Theme,
+        paper: Rectangle,
+        cursor: mouse::Cursor,
+    ) {
+        if state.gesture.is_some() || !self.tool.selects() {
+            return;
+        }
+        let Some(at) = cursor.position_in(paper) else {
+            return;
+        };
+        let world = self.camera.world(at, paper);
+        let Some(content) = state.scene.borrow().plots.irc_profile_hover(
+            self.doc,
+            world,
+            self.camera.world_len(6.),
+        ) else {
+            return;
+        };
+        let width = crate::app::text_width(&content, 12.) + 12.;
+        let height = 22.;
+        let origin = Point::new(
+            (at.x + 10.).min(paper.width - width - 4.).max(4.),
+            (at.y - height - 6.).max(4.),
+        );
+        let colors = crate::appearance::panel_colors(theme);
+        frame.fill_rectangle(origin, iced::Size::new(width, height), colors.tooltip);
+        frame.fill_text(canvas::Text {
+            content,
+            position: origin + Vector::new(6., 3.),
+            color: colors.tooltip_text,
+            size: 12.into(),
+            font: iced::Font::with_name(reshiki::style::ui_font_family()),
+            ..Default::default()
+        });
+    }
 }
 
 impl canvas::Program<Edit> for MoleculeCanvas<'_> {
@@ -1247,6 +1348,7 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
                 );
             }
         }
+        self.draw_irc_tip(&mut frame, state, theme, paper, cursor);
         let (mut layers, shifts) = frame.finish_shifted();
         *state.shifts.borrow_mut() = shifts;
         let mut frame = layered::Frame::new(renderer, bounds.size()).with_theme(theme);

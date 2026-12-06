@@ -78,6 +78,7 @@ async fn help_describes_one_command() {
     for (topic, usage) in [
         ("convert", "Usage: reshiki --cli convert "),
         ("render", "Usage: reshiki --cli render "),
+        ("render-orbital", "Usage: reshiki --cli render-orbital "),
         ("compose", "Usage: reshiki --cli compose "),
         ("analyze", "Usage: reshiki --cli analyze "),
         ("predict-nmr", "Usage: reshiki --cli predict-nmr "),
@@ -282,7 +283,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "ts"] {
+    for name in ["calc", "calculate", "ts", "path-orbitals"] {
         assert!(
             !overview
                 .lines()
@@ -568,6 +569,361 @@ async fn version_prints_the_app_version_and_exits() {
     assert_eq!(code, USAGE);
     assert!(out.is_empty());
     assert_eq!(err, "reshiki: --version takes no arguments\n");
+}
+
+#[test]
+fn render_orbital_parses_defaults_and_frontier_names() {
+    use args::OrbitalInput;
+    use reshiki_io::orbital_scene::{Pick, Theme};
+
+    let Command::RenderOrbital(default) =
+        parsed(&["render-orbital", "sample.RSK", "-o", "orbital.PNG"]).unwrap()
+    else {
+        panic!("render-orbital command");
+    };
+    assert_eq!(
+        default.input,
+        OrbitalInput::Native {
+            file: "sample.RSK".into(),
+            result: None,
+        }
+    );
+    assert_eq!(default.output, PathBuf::from("orbital.PNG"));
+    assert_eq!(default.png_size, Some(1200));
+    assert!(!default.force);
+    assert_eq!(default.shown.orbital, Pick::Name("HOMO".into()));
+    assert_eq!(default.shown.spin, None);
+    assert_eq!(default.shown.iso, 0.05);
+    assert!(matches!(default.view.theme, Theme::Light));
+    assert_eq!(default.view.background, None);
+    assert_eq!(default.view.rotation, None);
+    for (name, pick) in [
+        ("homo", Pick::Name("HOMO".into())),
+        ("Lumo", Pick::Name("LUMO".into())),
+        ("HOMO-1", Pick::Name("HOMO-1".into())),
+        ("homo−2", Pick::Name("HOMO-2".into())),
+        ("lumo+01", Pick::Name("LUMO+1".into())),
+        ("HOMO−0", Pick::Name("HOMO".into())),
+        ("1", Pick::Index(0)),
+        ("11", Pick::Index(10)),
+    ] {
+        let Command::RenderOrbital(command) = parsed(&[
+            "render-orbital",
+            "sample.rsk",
+            "--orbital",
+            name,
+            "-o",
+            "orbital.svg",
+        ])
+        .unwrap() else {
+            panic!("render-orbital command");
+        };
+        assert_eq!(command.shown.orbital, pick);
+    }
+}
+
+#[test]
+fn render_orbital_reuses_calc_options_for_xyz() {
+    let settings = [
+        "--method", "gxtb", "--charge", "-1", "--uhf", "1", "--alpb", "water",
+    ];
+    let Command::RenderOrbital(orbital) = parsed(
+        &[
+            &["render-orbital", "water.xyz", "-o", "homo.svg"][..],
+            &settings,
+        ]
+        .concat(),
+    )
+    .unwrap() else {
+        panic!("render-orbital command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[&["calc", "water.xyz", "--task", "orbitals"][..], &settings].concat()).unwrap()
+    else {
+        panic!("calc command");
+    };
+    assert_eq!(orbital.input, args::OrbitalInput::Xyz(calc));
+}
+
+#[test]
+fn render_orbital_refuses_bad_options_at_parse_time() {
+    for flags in [
+        &["--orbital", "0"][..],
+        &["--orbital", "HOMO+1"],
+        &["--orbital", "LUMO-1"],
+        &["--orbital", "HOMO--1"],
+        &["--orbital", "HOMO-"],
+        &["--orbital", "-3"],
+        &["--spin", "gamma"],
+        &["--iso", "bad"],
+        &["--iso", "0.5"],
+        &["--iso", "NaN"],
+        &["--rotation", "0,0,0,0"],
+        &["--rotation", "inf,0,0,0"],
+        &["--result", "-1"],
+        &["--rotation", "1,0,0"],
+        &["--rotation", "1,0,0,0,0"],
+        &["--theme", "blue"],
+        &["--background", "#123"],
+        &["--background", "#abcdef0"],
+        &["--size", "0"],
+        &["--size", "-1"],
+        &["--size", "4097"],
+        &["--orbital"],
+    ] {
+        let tokens = [
+            &["render-orbital", "sample.rsk", "-o", "orbital.svg"][..],
+            flags,
+        ]
+        .concat();
+        assert!(parsed(&tokens).is_err(), "{tokens:?}");
+    }
+    for (flag, value) in [
+        ("--method", "gfn2"),
+        ("--charge", "0"),
+        ("--uhf", "0"),
+        ("--alpb", "water"),
+    ] {
+        assert_eq!(
+            parsed(&[
+                "render-orbital",
+                "sample.rsk",
+                "-o",
+                "orbital.svg",
+                flag,
+                value
+            ]),
+            Err(format!("{flag} is only for .xyz input"))
+        );
+    }
+    for tokens in [
+        &["render-orbital", "sample.rsk"][..],
+        &["render-orbital", "sample.rsk", "-o", "-"],
+        &["render-orbital", "sample.rsk", "-o", "orbital.pdf"],
+        &["render-orbital", "sample.cube", "-o", "orbital.svg"],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--result",
+            "0",
+        ],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--method",
+            "gfnff",
+        ],
+    ] {
+        assert!(parsed(tokens).is_err(), "{tokens:?}");
+    }
+}
+
+const BUTADIENE_RSK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/io/tests/fixtures/orbital-scene/butadiene.rsk"
+);
+
+#[tokio::test]
+async fn render_orbital_renders_stored_rows_to_svg_and_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("homo.svg");
+    let svg_path = svg.to_str().unwrap();
+    let tokens = ["render-orbital", BUTADIENE_RSK, "-o", svg_path];
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.lines().count(), 1);
+    let info: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(info["file"], svg_path);
+    assert_eq!(info["orbital"], "HOMO");
+    assert!(info["spin"].is_null());
+    assert!(info["energy_ev"].is_number());
+    assert_eq!(info["iso"], 0.05);
+    assert_eq!(info["recomputed"], false);
+    assert_eq!(info["near_degenerate"], false);
+    let svg = std::fs::read_to_string(&svg).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.matches("<path ").count() > 100);
+    assert!(!svg.contains("<rect"));
+
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("pass --force to replace"), "{err}");
+    let (code, _, err) = call(&[tokens.as_slice(), &["--force", "--iso", "0.004"]].concat()).await;
+    assert_eq!(code, USAGE);
+    assert!(
+        err.contains("--iso must be a number from 0.005 to 0.2"),
+        "{err}"
+    );
+
+    let png = dir.path().join("homo.png");
+    let (code, out, err) = call(&[
+        "render-orbital",
+        BUTADIENE_RSK,
+        "-o",
+        png.to_str().unwrap(),
+        "--orbital",
+        "11",
+        "--size",
+        "192",
+        "--theme",
+        "dark",
+        "--rotation",
+        "1,1,0,0",
+        "--background",
+        "#112233",
+        "--result",
+        "0",
+    ])
+    .await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let numeric: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(numeric["orbital"], "HOMO");
+    assert_eq!(numeric["energy_ev"], info["energy_ev"]);
+    let png = image::open(png).unwrap().to_rgba8();
+    assert_eq!(png.dimensions(), (192, 192));
+    assert_eq!(png.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 0xff]);
+}
+
+/// Both refusals come before the xTB run, so an unread XYZ never reaches it.
+#[tokio::test]
+async fn render_orbital_checks_options_and_the_output_folder_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing").join("orbital.svg");
+    let (code, out, err) = call(&[
+        "render-orbital",
+        "unread.xyz",
+        "-o",
+        missing.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("missing is not a directory"), "{err}");
+    let output = dir.path().join("orbital.svg");
+    let (code, _, err) = call(&[
+        "render-orbital",
+        "unread.xyz",
+        "-o",
+        output.to_str().unwrap(),
+        "--iso",
+        "0.5",
+    ])
+    .await;
+    assert_eq!(code, USAGE);
+    assert!(
+        err.contains("--iso must be a number from 0.005 to 0.2"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn render_orbital_prefers_a_result_with_rows_and_names_orbitals_as_the_flag_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    // A light result without rows ahead of the full one.
+    let full = &doc.science.results[0];
+    let light = reshiki_model::science::Stored::new(
+        full.attachment,
+        false,
+        std::sync::Arc::new(full.result.light(&[])),
+    );
+    doc.science.results.insert(0, light);
+    let file = dir.path().join("two.rsk");
+    std::fs::write(&file, doc.file_json().unwrap()).unwrap();
+    let file = file.to_str().unwrap();
+    let output = dir.path().join("orbital.svg");
+    let output = output.to_str().unwrap();
+
+    let (code, out, err) =
+        call(&["render-orbital", file, "-o", output, "--orbital", "lumo+0"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let info: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(info["orbital"], "LUMO");
+    assert_eq!(info["recomputed"], false);
+
+    let (code, _, err) = call(&[
+        "render-orbital",
+        file,
+        "-o",
+        output,
+        "--force",
+        "--spin",
+        "beta",
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert!(err.contains("no separate beta orbitals"), "{err}");
+}
+
+/// A result with rows that cannot be drawn is reported, never swapped for
+/// another molecule's light result. In memory: files refuse such a geometry.
+#[test]
+fn render_orbital_reports_the_default_result_it_cannot_draw() {
+    use reshiki_model::science::Stored;
+    use std::sync::Arc;
+
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    let full = doc.science.results[0].clone();
+    let mut bad = crate::qcdata::Frame::clone(doc.science.frame(&full.result.frame).unwrap());
+    bad.numbers[0] = 0;
+    let mut rows = crate::qcdata::CalcResult::clone(&full.result);
+    rows.frame = bad.hash();
+    doc.science.frames.push(Arc::new(bad));
+    let light = Arc::new(full.result.light(&[]));
+    doc.science.results = vec![
+        Stored::new(full.attachment, false, light),
+        Stored::new(full.attachment, true, Arc::new(rows)),
+    ];
+    let Err(reshiki_io::orbital_scene::Problem::Failed(error)) =
+        super::render_orbital::open(&doc, None)
+    else {
+        panic!("the undrawable result with rows was replaced");
+    };
+    assert!(error.contains("geometry cannot be drawn"), "{error}");
+    // Without rows anywhere, the first canonical result is taken.
+    doc.science.results.truncate(1);
+    assert_eq!(
+        super::render_orbital::open(&doc, None)
+            .unwrap()
+            .info()
+            .result,
+        0
+    );
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn render_orbital_reports_when_xtb_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let light = dir.path().join("light.rsk");
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    assert_eq!(doc.science.make_lighter_with_pins(&Default::default()), 1);
+    std::fs::write(&light, doc.file_json().unwrap()).unwrap();
+    let output = dir.path().join("orbital.svg");
+    for (file, expected) in [
+        (light.to_str().unwrap(), "save it with Keep full results"),
+        ("unread.xyz", "requires xTB"),
+    ] {
+        let (code, out, err) =
+            call(&["render-orbital", file, "-o", output.to_str().unwrap()]).await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        assert!(err.contains(expected), "{err}");
+        assert!(err.contains("xTB is not included"), "{err}");
+        assert!(!output.exists());
+    }
 }
 
 #[test]
@@ -920,6 +1276,8 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        solvent: None,
+        scf: None,
         images: 15,
         workers: 4.min(cpus),
         remap_hydrogens: false,
@@ -944,6 +1302,41 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         panic!("ts command");
     };
     assert_eq!(command.workers, 3.min(cpus));
+}
+
+#[test]
+fn ts_shares_calc_scf_option_parsing() {
+    let flags = [
+        "--etemp",
+        "500",
+        "--max-iter",
+        "200",
+        "--scf-retry",
+        "1000:750",
+        "--scf-retry",
+        "3000",
+    ];
+    let paths = ["ts", "--reactant", "r.xyz", "--product", "p.xyz"];
+    let Command::Ts(ts) = parsed(&[paths.as_slice(), flags.as_slice()].concat()).unwrap() else {
+        panic!("expected ts command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[["calc"].as_slice(), &flags, &["water.xyz"]].concat()).unwrap()
+    else {
+        panic!("expected calc command");
+    };
+    assert_eq!(ts.scf, calc.scf);
+    for invalid in [
+        &["--etemp", "NaN"][..],
+        &["--max-iter", "0"],
+        &["--scf-retry", "3000:"],
+        &["--etemp", "1000", "--scf-retry", "500"],
+    ] {
+        assert_eq!(
+            parsed(&[paths.as_slice(), invalid].concat()).unwrap_err(),
+            parsed(&[["calc"].as_slice(), invalid, &["water.xyz"]].concat()).unwrap_err(),
+        );
+    }
 }
 
 #[test]
@@ -1073,6 +1466,8 @@ fn ts_parses_repeatable_bond_edits_and_output_paths() {
             charge: -1,
             charge_explicit: true,
             uhf: Some(2),
+            solvent: None,
+            scf: None,
             images: 24,
             workers: 8,
             remap_hydrogens: false,
@@ -1174,7 +1569,10 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         &["--out-dir", ""],
         &["--method", "gfnff"],
         &["--method", "gxtb", "--keep-endpoints"],
-        &["--alpb", "water"],
+        &["--alpb", "seawater"],
+        &["--alpb", ""],
+        &["--alpb", "water", "--alpb", "water"],
+        &["--gbsa", "water"],
         &["--conventions", "xtb-6.8"],
     ] {
         let tokens = [
@@ -1183,6 +1581,97 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         ]
         .concat();
         assert!(parsed(&tokens).is_err(), "{options:?}");
+    }
+}
+
+#[test]
+fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
+    let solvent = |name: &str| {
+        parsed(&[
+            "ts",
+            "--reactant",
+            "r.xyz",
+            "--product",
+            "p.xyz",
+            "--alpb",
+            name,
+        ])
+        .map(|command| match command {
+            Command::Ts(ts) => ts.solvent,
+            _ => panic!("ts command"),
+        })
+    };
+    // The Level block's spelling, whatever case the caller used.
+    assert_eq!(solvent("WATER"), Ok(Some("water")));
+    assert_eq!(solvent("dmso"), Ok(Some("DMSO")));
+    for name in crate::science::SOLVENTS {
+        assert_eq!(solvent(name), Ok(Some(name)));
+    }
+    assert_eq!(
+        solvent("octanol"),
+        Err(
+            "--alpb must be one of water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane"
+                .into()
+        )
+    );
+    let gbsa = parsed(&[
+        "ts",
+        "--reactant",
+        "r.xyz",
+        "--product",
+        "p.xyz",
+        "--gbsa",
+        "water",
+    ])
+    .unwrap_err();
+    assert!(gbsa.contains("use --alpb NAME"), "{gbsa}");
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn ts_opens_its_workers_with_the_app_level_solvent() {
+    use crate::qcdata::SolventCorrection;
+    for (method, correction) in [
+        (&["--method", "gfn2"][..], None),
+        (&["--method", "gxtb"], Some(SolventCorrection::Gfn2)),
+    ] {
+        let tokens = [
+            &[
+                "ts",
+                "--reactant",
+                "r.xyz",
+                "--product",
+                "p.xyz",
+                "--alpb",
+                "dmso",
+                "--etemp",
+                "400",
+                "--max-iter",
+                "500",
+                "--scf-retry",
+                "1200:900",
+            ][..],
+            method,
+        ]
+        .concat();
+        let Ok(Command::Ts(command)) = parsed(&tokens) else {
+            panic!("ts command");
+        };
+        let solvent = command.solvent().unwrap();
+        // The worker sees exactly what the app's Level block opens.
+        assert_eq!(
+            solvent,
+            reshiki_xtb_jobs::method::alpb(command.target_method().xtb_method(), "DMSO")
+        );
+        assert_eq!(solvent.name, "dmso");
+        assert_eq!(solvent.model, crate::qcdata::SolventModel::Alpb);
+        assert_eq!(solvent.correction, correction);
+        let scf = command.scf.unwrap();
+        assert_eq!(scf.electronic_temperature_k, Some(400.));
+        assert_eq!(scf.max_iterations, Some(500));
+        assert_eq!(scf.retries.len(), 1);
+        assert_eq!(scf.retries[0].electronic_temperature_k, Some(1200.));
+        assert_eq!(scf.retries[0].max_iterations, Some(900));
     }
 }
 
@@ -3190,6 +3679,10 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         include_str!("../../tests/fixtures/cli-help/render.txt"),
     ),
     (
+        "render-orbital",
+        include_str!("../../tests/fixtures/cli-help/render-orbital.txt"),
+    ),
+    (
         "compose",
         include_str!("../../tests/fixtures/cli-help/compose.txt"),
     ),
@@ -3216,6 +3709,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "xtb")]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
+    #[cfg(feature = "xtb")]
+    (
+        "path-orbitals",
+        include_str!("../../tests/fixtures/cli-help/path-orbitals.txt"),
+    ),
     (
         "pieces",
         include_str!("../../tests/fixtures/cli-help/pieces.txt"),
@@ -4638,4 +5136,136 @@ async fn export_input_reports_invalid_xyz_and_missing_files() {
     assert_eq!(code, FAILURE);
     assert!(out.is_empty());
     assert!(err.starts_with("reshiki: error: cannot read "), "{err}");
+}
+
+#[test]
+fn path_orbitals_parses_its_outputs_and_views() {
+    use super::args::PathOrbitals;
+    use crate::path_orbitals::report::View;
+    assert_eq!(
+        parsed(&["path-orbitals", "--from", "da"]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: None,
+            svg: None,
+            view: None,
+            light: false,
+            coefficients: false,
+        })),
+    );
+    assert_eq!(
+        parsed(&[
+            "path-orbitals",
+            "--from",
+            "da",
+            "--json",
+            "o.json",
+            "--svg",
+            "o.svg",
+            "--diagram",
+            "symmetry",
+            "--light",
+            "--coefficients",
+        ]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: Some("o.json".into()),
+            svg: Some("o.svg".into()),
+            view: Some(View::Symmetry),
+            light: true,
+            coefficients: true,
+        })),
+    );
+    for (tokens, error) in [
+        (
+            &["path-orbitals"][..],
+            "path-orbitals needs --from DIR, a ts --out-dir",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--diagram", "mo"],
+            "--diagram must be energy, symmetry or wh",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--alpb", "water"],
+            "unknown option `--alpb`",
+        ),
+        (
+            &["path-orbitals", "da"],
+            "path-orbitals takes no positional input; use --from DIR",
+        ),
+    ] {
+        assert_eq!(parsed(tokens), Err(error.into()), "{tokens:?}");
+    }
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let json = dir.path().join("café");
+    // The same file through `.`; through case or Unicode normalization only where
+    // the file system folds them, as APFS does and ext4 does not.
+    for svg in ["./café", "CAFÉ", "cafe\u{301}"].map(|name| dir.path().join(name)) {
+        std::fs::write(&json, "").unwrap();
+        let alias = svg.exists();
+        std::fs::remove_file(&json).unwrap();
+        let (code, out, err) = call(&[
+            "path-orbitals",
+            "--from",
+            from,
+            "--json",
+            json.to_str().unwrap(),
+            "--svg",
+            svg.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        // An alias is refused before reading the (missing) source, so before the worker.
+        let error = if alias {
+            format!("--json and --svg both name {}", svg.display())
+        } else {
+            format!(
+                "{from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version"
+            )
+        };
+        assert_eq!(err, format!("reshiki: error: {error}\n"), "{svg:?}");
+        // A failed run removes the outputs it created.
+        assert!(!json.exists() && !svg.exists(), "{svg:?}");
+    }
+    // An output that exists may be one an interrupted run created.
+    std::fs::write(&json, "").unwrap();
+    let (code, _, err) = call(&[
+        "path-orbitals",
+        "--from",
+        from,
+        "--json",
+        json.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {} already exists; if it is an empty file left by an interrupted run, delete it\n",
+            json.display()
+        )
+    );
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_needs_the_ts_irc_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let (code, out, err) = call(&["path-orbitals", "--from", from]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version\n"
+        )
+    );
 }

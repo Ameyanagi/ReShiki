@@ -55,11 +55,11 @@ MCP messages on stdin.
 | `--allow-write <folder>` | Let `file_save` write files in `<folder>`; repeatable                   |
 | `-h`, `--help`           | Print the usage to stderr and exit 0                                    |
 
-`--attach`, for connecting to a running app, is reserved and exits 2. See
-[Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
+See [Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
 `agent-access.json`.
 
-Stdout carries MCP messages only. Stderr carries a bounded, content-free log
+The rest of this section describes the headless server. Its stdout carries MCP
+messages only. Stderr carries a bounded, content-free log
 in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.17.1;
 granted folders: 0 read, 1 write`. That startup banner is logged at every
 level; only `--log-level debug` lists the granted folders themselves.
@@ -76,6 +76,44 @@ level; only `--log-level debug` lists the granted folders themselves.
 delivered. Calls still running are cancelled, and shutdown waits a few seconds
 at most for them. A client that stops reading stdout keeps the server alive
 until the client reads, closes the pipe or terminates the process.
+
+### Attaching to the open window
+
+```text
+reshiki --mcp --attach [--instance <id>]
+```
+
+`--attach` connects the MCP client to an open ReShiki window instead of
+starting a headless server. It works on macOS and Linux; on Windows it exits 2
+for now. The window listens only when it was started with `RESHIKI_ATTACH=1`,
+and it asks before it shares a drawing. One agent can attach to a window at a
+time. An attached agent never reads or writes files, so `--attach` takes only
+`--instance`: pass the ID the bridge lists to pick one of several windows.
+
+The bridge checks that the window runs as the same user and holds the window's
+key, then copies stdin to the window and the window's replies to stdout until
+either side ends. It never parses MCP. The headless server's log,
+`--log-level`, grants and `RESHIKI_AGENT_HEAP_MB` do not apply: the window's
+own limits do.
+
+`reshiki --mcp --attach --help` prints the usage to stderr and exits 0. A
+usage error, such as `--attach` with another option, prints one line and the
+usage and exits 2. A clean exit (0) prints nothing to stderr. Any other error
+prints one `reshiki --mcp --attach: …` message without the usage. When several windows are listening, that message
+spans several lines: one line asking for `--instance`, then one line per
+window with its ID, title and process ID.
+
+Because the bridge does not read MCP, it cannot tell that a request is still
+open. If the window closes cleanly before it has sent any bytes of a pending
+reply, the bridge exits 0 and the client sees stdout end without that reply.
+Treat an end of stdout with requests outstanding as a failure. A reply cut
+short, with bytes but no final newline, exits 1.
+
+| Exit | Meaning                                                                                                                                                                                                                          |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `--help`, or the agent's input or the window's output ended between replies, even with a request still unanswered                                                                                                                |
+| 1    | No window is listening, `--instance` names none, the window belongs to another user, the protocol versions differ, the relay could not start, reading from the window failed, writing to stdout failed, or a reply was cut short |
+| 2    | A usage error (with the usage), `--attach` on Windows, or several windows are listening (their IDs are listed, without the usage)                                                                                                |
 
 ## Server identity and capabilities
 
@@ -160,6 +198,8 @@ under `$defs`. A Proposal that has both members is read as well.
 as a plain object, to keep the tool list small. Call `schema` with
 `{"name": "sketch"}` once, before the first sketch, for its fields and drawing
 rules; `compose` checks a sketch against that schema as before.
+
+For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
 
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.
@@ -501,7 +541,7 @@ changes independently.
 | `app`             | 0.17.1 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
-| `document`        | 49     | The `.rsk` drawing format                        |
+| `document`        | 50     | The `.rsk` drawing format                        |
 
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.

@@ -1,5 +1,5 @@
 //! Keep the drawing's expensive bond and label scene while a molecular model moves.
-use super::{Document, Primitive, Resolve, SceneGraphics, primitives_with_tables};
+use super::{Document, Point, Primitive, Resolve, SceneGraphics, primitives_with_tables};
 use std::{ops::Range, rc::Rc};
 
 /// An independent canvas drag. Orbital pictures must be laid out against the
@@ -67,6 +67,50 @@ pub struct PlotLayouts {
 }
 
 impl PlotLayouts {
+    pub fn irc_profile_hover(
+        &self,
+        doc: &Document,
+        point: Point,
+        tolerance: f32,
+    ) -> Option<String> {
+        use crate::graphics::energy_profile::CachedLayout;
+        let mut cells = None;
+        for graphic in doc.graphics.iter().rev() {
+            let Some(profile) = graphic.energy_profile.as_deref().filter(|profile| {
+                profile
+                    .steps
+                    .iter()
+                    .any(|step| step.transition.is_some() && !step.irc.is_empty())
+            }) else {
+                continue;
+            };
+            let (lo, hi) = graphic.shape_bounds();
+            if point.x < lo.x - tolerance
+                || point.x > hi.x + tolerance
+                || point.y < lo.y - tolerance
+                || point.y > hi.y + tolerance
+            {
+                continue;
+            }
+            let cells = cells.get_or_insert_with(|| super::table::Layout::new(doc));
+            if !cells.contains(graphic.id, point) {
+                continue;
+            }
+            if let Some(name) = CachedLayout::hover_text(
+                &mut self.profiles.borrow_mut(),
+                profile,
+                graphic,
+                doc,
+                point,
+                tolerance,
+                cells,
+            ) {
+                return Some(name);
+            }
+        }
+        None
+    }
+
     pub fn scene(&self, doc: &Document) -> Vec<Primitive> {
         drag_primitives(
             doc,
@@ -78,6 +122,35 @@ impl PlotLayouts {
         )
     }
 }
+
+pub fn irc_profile_descriptions(
+    doc: &Document,
+) -> impl Iterator<Item = (u64, (Point, Point), String)> + '_ {
+    let mut cells = None;
+    doc.graphics.iter().filter_map(move |graphic| {
+        let profile = graphic.energy_profile.as_deref()?;
+        let name = profile.irc_description()?;
+        let cells = cells.get_or_insert_with(|| super::table::Layout::new(doc));
+        let corners = graphic.frame_corners();
+        if corners.iter().all(|&p| cells.contains(graphic.id, p)) {
+            return Some((graphic.id, graphic.shape_bounds(), name));
+        }
+        let clipped = cells.polygon(graphic.id, &corners);
+        let (&first, rest) = clipped.split_first()?;
+        let bounds = rest.iter().fold((first, first), |(lo, hi), p| {
+            (
+                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        });
+        Some((
+            graphic.id,
+            bounds,
+            profile.irc_description_in_cell(graphic, doc, cells)?,
+        ))
+    })
+}
+
 /// Paint a complete selected component with its original plot sources and the
 /// drawing-wide shading budget. The canvas checks independence and clearance.
 pub fn drag_component(source: &Document, part: &Document) -> Option<Vec<Primitive>> {

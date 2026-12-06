@@ -4,6 +4,7 @@ use reshiki::graphics::{
     BracketSides, Frame, Graphic, GraphicKind, GraphicStyle, IrFigure, PathCommand, YAxis,
 };
 use reshiki::grouping::Group;
+pub(crate) use reshiki::path_orbitals::figure::annotation;
 use reshiki::qcdata::vibrational;
 use reshiki::style::DrawingStyle;
 use reshiki::typography::{Script, TextFormat, TextSpan, TextStyle, layout};
@@ -28,26 +29,6 @@ impl Figure {
 const VERTICAL: f32 = -90.;
 // The ordinary SVG scene extends four points past the marks on each side.
 const EXPORT_PAD_PT: f32 = 4.;
-
-pub(crate) fn annotation(
-    id: u64,
-    text: String,
-    format: TextFormat,
-    centre: Point,
-    angle: f32,
-) -> Annotation {
-    let (width, height) = {
-        let measured = layout(&text, &format);
-        (measured.width, measured.height)
-    };
-    Annotation {
-        id,
-        position: centre.offset(-width / 2., -height / 2.),
-        text,
-        format,
-        angle,
-    }
-}
 
 fn ticks(from: f64, to: f64, step: u32) -> impl Iterator<Item = u32> {
     let first = (to.ceil() as u32).div_ceil(step) * step;

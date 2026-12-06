@@ -147,7 +147,10 @@ impl App {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
         // Camera positions are relative to the paper, whose local origin is
         // below/right of the rulers rather than the full canvas origin.
-        let visible = iced::Rectangle::with_size(paper.size());
+        let visible = iced::Rectangle::with_size(iced::Size::new(
+            self.uncovered_paper_width(paper.width),
+            paper.height,
+        ));
         if !(visible.contains(self.tab.camera.screen(lo, paper))
             && visible.contains(self.tab.camera.screen(hi, paper)))
         {
@@ -159,7 +162,8 @@ impl App {
     pub(super) fn reveal_placed_figure(&mut self, lo: Point, hi: Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
         let zoom = self.tab.camera.zoom;
-        if (hi.x - lo.x) * zoom <= paper.width && (hi.y - lo.y) * zoom <= paper.height {
+        let width = self.uncovered_paper_width(paper.width);
+        if (hi.x - lo.x) * zoom <= width && (hi.y - lo.y) * zoom <= paper.height {
             self.pan_to_show(lo, hi);
         } else {
             self.reveal_if_clipped(lo, hi);
@@ -169,9 +173,10 @@ impl App {
     /// Scrolls clipped bounds into view at the current zoom.
     pub(super) fn pan_to_show(&mut self, lo: Point, hi: Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+        let width = self.uncovered_paper_width(paper.width);
         let camera = self.tab.camera;
         let (lo, hi) = (camera.screen(lo, paper), camera.screen(hi, paper));
-        if lo.x >= 0. && lo.y >= 0. && hi.x <= paper.width && hi.y <= paper.height {
+        if lo.x >= 0. && lo.y >= 0. && hi.x <= width && hi.y <= paper.height {
             return;
         }
         let scroll = |lo: f32, hi: f32, size: f32| {
@@ -191,7 +196,7 @@ impl App {
             0.0_f32.clamp(to_end, to_start)
         };
         let center = camera.center.offset(
-            scroll(lo.x, hi.x, paper.width) / camera.zoom,
+            scroll(lo.x, hi.x, width) / camera.zoom,
             scroll(lo.y, hi.y, paper.height) / camera.zoom,
         );
         if center != camera.center {
@@ -204,16 +209,18 @@ impl App {
     /// Centers the view on these bounds, zooming out if they do not fit.
     pub(super) fn reveal_bounds(&mut self, lo: Point, hi: Point) {
         let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-        if paper.width > 100. && paper.height > 100. {
+        let width = self.uncovered_paper_width(paper.width);
+        if width > 100. && paper.height > 100. {
             self.tab.camera.zoom = self
                 .tab
                 .camera
                 .zoom
-                .min((paper.width - 80.) / (hi.x - lo.x))
+                .min((width - 80.) / (hi.x - lo.x))
                 .min((paper.height - 80.) / (hi.y - lo.y))
                 .max(0.001);
         }
-        self.tab.camera.center = lo.offset((hi.x - lo.x) / 2., (hi.y - lo.y) / 2.);
+        let overlay_offset = (paper.width - width) / (2. * self.tab.camera.zoom);
+        self.tab.camera.center = lo.offset((hi.x - lo.x) / 2. + overlay_offset, (hi.y - lo.y) / 2.);
         self.tab.fit_to_view = false;
         self.tab.pages.fit = None;
     }

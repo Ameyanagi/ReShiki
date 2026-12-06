@@ -95,7 +95,7 @@ impl Ui {
             let _ = app.update(m);
         }
     }
-    fn operate(&mut self, app: &App, op: &mut dyn Operation) {
+    pub(super) fn operate(&mut self, app: &App, op: &mut dyn Operation) {
         let mut view = self.view(app);
         self.tree.diff(view.as_widget());
         let node = view.as_widget_mut().layout(
@@ -137,6 +137,14 @@ impl Ui {
         } else {
             panic!("No action for {id}");
         }
+    }
+    pub(super) fn move_pointer(&mut self, app: &mut App, position: iced::Point) {
+        self.cursor = mouse::Cursor::Available(position);
+        self.event(
+            app,
+            Event::Mouse(mouse::Event::CursorMoved { position }),
+            &mut iced::advanced::clipboard::Null,
+        );
     }
     pub(super) fn capture(&mut self, app: &App, path: Option<&Path>) -> bool {
         use iced::advanced::Renderer as _;
@@ -353,13 +361,7 @@ async fn drawing_polish_renderer_rotation_field() {
             "arrange-rotation"
         };
         let field = ui.node(&app, id);
-        let point = field.bounds.center();
-        ui.cursor = mouse::Cursor::Available(point);
-        ui.event(
-            &mut app,
-            Event::Mouse(mouse::Event::CursorMoved { position: point }),
-            &mut iced::advanced::clipboard::Null,
-        );
+        ui.move_pointer(&mut app, field.bounds.center());
         tokio::time::sleep(std::time::Duration::from_millis(550)).await;
         ui.event(
             &mut app,
