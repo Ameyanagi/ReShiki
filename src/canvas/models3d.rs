@@ -13,9 +13,11 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 mod tiles;
-pub(crate) use tiles::ModelImage;
 #[cfg(test)]
 pub(super) use tiles::TILE_RENDERS;
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) use tiles::model_images_of;
+pub(crate) use tiles::{ModelImage, forget_model_images};
 pub(super) use tiles::{PreparedRun, begin, coarse, draw, end, is_model};
 
 /// Screen pixels on either side of the drawn selection outline that move it.

@@ -8,6 +8,7 @@ impl App {
         matches!(
             message,
             Message::Inspector(_)
+                | Message::Canvas(Edit::RevealSelection(_))
                 | Message::InsertTemplate(_)
                 | Message::Tool(
                     Tool::Arrow
@@ -19,7 +20,7 @@ impl App {
         ) || (matches!(message, Message::Tool(Tool::EditPoints))
             && !(self.inspector_open && self.inspector_tab == InspectorTab::Properties))
             || (self.inspector_tab != InspectorTab::Templates
-                && matches!(message, Message::Canvas(Edit::Select(ids)) if ids.iter().any(|id| self.tab.doc.annotations.iter().any(|a| a.id == *id) || self.tab.doc.graphics.iter().any(|g|g.id==*id))))
+                && matches!(message, Message::Canvas(Edit::Select(ids) | Edit::SelectAt(ids, _)) if ids.iter().any(|id| self.tab.doc.annotations.iter().any(|a| a.id == *id) || self.tab.doc.graphics.iter().any(|g|g.id==*id))))
     }
 
     pub(super) fn dispatch_message(&mut self, message: Message) -> Option<Task<Message>> {
@@ -220,7 +221,9 @@ impl App {
             Message::Tick => self.request_drafts(),
             Message::FileFeedback(action) => return Some(self.file_feedback_action(action)),
             Message::Restore if self.pending.is_some() => {}
-            Message::Restore => return Some(self.restore_recovered()),
+            Message::Restore => {
+                return Some(self.recovery_action(super::recovery_manager::Action::RestoreAll));
+            }
             Message::DismissRecovery => self.dismiss_recovery(),
             Message::Recovery(action) => return Some(self.recovery_action(action)),
             Message::Canvas(Edit::BeginTransform(field)) => {

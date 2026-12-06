@@ -558,7 +558,7 @@ impl App {
 
     pub(in crate::app) fn xtb_reveal_results_dock(&mut self) {
         if self.xtb.dock.inspector && self.tabs.temporary_depth == 0 {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             self.xtb.page = super::Page::Xtb;
             self.inspector_open = true;
             self.inspector_tab = crate::app::InspectorTab::Predict;
@@ -1211,6 +1211,8 @@ impl App {
             }
             Action::Close => {
                 self.tab.xtb.palette.open = false;
+                // Its boxes' frames and pixels go; reopening builds them.
+                self.tab.xtb.palette.irc_viewer.leave();
                 self.xtb_clear_palette_status(None);
                 self.xtb_end_preview();
                 return super::super::focus_drawing();
@@ -1225,6 +1227,11 @@ impl App {
                 if self.xtb.dock.inspector {
                     self.xtb_reveal_results_dock();
                 } else {
+                    if self.compact_inspector()
+                        && self.inspector_tab == crate::app::InspectorTab::Predict
+                    {
+                        self.inspector_open = false;
+                    }
                     self.xtb_palette_opened();
                 }
             }

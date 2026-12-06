@@ -1,0 +1,24 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+
+Compute the canonical and localized orbitals along the IRC of a ts --out-dir,
+as the app's Path tab does, at the path's own level: its method, solvent and
+charge. Rerun ts for another level. The bonds that form and break are the ts
+--form and --break pairs, or the endpoints' bond changes.
+Without --diagram, a path with mirror symmetry through its forming bonds shows
+the wh correlation diagram, and any other path the energy view.
+A summary goes to stdout and progress to stderr. Output files must be new.
+
+Options:
+  --from DIR                   Read irc-path.json from a ts --out-dir and use its method, solvent and charge.
+  --json FILE                  Write frames, tracks, crossings, labels, verdict and localized orbitals.
+  --svg FILE                   Write the figure the Path tab exports for the view, as Place in drawing adds it.
+  --diagram VIEW               Show energy, symmetry (S/A labels) or wh (the correlation diagram).
+  --light                      Promote one electron from HOMO to LUMO in the wh verdict and figure.
+  --coefficients               Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.
+
+Examples:
+  reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da
+  reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+  reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg

@@ -7,7 +7,7 @@ impl App {
         let Some(atoms) = self.model_view_atoms(atom) else {
             return false;
         };
-        self.select_from_canvas(atoms);
+        self.select_from_canvas(atoms, None);
         self.tab.selected_model_view = Some((atom, self.tab.file_epoch));
         self.tab.keyboard_drawing.suspend();
         self.tab.hover = None;

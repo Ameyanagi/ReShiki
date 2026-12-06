@@ -45,7 +45,7 @@ impl std::fmt::Display for ColorScope {
 impl App {
     /// The selected atom and group labels with their alignment, each group
     /// once by its anchor.
-    fn selected_labels(&self) -> impl Iterator<Item = (u64, LabelAlignment)> + '_ {
+    pub(super) fn selected_labels(&self) -> impl Iterator<Item = (u64, LabelAlignment)> + '_ {
         let doc = &self.tab.doc;
         let selected: &[u64] = if self.tab.inline_text.is_some() {
             &[]

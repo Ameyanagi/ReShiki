@@ -282,7 +282,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "ts"] {
+    for name in ["calc", "calculate", "ts", "path-orbitals"] {
         assert!(
             !overview
                 .lines()
@@ -3349,6 +3349,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "xtb")]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
+    #[cfg(feature = "xtb")]
+    (
+        "path-orbitals",
+        include_str!("../../tests/fixtures/cli-help/path-orbitals.txt"),
+    ),
     (
         "pieces",
         include_str!("../../tests/fixtures/cli-help/pieces.txt"),
@@ -4771,4 +4776,136 @@ async fn export_input_reports_invalid_xyz_and_missing_files() {
     assert_eq!(code, FAILURE);
     assert!(out.is_empty());
     assert!(err.starts_with("reshiki: error: cannot read "), "{err}");
+}
+
+#[test]
+fn path_orbitals_parses_its_outputs_and_views() {
+    use super::args::PathOrbitals;
+    use crate::path_orbitals::report::View;
+    assert_eq!(
+        parsed(&["path-orbitals", "--from", "da"]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: None,
+            svg: None,
+            view: None,
+            light: false,
+            coefficients: false,
+        })),
+    );
+    assert_eq!(
+        parsed(&[
+            "path-orbitals",
+            "--from",
+            "da",
+            "--json",
+            "o.json",
+            "--svg",
+            "o.svg",
+            "--diagram",
+            "symmetry",
+            "--light",
+            "--coefficients",
+        ]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: Some("o.json".into()),
+            svg: Some("o.svg".into()),
+            view: Some(View::Symmetry),
+            light: true,
+            coefficients: true,
+        })),
+    );
+    for (tokens, error) in [
+        (
+            &["path-orbitals"][..],
+            "path-orbitals needs --from DIR, a ts --out-dir",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--diagram", "mo"],
+            "--diagram must be energy, symmetry or wh",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--alpb", "water"],
+            "unknown option `--alpb`",
+        ),
+        (
+            &["path-orbitals", "da"],
+            "path-orbitals takes no positional input; use --from DIR",
+        ),
+    ] {
+        assert_eq!(parsed(tokens), Err(error.into()), "{tokens:?}");
+    }
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let json = dir.path().join("café");
+    // The same file through `.`; through case or Unicode normalization only where
+    // the file system folds them, as APFS does and ext4 does not.
+    for svg in ["./café", "CAFÉ", "cafe\u{301}"].map(|name| dir.path().join(name)) {
+        std::fs::write(&json, "").unwrap();
+        let alias = svg.exists();
+        std::fs::remove_file(&json).unwrap();
+        let (code, out, err) = call(&[
+            "path-orbitals",
+            "--from",
+            from,
+            "--json",
+            json.to_str().unwrap(),
+            "--svg",
+            svg.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        // An alias is refused before reading the (missing) source, so before the worker.
+        let error = if alias {
+            format!("--json and --svg both name {}", svg.display())
+        } else {
+            format!(
+                "{from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version"
+            )
+        };
+        assert_eq!(err, format!("reshiki: error: {error}\n"), "{svg:?}");
+        // A failed run removes the outputs it created.
+        assert!(!json.exists() && !svg.exists(), "{svg:?}");
+    }
+    // An output that exists may be one an interrupted run created.
+    std::fs::write(&json, "").unwrap();
+    let (code, _, err) = call(&[
+        "path-orbitals",
+        "--from",
+        from,
+        "--json",
+        json.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {} already exists; if it is an empty file left by an interrupted run, delete it\n",
+            json.display()
+        )
+    );
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_needs_the_ts_irc_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let (code, out, err) = call(&["path-orbitals", "--from", from]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version\n"
+        )
+    );
 }
