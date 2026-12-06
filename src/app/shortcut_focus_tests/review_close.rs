@@ -571,7 +571,7 @@ async fn review_close_returns_focus_failed_structure_insert_keeps_editor() {
 }
 
 /// Settings opens on Command+, with its search field focused and keeps every
-/// key; Esc, Command+, and Done each return them to the drawing, also when
+/// key. Esc, Command+, and the close button return focus to the drawing, even when
 /// a field had focus before Settings opened.
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]

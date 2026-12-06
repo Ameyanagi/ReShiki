@@ -928,7 +928,7 @@ pub(super) fn prepare_qc_drawing(
                 .into_iter()
                 .collect();
             match reshiki::science::import(&mut drawing, 0, frame, frames, result) {
-                Ok(_) => notice.push_str(" · results in the palette"),
+                Ok(_) => notice.push_str(" · results available"),
                 Err(error) => notice.push_str(&format!(
                     " · Results could not be attached ({error}). Check the source geometry and open the file again."
                 )),
@@ -1422,7 +1422,16 @@ impl super::App {
                     if !self.status.is_empty() {
                         self.status.push_str(" · ");
                     }
-                    self.status.push_str(&warning);
+                    if let Some(status) = warning.strip_suffix(" · results available") {
+                        self.status.push_str(status);
+                        self.status.push_str(if self.xtb.dock.inspector {
+                            " · results at the right"
+                        } else {
+                            " · results below"
+                        });
+                    } else {
+                        self.status.push_str(&warning);
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if placed < total {

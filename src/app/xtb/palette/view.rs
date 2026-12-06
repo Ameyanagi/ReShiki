@@ -268,8 +268,20 @@ impl App {
                 None,
             ));
         }
+        let drawing_name = || {
+            self.tab
+                .path
+                .as_deref()?
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
         if let Some(live) = self.xtb_palette_live_ts() {
-            let title = results::title(None, Some(&live.request.context.title));
+            let saved = live
+                .request
+                .display_title
+                .as_deref()
+                .unwrap_or(&live.request.context.title);
+            let title = results::title(Some(results::single_reaction_title(saved)));
             let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
             let progress = row![
                 container(line(live.line(), Tone::Muted)).width(Length::Fill),
@@ -328,25 +340,36 @@ impl App {
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
         let failed = self.xtb_palette_failure(arrow);
-        let reaction = failed
-            .and_then(|failed| failed.ts())
-            .map(|request| request.context.title.clone())
-            .or_else(|| {
-                let shown = shown.as_ref()?;
-                super::ts::is_ts(&shown.stored.result).then(|| {
-                    if !shown.stale
-                        && let Some(arrow) = shown.arrow
-                    {
-                        self.xtb_reaction_label(arrow).title()
-                    } else {
-                        self.xtb_saved_reaction_title(&shown.stored.result, shown.arrow)
-                    }
+        let result_formula = || {
+            shown
+                .as_ref()
+                .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
+        };
+        let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
+            super::ts::saved_search(&shown.stored.result)
+                .and_then(|search| search.context.as_ref())
+                .map(|context| {
+                    let ends = shown.stored.result.endpoints.map_or([None; 2], |ends| {
+                        [ends.reactant, ends.product]
+                            .map(|frame| self.tab.doc.science.frame(&frame).map(AsRef::as_ref))
+                    });
+                    results::display_saved_reaction_title(&context.title, ends)
                 })
-            });
-        let title = results::title(
-            shown.as_ref().map(|shown| shown.stored.result.as_ref()),
-            reaction.as_deref(),
-        );
+                .or_else(result_formula)
+        } else {
+            arrow
+                .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
+                .or_else(|| {
+                    let shown = shown.as_ref()?;
+                    let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+                    super::ts::card::molecule_name(&self.tab.doc, &atoms)
+                        .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                        .map(str::to_owned)
+                })
+                .or_else(drawing_name)
+                .or_else(result_formula)
+        };
+        let title = results::title(name.as_deref());
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
             let views = self
                 .tab
@@ -774,15 +797,9 @@ impl App {
         if let Some(finished) = results::finished_local(&shown.stored.result) {
             label.push_str(&format!(" · {}", finished.format("%-d %b %Y %H:%M")));
         }
-        let arrow = if expanded { '▾' } else { '▸' };
         let mut previous = column![
-            accessible_command(
-                "xtb-results-previous",
-                label.clone(),
-                format!("{label} {arrow}")
-            )
-            .expanded(expanded)
-            .on_press(send(Action::Previous))
+            crate::app::workspace::disclosure("xtb-results-previous", label, expanded)
+                .on_press(send(Action::Previous))
         ]
         .spacing(6);
         if expanded {
